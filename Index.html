@@ -1,0 +1,874 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1e3a5f">
+  <meta name="description" content="Automotive Mould Manufacturing Strategic Reporting Portal — Role-governed enterprise dashboards and tracking across all 11 plant divisions for four-wheeler vehicle mould supply.">
+  <title>Automotive Mould Manufacturing Portal | Four-Wheeler Tooling Intelligence</title>
+
+  <!-- Google Fonts Preconnect -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+
+  <!-- Google Identity Services (GIS) Client Library -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+
+  <!-- Embedded Stylesheet (Enterprise Red, Navy Blue & White UI/UX Design System) -->
+  <?!= include('Stylesheet'); ?>
+</head>
+<body>
+  <a class="sr-only" href="#app-main" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);">Skip to main content</a>
+
+  <!-- ══════════════════════════════════════════════════════════════════════════
+       1. INITIAL LOADING OVERLAY
+       ══════════════════════════════════════════════════════════════════════════ -->
+  <div id="loading-screen" style="position:fixed;inset:0;background:var(--white);display:grid;place-items:center;z-index:99999;">
+    <div style="text-align:center;max-width:440px;padding:32px;">
+      <div style="width:52px;height:52px;border-radius:15px;background:var(--navy);color:var(--white);display:grid;place-items:center;margin:0 auto 18px;box-shadow:0 8px 24px rgba(30,58,95,0.22);">
+        <svg viewBox="0 0 24 24" fill="none" style="width:28px;height:28px;"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" stroke="currentColor" stroke-width="1.8"/><path d="m4.5 7.8 7.5 4.3 7.5-4.3M12 12.1V21" stroke="currentColor" stroke-width="1.8"/></svg>
+      </div>
+      <h2 style="font-size:22px;color:var(--navy);margin-bottom:8px;font-weight:800;">Automotive Mould Portal</h2>
+      <p style="font-size:14px;color:var(--muted);margin-bottom:24px;">Authenticating Google credentials &amp; loading four-wheeler tooling division scope…</p>
+      <div style="height:6px;background:var(--soft-blue);border-radius:99px;overflow:hidden;">
+        <div style="height:100%;width:50%;background:linear-gradient(90deg, var(--accent-blue), var(--crimson));border-radius:99px;animation:load-bar 1.3s infinite ease-in-out;"></div>
+      </div>
+    </div>
+  </div>
+  <style>
+    @keyframes load-bar {
+      0%   { transform: translateX(-100%); width: 25%; }
+      50%  { width: 65%; }
+      100% { transform: translateX(300%); width: 25%; }
+    }
+  </style>
+
+  <!-- ══════════════════════════════════════════════════════════════════════════
+       2. SEPARATE PUBLIC LANDING PAGE
+       ══════════════════════════════════════════════════════════════════════════ -->
+  <div id="view-public-landing" class="public-landing-view">
+    <!-- Landing Top Bar -->
+    <header class="landing-topbar">
+      <div class="landing-brand" onclick="navigateToLanding()">
+        <div class="landing-brand-icon">
+          <svg viewBox="0 0 24 24" fill="none" style="width:22px;height:22px;"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" stroke="currentColor" stroke-width="1.8"/><path d="m4.5 7.8 7.5 4.3 7.5-4.3M12 12.1V21" stroke="currentColor" stroke-width="1.8"/></svg>
+        </div>
+        <div class="landing-brand-text">
+          <h1>AutoMould<span>Strat</span></h1>
+        </div>
+      </div>
+      <div>
+        <button class="button button-primary button-sm" onclick="navigateToSignIn()">
+          Sign In
+        </button>
+      </div>
+    </header>
+
+    <!-- Balanced, Professional Hero Section -->
+    <main class="landing-hero">
+      <div class="landing-badge">Four-Wheeler Mould Manufacturing</div>
+      <h1 class="landing-title">
+        Automotive Mould Manufacturing Portal
+      </h1>
+      <p class="landing-subtitle">
+        Unified operational tracking, quality metrology, and real-time division analytics connected directly to your Google Sheets workbook.
+      </p>
+
+      <!-- Clean KPI Highlights Strip -->
+      <div class="landing-kpi-bar">
+        <div class="landing-kpi-card">
+          <div class="landing-kpi-val">11</div>
+          <div class="landing-kpi-lbl">Governed Plant Divisions</div>
+        </div>
+        <div class="landing-kpi-card">
+          <div class="landing-kpi-val">56</div>
+          <div class="landing-kpi-lbl">Active Live Worksheets</div>
+        </div>
+        <div class="landing-kpi-card">
+          <div class="landing-kpi-val">100%</div>
+          <div class="landing-kpi-lbl">Live Sheets Synchronized</div>
+        </div>
+        <div class="landing-kpi-card">
+          <div class="landing-kpi-val">RBAC</div>
+          <div class="landing-kpi-lbl">Role-Governed Access</div>
+        </div>
+      </div>
+    </main>
+
+    <!-- 1. Tooling & Precision Operations Section -->
+    <section class="landing-section">
+      <div class="landing-section-header">
+        <span class="landing-section-tag">Manufacturing Scope</span>
+        <h2 class="landing-section-title">High-Precision Four-Wheeler Tooling</h2>
+        <p class="landing-section-subtitle">
+          End-to-end operational visibility across critical die manufacturing processes and workshop resources.
+        </p>
+      </div>
+
+      <div class="landing-grid-4">
+        <div class="landing-card">
+          <div class="landing-card-top">
+            <div class="landing-card-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:20px;height:20px;"><path d="M2 20h20M5 20V8l5 4V8l5 4V4h5v16"/></svg>
+            </div>
+            <span class="landing-card-badge">Machining</span>
+          </div>
+          <h3 class="landing-card-title">5-Axis CNC &amp; EDM Milling</h3>
+          <p class="landing-card-desc">
+            High-speed cavity and core machining centers, wire EDM profile cutting, and automated cycle logs for bumper and door inner dies.
+          </p>
+        </div>
+
+        <div class="landing-card">
+          <div class="landing-card-top">
+            <div class="landing-card-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:20px;height:20px;"><rect x="4" y="3" width="16" height="18" rx="2"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="12" y2="17"/></svg>
+            </div>
+            <span class="landing-card-badge">Validation</span>
+          </div>
+          <h3 class="landing-card-title">1200T–2500T Die Tryout</h3>
+          <p class="landing-card-desc">
+            Spotting press tonnage logging, parting line contact checks, and blueing inspection for pre-production mold sign-off.
+          </p>
+        </div>
+
+        <div class="landing-card">
+          <div class="landing-card-top">
+            <div class="landing-card-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:20px;height:20px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+            </div>
+            <span class="landing-card-badge">Quality</span>
+          </div>
+          <h3 class="landing-card-title">CMM &amp; 3D Laser Metrology</h3>
+          <p class="landing-card-desc">
+            Bridge CMM coordinate verification, mold core hardness testing, and PPAP dimensional sign-off before customer dispatch.
+          </p>
+        </div>
+
+        <div class="landing-card">
+          <div class="landing-card-top">
+            <div class="landing-card-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:20px;height:20px;"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
+            </div>
+            <span class="landing-card-badge">Finance</span>
+          </div>
+          <h3 class="landing-card-title">PO Spend &amp; Guardrails</h3>
+          <p class="landing-card-desc">
+            Direct tracking of P20 tool steel procurement, hot runner manifolds, and real-time PO budget threshold alerts.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Platform Architecture & Data Integrity -->
+    <section class="landing-section">
+      <div class="landing-section-header">
+        <span class="landing-section-tag">Platform Architecture</span>
+        <h2 class="landing-section-title">Engineered for Reliability &amp; Data Integrity</h2>
+        <p class="landing-section-subtitle">
+          Streamlined architecture connecting plant engineers, department managers, and executive leadership.
+        </p>
+      </div>
+
+      <div class="landing-grid-3">
+        <div class="landing-card">
+          <div class="landing-card-top">
+            <div class="landing-card-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:20px;height:20px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            </div>
+            <span class="landing-card-badge">Direct Sync</span>
+          </div>
+          <h3 class="landing-card-title">Zero Database Overhead</h3>
+          <p class="landing-card-desc">
+            Native Google Apps Script queries your verified plant workbook in real time, eliminating external database infrastructure.
+          </p>
+        </div>
+
+        <div class="landing-card">
+          <div class="landing-card-top">
+            <div class="landing-card-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:20px;height:20px;"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>
+            </div>
+            <span class="landing-card-badge">Security</span>
+          </div>
+          <h3 class="landing-card-title">Role-Governed Access</h3>
+          <p class="landing-card-desc">
+            Plant managers only access their assigned division worksheets, protecting proprietary tool costings and project margins.
+          </p>
+        </div>
+
+        <div class="landing-card">
+          <div class="landing-card-top">
+            <div class="landing-card-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:20px;height:20px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            </div>
+            <span class="landing-card-badge">Thresholds</span>
+          </div>
+          <h3 class="landing-card-title">80% &amp; 95% Budget Alerts</h3>
+          <p class="landing-card-desc">
+            Automated utilization tracking alerts finance heads before purchase orders exceed allocated plant caps.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Governed Plant Divisions -->
+    <section class="landing-section">
+      <div class="landing-section-header">
+        <span class="landing-section-tag">Plant Governance</span>
+        <h2 class="landing-section-title">11 Integrated Plant Divisions</h2>
+        <p class="landing-section-subtitle">
+          Coordinated operational oversight across all automotive mould manufacturing departments.
+        </p>
+      </div>
+
+      <div class="landing-divisions-grid">
+        <div class="landing-div-card">
+          <div class="landing-div-num">01</div>
+          <div class="landing-div-info">
+            <strong>Production Division</strong>
+            <span>CNC milling, wire EDM &amp; mold assembly</span>
+          </div>
+        </div>
+        <div class="landing-div-card">
+          <div class="landing-div-num">02</div>
+          <div class="landing-div-info">
+            <strong>QA / QC Metrology</strong>
+            <span>CMM reports, PPAP &amp; audit trails</span>
+          </div>
+        </div>
+        <div class="landing-div-card">
+          <div class="landing-div-num">03</div>
+          <div class="landing-div-info">
+            <strong>Maintenance Engineering</strong>
+            <span>Spindle health &amp; PM schedules</span>
+          </div>
+        </div>
+        <div class="landing-div-card">
+          <div class="landing-div-num">04</div>
+          <div class="landing-div-info">
+            <strong>Supply Chain &amp; Stores</strong>
+            <span>Tool steel stock &amp; spare inventory</span>
+          </div>
+        </div>
+        <div class="landing-div-card">
+          <div class="landing-div-num">05</div>
+          <div class="landing-div-info">
+            <strong>R&amp;D / Tool Design</strong>
+            <span>Moldflow simulation &amp; CAD revisions</span>
+          </div>
+        </div>
+        <div class="landing-div-card">
+          <div class="landing-div-num">06</div>
+          <div class="landing-div-info">
+            <strong>Health, Safety, Environment</strong>
+            <span>Workshop safety &amp; incident tracking</span>
+          </div>
+        </div>
+        <div class="landing-div-card">
+          <div class="landing-div-num">07</div>
+          <div class="landing-div-info">
+            <strong>Finance &amp; Accounts</strong>
+            <span>Budget approvals &amp; PO utilization</span>
+          </div>
+        </div>
+        <div class="landing-div-card">
+          <div class="landing-div-num">08</div>
+          <div class="landing-div-info">
+            <strong>HR &amp; Administration</strong>
+            <span>Shift rosters &amp; plant headcount</span>
+          </div>
+        </div>
+        <div class="landing-div-card">
+          <div class="landing-div-num">09</div>
+          <div class="landing-div-info">
+            <strong>Sales &amp; Marketing</strong>
+            <span>OEM orders &amp; RFQ deliverables</span>
+          </div>
+        </div>
+        <div class="landing-div-card">
+          <div class="landing-div-num">10</div>
+          <div class="landing-div-info">
+            <strong>Projects &amp; Tooling</strong>
+            <span>Milestone tracking &amp; trial delivery</span>
+          </div>
+        </div>
+        <div class="landing-div-card">
+          <div class="landing-div-num">11</div>
+          <div class="landing-div-info">
+            <strong>Top Management</strong>
+            <span>Executive KPI summaries &amp; analytics</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Platform Information Strip -->
+      <div class="landing-cta-banner">
+        <h3>Enterprise Plant Intelligence</h3>
+        <p style="margin:0;">Live Google Sheets synchronization, departmental security isolation, and automated threshold alerts across all 11 plant divisions.</p>
+      </div>
+    </section>
+
+    <!-- Compact footer note -->
+    <div class="landing-footer-strip">
+      <span>Automotive Mould Manufacturing Reporting Portal · Connected to Google Sheets · Role-Governed Access</span>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════════════════════════════════
+       3. SEPARATE DEDICATED SIGN-IN PAGE
+       ══════════════════════════════════════════════════════════════════════════ -->
+  <div id="view-auth-signin" class="auth-signin-view" style="display:none;">
+    <div style="width:100%;max-width:440px;margin:0 auto 12px;text-align:left;">
+      <button type="button" onclick="navigateToLanding()" style="background:none;border:none;color:var(--slate);font-size:12.5px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;padding:4px 0;font-weight:600;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><polyline points="15 18 9 12 15 6"/></svg>
+        Back to Overview
+      </button>
+    </div>
+
+    <div class="auth-card">
+      <div class="auth-card-icon">
+        <svg viewBox="0 0 24 24" fill="none" style="width:32px;height:32px;"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" stroke="currentColor" stroke-width="1.8"/><path d="m4.5 7.8 7.5 4.3 7.5-4.3M12 12.1V21" stroke="currentColor" stroke-width="1.8"/></svg>
+      </div>
+
+      <h2 class="auth-title" style="margin-bottom:6px;">Sign In</h2>
+      <p style="font-size:14px;color:var(--slate);margin:0 0 20px;">Enter the username and password</p>
+
+      <!-- Unauthorized / Deactivated Alert Banner -->
+      <div id="signin-unauthorized-banner" class="auth-unauthorized-banner">
+        <strong style="display:block;margin-bottom:4px;font-size:13px;color:var(--crimson);" id="signin-banner-title">Access Restricted</strong>
+        <div id="signin-unauthorized-text">
+          Unable to authenticate. Please verify your username and password.
+        </div>
+      </div>
+
+      <!-- Explicit Typing Sign-In Form -->
+      <form id="signin-typing-form" onsubmit="event.preventDefault(); submitPasswordLogin();" style="text-align:left;margin-top:20px;">
+        <div class="form-group" style="margin-bottom:16px;">
+          <label for="signin-email" style="font-size:12.5px;font-weight:750;color:var(--neutral);display:block;margin-bottom:6px;">Username *</label>
+          <div style="position:relative;">
+            <input type="text" id="signin-email" class="form-control" placeholder="Enter username" required autocomplete="username" style="padding-left:38px;">
+            <span style="position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--slate);display:inline-flex;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:16px;height:16px;"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom:20px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <label for="signin-password" style="font-size:12.5px;font-weight:750;color:var(--neutral);">Password *</label>
+            <button type="button" onclick="togglePasswordVisibility()" style="background:none;border:none;color:var(--accent-blue);font-size:12px;cursor:pointer;font-weight:600;display:inline-flex;align-items:center;gap:4px;" id="pw-toggle-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:14px;height:14px;"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg> <span id="pw-toggle-label">Show Password</span></button>
+          </div>
+          <div style="position:relative;">
+            <input type="password" id="signin-password" class="form-control" placeholder="Enter password" required autocomplete="current-password" style="padding-left:38px;padding-right:40px;">
+            <span style="position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--slate);display:inline-flex;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:16px;height:16px;"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+          </div>
+        </div>
+
+        <button type="submit" id="signin-submit-btn" class="button button-primary" style="width:100%;padding:14px;font-size:15px;font-weight:750;display:flex;justify-content:center;align-items:center;">
+          <span>Sign In</span>
+        </button>
+      </form>
+    </div>
+  </div>
+
+
+  <!-- ══════════════════════════════════════════════════════════════════════════
+       3. FATAL ERROR SCREEN
+       ══════════════════════════════════════════════════════════════════════════ -->
+  <div id="error-screen" style="display:none;position:fixed;inset:0;background:var(--paper);place-items:center;z-index:99990;padding:20px;">
+    <div style="background:var(--white);border:1px solid var(--red-border);border-top:5px solid var(--crimson);border-radius:var(--radius-card);padding:44px 36px;max-width:480px;text-align:center;box-shadow:var(--shadow);">
+      <div style="width:52px;height:52px;border-radius:50%;background:#fef2f2;border:1px solid #fecaca;display:grid;place-items:center;margin:0 auto 16px;color:var(--crimson);">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:26px;height:26px;"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+      </div>
+      <h2 style="font-size:22px;color:var(--crimson);margin-bottom:10px;" id="error-title">Access Restricted</h2>
+      <p style="font-size:14px;color:var(--muted);margin-bottom:22px;line-height:1.6;" id="error-message">
+        Unable to verify your account authorization. Please ensure you are signed in with an authorized Google account.
+      </p>
+      <div style="display:inline-block;padding:5px 14px;background:var(--red-tint);color:var(--crimson);border:1px solid var(--red-border);border-radius:6px;font-family:var(--font-mono);font-size:12px;font-weight:700;margin-bottom:20px;" id="error-code">UNAUTHORIZED</div>
+      <div>
+        <button class="button button-secondary" onclick="window.location.reload()">Retry Connection</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════════════════════════════════
+       4. MAIN APPLICATION SHELL (SIDEBAR + MAIN CANVAS)
+       ══════════════════════════════════════════════════════════════════════════ -->
+  <div id="app-shell" class="app-shell" style="display:none;">
+
+    <!-- Mobile Drawer Overlay Backdrop -->
+    <div id="sidebar-overlay" class="sidebar-overlay" onclick="closeMobileSidebar()"></div>
+
+    <!-- ─── LEFT-SIDE NAVIGATION SIDEBAR ───────────────────────────────────── -->
+    <aside id="app-sidebar" class="app-sidebar" aria-label="Main Navigation">
+
+      <!-- Sidebar Top Brand Header -->
+      <div class="sidebar-header">
+        <div class="sidebar-brand" onclick="navigateToOverview()">
+          <div class="sidebar-brand-icon">
+            <svg viewBox="0 0 24 24" fill="none" style="width:22px;height:22px;"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" stroke="currentColor" stroke-width="2"/><path d="m4.5 7.8 7.5 4.3 7.5-4.3M12 12.1V21" stroke="currentColor" stroke-width="2"/></svg>
+          </div>
+          <div class="sidebar-brand-text">
+            <span class="sidebar-brand-title">AutoMould<span>Strat</span></span>
+            <span class="sidebar-brand-sub">4-Wheeler Tooling Intelligence</span>
+          </div>
+        </div>
+        <button class="sidebar-close-btn" id="sidebar-close-btn" aria-label="Close Sidebar" onclick="closeMobileSidebar()">✕</button>
+      </div>
+
+      <!-- User Profile Card in Sidebar -->
+      <div class="sidebar-user" id="sidebar-user-card">
+        <div class="sidebar-user-avatar" id="sidebar-avatar">U</div>
+        <div class="sidebar-user-info">
+          <span class="sidebar-user-email" id="sidebar-email">user@company.com</span>
+          <span class="sidebar-user-role" id="sidebar-role">ROLE</span>
+        </div>
+      </div>
+
+      <!-- Navigation Links Container -->
+      <nav class="sidebar-nav" id="sidebar-nav">
+
+        <!-- Overview Link -->
+        <div class="sidebar-link active" id="nav-item-overview" onclick="navigateToOverview()">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg></span>
+          <span class="sidebar-link-text">Overview</span>
+          <span class="sidebar-link-badge" id="badge-overview-count">11</span>
+        </div>
+
+        <!-- Single Divisions Group -->
+        <div class="sidebar-group-title">Divisions</div>
+        <div id="sidebar-divisions-list">
+          <div style="padding:8px 12px;color:var(--slate);font-size:12px;">Loading divisions…</div>
+        </div>
+
+        <!-- System & Tools Group -->
+        <div class="sidebar-group-title" id="sidebar-admin-title" style="display:none;">Administration</div>
+        <div class="sidebar-link" id="nav-item-admin-users" style="display:none;" onclick="navigateToAdminUsersView()">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+          <span class="sidebar-link-text">User Assignments</span>
+        </div>
+
+        <div class="sidebar-group-title">System</div>
+        <div class="sidebar-link" id="nav-item-audit" onclick="navigateToAuditView()">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
+          <span class="sidebar-link-text">Policy Audit</span>
+        </div>
+        <div class="sidebar-link" id="nav-item-health" onclick="navigateToHealthView()">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span>
+          <span class="sidebar-link-text">System Health</span>
+        </div>
+        <div class="sidebar-link" id="nav-item-signout" onclick="signOutToLanding()">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg></span>
+          <span class="sidebar-link-text">Sign Out</span>
+        </div>
+
+      </nav>
+
+      <!-- Sidebar Footer -->
+      <div class="sidebar-footer">
+        <span>Connected Google Sheets</span>
+        <span style="color:#10b981;font-weight:700;">● Live</span>
+      </div>
+
+    </aside>
+
+    <!-- ─── MAIN CONTENT CANVAS ────────────────────────────────────────────── -->
+    <div id="app-main" class="app-main">
+
+      <!-- Sticky Top Bar -->
+      <header class="app-topbar" id="app-topbar">
+        <div class="topbar-left">
+          <button class="sidebar-toggle-btn" aria-label="Toggle Navigation Menu" onclick="openMobileSidebar()">
+            <svg viewBox="0 0 24 24" fill="none" style="width:20px;height:20px;"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          </button>
+          <div class="topbar-breadcrumb" id="topbar-breadcrumb">
+            <span>Portal</span>
+            <span style="color:#cbd5e1;">/</span>
+            <span class="active-view-name" id="topbar-view-title">Strategic Overview</span>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <div class="topbar-pill">
+            <span class="status-dot"></span>
+            <span id="topbar-role-badge">CEO</span>
+          </div>
+          <button class="button button-secondary button-sm" onclick="refreshCurrentView()" title="Refresh latest data from Google Sheets" style="display:inline-flex;align-items:center;gap:6px;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
+            <span>Sync Data</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- ─── DISTINCT LANDING VIEWS CONTAINER ──────────────────────────────── -->
+      <div id="view-container">
+
+        <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 1: STRATEGIC OVERVIEW LANDING VIEW
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-overview" class="landing-view">
+          
+          <!-- Clean View Header -->
+          <div class="view-header" style="margin-bottom:20px;">
+            <div>
+              <h1 class="view-header-title">Operations Overview</h1>
+              <p class="view-header-desc">
+                Live metrics across all 11 plant manufacturing divisions.
+              </p>
+            </div>
+            <div class="view-header-actions">
+              <button class="button button-secondary button-sm" onclick="refreshCurrentView()" style="display:inline-flex;align-items:center;gap:6px;">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
+                <span>Refresh Data</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Essential High-Value KPIs (4 Clean Cards) -->
+          <div class="proof" style="margin-bottom:28px;">
+            <div class="proof-grid">
+              <div class="proof-item">
+                <strong id="stat-divisions">11</strong>
+                <span>Plant Divisions</span>
+              </div>
+              <div class="proof-item">
+                <strong id="stat-sheets">56</strong>
+                <span>Worksheets</span>
+              </div>
+              <div class="proof-item">
+                <strong id="stat-records">Loading…</strong>
+                <span>Operational Records</span>
+              </div>
+              <div class="proof-item">
+                <strong id="stat-security" style="color:var(--success);">Active</strong>
+                <span>Scope Status</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Automotive Mould Key Operational Metrics -->
+          <div style="margin-bottom:32px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+              <h2 style="font-size:16px;font-weight:700;color:var(--navy);margin:0;">Mould Operational Performance</h2>
+              <span id="hero-progress-text" style="font-size:12px;color:var(--slate);font-weight:600;">11 of 11 Active</span>
+            </div>
+            <!-- Hidden DOM anchors for JS state bindings -->
+            <div style="display:none;"><div id="hero-progress-bar"></div><span id="hero-role-pill"></span></div>
+
+            <!-- Mould KPIs Grid -->
+            <div class="division-kpi-grid" id="mould-kpis-grid" style="grid-template-columns:repeat(auto-fit, minmax(230px, 1fr));gap:16px;margin-bottom:16px;">
+              <div class="view-loading-box" style="grid-column:1/-1;">
+                <div class="view-loading-spinner"></div>
+                <span>Loading mould performance metrics…</span>
+              </div>
+            </div>
+
+            <!-- Collapsible Schema Notes (Tucked Away to Reduce Clutter) -->
+            <details class="schema-details" id="mould-missing-fields-box" style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:12px 16px;font-size:12.5px;color:var(--slate);">
+              <summary style="cursor:pointer;font-weight:600;color:var(--navy);outline:none;">View Schema Notes &amp; Pending Workbook Fields</summary>
+              <p style="margin:8px 0 10px;font-size:12px;color:var(--muted);line-height:1.5;">
+                The metrics above are strictly calculated from the workbook's active sheets. The following metrics are pending column configuration in Google Sheets:
+              </p>
+              <div id="mould-missing-fields-list" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:8px;">
+                <!-- Populated dynamically by JavaScript -->
+              </div>
+            </details>
+          </div>
+
+          <!-- Section: Plant Divisions Directory -->
+          <div style="margin-top:28px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
+              <div>
+                <h2 style="font-size:16px;font-weight:700;color:var(--navy);margin:0 0 2px;">Plant Divisions</h2>
+                <p style="font-size:13px;color:var(--slate);margin:0;">Select a division to inspect worksheets and row data.</p>
+              </div>
+
+              <!-- Division Search & Category Filter Controls -->
+              <div class="search-input-wrap" style="width:260px;background:var(--white);">
+                <svg viewBox="0 0 24 24" fill="none" stroke="var(--slate)" stroke-width="2" style="width:15px;height:15px;flex-shrink:0;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input type="text" id="overview-division-search" placeholder="Search divisions…" onkeyup="filterOverviewDivisions()">
+              </div>
+            </div>
+
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px;" id="overview-category-pills">
+              <button class="filter-pill-tab active" onclick="setOverviewCategoryFilter('ALL', this)">All</button>
+              <button class="filter-pill-tab" onclick="setOverviewCategoryFilter('MACHINING', this)">Machining</button>
+              <button class="filter-pill-tab" onclick="setOverviewCategoryFilter('QUALITY', this)">Quality</button>
+              <button class="filter-pill-tab" onclick="setOverviewCategoryFilter('SUPPLY', this)">Supply Chain</button>
+              <button class="filter-pill-tab" onclick="setOverviewCategoryFilter('COMMERCIAL', this)">Commercial</button>
+            </div>
+
+            <!-- Division Cards Grid -->
+            <div class="service-grid" id="divisions-grid">
+              <div class="view-loading-box">
+                <div class="view-loading-spinner"></div>
+                <span>Loading plant divisions…</span>
+              </div>
+            </div>
+          </div>
+
+        </section>
+
+        <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 2: DEDICATED DIVISION LANDING VIEW
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-division" class="landing-view" style="display:none;">
+          <div id="division-view-content">
+            <!-- Dynamically populated by renderDivisionView(data) -->
+          </div>
+        </section>
+
+        <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 3: SHEET DATA TABLE INSPECTION VIEW
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-sheet" class="landing-view" style="display:none;">
+          <div id="sheet-view-content">
+            <!-- Dynamically populated by renderSheetTable(sheetName, data) -->
+          </div>
+        </section>
+
+        <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 4: DEDICATED POLICY AUDIT (RBAC) LANDING VIEW
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-audit" class="landing-view" style="display:none;">
+          <div class="view-header">
+            <div>
+              <div class="landing-badge" style="margin-bottom:12px;">Security Architecture</div>
+              <h1 class="view-header-title">Role-Based Access Policy <span>Audit</span></h1>
+              <p class="view-header-desc">
+                Automated server-side verification suite evaluating access policies across all 4 roles (Board, CEO, COO, Department Head) and all 11 plant divisions.
+              </p>
+            </div>
+            <div class="view-header-actions">
+              <button class="button button-primary button-sm" id="btn-run-audit" onclick="executeAuditTestSuite()" style="display:inline-flex;align-items:center;gap:6px;">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                <span>Run Full Policy Audit</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Audit Stats Cards -->
+          <div class="division-kpi-grid">
+            <div class="division-kpi-card">
+              <div class="division-kpi-label">Total Policy Assertions</div>
+              <div class="division-kpi-value" id="audit-stat-total">22</div>
+              <div class="division-kpi-sub">Across all roles &amp; boundaries</div>
+            </div>
+            <div class="division-kpi-card" style="border-top:4px solid var(--success);">
+              <div class="division-kpi-label">Passed Assertions</div>
+              <div class="division-kpi-value" style="color:var(--success);" id="audit-stat-passed">—</div>
+              <div class="division-kpi-sub">100% Verified Server Enforced</div>
+            </div>
+            <div class="division-kpi-card" style="border-top:4px solid var(--crimson);">
+              <div class="division-kpi-label">Violations / Failures</div>
+              <div class="division-kpi-value" style="color:var(--crimson);" id="audit-stat-failed">0</div>
+              <div class="division-kpi-sub">Fail-Closed Guarantee</div>
+            </div>
+            <div class="division-kpi-card">
+              <div class="division-kpi-label">Execution Latency</div>
+              <div class="division-kpi-value" id="audit-stat-duration">—</div>
+              <div class="division-kpi-sub">Google Apps Script V8 runtime</div>
+            </div>
+          </div>
+
+          <!-- Audit Results Listing -->
+          <div class="table-card">
+            <div class="table-header-bar">
+              <div style="font-weight:750;color:var(--navy);font-size:14px;">
+                Detailed Assertion Results
+              </div>
+              <span style="font-size:12px;color:var(--muted);font-family:var(--font-mono);" id="audit-timestamp">—</span>
+            </div>
+            <div style="padding:20px 24px;" id="audit-results-list">
+              <div class="view-loading-box">
+                <div class="view-loading-spinner"></div>
+                <span>Click "Run Full Policy Audit" to execute the test suite…</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 5: SYSTEM HEALTH & TELEMETRY LANDING VIEW
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-health" class="landing-view" style="display:none;">
+          <div class="view-header">
+            <div>
+              <div class="landing-badge" style="margin-bottom:12px;">Cloud Telemetry &amp; Diagnostics</div>
+              <h1 class="view-header-title">System Health &amp; <span>Telemetry</span></h1>
+              <p class="view-header-desc">
+                Real-time diagnostic telemetry checking Google Identity session state, Google Sheets workbook connection, and division registry rules.
+              </p>
+            </div>
+            <div class="view-header-actions">
+              <button class="button button-secondary button-sm" onclick="loadHealthData()" style="display:inline-flex;align-items:center;gap:6px;">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+                <span>Refresh Diagnostics</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="telemetry-grid" id="telemetry-cards-container">
+            <div class="view-loading-box" style="grid-column:1/-1;">
+              <div class="view-loading-spinner"></div>
+              <span>Querying Google Apps Script health telemetry…</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 6: ADMIN-ONLY USER & DIVISION ASSIGNMENTS VIEW
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-admin-users" class="landing-view" style="display:none;">
+          <div class="view-header">
+            <div>
+              <div class="landing-badge" style="margin-bottom:12px;">Server-Enforced Access Control</div>
+              <h1 class="view-header-title">Authorized Division <span>User Assignments</span></h1>
+              <p class="view-header-desc">
+                Super-Admin Console: Assign verified Google email addresses to manufacturing plant divisions and executive roles. Assignments are validated on the server and persisted directly in Script Properties.
+              </p>
+            </div>
+            <div class="view-header-actions">
+              <button class="button button-secondary button-sm" onclick="loadAdminUserAssignments()" style="display:inline-flex;align-items:center;gap:6px;">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
+                <span>Refresh Assignments</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Assignment Form Panel -->
+          <div class="admin-panel" id="admin-form-panel">
+            <div class="admin-panel-head">
+              <h2 class="admin-panel-title">
+                <span id="admin-form-heading">Assign Real Google Account to Plant Division</span>
+              </h2>
+              <span style="font-size:12px;color:var(--slate);">All 11 Divisions Covered</span>
+            </div>
+
+            <p style="font-size:13px;color:var(--slate);margin-bottom:20px;line-height:1.5;">
+              Map a real person's Google email address to their authorized manufacturing division. Generic placeholders remain inactive until real addresses are supplied.
+            </p>
+
+            <form id="admin-user-assignment-form" onsubmit="event.preventDefault(); submitAdminUserAssignment();">
+              <div class="admin-form-grid">
+                <!-- Field 1: Email Address -->
+                <div class="form-group">
+                  <label for="admin-user-email">Google Email Address *</label>
+                  <input type="email" id="admin-user-email" class="form-control" placeholder="e.g. director.pm@company.com" required>
+                </div>
+
+                <!-- Field 2: Assigned Division -->
+                <div class="form-group">
+                  <label for="admin-user-division">Assigned Plant Division *</label>
+                  <select id="admin-user-division" class="form-control">
+                    <option value="PRODUCTION">1. Production / Manufacturing (PM_)</option>
+                    <option value="QAQC">2. Quality Assurance &amp; QC (QAQC_)</option>
+                    <option value="MAINTENANCE">3. Maintenance &amp; Engineering (ME_)</option>
+                    <option value="SUPPLY_CHAIN">4. Supply Chain, Procurement &amp; Stores (SCPS_)</option>
+                    <option value="RND">5. R&amp;D / Mould Design (RDPD_)</option>
+                    <option value="HSE">6. Health, Safety &amp; Environment (HSE_)</option>
+                    <option value="FINANCE">7. Finance &amp; Accounts (FA_)</option>
+                    <option value="HR">8. Human Resources &amp; Admin (HRA_)</option>
+                    <option value="LOGISTICS">9. Logistics, Dispatch &amp; Distribution (LDD_)</option>
+                    <option value="SALES">10. Sales, Marketing &amp; Customer Relations (SMCR_)</option>
+                    <option value="IT">11. IT &amp; Automation (ITA_)</option>
+                    <option value="">Executive Scope (All Divisions)</option>
+                  </select>
+                </div>
+
+                <!-- Field 3: Assigned Role -->
+                <div class="form-group">
+                  <label for="admin-user-role">Assigned Role *</label>
+                  <select id="admin-user-role" class="form-control">
+                    <option value="DEPARTMENT_HEAD">Department Director / Head</option>
+                    <option value="CEO">CEO / Managing Director</option>
+                    <option value="COO">COO / Plant Head / General Manager</option>
+                    <option value="BOARD">Board of Directors / Owner</option>
+                  </select>
+                </div>
+
+                <!-- Field 4: Status -->
+                <div class="form-group">
+                  <label for="admin-user-status">Account Access Status *</label>
+                  <select id="admin-user-status" class="form-control">
+                    <option value="ACTIVE">Active (Permitted Access)</option>
+                    <option value="INACTIVE">Inactive (Access Blocked)</option>
+                  </select>
+                </div>
+
+                <!-- Field 5: Password (Optional Update) -->
+                <div class="form-group">
+                  <label for="admin-user-password">Set / Update Password</label>
+                  <input type="password" id="admin-user-password" class="form-control" placeholder="Leave blank to retain current password">
+                </div>
+              </div>
+
+              <div class="admin-form-actions">
+                <button type="submit" class="button button-primary button-sm" id="btn-save-assignment" style="display:inline-flex;align-items:center;gap:6px;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+                  <span>Save Assignment</span>
+                </button>
+                <button type="button" class="button button-secondary button-sm" onclick="resetAdminUserForm()">
+                  Clear Form
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Current Assignments Table Panel -->
+          <div class="table-card" style="border-radius:var(--radius-card);overflow:hidden;">
+            <div class="table-header-bar">
+              <div>
+                <strong style="color:var(--navy);font-size:14.5px;">Current Plant Division &amp; Role Directory</strong>
+                <div style="font-size:12px;color:var(--slate);margin-top:2px;">
+                  Real accounts and inactive placeholders across all 11 plant divisions
+                </div>
+              </div>
+              <span style="font-size:11.5px;color:var(--slate);font-family:var(--font-mono);" id="admin-assignments-count">—</span>
+            </div>
+
+            <div class="table-scroll-wrap" style="max-height:560px;overflow-y:auto;">
+              <table class="report-table" id="admin-assignments-table">
+                <thead>
+                  <tr>
+                    <th>Division / Scope</th>
+                    <th>Assigned Google Email</th>
+                    <th>Role</th>
+                    <th>Access Status</th>
+                    <th style="text-align:right;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-assignments-table-body">
+                  <tr>
+                    <td colspan="5" style="text-align:center;padding:48px 20px;color:var(--slate);">
+                      <div class="view-loading-spinner" style="margin:0 auto 12px;"></div>
+                      <span>Loading user assignments from server…</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+      </div> <!-- /#view-container -->
+
+      <!-- ─── COMPACT ENTERPRISE FOOTER ───────────────────────────────────────── -->
+      <footer class="site-footer" id="site-footer" style="padding:18px 24px;border-top:1px solid var(--line);background:var(--white);font-size:12px;color:var(--slate);">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <span>© <span id="footer-year">2026</span> AutoMouldStrat · Automotive Mould Manufacturing Reports</span>
+          <span>Google Sheets Integration · Role-Governed Access</span>
+        </div>
+      </footer>
+
+    </div> <!-- /#app-main -->
+
+  </div> <!-- /#app-shell -->
+
+  <!-- Toast Notification Container -->
+  <div id="toast-container" class="toast-box"></div>
+
+  <!-- Embedded Client-Side JavaScript Application Logic -->
+  <?!= include('JavaScript'); ?>
+
+</body>
+</html>

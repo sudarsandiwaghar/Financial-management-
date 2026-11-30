@@ -1,0 +1,379 @@
+/**
+ * ============================================================================
+ * Reports.gs — Dashboard Metrics & Report Aggregation
+ * Role-Based Manufacturing Reporting Website
+ * ============================================================================
+ *
+ * Generates verified summary metrics and aggregates for dashboard views.
+ * Every function strictly checks server-side authorization before returning data.
+ */
+
+function getOverviewDashboard(userProfile) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
+
+  var accessibleDivisions = userProfile.accessibleDivisions || [];
+  var divisionSummaries = [];
+  var totalSheets = 0;
+  var totalRecords = 0;
+  var isSample = false;
+
+  for (var i = 0; i < accessibleDivisions.length; i++) {
+    var item = accessibleDivisions[i];
+    var dk = (typeof item === 'object' && item !== null && item.key) ? item.key : String(item);
+    var div = DIVISIONS[dk];
+    if (!div) continue;
+
+    var sheetNames = getDivisionSheetNames(dk);
+    var divRecordCount = 0;
+
+    for (var s = 0; s < sheetNames.length; s++) {
+      try {
+        var sheetData = readSheetData(sheetNames[s]);
+        divRecordCount += sheetData.totalRows;
+        if (sheetData.isSampleData) isSample = true;
+      } catch (e) {
+        Logger.log('Reports: Error reading sheet ' + sheetNames[s] + ': ' + e.message);
+      }
+    }
+
+    divisionSummaries.push({
+      divisionKey: dk,
+      divisionLabel: div.label,
+      code: div.code,
+      icon: div.icon,
+      prefix: div.prefix,
+      sheetCount: sheetNames.length,
+      recordCount: divRecordCount
+    });
+
+    totalSheets += sheetNames.length;
+    totalRecords += divRecordCount;
+  }
+
+  // Compute Automotive Mould Supplier Operational Metrics from actual workbook sheets
+  var mouldMetrics = computeMouldDomainMetrics(accessibleDivisions);
+
+  return {
+    ok: true,
+    data: {
+      accessibleDivisionCount: accessibleDivisions.length,
+      totalDivisions: Object.keys(DIVISIONS).length,
+      totalSheets: totalSheets,
+      totalRecords: totalRecords,
+      divisions: divisionSummaries,
+      mouldSupplierKpis: mouldMetrics,
+      isSampleData: isSample
+    },
+    meta: {
+      generatedAt: new Date().toISOString(),
+      userRole: userProfile.roleLabel,
+      industryContext: 'Automotive Four-Wheeler Mould & Tooling Supplier'
+    }
+  };
+}
+
+/**
+ * Computes verified domain metrics for automotive four-wheeler mould production
+ * based strictly on actual workbook sheet columns.
+ */
+function computeMouldDomainMetrics(accessibleDivisions) {
+  var divKeys = (accessibleDivisions || []).map(function(item) {
+    return (typeof item === 'object' && item !== null && item.key) ? item.key : String(item);
+  });
+
+  var kpis = {
+    production: null,
+    quality: null,
+    maintenance: null,
+    supplyChain: null,
+    dispatch: null,
+    finance: null,
+    sales: null,
+    missingFields: [
+      {
+        metric: 'Tool Cavity Shot Life & Wear Counter',
+        status: 'Omitted from calculation',
+        reason: 'Current workbook does not have "Current_Shot_Count" or "Rated_Life_Shots" columns in ME or PM sheets.'
+      },
+      {
+        metric: 'Tooling Tryout Milestones (T0 / T1 / T2 Trial Dates)',
+        status: 'Omitted from calculation',
+        reason: 'Current workbook does not contain dedicated tryout milestone date columns in PM_1 or QAQC_3.'
+      },
+      {
+        metric: 'Vehicle Program / OEM Platform Code',
+        status: 'Omitted from calculation',
+        reason: 'Workbook records component "Product" (e.g. Motor Housing, Valve Body), but lacks a dedicated "OEM_Program_Code" or "Vehicle_Platform" column.'
+      }
+    ]
+  };
+
+  // 1. Production Progress (PM_1_Production Plan & PM_2_Daily Output)
+  if (divKeys.indexOf('PRODUCTION') !== -1) {
+    try {
+      var pm1 = readSheetData('PM_1_Production Plan');
+      var pm2 = readSheetData('PM_2_Daily Output');
+      var totalPlanned = 0;
+      var totalActual = 0;
+
+      if (pm1 && pm1.rows) {
+        for (var i = 0; i < pm1.rows.length; i++) {
+          var p = Number(pm1.rows[i].Planned_Units) || 0;
+          var a = Number(pm1.rows[i].Actual_Units) || 0;
+          totalPlanned += p;
+          totalActual += a;
+        }
+      }
+
+      var totalProduced = 0;
+      var totalRejects = 0;
+      if (pm2 && pm2.rows) {
+        for (var j = 0; j < pm2.rows.length; j++) {
+          totalProduced += (Number(pm2.rows[j].Units_Produced) || 0);
+          totalRejects += (Number(pm2.rows[j].Reject_Units) || 0);
+        }
+      }
+
+      var achievementPct = totalPlanned > 0 ? Math.round((totalActual / totalPlanned) * 100) : 0;
+      var rejectPct = (totalProduced + totalRejects) > 0 ? Math.round((totalRejects / (totalProduced + totalRejects)) * 1000) / 10 : 0;
+
+      kpis.production = {
+        totalPlannedUnits: totalPlanned,
+        totalActualUnits: totalActual,
+        outputAchievementPct: achievementPct,
+        dailyProducedUnits: totalProduced,
+        totalRejects: totalRejects,
+        rejectionRatePct: rejectPct
+      };
+    } catch (e) {
+      Logger.log('Mould Metrics: Failed to compute production: ' + e.message);
+    }
+  }
+
+  // 2. Quality Inspections & Defects (QAQC_1, QAQC_3, QAQC_4)
+  if (accessibleDivisions.indexOf('QAQC') !== -1) {
+    try {
+      var q1 = readSheetData('QAQC_1_Incoming Inspectio');
+      var q3 = readSheetData('QAQC_3_Final Inspection');
+      var q4 = readSheetData('QAQC_4_Nonconformance Reg');
+
+      var incAccepted = 0, incRejected = 0;
+      if (q1 && q1.rows) {
+        for (var k = 0; k < q1.rows.length; k++) {
+          incAccepted += (Number(q1.rows[k].Accepted_Units) || 0);
+          incRejected += (Number(q1.rows[k].Rejected_Units) || 0);
+        }
+      }
+      var incomingPassRate = (incAccepted + incRejected) > 0 ? Math.round((incAccepted / (incAccepted + incRejected)) * 100) : 0;
+
+      var finalInspected = 0, finalPassed = 0;
+      if (q3 && q3.rows) {
+        for (var m = 0; m < q3.rows.length; m++) {
+          finalInspected += (Number(q3.rows[m].Units_Inspected) || 0);
+          finalPassed += (Number(q3.rows[m].Units_Passed) || 0);
+        }
+      }
+      var finalPassRate = finalInspected > 0 ? Math.round((finalPassed / finalInspected) * 100) : 0;
+
+      kpis.quality = {
+        incomingPassRatePct: incomingPassRate,
+        finalPassRatePct: finalPassRate,
+        totalNonconformances: q4 && q4.rows ? q4.rows.length : 0
+      };
+    } catch (e) {
+      Logger.log('Mould Metrics: Failed to compute quality: ' + e.message);
+    }
+  }
+
+  // 3. Mould Maintenance & Downtime (ME_2, PM_5)
+  if (accessibleDivisions.indexOf('MAINTENANCE') !== -1) {
+    try {
+      var me2 = readSheetData('ME_2_Breakdown Log');
+      var totalDowntimeMinutes = 0;
+      if (me2 && me2.rows) {
+        for (var n = 0; n < me2.rows.length; n++) {
+          totalDowntimeMinutes += (Number(me2.rows[n].Repair_Minutes) || 0);
+        }
+      }
+      kpis.maintenance = {
+        breakdownIncidents: me2 && me2.rows ? me2.rows.length : 0,
+        totalRepairMinutes: totalDowntimeMinutes,
+        totalDowntimeHours: Math.round((totalDowntimeMinutes / 60) * 10) / 10
+      };
+    } catch (e) {
+      Logger.log('Mould Metrics: Failed to compute maintenance: ' + e.message);
+    }
+  }
+
+  // 4. Material Procurement & Inventory (SCPS_2, SCPS_4)
+  if (accessibleDivisions.indexOf('SUPPLY_CHAIN') !== -1) {
+    try {
+      var sc2 = readSheetData('SCPS_2_Supplier Register');
+      var sc4 = readSheetData('SCPS_4_Inventory Stock');
+      kpis.supplyChain = {
+        activeSuppliersCount: sc2 && sc2.rows ? sc2.rows.length : 0,
+        inventoryItemCount: sc4 && sc4.rows ? sc4.rows.length : 0
+      };
+    } catch (e) {
+      Logger.log('Mould Metrics: Failed to compute supply chain: ' + e.message);
+    }
+  }
+
+  // 5. Dispatch & Delivery (LDD_1, LDD_2)
+  if (accessibleDivisions.indexOf('LOGISTICS') !== -1) {
+    try {
+      var ld1 = readSheetData('LDD_1_Dispatch Register');
+      var ld2 = readSheetData('LDD_2_Shipment Tracking');
+      var totalDispatchedQty = 0;
+      if (ld1 && ld1.rows) {
+        for (var p = 0; p < ld1.rows.length; p++) {
+          totalDispatchedQty += (Number(ld1.rows[p].Quantity) || 0);
+        }
+      }
+      kpis.dispatch = {
+        totalDispatches: ld1 && ld1.rows ? ld1.rows.length : 0,
+        dispatchedQuantity: totalDispatchedQty,
+        activeShipments: ld2 && ld2.rows ? ld2.rows.length : 0
+      };
+    } catch (e) {
+      Logger.log('Mould Metrics: Failed to compute logistics: ' + e.message);
+    }
+  }
+
+  // 6. Costs & Budget Utilization (FA_1, FA_4)
+  if (accessibleDivisions.indexOf('FINANCE') !== -1) {
+    try {
+      var fa1 = readSheetData('FA_1_Department Budget');
+      var fa4 = readSheetData('FA_4_Costing Register');
+      var totalBudget = 0, totalSpend = 0;
+      if (fa1 && fa1.rows) {
+        for (var b = 0; b < fa1.rows.length; b++) {
+          totalBudget += (Number(fa1.rows[b].Budget_INR) || 0);
+          totalSpend += (Number(fa1.rows[b].Actual_Spend_INR) || 0);
+        }
+      }
+      var avgMargin = 0;
+      if (fa4 && fa4.rows && fa4.rows.length > 0) {
+        var sumMargin = 0;
+        for (var c = 0; c < fa4.rows.length; c++) {
+          sumMargin += (Number(fa4.rows[c].Margin_Pct) || 0);
+        }
+        avgMargin = Math.round(sumMargin / fa4.rows.length);
+      }
+      kpis.finance = {
+        totalBudgetINR: totalBudget,
+        actualSpendINR: totalSpend,
+        budgetUtilizationPct: totalBudget > 0 ? Math.round((totalSpend / totalBudget) * 100) : 0,
+        avgMouldMarginPct: avgMargin
+      };
+    } catch (e) {
+      Logger.log('Mould Metrics: Failed to compute finance: ' + e.message);
+    }
+  }
+
+  // 7. Tooling Orders & Customers (SMCR_1, SMCR_2)
+  if (accessibleDivisions.indexOf('SALES') !== -1) {
+    try {
+      var sm1 = readSheetData('SMCR_1_Sales Orders');
+      var sm2 = readSheetData('SMCR_2_Customer Register');
+      var totalOrderValue = 0;
+      if (sm1 && sm1.rows) {
+        for (var s = 0; s < sm1.rows.length; s++) {
+          totalOrderValue += (Number(sm1.rows[s].Order_Value_INR) || 0);
+        }
+      }
+      kpis.sales = {
+        totalOrderValueINR: totalOrderValue,
+        activeOrdersCount: sm1 && sm1.rows ? sm1.rows.length : 0,
+        registeredCustomersCount: sm2 && sm2.rows ? sm2.rows.length : 0
+      };
+    } catch (e) {
+      Logger.log('Mould Metrics: Failed to compute sales: ' + e.message);
+    }
+  }
+
+  return kpis;
+}
+
+function getDivisionDashboard(userProfile, divisionKey) {
+  var authErr = enforceDivisionAccess(userProfile, divisionKey);
+  if (authErr) return authErr;
+
+  var div = DIVISIONS[divisionKey];
+  var sheetNames = getDivisionSheetNames(divisionKey);
+  var sheets = [];
+  var totalRecords = 0;
+  var isSample = false;
+
+  for (var i = 0; i < sheetNames.length; i++) {
+    try {
+      var summary = getSheetSummary(sheetNames[i]);
+      sheets.push(summary);
+      totalRecords += summary.rowCount;
+      if (summary.isSampleData) isSample = true;
+    } catch (e) {
+      Logger.log('Reports: Failed to summarize sheet ' + sheetNames[i] + ': ' + e.message);
+      sheets.push({
+        sheetName: sheetNames[i],
+        rowCount: 0,
+        columns: {},
+        isEmpty: true,
+        error: 'Unable to read sheet'
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    data: {
+      divisionKey: divisionKey,
+      divisionLabel: div.label,
+      code: div.code,
+      icon: div.icon,
+      sheetCount: sheetNames.length,
+      totalRecords: totalRecords,
+      sheets: sheets,
+      isSampleData: isSample
+    },
+    meta: {
+      generatedAt: new Date().toISOString()
+    }
+  };
+}
+
+function getSheetReport(userProfile, sheetName, queryParams) {
+  var authErr = enforceSheetAccess(userProfile, sheetName);
+  if (authErr) return authErr;
+
+  var allSheets = getAllSheetNames();
+  if (allSheets.indexOf(sheetName) === -1) {
+    return errorResponse('SHEET_NOT_FOUND', 'Sheet "' + sheetName + '" does not exist in the workbook.');
+  }
+
+  return querySheetData(sheetName, queryParams);
+}
+
+function getSheetColumnsInfo(userProfile, sheetName) {
+  var authErr = enforceSheetAccess(userProfile, sheetName);
+  if (authErr) return authErr;
+
+  var allSheets = getAllSheetNames();
+  if (allSheets.indexOf(sheetName) === -1) {
+    return errorResponse('SHEET_NOT_FOUND', 'Sheet "' + sheetName + '" does not exist.');
+  }
+
+  var summary = getSheetSummary(sheetName);
+  var headers = getSheetHeaders(sheetName);
+
+  return {
+    ok: true,
+    data: {
+      sheetName: sheetName,
+      headers: headers,
+      columns: summary.columns,
+      rowCount: summary.rowCount,
+      isSampleData: summary.isSampleData
+    }
+  };
+}

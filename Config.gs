@@ -1,0 +1,619 @@
+/**
+ * ============================================================================
+ * Config.gs — Central Configuration & Registry
+ * Role-Based Manufacturing Reporting Website
+ * ============================================================================
+ *
+ * Centralizes all system constants, role hierarchies, division definitions,
+ * sheet prefix rules, and helpers for reading Script Properties.
+ *
+ * SCRIPT PROPERTIES REQUIRED IN APPS SCRIPT:
+ *   - WORKBOOK_ID: ID of the converted Google Sheets workbook in Google Drive.
+ *   - USER_ROLE_MAP: JSON string mapping emails to roles, e.g.:
+ *       {"sudarsandiwaghar11@gmail.com":"CEO"}
+ *   - USER_DIVISION_MAP: JSON string mapping Dept Head emails to divisions, e.g.:
+ *       {"production.head@company.com":"PRODUCTION"}
+ *   - COO_RESTRICTED_DIVISIONS: (Optional) Comma-separated division keys restricted for COO.
+ *   - ADMIN_EMAILS: (Optional) Comma-separated admin email addresses.
+ */
+
+// ─── 1. Division Registry ──────────────────────────────────────────────────
+
+var DIVISIONS = {
+  PRODUCTION:   { prefix: 'PM_',   label: '1. Production / Manufacturing',                     code: 'PM',   icon: '' },
+  QAQC:         { prefix: 'QAQC_', label: '2. Quality Assurance and Quality Control (QA/QC)',   code: 'QAQC', icon: '' },
+  MAINTENANCE:  { prefix: 'ME_',   label: '3. Maintenance and Engineering',                    code: 'ME',   icon: '' },
+  SUPPLY_CHAIN: { prefix: 'SCPS_', label: '4. Supply Chain, Procurement and Stores',           code: 'SCPS', icon: '' },
+  RND:          { prefix: 'RDPD_', label: '5. Research and Development (R&D) / Product Design', code: 'RDPD', icon: '' },
+  HSE:          { prefix: 'HSE_',  label: '6. Health, Safety and Environment (HSE)',           code: 'HSE',  icon: '' },
+  FINANCE:      { prefix: 'FA_',   label: '7. Finance and Accounts',                           code: 'FA',   icon: '' },
+  HR:           { prefix: 'HRA_',  label: '8. Human Resources (HR) and Administration',         code: 'HRA',  icon: '' },
+  LOGISTICS:    { prefix: 'LDD_',  label: '9. Logistics, Dispatch and Distribution',           code: 'LDD',  icon: '' },
+  SALES:        { prefix: 'SMCR_', label: '10. Sales, Marketing and Customer Relations',         code: 'SMCR', icon: '' },
+  IT:           { prefix: 'ITA_',  label: '11. Information Technology (IT) and Automation',     code: 'ITA',  icon: '' }
+};
+
+// ─── 2. Role Hierarchy & Labels ─────────────────────────────────────────────
+
+var ROLES = {
+  BOARD:           { tier: 4, label: 'Board of Directors / Owner' },
+  CEO:             { tier: 3, label: 'CEO / Managing Director' },
+  COO:             { tier: 2, label: 'COO / Plant Head / General Manager' },
+  DEPARTMENT_HEAD: { tier: 1, label: 'Department Director / Head' }
+};
+
+// ─── 3. Access Policy Configuration ─────────────────────────────────────────
+
+var ACCESS_POLICY = {
+  ALL_DIVISIONS_ROLES: ['BOARD', 'CEO', 'COO'], // COO subject to restrictions
+  SINGLE_DIVISION_ROLES: ['DEPARTMENT_HEAD']
+};
+
+// ─── 4. Query & Pagination Bounds ───────────────────────────────────────────
+
+var PAGINATION = {
+  DEFAULT_PAGE_SIZE: 50,
+  MAX_PAGE_SIZE: 500,
+  MIN_PAGE_SIZE: 1
+};
+
+// ─── 5. Cache TTL (Seconds) ─────────────────────────────────────────────────
+
+var CACHE_TTL = {
+  SHEET_METADATA: 300,  // 5 minutes (sheet names, column headers)
+  USER_PROFILE: 60      // 1 minute (identity & role cache)
+};
+
+// ─── 6. Script Property Key Constants ───────────────────────────────────────
+
+var PROP_KEYS = {
+  WORKBOOK_ID:              'WORKBOOK_ID',
+  USER_ROLE_MAP:            'USER_ROLE_MAP',
+  USER_DIVISION_MAP:        'USER_DIVISION_MAP',
+  USER_STATUS_MAP:          'USER_STATUS_MAP',
+  USER_PASSWORD_MAP:        'USER_PASSWORD_MAP',
+  COO_RESTRICTED_DIVISIONS: 'COO_RESTRICTED_DIVISIONS',
+  ADMIN_EMAILS:             'ADMIN_EMAILS',
+  OAUTH_CLIENT_ID:          'OAUTH_CLIENT_ID',
+  // SMS Alert & Utilization Configuration Keys
+  SMS_PROVIDER:             'SMS_PROVIDER',             // 'SIMULATED' (In-website dry run)
+  DEPARTMENT_SMS_RECIPIENTS:'DEPARTMENT_SMS_RECIPIENTS',// JSON mapping of non-Finance dept contacts
+  SENT_UTILIZATION_ALERTS:  'SENT_UTILIZATION_ALERTS',  // Bounded persistent sent-alert history
+  IN_APP_ALERT_EVENTS:      'IN_APP_ALERT_EVENTS'       // Bounded persistent in-app alert events
+};
+
+// ─── 6b. Finance Order Utilization & Alert Thresholds ────────────────────────
+
+var UTILIZATION_ALERT_THRESHOLDS = [20, 40, 60, 80, 90, 95];
+var FINANCIAL_STOP_THRESHOLD = 95;
+
+/**
+ * The 10 manufacturing departments receiving utilization alerts (excluding Finance).
+ */
+var MANUFACTURING_SMS_DEPARTMENTS = [
+  'PRODUCTION',
+  'QAQC',
+  'MAINTENANCE',
+  'SUPPLY_CHAIN',
+  'RND',
+  'HSE',
+  'HR',
+  'LOGISTICS',
+  'SALES',
+  'IT'
+];
+
+/**
+ * Verified default seed assignments for automotive mould plant divisions.
+ * Preserved in Script Properties for server-side RBAC enforcement.
+ */
+var DEFAULT_INITIAL_ASSIGNMENTS = {
+  'production.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', status: 'ACTIVE' },
+  'qa.qc.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'QAQC', status: 'ACTIVE' },
+  'maintenance.engineering.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'MAINTENANCE', status: 'ACTIVE' },
+  'supplychain.stores.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', status: 'ACTIVE' },
+  'rnd.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'RND', status: 'ACTIVE' },
+  'hse.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'HSE', status: 'ACTIVE' },
+  'finance.accounts.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'FINANCE', status: 'ACTIVE' },
+  'hr.admin.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'HR', status: 'ACTIVE' },
+  'logistics.dispatch.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'LOGISTICS', status: 'ACTIVE' },
+  'sales.marketing.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'SALES', status: 'ACTIVE' },
+  'it.automation.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'IT', status: 'ACTIVE' },
+  'sudarsandiwaghar11@gmail.com': { role: 'CEO', division: null, status: 'ACTIVE' }
+};
+
+/**
+ * Verified default passwords for plant accounts (hashed with SHA-256 upon verification).
+ */
+var DEFAULT_INITIAL_PASSWORDS = {
+  'sudarsandiwaghar11@gmail.com': 'Admin@1234',
+  'production.div@gmail.com': 'Prod@1234',
+  'qa.qc.div@gmail.com': 'Qaqc@1234',
+  'maintenance.engineering.div@gmail.com': 'Maint@1234',
+  'supplychain.stores.div@gmail.com': 'Supply@1234',
+  'rnd.div@gmail.com': 'Rnd@1234',
+  'hse.div@gmail.com': 'Hse@1234',
+  'finance.accounts.div@gmail.com': 'Finance@1234',
+  'hr.admin.div@gmail.com': 'Hr@1234',
+  'logistics.dispatch.div@gmail.com': 'Logistics@1234',
+  'sales.marketing.div@gmail.com': 'Sales@1234',
+  'it.automation.div@gmail.com': 'It@1234'
+};
+
+// ─── 7. Password Cryptographic Hashing & Accessors ──────────────────────────
+
+/**
+ * Computes a standard SHA-256 hexadecimal digest for password storage and validation.
+ */
+function hashPassword(password) {
+  if (!password || typeof password !== 'string') return '';
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, password, Utilities.Charset.UTF_8);
+  var hex = '';
+  for (var i = 0; i < digest.length; i++) {
+    var b = digest[i];
+    if (b < 0) b += 256;
+    var byteHex = b.toString(16);
+    if (byteHex.length === 1) byteHex = '0' + byteHex;
+    hex += byteHex;
+  }
+  return hex;
+}
+
+function getUserPasswordMap() {
+  var map = getJsonProp(PROP_KEYS.USER_PASSWORD_MAP, null);
+  if (!map) {
+    map = {};
+    for (var em in DEFAULT_INITIAL_PASSWORDS) {
+      map[em] = hashPassword(DEFAULT_INITIAL_PASSWORDS[em]);
+    }
+  } else {
+    for (var em in DEFAULT_INITIAL_PASSWORDS) {
+      if (!map.hasOwnProperty(em)) {
+        map[em] = hashPassword(DEFAULT_INITIAL_PASSWORDS[em]);
+      }
+    }
+  }
+  return map;
+}
+
+// ─── 8. Script Property Accessors ───────────────────────────────────────────
+
+function getScriptProp(key) {
+  try {
+    return PropertiesService.getScriptProperties().getProperty(key);
+  } catch (e) {
+    Logger.log('Config: Error reading script property "' + key + '": ' + e.message);
+    return null;
+  }
+}
+
+function getJsonProp(key, fallback) {
+  var raw = getScriptProp(key);
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    Logger.log('Config: Failed to parse JSON for property "' + key + '": ' + e.message);
+    return fallback;
+  }
+}
+
+function getWorkbookId() {
+  var prop = getScriptProp(PROP_KEYS.WORKBOOK_ID);
+  return (prop && prop.trim().length > 0) ? prop.trim() : '1pPHWnZLLndcGqFsA3bkf-scJ1CACS5OIp9B_Qx2bvvI';
+}
+
+function getUserRoleMap() {
+  var map = getJsonProp(PROP_KEYS.USER_ROLE_MAP, null);
+  if (!map) {
+    map = {};
+    for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
+      map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].role;
+    }
+  } else {
+    for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
+      if (!map.hasOwnProperty(em)) {
+        map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].role;
+      }
+    }
+  }
+  return map;
+}
+
+function getUserDivisionMap() {
+  var map = getJsonProp(PROP_KEYS.USER_DIVISION_MAP, null);
+  if (!map) {
+    map = {};
+    for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
+      if (DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
+        map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].division;
+      }
+    }
+  } else {
+    for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
+      if (!map.hasOwnProperty(em) && DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
+        map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].division;
+      }
+    }
+  }
+  return map;
+}
+
+function getUserStatusMap() {
+  var map = getJsonProp(PROP_KEYS.USER_STATUS_MAP, null);
+  if (!map) {
+    map = {};
+    for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
+      map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].status;
+    }
+  } else {
+    for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
+      if (!map.hasOwnProperty(em)) {
+        map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].status;
+      }
+    }
+  }
+  return map;
+}
+
+function getOAuthClientId() {
+  var prop = getScriptProp(PROP_KEYS.OAUTH_CLIENT_ID);
+  return (prop && prop.trim().length > 0) ? prop.trim() : '';
+}
+
+function getCooRestrictedDivisions() {
+  var raw = getScriptProp(PROP_KEYS.COO_RESTRICTED_DIVISIONS);
+  if (!raw) return [];
+  return raw.split(',')
+    .map(function(s) { return s.trim().toUpperCase(); })
+    .filter(function(s) { return s.length > 0 && DIVISIONS.hasOwnProperty(s); });
+}
+
+function getAdminEmails() {
+  var raw = getScriptProp(PROP_KEYS.ADMIN_EMAILS);
+  var list = raw ? raw.split(',').map(function(s) { return s.trim().toLowerCase(); }).filter(function(s) { return s.length > 0; }) : [];
+  if (list.indexOf('sudarsandiwaghar11@gmail.com') === -1) {
+    list.push('sudarsandiwaghar11@gmail.com');
+  }
+  return list;
+}
+
+// ─── 8b. In-Website Dry-Run SMS Simulation Engine ──────────────────────────
+
+/**
+ * Standard simulated SMS contacts for the 10 manufacturing departments.
+ */
+var DEFAULT_DEPARTMENT_SMS_CONTACTS = {
+  'PRODUCTION':   '+91 90420 84001',
+  'QAQC':         '+91 90420 84002',
+  'MAINTENANCE':  '+91 90420 84003',
+  'SUPPLY_CHAIN': '+91 90420 84004',
+  'RND':          '+91 90420 84005',
+  'HSE':          '+91 90420 84006',
+  'HR':           '+91 90420 84007',
+  'LOGISTICS':    '+91 90420 84008',
+  'SALES':        '+91 90420 84009',
+  'IT':           '+91 90420 84010'
+};
+
+/**
+ * In-website SMS Simulation engine configuration.
+ * Fully self-contained dry-run SMS system with no external carrier dependencies.
+ */
+function getSmsProviderConfig() {
+  return {
+    provider: 'SIMULATED',
+    isConfigured: true,
+    mode: 'DRY_RUN',
+    engineLabel: 'In-Website Dry-Run SMS Engine'
+  };
+}
+
+/**
+ * Returns phone number contacts for the 10 manufacturing departments.
+ */
+function getDepartmentSmsRecipients() {
+  var map = getJsonProp(PROP_KEYS.DEPARTMENT_SMS_RECIPIENTS, {});
+  var recipients = {};
+  for (var i = 0; i < MANUFACTURING_SMS_DEPARTMENTS.length; i++) {
+    var dept = MANUFACTURING_SMS_DEPARTMENTS[i];
+    recipients[dept] = (map && map[dept]) ? String(map[dept]).trim() : (DEFAULT_DEPARTMENT_SMS_CONTACTS[dept] || '+91 90420 84004');
+  }
+  return recipients;
+}
+
+/**
+ * Retrieves the persistent, bounded history of sent utilization alerts.
+ * Format: { "ORDER_REF:BUDGET_PERIOD:THRESHOLD": "ISO_TIMESTAMP", ... }
+ */
+function getSentUtilizationAlertsRecord() {
+  return getJsonProp(PROP_KEYS.SENT_UTILIZATION_ALERTS, {});
+}
+
+/**
+ * Saves the persistent sent-alert record with bounding to prevent exceeding
+ * Google Apps Script's 9KB script property value limit.
+ */
+function saveSentUtilizationAlertsRecord(record) {
+  if (!record || typeof record !== 'object') record = {};
+
+  // Prune bounded storage: Keep maximum 120 most recent alert records
+  // (guarantees JSON payload remains comfortably below Apps Script 9KB property limit)
+  var keys = Object.keys(record);
+  var MAX_STORED_ALERTS = 120;
+  if (keys.length > MAX_STORED_ALERTS) {
+    keys.sort(function(a, b) {
+      var ta = new Date(record[a] || 0).getTime();
+      var tb = new Date(record[b] || 0).getTime();
+      return ta - tb;
+    });
+    var excess = keys.length - MAX_STORED_ALERTS;
+    for (var k = 0; k < excess; k++) {
+      delete record[keys[k]];
+    }
+  }
+
+  var json = JSON.stringify(record);
+  try {
+    PropertiesService.getScriptProperties().setProperty(PROP_KEYS.SENT_UTILIZATION_ALERTS, json);
+    return true;
+  } catch (e) {
+    Logger.log('Config: Failed to persist sent alert history: ' + e.message);
+    return false;
+  }
+}
+
+/**
+ * Retrieves the persistent list of in-app budget alert events.
+ * Format: [ { orderRef, department, budgetPeriod, utilizationPct, threshold, message, timestamp, financialStop }, ... ]
+ */
+function getInAppAlertEvents() {
+  return getJsonProp(PROP_KEYS.IN_APP_ALERT_EVENTS, []);
+}
+
+/**
+ * Saves in-app alert events with bounding to prevent exceeding Google Apps Script 9KB property limit.
+ */
+function saveInAppAlertEvents(events) {
+  if (!Array.isArray(events)) events = [];
+
+  // Bounded storage: keep maximum 60 most recent alert events
+  var MAX_STORED_EVENTS = 60;
+  if (events.length > MAX_STORED_EVENTS) {
+    events = events.slice(events.length - MAX_STORED_EVENTS);
+  }
+
+  var json = JSON.stringify(events);
+  try {
+    PropertiesService.getScriptProperties().setProperty(PROP_KEYS.IN_APP_ALERT_EVENTS, json);
+    return true;
+  } catch (e) {
+    Logger.log('Config: Failed to persist in-app alert events: ' + e.message);
+    return false;
+  }
+}
+
+// ─── 8. Admin User Assignment Persistence Helpers ───────────────────────────
+
+/**
+ * Returns structured user assignments across all 11 plant divisions.
+ * Divisions without a real person mapped are represented as inactive placeholders.
+ */
+function getAllUserAssignments() {
+  var roleMap = getUserRoleMap();
+  var divisionMap = getUserDivisionMap();
+  var statusMap = getUserStatusMap();
+  var adminEmails = getAdminEmails();
+
+  var divisionKeys = Object.keys(DIVISIONS);
+  var assignments = [];
+  var mappedEmails = {};
+
+  // 1. Gather all 11 divisions
+  for (var i = 0; i < divisionKeys.length; i++) {
+    var dKey = divisionKeys[i];
+    var divObj = DIVISIONS[dKey];
+
+    // Find if any real email is assigned to this division
+    var foundEmail = null;
+    for (var em in divisionMap) {
+      if (divisionMap[em] === dKey) {
+        foundEmail = em;
+        break;
+      }
+    }
+
+    if (foundEmail) {
+      mappedEmails[foundEmail] = true;
+      var roleKey = roleMap[foundEmail] || 'DEPARTMENT_HEAD';
+      var status = statusMap[foundEmail] || 'ACTIVE';
+      assignments.push({
+        email: foundEmail,
+        divisionKey: dKey,
+        divisionLabel: divObj.label,
+        divisionCode: divObj.code,
+        divisionIcon: divObj.icon,
+        role: roleKey,
+        roleLabel: ROLES[roleKey] ? ROLES[roleKey].label : roleKey,
+        status: status,
+        isAdmin: adminEmails.indexOf(foundEmail) !== -1,
+        isPlaceholder: false
+      });
+    } else {
+      // Unassigned placeholder for this division
+      assignments.push({
+        email: '[Unassigned - Inactive Placeholder]',
+        divisionKey: dKey,
+        divisionLabel: divObj.label,
+        divisionCode: divObj.code,
+        divisionIcon: divObj.icon,
+        role: 'DEPARTMENT_HEAD',
+        roleLabel: ROLES.DEPARTMENT_HEAD.label,
+        status: 'INACTIVE',
+        isAdmin: false,
+        isPlaceholder: true
+      });
+    }
+  }
+
+  // 2. Add executive users (CEO, Board, COO) not tied to a single division
+  for (var em in roleMap) {
+    if (!mappedEmails[em] && divisionMap[em] === undefined) {
+      var rKey = roleMap[em];
+      assignments.push({
+        email: em,
+        divisionKey: null,
+        divisionLabel: 'All Authorized Divisions (Executive Scope)',
+        divisionCode: 'EXEC',
+        divisionIcon: '',
+        role: rKey,
+        roleLabel: ROLES[rKey] ? ROLES[rKey].label : rKey,
+        status: statusMap[em] || 'ACTIVE',
+        isAdmin: adminEmails.indexOf(em) !== -1,
+        isPlaceholder: false
+      });
+    }
+  }
+
+  return assignments;
+}
+
+/**
+ * Validates and saves a real person's user-to-division assignment in Script Properties.
+ */
+function saveUserAssignmentConfig(email, divisionKey, roleKey, status, password) {
+  if (!email || typeof email !== 'string') {
+    return { ok: false, error: { code: 'INVALID_INPUT', message: 'Valid email address is required.' } };
+  }
+  email = email.toLowerCase().trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { ok: false, error: { code: 'INVALID_INPUT', message: 'Invalid email address format.' } };
+  }
+
+  if (!roleKey || !ROLES[roleKey]) {
+    return { ok: false, error: { code: 'INVALID_INPUT', message: 'Invalid role specified.' } };
+  }
+
+  if (roleKey === 'DEPARTMENT_HEAD') {
+    if (!divisionKey || !DIVISIONS[divisionKey]) {
+      return { ok: false, error: { code: 'INVALID_INPUT', message: 'Department Head must be assigned to one of the 11 valid divisions.' } };
+    }
+  } else {
+    // Executive roles do not have a single division
+    divisionKey = null;
+  }
+
+  status = (status === 'INACTIVE') ? 'INACTIVE' : 'ACTIVE';
+
+  var roleMap = getUserRoleMap();
+  var divisionMap = getUserDivisionMap();
+  var statusMap = getUserStatusMap();
+  var pwdMap = getUserPasswordMap();
+
+  // Update maps
+  roleMap[email] = roleKey;
+  if (divisionKey) {
+    divisionMap[email] = divisionKey;
+  } else {
+    delete divisionMap[email];
+  }
+  statusMap[email] = status;
+
+  var props = PropertiesService.getScriptProperties();
+
+  // If a password was provided, hash and save it
+  if (password && typeof password === 'string' && password.trim().length > 0) {
+    pwdMap[email] = hashPassword(password.trim());
+    props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
+  }
+
+  // Persist to Script Properties
+  props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(roleMap));
+  props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(divisionMap));
+  props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(statusMap));
+
+  Logger.log('Config: Successfully saved user assignment for ' + email + ' (' + roleKey + ' / ' + divisionKey + ' / ' + status + ')');
+  return {
+    ok: true,
+    data: {
+      email: email,
+      divisionKey: divisionKey,
+      role: roleKey,
+      status: status
+    },
+    message: 'User assignment saved successfully.'
+  };
+}
+
+/**
+ * Removes a user's role and division assignment from Script Properties.
+ */
+function deleteUserAssignmentConfig(email) {
+  if (!email || typeof email !== 'string') {
+    return { ok: false, error: { code: 'INVALID_INPUT', message: 'Email address is required.' } };
+  }
+  email = email.toLowerCase().trim();
+
+  // Super admin protection
+  if (email === 'sudarsandiwaghar11@gmail.com') {
+    return { ok: false, error: { code: 'FORBIDDEN', message: 'The primary super-admin account cannot be removed.' } };
+  }
+
+  var roleMap = getUserRoleMap();
+  var divisionMap = getUserDivisionMap();
+  var statusMap = getUserStatusMap();
+  var pwdMap = getUserPasswordMap();
+
+  delete roleMap[email];
+  delete divisionMap[email];
+  delete statusMap[email];
+  delete pwdMap[email];
+
+  var props = PropertiesService.getScriptProperties();
+  props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(roleMap));
+  props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(divisionMap));
+  props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(statusMap));
+  props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
+
+  Logger.log('Config: Removed user assignment for ' + email);
+  return {
+    ok: true,
+    message: 'User assignment removed successfully.'
+  };
+}
+
+/**
+ * Convenience setup function to initialize Script Properties with the 11 division users,
+ * the super-admin CEO account, and the real workbook ID.
+ */
+function setupInitialScriptProperties() {
+  var roleMap = {};
+  var divisionMap = {};
+  var statusMap = {};
+  var pwdMap = {};
+
+  for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
+    roleMap[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].role;
+    if (DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
+      divisionMap[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].division;
+    }
+    statusMap[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].status;
+  }
+
+  for (var em in DEFAULT_INITIAL_PASSWORDS) {
+    pwdMap[em] = hashPassword(DEFAULT_INITIAL_PASSWORDS[em]);
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  props.setProperties({
+    'WORKBOOK_ID': '1pPHWnZLLndcGqFsA3bkf-scJ1CACS5OIp9B_Qx2bvvI',
+    'USER_ROLE_MAP': JSON.stringify(roleMap),
+    'USER_DIVISION_MAP': JSON.stringify(divisionMap),
+    'USER_STATUS_MAP': JSON.stringify(statusMap),
+    'USER_PASSWORD_MAP': JSON.stringify(pwdMap),
+    'ADMIN_EMAILS': 'sudarsandiwaghar11@gmail.com',
+    'SMS_PROVIDER': 'SIMULATED'
+  });
+  Logger.log('Script Properties configured successfully with 11 division accounts, passwords, CEO, and simulated SMS engine.');
+}
+

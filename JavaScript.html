@@ -1,0 +1,2373 @@
+<script>
+/**
+ * ============================================================================
+ * JavaScript.html — Client-Side Application Controller
+ * Enterprise Strategic Manufacturing Portal
+ * ============================================================================
+ */
+
+var DIVISION_SVG_ICONS = {
+  PRODUCTION:   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px;"><path d="M2 20h20M5 20V8l5 4V8l5 4V4h5v16"/></svg>',
+  QAQC:         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>',
+  MAINTENANCE:  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px;"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>',
+  SUPPLY_CHAIN: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px;"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>',
+  RND:          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px;"><path d="M10 2v7.31L4.2 18.4A2 2 0 0 0 5.86 21h12.28a2 2 0 0 0 1.66-2.6L14 9.31V2M8.5 2h7M14 9.3h-4"/></svg>',
+  HSE:          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+  FINANCE:      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px;"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/><path d="M2 20h20"/></svg>',
+  HR:           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px;"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  LOGISTICS:    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px;"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>',
+  SALES:        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px;"><path d="M23 6l-9.5 9.5-5-5L1 18"/><polyline points="17 6 23 6 23 12"/></svg>',
+  IT:           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px;"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>'
+};
+
+function getDivisionSvgIcon(divKey) {
+  if (divKey && DIVISION_SVG_ICONS[divKey]) {
+    return DIVISION_SVG_ICONS[divKey];
+  }
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:20px;height:20px;"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>';
+}
+
+var AppState = {
+  user: null,
+  overviewData: null,
+  currentView: 'overview', // 'overview' | 'division' | 'sheet' | 'audit' | 'health'
+  currentDivisionKey: null,
+  currentSheetName: null,
+
+  // Table state for sheet record inspection
+  tableParams: {
+    page: 1,
+    pageSize: 50,
+    sortBy: null,
+    sortDir: 'asc',
+    search: '',
+    filters: {},
+    dateColumn: null,
+    dateFrom: null,
+    dateTo: null
+  },
+  currentSheetData: null,
+
+  // Audit & Health cached states
+  auditData: null,
+  healthData: null,
+
+  // Server-issued session token for authenticated direct login
+  sessionToken: (typeof sessionStorage !== 'undefined') ? sessionStorage.getItem('automould_session_token') : null,
+  authChallengeNonce: null,
+  oauthClientId: null
+};
+
+// ─── Automotive Four-Wheeler Mould Manufacturing Domain Context ──────────────
+var DIVISION_MOULD_CONTEXT = {
+  PRODUCTION: {
+    focusTitle: "Tooling Fabrication & CNC Machining Bays",
+    focusBadge: "Core & Cavity Machining",
+    shortDesc: "5-axis CNC milling, wire EDM cutting & tryout presses",
+    desc: "Tracks 5-axis high-speed CNC milling, wire electrical discharge machining (EDM), electrode sparking, and hydraulic tryout press operations for four-wheeler vehicle moulds.",
+    trackingPoints: [
+      "Production plan vs actual units (PM_1)",
+      "Daily mould machining output & reject units (PM_2)",
+      "Machine spindle runtime & utilization (PM_3)",
+      "Tool tryout press downtime & breakdown causes (PM_5)"
+    ]
+  },
+  QAQC: {
+    focusTitle: "Tooling Metrology, CMM & Tryout Quality",
+    focusBadge: "Dimensional Metrology & ISIR",
+    shortDesc: "CMM measurements, steel hardness & sample sign-off",
+    desc: "Governs precision CMM coordinate measurements, tool steel hardness verification (HRC 48-52), surface finish Ra compliance, and initial sample inspection reports (ISIR/PPAP).",
+    trackingPoints: [
+      "Incoming raw steel block & components inspection (QAQC_1)",
+      "In-process milling & EDM stage inspections (QAQC_2)",
+      "Final tryout mould dimensional & sample part sign-off (QAQC_3)",
+      "Non-conformance reports (NCR) and corrective actions (QAQC_4)"
+    ]
+  },
+  MAINTENANCE: {
+    focusTitle: "CNC Bay Maintenance & Mould Servicing",
+    focusBadge: "Spindle & Hydraulic Reliability",
+    shortDesc: "Preventive maintenance, spindle alignment & repair MTTR",
+    desc: "Oversees preventive maintenance schedules, breakdown work orders, CNC spindle balancing, wire EDM dielectric filtration, and tryout hydraulic press maintenance.",
+    trackingPoints: [
+      "Preventive maintenance schedules for machining centres (ME_1)",
+      "Emergency breakdown logs and MTTR tracking (ME_2)",
+      "Equipment calibration and precision alignment logs (ME_3)",
+      "Machining spare parts & cutter replacement stock (ME_4)"
+    ]
+  },
+  SUPPLY_CHAIN: {
+    focusTitle: "Tool Steel Procurement & Hot Runner Systems",
+    focusBadge: "Mould Base & Steels",
+    shortDesc: "P20/H13 steel procurement & standard mould hardware",
+    desc: "Manages procurement of pre-hardened and ESR tool steels (P20, H13, 1.2344, 718H), hot runner manifolds, standard mould base plates, guide pins, and copper electrodes.",
+    trackingPoints: [
+      "Certified tool steel & accessory supplier register (SCPS_2)",
+      "Purchase orders for raw blocks, ejector pins, and hot runners (SCPS_3)",
+      "Warehouse raw steel and standard hardware stock inventory (SCPS_4)"
+    ]
+  },
+  LOGISTICS: {
+    focusTitle: "Finished Mould Rigging, Crating & OEM Dispatch",
+    focusBadge: "Heavy Die Transport to OEMs",
+    shortDesc: "Heavy die rigging, crate packing & OEM transit tracking",
+    desc: "Coordinates rigging, anti-corrosive wax coating, heavy wooden crating, transit insurance, and heavy carrier dispatch of completed automotive mould tools to vehicle OEM plants.",
+    trackingPoints: [
+      "Outbound mould dispatch register with customer order mapping (LDD_1)",
+      "Heavy transit carrier tracking and estimated delivery dates (LDD_2)",
+      "Dispatch vehicle safety and loading inspection checklists (LDD_3)"
+    ]
+  },
+  FINANCE: {
+    focusTitle: "Tooling Program Costing & Capital Expenditure",
+    focusBadge: "Project Margins & Capex",
+    shortDesc: "Mould project costing, machining hours & gross margin",
+    desc: "Controls tooling project costing, CAD/CAM engineering hours, precision CNC machining labor rates, material expenditure, and gross margin realization per automotive mould.",
+    trackingPoints: [
+      "Departmental operating budget vs actual expenditure variance (FA_1)",
+      "Mould project costing register: materials, labor, overhead, margin % (FA_4)",
+      "Revenue recognition and OEM progress payment milestones (FA_5)"
+    ]
+  },
+  SALES: {
+    focusTitle: "Automotive OEM Tooling Programs & Milestones",
+    focusBadge: "OEM Tooling Accounts",
+    shortDesc: "Customer RFQs, purchase orders & tryout milestones",
+    desc: "Tracks automotive OEM customer tooling RFQs, contract values, purchase orders, tryout sample milestone delivery schedules (T0/T1/T2), and OEM customer feedback.",
+    trackingPoints: [
+      "Customer purchase orders and tooling contract values (SMCR_1)",
+      "Automotive four-wheeler OEM customer register and credit terms (SMCR_2)",
+      "Mould tryout warranty issues and customer complaints register (SMCR_4)"
+    ]
+  },
+  RND: {
+    focusTitle: "Mould CAD/CAM Design & Moldflow Rheology",
+    focusBadge: "Catia / NX 3D Tool Design",
+    shortDesc: "Catia/NX core & cavity design with Moldflow simulation",
+    desc: "Directs 3D core/cavity mould design in Catia/NX, Moldflow plastic injection simulation (filling, cooling, warpage), runner balancing, and engineering Design Change Requests (DCR).",
+    trackingPoints: [
+      "New vehicle mould development project lifecycle and stages (RDPD_1)",
+      "OEM-initiated Design Change Requests (DCR) and cost impact (RDPD_3)",
+      "Tooling prototype trials and 3D printed concept validation (RDPD_4)"
+    ]
+  },
+  HSE: {
+    focusTitle: "Heavy Die Crane Safety & Environmental Protocols",
+    focusBadge: "Overhead Crane Safety & LOTO",
+    shortDesc: "Die crane safety, coolant disposal & LOTO protocols",
+    desc: "Enforces plant safety protocols for 10-50 tonne overhead crane die handling, dielectric fluid and cutting coolant disposal, Lockout/Tagout (LOTO), and shopfloor PPE compliance.",
+    trackingPoints: [
+      "Safety incident logging, near-misses, and corrective actions (HSE_1)",
+      "Hazardous waste disposal logs (coolants, dielectric fluids) (HSE_3)",
+      "Shopfloor EHS audit inspections and statutory compliance (HSE_4)"
+    ]
+  },
+  HR: {
+    focusTitle: "Precision Tool & Die Maker Workforce",
+    focusBadge: "Toolmaker Skills & Shifts",
+    shortDesc: "Skilled toolmaker allocation, CNC rosters & training",
+    desc: "Administers skilled workforce allocation including certified tool & die makers, 5-axis CNC programmers, EDM specialists, CMM quality engineers, and shift rosters.",
+    trackingPoints: [
+      "Department workforce headcount, skill matrix, and attendance (HRA_1)",
+      "Toolmaker safety & technical certification training programs (HRA_3)"
+    ]
+  },
+  IT: {
+    focusTitle: "CAD/CAM Workstations & CNC DNC Shopfloor Network",
+    focusBadge: "DNC & Telemetry Systems",
+    shortDesc: "Shopfloor CNC networking, telemetry & server uptime",
+    desc: "Maintains high-performance CAD/CAM graphics workstations, shopfloor Direct Numerical Control (DNC) networks, server backups, and ERP/Sheets integration security.",
+    trackingPoints: [
+      "CAD/CAM software license utilization and hardware assets (ITA_1)",
+      "IT support incident tickets and shopfloor DNC network uptime (ITA_2)"
+    ]
+  }
+};
+
+/**
+ * Enterprise Cell Formatter for Automotive Mould Data
+ */
+function formatCellData(header, val) {
+  if (val === null || val === undefined || val === '') {
+    return '<span style="color:#94a3b8;">—</span>';
+  }
+
+  var sVal = String(val).trim();
+
+  // 1. Currency Formatting (_INR or INR in header)
+  if (header.indexOf('_INR') !== -1 || header.indexOf('INR') !== -1 || header === 'Budget' || header === 'Spend') {
+    var num = Number(sVal);
+    if (!isNaN(num)) {
+      return '<span style="font-family:var(--font-mono);font-weight:600;">₹' + num.toLocaleString('en-IN') + '</span>';
+    }
+  }
+
+  // 2. Percentage formatting
+  if (header.indexOf('_Pct') !== -1 || header.indexOf('Percent') !== -1 || header === 'Utilization' || header === 'Margin') {
+    var numPct = Number(sVal);
+    if (!isNaN(numPct)) {
+      var color = numPct >= 80 ? 'var(--success)' : (numPct >= 50 ? 'var(--accent-blue)' : 'var(--crimson)');
+      return '<strong style="color:' + color + ';">' + numPct + '%</strong>';
+    }
+  }
+
+  // 3. Status Badges
+  var lowerH = header.toLowerCase();
+  if (lowerH.indexOf('status') !== -1 || lowerH === 'disposition' || lowerH === 'severity' || lowerH === 'stage') {
+    var lowerV = sVal.toLowerCase();
+    var badgeClass = 'table-badge-neutral';
+    if (lowerV === 'active' || lowerV === 'completed' || lowerV === 'passed' || lowerV === 'accepted' || lowerV === 'delivered' || lowerV === 'closed' || lowerV === 'approved') {
+      badgeClass = 'table-badge-success';
+    } else if (lowerV === 'pending' || lowerV === 'in progress' || lowerV === 'in-transit' || lowerV === 'scheduled' || lowerV === 'medium' || lowerV === 'review' || lowerV === 'under review') {
+      badgeClass = 'table-badge-warning';
+    } else if (lowerV === 'rejected' || lowerV === 'failed' || lowerV === 'delayed' || lowerV === 'critical' || lowerV === 'high' || lowerV === 'inactive' || lowerV === 'breakdown') {
+      badgeClass = 'table-badge-danger';
+    } else if (lowerV === 'open' || lowerV === 'shipped' || lowerV === 'low' || lowerV === 'planning') {
+      badgeClass = 'table-badge-info';
+    }
+    return '<span class="table-badge ' + badgeClass + '">' + escapeHtml(sVal) + '</span>';
+  }
+
+  // 4. Products, Machines, Suppliers, Customers (highlighted)
+  if (header === 'Product' || header === 'Machine_ID' || header === 'Customer_ID' || header === 'Supplier_ID') {
+    return '<strong>' + escapeHtml(sVal) + '</strong>';
+  }
+
+  return escapeHtml(sVal);
+}
+
+// ─── Initialization ─────────────────────────────────────────────────────────
+
+document.addEventListener('DOMContentLoaded', function() {
+  var yr = document.getElementById('footer-year');
+  if (yr) yr.textContent = new Date().getFullYear();
+
+  // If already authenticated with active session token, verify and resume session
+  if (AppState.sessionToken) {
+    var loading = document.getElementById('loading-screen');
+    if (loading) loading.style.display = 'grid';
+    google.script.run
+      .withSuccessHandler(function(response) {
+        if (loading) loading.style.display = 'none';
+        if (response && response.ok) {
+          onProfileLoaded(response);
+        } else {
+          AppState.sessionToken = null;
+          try { sessionStorage.removeItem('automould_session_token'); } catch (e) {}
+          navigateToLanding();
+        }
+      })
+      .withFailureHandler(function() {
+        if (loading) loading.style.display = 'none';
+        navigateToLanding();
+      })
+      .api_getUserProfile(AppState.sessionToken);
+  } else {
+    // Show Public Landing Page initially
+    navigateToLanding();
+  }
+});
+
+function navigateToLanding() {
+  AppState.currentView = 'landing';
+  var loading = document.getElementById('loading-screen');
+  var signin = document.getElementById('view-auth-signin');
+  var shell = document.getElementById('app-shell');
+  var errorSc = document.getElementById('error-screen');
+  var landing = document.getElementById('view-public-landing');
+
+  if (loading) loading.style.display = 'none';
+  if (signin) signin.style.display = 'none';
+  if (shell) shell.style.display = 'none';
+  if (errorSc) errorSc.style.display = 'none';
+  if (landing) landing.style.display = 'flex';
+
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function navigateToSignIn() {
+  AppState.currentView = 'signin';
+  var loading = document.getElementById('loading-screen');
+  var landing = document.getElementById('view-public-landing');
+  var shell = document.getElementById('app-shell');
+  var errorSc = document.getElementById('error-screen');
+  var signin = document.getElementById('view-auth-signin');
+  var banner = document.getElementById('signin-unauthorized-banner');
+
+  if (loading) loading.style.display = 'none';
+  if (landing) landing.style.display = 'none';
+  if (shell) shell.style.display = 'none';
+  if (errorSc) errorSc.style.display = 'none';
+  if (signin) signin.style.display = 'flex';
+  if (banner) banner.style.display = 'none';
+
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  // Request fresh single-use authentication nonce challenge from server
+  fetchAuthChallenge();
+}
+
+function fetchAuthChallenge() {
+  if (typeof google === 'undefined' || !google.script || !google.script.run) return;
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (res && res.ok) {
+        AppState.authChallengeNonce = res.nonce;
+        AppState.oauthClientId = res.clientId;
+        initGoogleIdentityServices(res.clientId, res.nonce);
+      }
+    })
+    .withFailureHandler(function(err) {
+      Logger.log('Client: Failed to fetch auth challenge: ' + (err.message || 'Unknown error'));
+    })
+    .api_getAuthChallenge();
+}
+
+function initGoogleIdentityServices(clientId, nonce) {
+  if (typeof google !== 'undefined' && google.accounts && google.accounts.id && clientId) {
+    try {
+      google.accounts.id.initialize({
+        client_id: clientId,
+        callback: handleGoogleIdTokenResponse,
+        nonce: nonce,
+        auto_select: false
+      });
+      var renderEl = document.getElementById('g_id_signin_render');
+      if (renderEl) {
+        renderEl.innerHTML = '';
+        renderEl.style.display = 'flex';
+        google.accounts.id.renderButton(renderEl, {
+          theme: 'outline',
+          size: 'large',
+          text: 'signin_with',
+          shape: 'rectangular',
+          width: 320
+        });
+      }
+    } catch (e) {
+      // In sandboxed iframe, GIS renderButton may be blocked by origin restriction.
+      // Handled gracefully via startGoogleAccountSignIn button.
+    }
+  }
+}
+
+// ─── Direct Email & Password Sign-In ─────────────────────────────────────────
+
+function submitPasswordLogin() {
+  var emailInput = document.getElementById('signin-email');
+  var pwdInput = document.getElementById('signin-password');
+  var submitBtn = document.getElementById('signin-submit-btn');
+  var banner = document.getElementById('signin-unauthorized-banner');
+
+  if (!emailInput || !pwdInput) return;
+  var email = emailInput.value.trim();
+  var password = pwdInput.value;
+
+  if (!email) {
+    showSignInError('INVALID_INPUT', 'Please enter your username.');
+    emailInput.focus();
+    return;
+  }
+  if (!password) {
+    showSignInError('INVALID_INPUT', 'Please enter your password.');
+    pwdInput.focus();
+    return;
+  }
+
+  if (banner) banner.style.display = 'none';
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<span>Verifying credentials…</span>';
+  }
+
+  var loading = document.getElementById('loading-screen');
+  if (loading) loading.style.display = 'grid';
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (loading) loading.style.display = 'none';
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = '<span>Sign In</span>';
+      }
+
+      if (!res || !res.ok) {
+        var err = (res && res.error) ? res.error : { code: 'INVALID_CREDENTIALS', message: 'Invalid username or password.' };
+        showSignInError(err.code, err.message);
+        return;
+      }
+
+      if (res.sessionToken) {
+        AppState.sessionToken = res.sessionToken;
+        try {
+          sessionStorage.setItem('automould_session_token', res.sessionToken);
+        } catch (e) {}
+      }
+      onProfileLoaded(res);
+    })
+    .withFailureHandler(function(err) {
+      if (loading) loading.style.display = 'none';
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = '<span>Sign In</span>';
+      }
+      showSignInError('SERVER_ERROR', err.message || 'Failed to connect to authentication service.');
+    })
+    .api_login(email, password);
+}
+
+function fillLoginCredentials(email, pwd) {
+  var eInput = document.getElementById('signin-email');
+  var pInput = document.getElementById('signin-password');
+  if (eInput) eInput.value = email;
+  if (pInput) pInput.value = pwd;
+  var submitBtn = document.getElementById('signin-submit-btn');
+  if (submitBtn) submitBtn.focus();
+}
+
+function togglePasswordVisibility() {
+  var pInput = document.getElementById('signin-password');
+  var toggleLabel = document.getElementById('pw-toggle-label');
+  if (!pInput) return;
+  if (pInput.type === 'password') {
+    pInput.type = 'text';
+    if (toggleLabel) toggleLabel.textContent = 'Hide Password';
+  } else {
+    pInput.type = 'password';
+    if (toggleLabel) toggleLabel.textContent = 'Show Password';
+  }
+}
+
+function startGoogleAccountSignIn() {
+  if (typeof google === 'undefined' || !google.script || !google.script.run) {
+    showFatalError('ENVIRONMENT_ERROR', 'Google Apps Script client runtime is not detected.');
+    return;
+  }
+
+  var loading = document.getElementById('loading-screen');
+  if (loading) loading.style.display = 'grid';
+
+  var banner = document.getElementById('signin-unauthorized-banner');
+  if (banner) banner.style.display = 'none';
+
+  // If GIS is initialized with Client ID, invoke GIS prompt
+  if (typeof google !== 'undefined' && google.accounts && google.accounts.id && AppState.oauthClientId) {
+    try {
+      google.accounts.id.prompt(function(notification) {
+        if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
+          attemptDirectSessionSignIn();
+        }
+      });
+      return;
+    } catch (e) {}
+  }
+
+  // Direct Apps Script Session identity resolution
+  attemptDirectSessionSignIn();
+}
+
+function attemptDirectSessionSignIn() {
+  var loading = document.getElementById('loading-screen');
+  google.script.run
+    .withSuccessHandler(function(response) {
+      if (loading) loading.style.display = 'none';
+      if (!response || !response.ok) {
+        var err = (response && response.error) ? response.error : { code: 'UNAUTHENTICATED', message: 'Unable to determine your Google account identity.' };
+        showSignInError(err.code, err.message);
+        return;
+      }
+      onProfileLoaded(response);
+    })
+    .withFailureHandler(function(err) {
+      if (loading) loading.style.display = 'none';
+      showSignInError('CONNECTION_FAILED', err.message || 'Unable to connect to Google Apps Script cloud runtime.');
+    })
+    .api_getUserProfile(AppState.sessionToken);
+}
+
+function handleGoogleIdTokenResponse(response) {
+  if (!response || !response.credential) {
+    showSignInError('INVALID_TOKEN', 'No Google ID credential received.');
+    return;
+  }
+
+  var loading = document.getElementById('loading-screen');
+  if (loading) loading.style.display = 'grid';
+
+  var banner = document.getElementById('signin-unauthorized-banner');
+  if (banner) banner.style.display = 'none';
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (loading) loading.style.display = 'none';
+      if (!res || !res.ok) {
+        var err = (res && res.error) ? res.error : { code: 'UNAUTHORIZED', message: 'Google authentication rejected.' };
+        showSignInError(err.code, err.message);
+        fetchAuthChallenge();
+        return;
+      }
+      if (res.sessionToken) {
+        AppState.sessionToken = res.sessionToken;
+        try {
+          sessionStorage.setItem('automould_session_token', res.sessionToken);
+        } catch (e) {}
+      }
+      onProfileLoaded(res);
+    })
+    .withFailureHandler(function(err) {
+      if (loading) loading.style.display = 'none';
+      showSignInError('CONNECTION_FAILED', err.message || 'Server token verification failed.');
+      fetchAuthChallenge();
+    })
+    .api_verifyGoogleIdToken(response.credential, AppState.authChallengeNonce);
+}
+
+function onProfileLoaded(response) {
+  var loading = document.getElementById('loading-screen');
+  if (loading) loading.style.display = 'none';
+
+  if (!response || !response.ok) {
+    var err = (response && response.error) ? response.error : { code: 'UNAUTHORIZED', message: 'Access denied.' };
+    showSignInError(err.code, err.message);
+    return;
+  }
+
+  AppState.user = response.data;
+
+  // Complete registry of all 11 plant divisions with full labels
+  var CLIENT_DIVISION_REGISTRY = {
+    PRODUCTION:   { prefix: 'PM_',   label: '1. Production / Manufacturing',                     code: 'PM' },
+    QAQC:         { prefix: 'QAQC_', label: '2. Quality Assurance & QC (QA/QC)',                 code: 'QAQC' },
+    MAINTENANCE:  { prefix: 'ME_',   label: '3. Maintenance & Engineering',                      code: 'ME' },
+    SUPPLY_CHAIN: { prefix: 'SCPS_', label: '4. Supply Chain, Procurement & Stores',             code: 'SCPS' },
+    RND:          { prefix: 'RDPD_', label: '5. R&D / Mould Design',                             code: 'RDPD' },
+    HSE:          { prefix: 'HSE_',  label: '6. Health, Safety & Environment (HSE)',             code: 'HSE' },
+    FINANCE:      { prefix: 'FA_',   label: '7. Finance & Accounts',                             code: 'FA' },
+    HR:           { prefix: 'HRA_',  label: '8. Human Resources (HR) & Admin',                   code: 'HRA' },
+    LOGISTICS:    { prefix: 'LDD_',  label: '9. Logistics, Dispatch & Distribution',             code: 'LDD' },
+    SALES:        { prefix: 'SMCR_', label: '10. Sales, Marketing & Customer Relations',          code: 'SMCR' },
+    IT:           { prefix: 'ITA_',  label: '11. IT & Automation',                               code: 'ITA' }
+  };
+
+  // Normalize accessibleDivisions to full structured objects
+  if (AppState.user && AppState.user.accessibleDivisions) {
+    AppState.user.accessibleDivisions = AppState.user.accessibleDivisions.map(function(item) {
+      var key = (typeof item === 'object' && item !== null && item.key) ? item.key : String(item);
+      var meta = CLIENT_DIVISION_REGISTRY[key] || {};
+      return {
+        key: key,
+        label: (typeof item === 'object' && item !== null && item.label) ? item.label : (meta.label || key),
+        code: (typeof item === 'object' && item !== null && item.code) ? item.code : (meta.code || key),
+        prefix: (typeof item === 'object' && item !== null && item.prefix) ? item.prefix : (meta.prefix || ''),
+        icon: getDivisionSvgIcon(key)
+      };
+    });
+  }
+
+  // Render User Badges in Sidebar & Topbar
+  var email = AppState.user.email || 'user@company.com';
+  var roleLabel = AppState.user.roleLabel || 'USER';
+  var initials = email.substring(0, 2).toUpperCase();
+
+  var sEmail = document.getElementById('sidebar-email');
+  var sRole = document.getElementById('sidebar-role');
+  var sAvatar = document.getElementById('sidebar-avatar');
+  if (sEmail) sEmail.textContent = email;
+  if (sRole) sRole.textContent = roleLabel;
+  if (sAvatar) sAvatar.textContent = initials;
+
+  var topBadge = document.getElementById('topbar-role-badge');
+  if (topBadge) topBadge.textContent = roleLabel;
+
+  var heroRole = document.getElementById('hero-role-pill');
+  if (heroRole) heroRole.textContent = roleLabel + ' VERIFIED';
+
+  // Admin link visibility in sidebar
+  var adminTitle = document.getElementById('sidebar-admin-title');
+  var adminItem = document.getElementById('nav-item-admin-users');
+  if (AppState.user.isAdmin) {
+    if (adminTitle) adminTitle.style.display = 'block';
+    if (adminItem) adminItem.style.display = 'flex';
+  } else {
+    if (adminTitle) adminTitle.style.display = 'none';
+    if (adminItem) adminItem.style.display = 'none';
+  }
+
+  // Render Left Sidebar Navigation (Filtered strictly by user's authorized divisions)
+  renderSidebarNav(AppState.user.accessibleDivisions || []);
+
+  // Display Main Application Shell
+  var landing = document.getElementById('view-public-landing');
+  var signin = document.getElementById('view-auth-signin');
+  var shell = document.getElementById('app-shell');
+
+  if (landing) landing.style.display = 'none';
+  if (signin) signin.style.display = 'none';
+  if (shell) shell.style.display = 'flex';
+
+  // Load Initial Overview View
+  navigateToOverview();
+}
+
+function showSignInError(code, message) {
+  var loading = document.getElementById('loading-screen');
+  var shell = document.getElementById('app-shell');
+  var landing = document.getElementById('view-public-landing');
+  var signin = document.getElementById('view-auth-signin');
+
+  if (loading) loading.style.display = 'none';
+  if (shell) shell.style.display = 'none';
+  if (landing) landing.style.display = 'none';
+  if (signin) signin.style.display = 'flex';
+
+  var banner = document.getElementById('signin-unauthorized-banner');
+  var bannerText = document.getElementById('signin-unauthorized-text');
+  var bannerTitle = document.getElementById('signin-banner-title');
+
+  if (banner && bannerText) {
+    banner.style.display = 'block';
+    if (code === 'UNAUTHENTICATED') {
+      if (bannerTitle) bannerTitle.textContent = 'Google Account Required';
+      bannerText.textContent = message || 'Google Apps Script could not verify your identity. Please ensure you are logged into an authorized Google account.';
+    } else if (code === 'INVALID_CHALLENGE' || code === 'NONCE_MISMATCH') {
+      if (bannerTitle) bannerTitle.textContent = 'Security Challenge Expired';
+      bannerText.textContent = message || 'The single-use challenge expired or was already consumed. Please click Sign In again.';
+    } else if (code === 'ACCOUNT_DEACTIVATED') {
+      if (bannerTitle) bannerTitle.textContent = 'Account Deactivated';
+      bannerText.textContent = message || 'This account has been deactivated by the plant administrator.';
+    } else if (code === 'ROLE_NOT_ASSIGNED') {
+      if (bannerTitle) bannerTitle.textContent = 'Access Restricted: Unassigned Role';
+      bannerText.textContent = message || 'Your Google account does not currently have an assigned manufacturing division or executive role. Please contact the plant administrator.';
+    } else {
+      if (bannerTitle) bannerTitle.textContent = 'Authentication Error';
+      bannerText.textContent = message || 'An error occurred during authentication. Please retry.';
+    }
+  }
+}
+
+function signOutToLanding() {
+  AppState.user = null;
+  AppState.overviewData = null;
+  AppState.sessionToken = null;
+  try {
+    sessionStorage.removeItem('automould_session_token');
+  } catch (e) {}
+  navigateToLanding();
+  showToast('You have exited the reporting dashboard.', 'info');
+}
+
+
+function showFatalError(code, message) {
+  document.getElementById('loading-screen').style.display = 'none';
+  document.getElementById('welcome-screen').style.display = 'none';
+  document.getElementById('app-shell').style.display = 'none';
+  document.getElementById('error-screen').style.display = 'grid';
+  document.getElementById('error-code').textContent = code || 'UNAUTHORIZED';
+  document.getElementById('error-message').textContent = message || 'Access denied by server security policy.';
+}
+
+// ─── Sidebar Dynamic Navigation Renderer ────────────────────────────────────
+
+function renderSidebarNav(accessibleDivisions) {
+  var listContainer = document.getElementById('sidebar-divisions-list');
+  var badgeOverview = document.getElementById('badge-overview-count');
+
+  if (badgeOverview) {
+    badgeOverview.textContent = accessibleDivisions ? accessibleDivisions.length : 0;
+  }
+
+  if (!accessibleDivisions || accessibleDivisions.length === 0) {
+    listContainer.innerHTML = '<div style="padding:10px 14px;color:#64748b;font-size:12px;">No divisions assigned.</div>';
+    return;
+  }
+
+  var SHORT_DIVISION_LABELS = {
+    PRODUCTION:   '1. Production',
+    QAQC:         '2. QA / QC',
+    MAINTENANCE:  '3. Maintenance',
+    SUPPLY_CHAIN: '4. Supply Chain',
+    RND:          '5. R&D Design',
+    HSE:          '6. Safety (HSE)',
+    FINANCE:      '7. Finance',
+    HR:           '8. HR & Admin',
+    LOGISTICS:    '9. Logistics',
+    SALES:        '10. Sales',
+    IT:           '11. IT & Auto'
+  };
+
+  var CLIENT_DIVISION_REGISTRY = {
+    PRODUCTION:   { prefix: 'PM_',   label: '1. Production / Manufacturing',                     code: 'PM' },
+    QAQC:         { prefix: 'QAQC_', label: '2. Quality Assurance & QC (QA/QC)',                 code: 'QAQC' },
+    MAINTENANCE:  { prefix: 'ME_',   label: '3. Maintenance & Engineering',                      code: 'ME' },
+    SUPPLY_CHAIN: { prefix: 'SCPS_', label: '4. Supply Chain, Procurement & Stores',             code: 'SCPS' },
+    RND:          { prefix: 'RDPD_', label: '5. R&D / Mould Design',                             code: 'RDPD' },
+    HSE:          { prefix: 'HSE_',  label: '6. Health, Safety & Environment (HSE)',             code: 'HSE' },
+    FINANCE:      { prefix: 'FA_',   label: '7. Finance & Accounts',                             code: 'FA' },
+    HR:           { prefix: 'HRA_',  label: '8. Human Resources (HR) & Admin',                   code: 'HRA' },
+    LOGISTICS:    { prefix: 'LDD_',  label: '9. Logistics, Dispatch & Distribution',             code: 'LDD' },
+    SALES:        { prefix: 'SMCR_', label: '10. Sales, Marketing & Customer Relations',          code: 'SMCR' },
+    IT:           { prefix: 'ITA_',  label: '11. IT & Automation',                               code: 'ITA' }
+  };
+
+  var html = '';
+  for (var i = 0; i < accessibleDivisions.length; i++) {
+    var item = accessibleDivisions[i];
+    var divKey = (typeof item === 'object' && item !== null && item.key) ? item.key : String(item);
+    if (!divKey || divKey === 'undefined' || divKey === 'null') continue;
+
+    var meta = CLIENT_DIVISION_REGISTRY[divKey] || {};
+    var iconSvg = getDivisionSvgIcon(divKey);
+    var code = (typeof item === 'object' && item !== null && item.code) ? item.code : (meta.code || divKey);
+    var fullLabel = (typeof item === 'object' && item !== null && item.label) ? item.label : (meta.label || divKey);
+    var shortLabel = SHORT_DIVISION_LABELS[divKey] || fullLabel;
+
+    html += '<div class="sidebar-link" id="nav-item-' + divKey + '" onclick="navigateToDivision(\'' + divKey + '\')" title="' + escapeHtml(fullLabel) + '">';
+    html += '  <span class="sidebar-link-icon">' + iconSvg + '</span>';
+    html += '  <span class="sidebar-link-text">' + escapeHtml(shortLabel) + '</span>';
+    html += '  <span class="sidebar-link-badge">' + escapeHtml(code) + '</span>';
+    html += '</div>';
+  }
+
+  listContainer.innerHTML = html;
+}
+
+function setActiveSidebarItem(activeId) {
+  var allLinks = document.querySelectorAll('.sidebar-link');
+  for (var i = 0; i < allLinks.length; i++) {
+    allLinks[i].classList.remove('active');
+  }
+  var activeEl = document.getElementById(activeId);
+  if (activeEl) {
+    activeEl.classList.add('active');
+  }
+}
+
+function updateTopbarBreadcrumb(title) {
+  var breadcrumbTitle = document.getElementById('topbar-view-title');
+  if (breadcrumbTitle) {
+    breadcrumbTitle.textContent = title;
+  }
+}
+
+// ─── Mobile Sidebar Drawer Controls ─────────────────────────────────────────
+
+function openMobileSidebar() {
+  document.getElementById('app-sidebar').classList.add('sidebar-open');
+  document.getElementById('sidebar-overlay').classList.add('overlay-visible');
+}
+
+function closeMobileSidebar() {
+  document.getElementById('app-sidebar').classList.remove('sidebar-open');
+  document.getElementById('sidebar-overlay').classList.remove('overlay-visible');
+}
+
+// ─── View 1: Strategic Overview Landing View ────────────────────────────────
+
+function navigateToOverview() {
+  AppState.currentView = 'overview';
+  AppState.currentDivisionKey = null;
+  AppState.currentSheetName = null;
+
+  closeMobileSidebar();
+  setActiveSidebarItem('nav-item-overview');
+  updateTopbarBreadcrumb('Strategic Overview');
+
+  // Show only overview view
+  hideAllViews();
+  document.getElementById('view-overview').style.display = 'block';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  loadOverview();
+}
+
+function loadOverview() {
+  var grid = document.getElementById('divisions-grid');
+  grid.innerHTML = '<div class="view-loading-box" style="grid-column:1/-1;"><div class="view-loading-spinner"></div><span>Loading authorized plant divisions…</span></div>';
+
+  google.script.run
+    .withSuccessHandler(function(response) {
+      if (!response.ok) {
+        showToast('Error loading overview: ' + response.error.message, 'error');
+        return;
+      }
+      AppState.overviewData = response.data;
+      renderOverview(response.data);
+    })
+    .withFailureHandler(function(err) {
+      showToast('Backend error: ' + err.message, 'error');
+      grid.innerHTML = '<div style="padding:40px;text-align:center;color:var(--crimson);grid-column:1/-1;">Failed to load overview data: ' + escapeHtml(err.message) + '</div>';
+    })
+    .api_getOverviewDashboard(AppState.sessionToken);
+}
+
+function renderOverview(data) {
+  // Update Proof Counters
+  document.getElementById('stat-divisions').textContent = data.accessibleDivisionCount;
+  document.getElementById('stat-sheets').textContent = data.totalSheets;
+  document.getElementById('stat-records').textContent = Number(data.totalRecords).toLocaleString();
+
+  // Update Hero Orbital Scope
+  var pct = Math.round((data.accessibleDivisionCount / Math.max(1, data.totalDivisions)) * 100);
+  document.getElementById('hero-progress-text').textContent = data.accessibleDivisionCount + ' of ' + data.totalDivisions + ' Active (' + pct + '%)';
+  document.getElementById('hero-progress-bar').style.width = pct + '%';
+
+  // Render Automotive Mould Supplier Specific KPIs & Missing Fields
+  renderMouldSupplierKpis(data.mouldSupplierKpis);
+
+  // Render Service Grid (Capability Cards)
+  var grid = document.getElementById('divisions-grid');
+  var html = '';
+  var divs = data.divisions || [];
+
+  if (divs.length === 0) {
+    grid.innerHTML = '<div class="empty-state-box" style="grid-column:1/-1;"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:36px;height:36px;"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div><div class="empty-state-title">No Divisions Assigned</div><div class="empty-state-desc">Your Google account does not currently have access to any division sheets.</div></div>';
+    return;
+  }
+
+  for (var i = 0; i < divs.length; i++) {
+    var d = divs[i];
+    var iconSvg = getDivisionSvgIcon(d.divisionKey);
+    var ctx = DIVISION_MOULD_CONTEXT[d.divisionKey];
+    var badgeText = ctx ? ctx.focusBadge : escapeHtml(d.code);
+    var descText = ctx ? (ctx.shortDesc || ctx.desc) : (d.sheetCount + ' Predefined Reporting Sheets');
+
+    html += '<article class="service-card" data-division-key="' + escapeHtml(d.divisionKey) + '" onclick="navigateToDivision(\'' + d.divisionKey + '\')">';
+    html += '  <div class="service-card-body">';
+    html += '    <div class="service-card-top">';
+    html += '      <span class="service-icon">' + iconSvg + '</span>';
+    html += '      <span class="service-badge">' + escapeHtml(badgeText) + '</span>';
+    html += '    </div>';
+    html += '    <h3 class="service-card-title">' + escapeHtml(d.divisionLabel) + '</h3>';
+    html += '    <p class="service-card-desc">' + escapeHtml(descText) + '</p>';
+    html += '  </div>';
+    html += '  <div class="service-card-footer">';
+    html += '    <span><strong>' + Number(d.recordCount).toLocaleString() + '</strong> Records (' + d.sheetCount + ' Sheets)</span>';
+    html += '    <span class="service-action-link">Open Division →</span>';
+    html += '  </div>';
+    html += '</article>';
+  }
+
+  grid.innerHTML = html;
+}
+
+/**
+ * Renders verified domain metrics for automotive four-wheeler mould production
+ */
+function renderMouldSupplierKpis(kpis) {
+  var container = document.getElementById('mould-kpis-grid');
+  if (!container) return;
+
+  if (!kpis) {
+    container.innerHTML = '<div style="color:var(--muted);padding:20px;grid-column:1/-1;">No mould operational data available.</div>';
+    return;
+  }
+
+  var html = '';
+
+  // 1. Tooling Production Output Card (PM_1, PM_2)
+  if (kpis.production) {
+    var p = kpis.production;
+    html += '<div class="division-kpi-card" style="border-top:3px solid var(--accent-blue);">';
+    html += '  <div class="division-kpi-label">Production Output</div>';
+    html += '  <div class="division-kpi-value">' + p.outputAchievementPct + '%</div>';
+    html += '  <div class="division-kpi-sub"><strong>' + Number(p.totalActualUnits).toLocaleString() + '</strong> of ' + Number(p.totalPlannedUnits).toLocaleString() + ' planned units</div>';
+    html += '  <div style="margin-top:10px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:8px;">';
+    html += '    Rejection Rate: <strong style="color:var(--crimson);">' + p.rejectionRatePct + '%</strong> (' + p.totalRejects + ' units)';
+    html += '  </div>';
+    html += '</div>';
+  }
+
+  // 2. Quality & Tryout Validation Card (QAQC_1, QAQC_3, QAQC_4)
+  if (kpis.quality) {
+    var q = kpis.quality;
+    html += '<div class="division-kpi-card" style="border-top:3px solid var(--success);">';
+    html += '  <div class="division-kpi-label">Quality Sign-Off</div>';
+    html += '  <div class="division-kpi-value" style="color:var(--success);">' + q.finalPassRatePct + '%</div>';
+    html += '  <div class="division-kpi-sub">Final assembly &amp; tryout pass rate</div>';
+    html += '  <div style="margin-top:10px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:8px;">';
+    html += '    Raw Steel Pass: <strong>' + q.incomingPassRatePct + '%</strong> · Open NCRs: <strong>' + q.totalNonconformances + '</strong>';
+    html += '  </div>';
+    html += '</div>';
+  }
+
+  // 3. Mould Maintenance & Downtime Card (ME_2, PM_5)
+  if (kpis.maintenance) {
+    var m = kpis.maintenance;
+    html += '<div class="division-kpi-card" style="border-top:3px solid #f59e0b;">';
+    html += '  <div class="division-kpi-label">Maintenance Downtime</div>';
+    html += '  <div class="division-kpi-value">' + m.totalDowntimeHours + ' <span style="font-size:15px;">hrs</span></div>';
+    html += '  <div class="division-kpi-sub">Breakdown repair downtime</div>';
+    html += '  <div style="margin-top:10px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:8px;">';
+    html += '    Breakdowns: <strong>' + m.breakdownIncidents + ' incidents</strong> (' + m.totalRepairMinutes + ' min)';
+    html += '  </div>';
+    html += '</div>';
+  }
+
+  // 4. Finished Mould Dispatches to OEMs (LDD_1, LDD_2)
+  if (kpis.dispatch) {
+    var l = kpis.dispatch;
+    html += '<div class="division-kpi-card" style="border-top:3px solid var(--navy);">';
+    html += '  <div class="division-kpi-label">OEM Dispatches</div>';
+    html += '  <div class="division-kpi-value">' + Number(l.dispatchedQuantity).toLocaleString() + ' <span style="font-size:15px;">units</span></div>';
+    html += '  <div class="division-kpi-sub">Tooling assemblies shipped</div>';
+    html += '  <div style="margin-top:10px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:8px;">';
+    html += '    Dispatches Logged: <strong>' + l.totalDispatches + '</strong> · Active Shipments: <strong>' + l.activeShipments + '</strong>';
+    html += '  </div>';
+    html += '</div>';
+  }
+
+  // 5. Tooling Costing & Gross Margin (FA_1, FA_4)
+  if (kpis.finance) {
+    var f = kpis.finance;
+    html += '<div class="division-kpi-card" style="border-top:3px solid var(--accent-blue);">';
+    html += '  <div class="division-kpi-label">Tooling Margin</div>';
+    html += '  <div class="division-kpi-value">' + f.avgMouldMarginPct + '%</div>';
+    html += '  <div class="division-kpi-sub">Average project gross margin</div>';
+    html += '  <div style="margin-top:10px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:8px;">';
+    html += '    Budget Utilization: <strong>' + f.budgetUtilizationPct + '%</strong>';
+    html += '  </div>';
+    html += '</div>';
+  }
+
+  // 6. Tooling Sales Orders & OEMs (SMCR_1, SMCR_2)
+  if (kpis.sales) {
+    var s = kpis.sales;
+    var crValue = (s.totalOrderValueINR / 10000000).toFixed(2);
+    html += '<div class="division-kpi-card" style="border-top:3px solid var(--navy);">';
+    html += '  <div class="division-kpi-label">Sales Order Book</div>';
+    html += '  <div class="division-kpi-value">₹' + crValue + ' <span style="font-size:15px;">Cr</span></div>';
+    html += '  <div class="division-kpi-sub">Active order book value</div>';
+    html += '  <div style="margin-top:10px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:8px;">';
+    html += '    Active Orders: <strong>' + s.activeOrdersCount + '</strong>';
+    html += '  </div>';
+    html += '</div>';
+  }
+
+  container.innerHTML = html;
+
+  // Render Missing Fields Disclosure List
+  var missingContainer = document.getElementById('mould-missing-fields-list');
+  if (missingContainer && kpis.missingFields) {
+    var mfHtml = '';
+    for (var i = 0; i < kpis.missingFields.length; i++) {
+      var item = kpis.missingFields[i];
+      mfHtml += '<div style="background:var(--soft-blue);border:1px solid var(--line);border-radius:10px;padding:12px 14px;">';
+      mfHtml += '  <div style="font-weight:700;color:var(--navy);font-size:12.5px;margin-bottom:4px;">' + escapeHtml(item.metric) + '</div>';
+      mfHtml += '  <div style="font-size:11px;color:var(--crimson);font-weight:600;margin-bottom:4px;">● ' + escapeHtml(item.status) + '</div>';
+      mfHtml += '  <div style="font-size:11.5px;color:var(--muted);line-height:1.4;">' + escapeHtml(item.reason) + '</div>';
+      mfHtml += '</div>';
+    }
+    missingContainer.innerHTML = mfHtml;
+  }
+}
+
+// ─── View 2: Dedicated Division Landing View ────────────────────────────────
+
+function navigateToDivision(divisionKey) {
+  if (!divisionKey || divisionKey === 'undefined' || divisionKey === 'null') {
+    console.warn('navigateToDivision called with invalid key:', divisionKey);
+    navigateToOverview();
+    return;
+  }
+
+  AppState.currentView = 'division';
+  AppState.currentDivisionKey = divisionKey;
+  AppState.currentSheetName = null;
+
+  closeMobileSidebar();
+  setActiveSidebarItem('nav-item-' + divisionKey);
+
+  hideAllViews();
+  document.getElementById('view-division').style.display = 'block';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  var container = document.getElementById('division-view-content');
+  container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading ' + escapeHtml(divisionKey) + ' division metrics &amp; sheets…</span></div>';
+
+  google.script.run
+    .withSuccessHandler(function(response) {
+      if (!response.ok) {
+        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2" style="width:36px;height:36px;"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg></div><div class="empty-state-title">Access Restricted</div><div class="empty-state-desc">' + escapeHtml(response.error.message) + '</div><button class="button button-secondary" onclick="navigateToOverview()">← Return to Overview</button></div>';
+        showToast('Error: ' + response.error.message, 'error');
+        return;
+      }
+      renderDivisionLandingView(response.data);
+    })
+    .withFailureHandler(function(err) {
+      container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" style="width:36px;height:36px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 1 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div><div class="empty-state-title">Connection Failure</div><div class="empty-state-desc">' + escapeHtml(err.message) + '</div><button class="button button-secondary" onclick="navigateToDivision(\'' + divisionKey + '\')">Retry</button></div>';
+      showToast('Error: ' + err.message, 'error');
+    })
+    .api_getDivisionFullView(divisionKey, AppState.sessionToken);
+}
+
+function renderDivisionLandingView(data) {
+  updateTopbarBreadcrumb(data.divisionLabel || data.divisionKey);
+
+  var container = document.getElementById('division-view-content');
+  var html = '';
+  var iconSvg = getDivisionSvgIcon(data.divisionKey);
+
+  // Concise Division Header
+  html += '<div class="view-header" style="margin-bottom:20px;">';
+  html += '  <div style="display:flex;align-items:center;gap:14px;">';
+  html += '    <div class="service-icon" style="width:48px;height:48px;border-radius:12px;background:#edf2f9;border:1px solid #cbd8ea;display:grid;place-items:center;color:var(--accent-blue);flex-shrink:0;">' + iconSvg + '</div>';
+  html += '    <div>';
+  html += '      <h1 class="view-header-title" style="margin:0;font-size:22px;">' + escapeHtml(data.divisionLabel) + '</h1>';
+  html += '      <p class="view-header-desc" style="margin-top:2px;">Worksheet prefix: <code>' + escapeHtml(data.divisionKey) + '_</code></p>';
+  html += '    </div>';
+  html += '  </div>';
+  html += '  <div class="view-header-actions">';
+  html += '    <button class="button button-secondary button-sm" onclick="navigateToOverview()">';
+  html += '      ← Back to Overview';
+  html += '    </button>';
+  html += '  </div>';
+  html += '</div>';
+
+  // Division Specific KPI Cards (Compact 3-Card Row)
+  html += '<div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:14px;margin-bottom:20px;">';
+  html += '  <div class="division-kpi-card">';
+  html += '    <div class="division-kpi-label">Worksheets</div>';
+  html += '    <div class="division-kpi-value">' + (data.sheetCount || 0) + '</div>';
+  html += '    <div class="division-kpi-sub">Predefined workbook sheets</div>';
+  html += '  </div>';
+  html += '  <div class="division-kpi-card">';
+  html += '    <div class="division-kpi-label">Total Records</div>';
+  html += '    <div class="division-kpi-value">' + Number(data.totalRecords || 0).toLocaleString() + '</div>';
+  html += '    <div class="division-kpi-sub">Validated row items</div>';
+  html += '  </div>';
+  html += '  <div class="division-kpi-card">';
+  html += '    <div class="division-kpi-label">Status</div>';
+  html += '    <div class="division-kpi-value" style="color:var(--success);font-size:20px;">Active &amp; Synced</div>';
+  html += '    <div class="division-kpi-sub">Google Sheets connected</div>';
+  html += '  </div>';
+  html += '</div>';
+
+  // Optional Division Scope & Context Note
+  var mouldCtx = DIVISION_MOULD_CONTEXT[data.divisionKey];
+  if (mouldCtx) {
+    html += '<div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin-bottom:24px;font-size:13px;color:var(--slate);line-height:1.5;">';
+    html += '  <strong style="color:var(--navy);">' + escapeHtml(mouldCtx.focusTitle) + ':</strong> ' + escapeHtml(mouldCtx.desc);
+    html += '</div>';
+  }
+
+  // Division In-App Alerts Section (Enabled for all 11 plant divisions)
+  html += '<div id="finance-alerts-container" style="margin-bottom:24px;">';
+  html += '  <div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading ' + escapeHtml(data.divisionLabel || data.label || 'division') + ' in-app budget alerts…</span></div>';
+  html += '</div>';
+
+  // Worksheets Section
+  var sheets = data.sheets || [];
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px;">';
+  html += '  <div>';
+  html += '    <h2 style="font-size:16px;font-weight:700;color:var(--navy);margin:0 0 2px;">Division Worksheets</h2>';
+  html += '    <p style="font-size:13px;color:var(--slate);margin:0;">Select a worksheet to inspect records, search, and filter.</p>';
+  html += '  </div>';
+  if (sheets.length > 0) {
+    html += '  <div class="search-input-wrap" style="width:240px;background:var(--white);">';
+    html += '    <svg viewBox="0 0 24 24" fill="none" stroke="var(--slate)" stroke-width="2" style="width:14px;height:14px;flex-shrink:0;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
+    html += '    <input type="text" id="division-sheet-search" placeholder="Filter worksheets…" onkeyup="filterDivisionSheets()">';
+    html += '  </div>';
+  }
+  html += '</div>';
+
+  // Sheets Grid
+  if (sheets.length === 0) {
+    html += '<div class="empty-state-box">';
+    html += '  <div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:36px;height:36px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>';
+    html += '  <div class="empty-state-title">No Sheets Found for Division</div>';
+    html += '  <div class="empty-state-desc">No sheets with prefix <code>' + escapeHtml(data.divisionKey) + '_</code> were detected in the connected workbook.</div>';
+    html += '</div>';
+  } else {
+    html += '<div class="sheets-grid" id="division-sheets-grid">';
+    for (var i = 0; i < sheets.length; i++) {
+      var s = sheets[i];
+      var colCount = Object.keys(s.columns || {}).length;
+
+      html += '<div class="sheet-card" data-sheet-name="' + escapeHtml(s.sheetName).toLowerCase() + '" onclick="navigateToSheet(\'' + escapeHtml(s.sheetName) + '\')">';
+      html += '  <div class="sheet-card-title">';
+      html += '    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:16px;height:16px;display:inline-flex;vertical-align:-2px;margin-right:6px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>' + escapeHtml(s.sheetName);
+      html += '  </div>';
+      html += '  <p style="font-size:12.5px;color:var(--muted);margin:0 0 14px;">Headers: ' + colCount + ' validated metric columns</p>';
+      html += '  <div class="sheet-card-meta">';
+      html += '    <span>Records: <strong>' + (s.rowCount || 0) + '</strong></span>';
+      html += '    <span style="color:var(--accent-blue);font-weight:750;">Open Sheet Report →</span>';
+      html += '  </div>';
+      html += '</div>';
+    }
+    html += '</div>';
+  }
+
+  container.innerHTML = html;
+
+  // Load In-App Budget Alerts for this division
+  loadFinanceUtilizationAlerts(data.divisionKey, data.divisionLabel || data.label);
+}
+
+// ─── Finance & Division Order Utilization Alerts Controller ────────────────
+
+function loadFinanceUtilizationAlerts(divisionKey, divisionLabel) {
+  var container = document.getElementById('finance-alerts-container');
+  if (!container) return;
+
+  var divKey = divisionKey || (AppState.user && AppState.user.division) || 'FINANCE';
+  var divLabel = divisionLabel || (DIVISIONS[divKey] && DIVISIONS[divKey].label) || divKey;
+
+  // Instant render from client cache if available (0ms lag on tab/division switch)
+  AppState.financeAlertsCache = AppState.financeAlertsCache || {};
+  if (AppState.financeAlertsCache[divKey]) {
+    renderFinanceAlertsTable(AppState.financeAlertsCache[divKey], divKey, divLabel);
+  }
+
+  var isCompleted = false;
+  var safetyTimer = setTimeout(function() {
+    if (!isCompleted && container && !AppState.financeAlertsCache[divKey]) {
+      container.innerHTML = '<div style="padding:14px 18px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;font-size:13px;color:var(--slate);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">' +
+        '<div><strong>Alert Status:</strong> Taking longer than expected to sync live sheet data.</div>' +
+        '<button class="button button-secondary button-sm" onclick="loadFinanceUtilizationAlerts(\'' + escapeHtml(divKey) + '\', \'' + escapeHtml(divLabel) + '\')">Retry</button>' +
+      '</div>';
+    }
+  }, 7000);
+
+  google.script.run
+    .withSuccessHandler(function(response) {
+      isCompleted = true;
+      clearTimeout(safetyTimer);
+      if (!response.ok) {
+        container.innerHTML = '<div style="padding:14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">Failed to load alerts: ' + escapeHtml(response.error.message) + '</div>';
+        return;
+      }
+      AppState.financeAlertsCache[divKey] = response.data;
+      renderFinanceAlertsTable(response.data, divKey, divLabel);
+    })
+    .withFailureHandler(function(err) {
+      isCompleted = true;
+      clearTimeout(safetyTimer);
+      container.innerHTML = '<div style="padding:14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">Backend error loading utilization alerts: ' + escapeHtml(err.message) + '</div>';
+    })
+    .api_getFinanceUtilizationAlerts(AppState.sessionToken, divKey);
+}
+
+function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
+  var container = document.getElementById('finance-alerts-container');
+  if (!container || !data) return;
+
+  var divKey = divisionKey || 'FINANCE';
+  var isFinanceView = (divKey === 'FINANCE');
+  var isFinanceOrCeo = (divKey === 'FINANCE' || (AppState.user && (AppState.user.role === 'CEO' || AppState.user.role === 'BOARD' || AppState.user.division === 'FINANCE')));
+  var canSimulate = !!data.canSimulate && isFinanceView;
+
+  var displayTitle = isFinanceView
+    ? 'Finance Order Utilization & In-App Alert Simulation'
+    : (escapeHtml(divisionLabel || divKey) + ' Alerts');
+
+  var displaySubtitle = isFinanceView
+    ? 'Monitors order budget utilization across plant divisions. Triggers in-app alerts at <strong>20%, 40%, 60%, 80%, 90%, 95%</strong> thresholds.'
+    : ('In-app alerts for ' + escapeHtml(divisionLabel || divKey) + ' orders crossing 20%, 40%, 60%, 80%, 90%, or 95% budget utilization.');
+
+  var orders = data.orders || [];
+  var inAppAlerts = data.inAppAlerts || [];
+  var summary = data.summary || {};
+  var stopCount = summary.financialStopOrdersCount || 0;
+
+  var html = '<div class="finance-alerts-section">';
+
+  // 1. Critical Financial Stop Warning Banner (if any order or alert is >= 95%)
+  var isStopActive = isFinanceView ? (stopCount > 0) : inAppAlerts.some(function(a) { return a.financialStop; });
+  if (isStopActive) {
+    html += '<div class="finance-stop-banner">';
+    html += '  <svg class="finance-stop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>';
+    html += '  <div class="finance-stop-content">';
+    html += '    <h4>CRITICAL WARNING: 95% FINANCIAL STOP ACTIVE</h4>';
+    html += '    <p>One or more ' + (isFinanceView ? 'plant' : escapeHtml(divisionLabel || 'division')) + ' orders have reached or exceeded 95% budget utilization. Further financial commitments within this website are halted server-side.</p>';
+    html += '    <p class="finance-stop-disclaimer">External ERP Notice: The Automotive Mould Manufacturing Portal enforces this stop server-side on all operations within this portal. As an analytics and reporting system, it alerts plant managers and locks portal actions, but cannot stop transactions in external third-party accounting, procurement, banking, or ERP systems.</p>';
+    html += '  </div>';
+    html += '</div>';
+  }
+
+  // 2. Section Header with Summary & Actions
+  html += '<div class="finance-alerts-header">';
+  html += '  <div>';
+  html += '    <h3 class="finance-alerts-title">';
+  html += '      <svg viewBox="0 0 24 24" fill="none" stroke="var(--navy)" stroke-width="2" style="width:18px;height:18px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+  html += '      ' + displayTitle;
+  html += '    </h3>';
+  html += '    <p style="font-size:12.5px;color:var(--slate);margin:3px 0 0;">' + displaySubtitle + '</p>';
+  html += '  </div>';
+
+  html += '  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">';
+  if (isFinanceView) {
+    html += '    <span class="sms-tag sms-ready" style="font-size:12px;padding:5px 10px;" title="Fully self-contained in-app alert simulation engine">● In-App Simulation: Active</span>';
+
+    // Button 1: Run Alert Check & Simulation (Finance only!)
+    html += '    <button class="button button-primary button-sm" id="btn-run-util-check" onclick="triggerFinanceAlertCheckDryRun(\'FINANCE\', \'Finance and Accounts\')" style="display:inline-flex;align-items:center;gap:6px;background:var(--navy);font-weight:600;padding:6px 14px;border-radius:6px;">';
+    html += '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>';
+    html += '      <span>Run Alert Simulation</span>';
+    html += '    </button>';
+
+    // Button 2: Reset Simulation History (Finance only!)
+    html += '    <button class="button button-secondary button-sm" id="btn-reset-sim" onclick="triggerResetAlertSimulation(\'FINANCE\', \'Finance and Accounts\')" style="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:6px;" title="Reset simulated history to re-run simulations">';
+    html += '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px;"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>';
+    html += '      <span>Reset Simulation</span>';
+    html += '    </button>';
+  } else {
+    // Read-only indicator on division dashboards
+    html += '    <span class="sms-tag sms-ready" style="font-size:12px;padding:5px 10px;" title="In-app budget alerts are read-only for this division">● In-App Alerts (Read-Only)</span>';
+  }
+  html += '  </div>';
+  html += '</div>';
+
+  // 3A. If on Finance Dashboard: Render the Full Order Utilization Table
+  if (isFinanceView) {
+    if (orders.length === 0) {
+      html += '<div style="padding:16px 20px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;font-size:13px;color:#166534;display:flex;align-items:center;gap:10px;">';
+      html += '  <svg viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="2" style="width:18px;height:18px;flex-shrink:0;"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>';
+      html += '  <span>All purchase orders are within approved budget limits (0 active threshold alerts).</span>';
+      html += '</div>';
+    } else {
+      html += '<div class="util-table-wrap">';
+      html += '  <table class="util-table">';
+      html += '    <thead>';
+      html += '      <tr>';
+      html += '        <th>Department &amp; Order</th>';
+      html += '        <th>Period</th>';
+      html += '        <th style="text-align:right;">Approved (₹)</th>';
+      html += '        <th style="text-align:right;">Utilized (₹)</th>';
+      html += '        <th style="text-align:right;">Remaining (₹)</th>';
+      html += '        <th>Utilization %</th>';
+      html += '        <th>Thresholds Reached</th>';
+      html += '        <th>In-App Alert Status</th>';
+      html += '        <th>Financial Stop</th>';
+      html += '        <th>Alert Text</th>';
+      html += '      </tr>';
+      html += '    </thead>';
+      html += '    <tbody>';
+
+      for (var i = 0; i < orders.length; i++) {
+        var o = orders[i];
+        var isStop = o.financialStop;
+        var pct = o.utilizationPct;
+
+        var fillColor = '#10b981';
+        if (pct >= 95) fillColor = '#dc2626';
+        else if (pct >= 80) fillColor = '#f97316';
+        else if (pct >= 60) fillColor = '#eab308';
+
+        html += '<tr class="' + (isStop ? 'row-stopped' : '') + '">';
+        html += '  <td>';
+        html += '    <strong style="color:var(--navy);">' + escapeHtml(o.orderRef) + '</strong><br>';
+        html += '    <span style="font-size:11.5px;color:var(--slate);">' + escapeHtml(o.departmentLabel) + '</span>';
+        html += '  </td>';
+        html += '  <td><code>' + escapeHtml(o.budgetPeriod) + '</code></td>';
+        html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:600;">₹' + Number(o.approvedAmount).toLocaleString('en-IN') + '</td>';
+        html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:600;color:' + (isStop ? '#b91c1c' : 'inherit') + ';">₹' + Number(o.utilizedAmount).toLocaleString('en-IN') + '</td>';
+        html += '  <td style="text-align:right;font-family:var(--font-mono);color:var(--slate);">₹' + Number(o.remainingAmount).toLocaleString('en-IN') + '</td>';
+
+        html += '  <td>';
+        html += '    <div style="display:flex;align-items:center;">';
+        html += '      <div class="util-progress-wrap"><div class="util-progress-fill" style="width:' + Math.min(100, pct) + '%;background:' + fillColor + ';"></div></div>';
+        html += '      <strong style="font-family:var(--font-mono);font-size:12px;color:' + (isStop ? '#b91c1c' : 'var(--navy)') + ';">' + pct.toFixed(1) + '%</strong>';
+        html += '    </div>';
+        html += '  </td>';
+
+        html += '  <td><div class="thresh-badge-list">';
+        var allThresh = [20, 40, 60, 80, 90, 95];
+        for (var k = 0; k < allThresh.length; k++) {
+          var th = allThresh[k];
+          var reached = (o.thresholdsReached || []).indexOf(th) !== -1;
+          var badgeClass = 'thresh-unreached';
+          if (reached) {
+            badgeClass = (th >= 95) ? 'thresh-stop' : 'thresh-reached';
+          }
+          html += '<span class="thresh-badge ' + badgeClass + '" title="' + th + '% threshold ' + (reached ? 'reached' : 'not reached') + '">' + th + '%</span>';
+        }
+        html += '  </div></td>';
+
+        html += '  <td>';
+        var statuses = o.thresholdStatuses || [];
+        if (statuses.length === 0) {
+          html += '<span style="color:var(--slate);font-size:11.5px;">Below 20% (Normal)</span>';
+        } else {
+          html += '<div style="display:flex;gap:4px;flex-wrap:wrap;">';
+          for (var s = 0; s < statuses.length; s++) {
+            var st = statuses[s];
+            var tagClass = (st.status === 'SIMULATED') ? 'sms-sent' : 'sms-ready';
+            var statusLabel = st.threshold + '%: ' + (st.status === 'SIMULATED' ? 'In-App Recorded' : 'Ready');
+            var tooltip = (st.sentAt ? ('Recorded: ' + st.sentAt) : 'Pending simulation');
+            html += '<span class="sms-tag ' + tagClass + '" title="' + tooltip + '" style="cursor:pointer;" onclick="openSmsPreviewModal(\'' + escapeHtml(o.orderRef) + '\', ' + st.threshold + ')">' + escapeHtml(statusLabel) + '</span>';
+          }
+          html += '</div>';
+        }
+        html += '  </td>';
+
+        html += '  <td>';
+        if (isStop) {
+          html += '<span class="stop-badge stop-active" title="Utilization >= 95%. Further financial commitments halted server-side.">STOP ACTIVE</span>';
+        } else {
+          html += '<span class="stop-badge stop-normal">Normal</span>';
+        }
+        html += '  </td>';
+
+        html += '  <td>';
+        var highestThresh = (o.thresholdsReached && o.thresholdsReached.length > 0) ? o.thresholdsReached[o.thresholdsReached.length - 1] : 20;
+        html += '    <button class="button button-sm button-secondary" onclick="openSmsPreviewModal(\'' + escapeHtml(o.orderRef) + '\', ' + highestThresh + ')" style="padding:3px 8px;font-size:11px;display:inline-flex;align-items:center;gap:4px;" title="View in-app alert message for this order">';
+        html += '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:11px;height:11px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+        html += '      <span>View Alert</span>';
+        html += '    </button>';
+        html += '  </td>';
+
+        html += '</tr>';
+      }
+
+      html += '    </tbody>';
+      html += '  </table>';
+      html += '</div>';
+    }
+
+    // In-App Alert Feed for Finance Log
+    html += '<div style="margin-top:24px;padding-top:18px;border-top:1px solid var(--line);">';
+    html += '  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">';
+    html += '    <h4 style="font-size:14px;font-weight:750;color:var(--navy);margin:0;display:flex;align-items:center;gap:6px;">';
+    html += '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+    html += '      Simulated In-App Alert Messages Log (' + inAppAlerts.length + ')';
+    html += '    </h4>';
+    html += '    <span style="font-size:12px;color:var(--slate);">Visible to relevant plant division dashboards</span>';
+    html += '  </div>';
+
+    if (inAppAlerts.length === 0) {
+      html += '<div class="alerts-empty-state">';
+      html += '  <div class="alerts-empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:22px;height:22px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></div>';
+      html += '  <div class="alerts-empty-title">No In-App Alerts Simulated Yet</div>';
+      html += '  <div class="alerts-empty-desc">Click "Run Alert Simulation" above to evaluate active purchase orders and generate in-app alerts across divisions.</div>';
+      html += '</div>';
+    } else {
+      html += renderInAppAlertCardsHtml(inAppAlerts);
+    }
+    html += '</div>';
+
+  } else {
+    // 3B. Non-Finance Division Dashboards (Read-Only Division In-App Alerts)
+    if (inAppAlerts.length === 0) {
+      html += '<div class="alerts-empty-state">';
+      html += '  <div class="alerts-empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:22px;height:22px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></div>';
+      html += '  <div class="alerts-empty-title">No Active Budget Alerts for ' + escapeHtml(divisionLabel || divKey) + '</div>';
+      html += '  <div class="alerts-empty-desc">All purchase orders for this division are within approved limits. In-app alerts will appear here when an order reaches 20%, 40%, 60%, 80%, 90%, or 95% budget utilization.</div>';
+      html += '</div>';
+    } else {
+      html += renderInAppAlertCardsHtml(inAppAlerts);
+    }
+  }
+
+  html += '</div>';
+  container.innerHTML = html;
+}
+
+/**
+ * Renders structured cards for in-app alert events.
+ */
+function renderInAppAlertCardsHtml(alerts) {
+  var html = '<div class="in-app-alerts-container">';
+  for (var i = 0; i < alerts.length; i++) {
+    var a = alerts[i];
+    var isStop = a.threshold >= 95 || a.financialStop;
+    var borderClass = isStop ? 'alert-stop-border' : (a.threshold >= 80 ? 'alert-warning-border' : 'alert-notice-border');
+    var badgeClass = isStop ? 'thresh-stop' : 'thresh-reached';
+
+    var formattedTime = a.timestamp;
+    try {
+      var d = new Date(a.timestamp);
+      formattedTime = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) + ', ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    } catch (e) {}
+
+    html += '<div class="in-app-alert-card ' + borderClass + '">';
+    html += '  <div class="in-app-alert-header">';
+    html += '    <div class="in-app-alert-left">';
+    html += '      <span class="thresh-badge ' + badgeClass + '" style="font-size:11px;padding:3px 8px;">' + a.threshold + '% THRESHOLD</span>';
+    html += '      <strong style="color:var(--navy);font-size:13.5px;">' + escapeHtml(a.orderRef) + '</strong>';
+    html += '      <code style="font-size:11.5px;color:var(--slate);">' + escapeHtml(a.budgetPeriod) + '</code>';
+    if (a.departmentLabel) {
+      html += '      <span style="font-size:11.5px;color:var(--slate);">(' + escapeHtml(a.departmentLabel) + ')</span>';
+    }
+    if (isStop) {
+      html += '      <span class="stop-badge stop-active" style="font-size:10.5px;padding:2px 6px;">95% FINANCIAL STOP ACTIVE</span>';
+    }
+    html += '    </div>';
+    html += '    <div class="in-app-alert-time">';
+    html += '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px;"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
+    html += '      <span>' + escapeHtml(formattedTime) + '</span>';
+    html += '    </div>';
+    html += '  </div>';
+
+    html += '  <div class="in-app-alert-body">';
+    html += '    <div class="in-app-alert-msg">' + escapeHtml(a.message) + '</div>';
+    html += '  </div>';
+
+    html += '  <div class="in-app-alert-metrics">';
+    if (a.approvedAmount) {
+      html += '    <div class="in-app-alert-metric-item">Approved: <strong>₹' + Number(a.approvedAmount).toLocaleString('en-IN') + '</strong></div>';
+    }
+    if (a.utilizedAmount) {
+      html += '    <div class="in-app-alert-metric-item">Utilized: <strong style="color:' + (isStop ? '#b91c1c' : 'inherit') + ';">₹' + Number(a.utilizedAmount).toLocaleString('en-IN') + '</strong></div>';
+    }
+    if (a.remainingAmount !== undefined) {
+      html += '    <div class="in-app-alert-metric-item">Remaining: <strong>₹' + Number(a.remainingAmount).toLocaleString('en-IN') + '</strong></div>';
+    }
+    if (a.utilizationPct !== undefined) {
+      html += '    <div class="in-app-alert-metric-item">Utilization: <strong>' + Number(a.utilizationPct).toFixed(1) + '%</strong></div>';
+    }
+    html += '  </div>';
+    html += '</div>';
+  }
+  html += '</div>';
+  return html;
+}
+
+function triggerFinanceAlertCheckDryRun(divisionKey, divisionLabel) {
+  var btn = document.getElementById('btn-run-util-check');
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = 'Simulating in-app alerts…';
+  }
+
+  google.script.run
+    .withSuccessHandler(function(response) {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg><span>Run Alert Simulation</span>';
+      }
+      if (!response.ok) {
+        showToast('Alert simulation failed: ' + response.error.message, 'error');
+        return;
+      }
+
+      var d = response.data;
+      var msg = 'Simulation complete: ' + d.totalOrdersChecked + ' orders evaluated. ' +
+        d.totalNewlyTriggered + ' in-app threshold alerts recorded.';
+      showToast(msg, 'success');
+
+      AppState.financeAlertsCache = {};
+      loadFinanceUtilizationAlerts('FINANCE', 'Finance and Accounts');
+    })
+    .withFailureHandler(function(err) {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg><span>Run Alert Simulation</span>';
+      }
+      showToast('Error executing alert simulation: ' + err.message, 'error');
+    })
+    .api_runFinanceUtilizationCheck(AppState.sessionToken);
+}
+
+function triggerResetAlertSimulation(divisionKey, divisionLabel) {
+  if (!confirm('Reset in-app alert simulation history? This clears all recorded in-app alerts across dashboards.')) {
+    return;
+  }
+  var btn = document.getElementById('btn-reset-sim');
+  if (btn) {
+    btn.disabled = true;
+  }
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) btn.disabled = false;
+      if (!res.ok) {
+        showToast('Error resetting: ' + res.error.message, 'error');
+        return;
+      }
+      showToast(res.message, 'success');
+      AppState.financeAlertsCache = {};
+      loadFinanceUtilizationAlerts('FINANCE', 'Finance and Accounts');
+    })
+    .withFailureHandler(function(err) {
+      if (btn) btn.disabled = false;
+      showToast('Error: ' + err.message, 'error');
+    })
+    .api_clearSimulatedAlertsRecord(AppState.sessionToken);
+}
+
+function openSmsPreviewModal(orderRef, threshold) {
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res.ok) {
+        showToast('Preview error: ' + (res.error ? (res.error.message || res.error) : 'Unable to preview'), 'error');
+        return;
+      }
+      renderSmsPreviewModal(res.data);
+    })
+    .withFailureHandler(function(err) {
+      showToast('Failed to load alert preview: ' + err.message, 'error');
+    })
+    .api_previewOrderSmsAlert(orderRef, threshold, AppState.sessionToken);
+}
+
+function renderSmsPreviewModal(data) {
+  var modalWrap = document.getElementById('sms-preview-modal');
+  if (!modalWrap) {
+    modalWrap = document.createElement('div');
+    modalWrap.id = 'sms-preview-modal';
+    modalWrap.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(15,23,42,0.6);display:flex;align-items:center;justify-content:center;z-index:9999;padding:16px;';
+    document.body.appendChild(modalWrap);
+  }
+
+  var isStop = (data.threshold >= 95);
+  var html = '<div style="background:#fff;border-radius:12px;max-width:520px;width:100%;padding:24px;box-shadow:0 20px 25px -5px rgba(0,0,0,0.1), 0 10px 10px -5px rgba(0,0,0,0.04);">';
+
+  // Header
+  html += '  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;border-bottom:1px solid #e2e8f0;padding-bottom:12px;">';
+  html += '    <h3 style="margin:0;font-size:16px;color:var(--navy);display:flex;align-items:center;gap:8px;">';
+  html += '      <svg viewBox="0 0 24 24" fill="none" stroke="var(--navy)" stroke-width="2" style="width:18px;height:18px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+  html += '      In-App Alert Notification Preview';
+  html += '    </h3>';
+  html += '    <button onclick="closeSmsPreviewModal()" style="background:none;border:none;cursor:pointer;font-size:22px;color:var(--slate);line-height:1;">&times;</button>';
+  html += '  </div>';
+
+  // Meta row
+  html += '  <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px;margin-bottom:16px;font-size:12.5px;color:#334155;">';
+  html += '    <div style="display:flex;justify-content:space-between;margin-bottom:4px;">';
+  html += '      <span><strong>Order:</strong> ' + escapeHtml(data.orderRef) + '</span>';
+  html += '      <span><strong>Period:</strong> ' + escapeHtml(data.budgetPeriod) + '</span>';
+  html += '    </div>';
+  html += '    <div style="display:flex;justify-content:space-between;">';
+  html += '      <span><strong>Department:</strong> ' + escapeHtml(data.departmentLabel) + '</span>';
+  html += '      <span><strong>Threshold:</strong> <span class="thresh-badge ' + (isStop ? 'thresh-stop' : 'thresh-reached') + '">' + data.threshold + '%</span></span>';
+  html += '    </div>';
+  html += '  </div>';
+
+  // In-App Notification Message Box
+  html += '  <div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:10px;padding:14px;margin-bottom:16px;position:relative;">';
+  html += '    <div style="font-size:11px;font-weight:700;color:#0369a1;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:6px;display:flex;align-items:center;gap:6px;">';
+  html += '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+  html += '      In-App Alert Message';
+  html += '    </div>';
+  html += '    <p style="margin:0;font-size:12.5px;color:#0c4a6e;line-height:1.5;font-family:monospace;white-space:pre-wrap;word-break:break-word;">' + escapeHtml(data.messageText) + '</p>';
+  html += '  </div>';
+
+  // Footer Actions
+  html += '  <div style="display:flex;justify-content:space-between;align-items:center;">';
+  html += '    <span style="font-size:11.5px;color:var(--slate);">Engine: In-App Budget Alert Simulation</span>';
+  html += '    <button class="button button-primary button-sm" onclick="closeSmsPreviewModal()" style="padding:6px 16px;border-radius:6px;">Close Preview</button>';
+  html += '  </div>';
+  html += '</div>';
+
+  modalWrap.innerHTML = html;
+  modalWrap.style.display = 'flex';
+}
+
+function closeSmsPreviewModal() {
+  var modalWrap = document.getElementById('sms-preview-modal');
+  if (modalWrap) modalWrap.style.display = 'none';
+}
+
+// ─── View 3: Sheet Records Inspection View ─────────────────────────────────
+
+function navigateToSheet(sheetName) {
+  AppState.currentView = 'sheet';
+  AppState.currentSheetName = sheetName;
+  AppState.tableParams.page = 1;
+  AppState.tableParams.search = '';
+  AppState.tableParams.sortBy = null;
+
+  hideAllViews();
+  document.getElementById('view-sheet').style.display = 'block';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  updateTopbarBreadcrumb(sheetName);
+  loadSheetTable(sheetName);
+}
+
+function loadSheetTable(sheetName) {
+  var container = document.getElementById('sheet-view-content');
+  container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Querying records for <strong>' + escapeHtml(sheetName) + '</strong> from Google Sheets…</span></div>';
+
+  google.script.run
+    .withSuccessHandler(function(response) {
+      if (!response.ok) {
+        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2" style="width:36px;height:36px;"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg></div><div class="empty-state-title">Query Failed</div><div class="empty-state-desc">' + escapeHtml(response.error.message) + '</div><button class="button button-secondary" onclick="navigateToDivision(\'' + AppState.currentDivisionKey + '\')">← Back to Division</button></div>';
+        showToast('Error: ' + response.error.message, 'error');
+        return;
+      }
+      AppState.currentSheetData = response.data;
+      renderSheetTable(sheetName, response.data);
+    })
+    .withFailureHandler(function(err) {
+      container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" style="width:36px;height:36px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 1 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div><div class="empty-state-title">Execution Error</div><div class="empty-state-desc">' + escapeHtml(err.message) + '</div><button class="button button-secondary" onclick="loadSheetTable(\'' + sheetName + '\')">Retry</button></div>';
+      showToast('Failed to load table: ' + err.message, 'error');
+    })
+    .api_getSheetData(sheetName, AppState.tableParams, AppState.sessionToken);
+}
+
+function renderSheetTable(sheetName, data) {
+  var container = document.getElementById('sheet-view-content');
+  var html = '';
+
+  var totalRows = data.totalRows || 0;
+  var unfilteredTotalRows = data.unfilteredTotalRows || totalRows;
+  var isFiltered = (totalRows !== unfilteredTotalRows) || Boolean(AppState.tableParams.search || AppState.tableParams.dateFrom || AppState.tableParams.dateTo || (AppState.tableParams.filters && Object.keys(AppState.tableParams.filters).length > 0));
+
+  // Breadcrumbs & View Header
+  html += '<div class="view-header">';
+  html += '  <div>';
+  html += '    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">';
+  html += '      <button class="button button-secondary button-sm" onclick="navigateToDivision(\'' + AppState.currentDivisionKey + '\')">';
+  html += '        ← Back to Division';
+  html += '      </button>';
+  if (isFiltered) {
+    html += '      <span style="font-size:12.5px;color:var(--crimson);font-weight:700;">' + Number(totalRows).toLocaleString() + ' of ' + Number(unfilteredTotalRows).toLocaleString() + ' rows (Filtered)</span>';
+  } else {
+    html += '      <span style="font-size:12.5px;color:var(--muted);font-weight:600;">' + Number(totalRows).toLocaleString() + ' Total Rows</span>';
+  }
+  html += '    </div>';
+  html += '    <h1 class="view-header-title" style="margin:0;font-size:22px;">' + escapeHtml(sheetName) + '</h1>';
+  html += '  </div>';
+  html += '  <div class="view-header-actions">';
+  if (isFiltered) {
+    html += '    <button class="button button-secondary button-sm" onclick="resetTableParams()" title="Clear all search keywords and column filters">';
+    html += '      ✕ Reset Filters';
+    html += '    </button>';
+  }
+  html += '  </div>';
+  html += '</div>';
+
+  // Table Card Container
+  html += '<div class="table-card">';
+
+  // ─── 1. INTERACTIVE DATA FILTER TOOLBAR ──────────────────────────────────
+  html += '<div class="filter-panel">';
+  html += '  <div class="filter-row">';
+
+  // Full-Text Search Input
+  html += '    <div class="search-input-wrap">';
+  html += '      <svg viewBox="0 0 24 24" fill="none" stroke="var(--slate)" stroke-width="2" style="width:14px;height:14px;flex-shrink:0;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
+  html += '      <input type="text" id="table-search" placeholder="Search rows…" value="' + escapeHtml(AppState.tableParams.search || '') + '" onkeyup="handleSearchInput(event)">';
+  html += '    </div>';
+
+  // Category Dropdowns (Dynamically populated from sheet columns)
+  html += '    <div class="filter-controls-group">';
+  var filterOpts = data.availableFilterOptions || {};
+  var filterKeys = Object.keys(filterOpts);
+
+  for (var f = 0; f < filterKeys.length; f++) {
+    var colName = filterKeys[f];
+    var options = filterOpts[colName] || [];
+    if (options.length === 0) continue;
+
+    var currentVal = (AppState.tableParams.filters && AppState.tableParams.filters[colName]) ? AppState.tableParams.filters[colName] : '';
+    var labelText = colName.replace(/_/g, ' ');
+
+    html += '<div class="filter-select-wrap">';
+    html += '  <select class="filter-select" onchange="handleCategoryFilterChange(\'' + escapeHtml(colName) + '\', this.value)" title="Filter by ' + escapeHtml(labelText) + '">';
+    html += '    <option value="">All ' + escapeHtml(labelText) + '</option>';
+    for (var o = 0; o < options.length; o++) {
+      var optVal = options[o];
+      var isSelected = (String(currentVal).toLowerCase() === String(optVal).toLowerCase()) ? ' selected' : '';
+      html += '    <option value="' + escapeHtml(optVal) + '"' + isSelected + '>' + escapeHtml(optVal) + '</option>';
+    }
+    html += '  </select>';
+    html += '  <span class="filter-select-arrow">▼</span>';
+    html += '</div>';
+  }
+
+  // Date Range Pickers (If sheet has a detected date column)
+  if (data.detectedDateColumn) {
+    var dateCol = data.detectedDateColumn;
+    html += '<div class="filter-date-box" title="Filter by ' + escapeHtml(dateCol) + '">';
+    html += '  <span style="color:var(--muted);font-weight:600;">' + escapeHtml(dateCol) + ':</span>';
+    html += '  <input type="date" class="filter-date-input" id="filter-date-from" value="' + escapeHtml(AppState.tableParams.dateFrom || '') + '" onchange="handleDateChange(\'' + escapeHtml(dateCol) + '\')" title="Start Date">';
+    html += '  <span style="color:var(--muted);">to</span>';
+    html += '  <input type="date" class="filter-date-input" id="filter-date-to" value="' + escapeHtml(AppState.tableParams.dateTo || '') + '" onchange="handleDateChange(\'' + escapeHtml(dateCol) + '\')" title="End Date">';
+    html += '</div>';
+  }
+
+  html += '    </div>'; // end filter-controls-group
+  html += '  </div>'; // end filter-row
+
+  // ─── 2. ACTIVE FILTERS CHIP BAR (Visible when any filter is active) ──────
+  var activeFiltersCount = 0;
+  var chipsHtml = '';
+
+  if (AppState.tableParams.search && String(AppState.tableParams.search).trim().length > 0) {
+    activeFiltersCount++;
+    chipsHtml += '<span class="filter-chip">Search: "' + escapeHtml(AppState.tableParams.search) + '" <span class="filter-chip-remove" onclick="clearSearchFilter()" title="Remove search filter">✕</span></span>';
+  }
+
+  if (AppState.tableParams.filters && typeof AppState.tableParams.filters === 'object') {
+    var activeCols = Object.keys(AppState.tableParams.filters);
+    for (var a = 0; a < activeCols.length; a++) {
+      var aCol = activeCols[a];
+      var aVal = AppState.tableParams.filters[aCol];
+      if (aVal && String(aVal).trim().length > 0) {
+        activeFiltersCount++;
+        chipsHtml += '<span class="filter-chip">' + escapeHtml(aCol.replace(/_/g, ' ')) + ': <strong>' + escapeHtml(aVal) + '</strong> <span class="filter-chip-remove" onclick="removeCategoryFilter(\'' + escapeHtml(aCol) + '\')" title="Remove filter">✕</span></span>';
+      }
+    }
+  }
+
+  if (AppState.tableParams.dateFrom || AppState.tableParams.dateTo) {
+    activeFiltersCount++;
+    var dateLabel = (AppState.tableParams.dateColumn || 'Date') + ': ' + (AppState.tableParams.dateFrom || 'Start') + ' → ' + (AppState.tableParams.dateTo || 'End');
+    chipsHtml += '<span class="filter-chip">' + escapeHtml(dateLabel) + ' <span class="filter-chip-remove" onclick="clearDateFilter()" title="Clear date filter">✕</span></span>';
+  }
+
+  if (activeFiltersCount > 0) {
+    html += '<div class="filter-active-chips">';
+    html += '  <span class="filter-count-badge">Active Filters (' + activeFiltersCount + '):</span>';
+    html += chipsHtml;
+    html += '  <button class="filter-clear-all-btn" onclick="resetTableParams()">Clear all</button>';
+    html += '</div>';
+  }
+
+  html += '</div>'; // end filter-panel
+
+  // ─── 3. RESPONSIVE DATA TABLE ────────────────────────────────────────────
+  html += '<div class="table-responsive">';
+  html += '  <table class="data-table">';
+  html += '    <thead><tr>';
+
+  var headers = data.headers || [];
+  for (var h = 0; h < headers.length; h++) {
+    var isSorted = (AppState.tableParams.sortBy === headers[h]);
+    var sortIcon = isSorted ? (AppState.tableParams.sortDir === 'desc' ? ' ▼' : ' ▲') : '';
+    html += '<th onclick="handleSort(\'' + escapeHtml(headers[h]) + '\')">' + escapeHtml(headers[h]) + sortIcon + '</th>';
+  }
+  html += '    </tr></thead>';
+  html += '    <tbody>';
+
+  var rows = data.rows || [];
+  if (rows.length === 0) {
+    html += '<tr><td colspan="' + (headers.length || 1) + '" style="text-align:center;padding:56px 20px;">';
+    html += '  <div style="margin:0 auto 12px;width:40px;height:40px;border-radius:50%;background:#f1f5f9;display:grid;place-items:center;color:var(--slate);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:20px;height:20px;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></div>';
+    html += '  <h3 style="font-size:16px;color:var(--navy);margin:0 0 6px;">No Matching Records Found</h3>';
+    if (isFiltered) {
+      html += '  <p style="font-size:13px;color:var(--muted);margin:0 0 16px;">No rows in <code>' + escapeHtml(sheetName) + '</code> match your active filters.</p>';
+      html += '  <button class="button button-secondary button-sm" onclick="resetTableParams()">Clear All Filters</button>';
+    } else {
+      html += '  <p style="font-size:13px;color:var(--muted);margin:0;">This worksheet currently contains no data records.</p>';
+    }
+    html += '</td></tr>';
+  } else {
+    for (var r = 0; r < rows.length; r++) {
+      html += '<tr>';
+      for (var c = 0; c < headers.length; c++) {
+        var cell = rows[r][headers[c]];
+        html += '<td>' + formatCellData(headers[c], cell) + '</td>';
+      }
+      html += '</tr>';
+    }
+  }
+
+  html += '    </tbody>';
+  html += '  </table>';
+  html += '</div>';
+
+  // ─── 4. PAGINATION CONTROLS ──────────────────────────────────────────────
+  html += '<div class="table-pagination">';
+  html += '  <span>Page ' + data.page + ' of ' + Math.max(1, data.totalPages) + ' (' + totalRows + ' rows' + (isFiltered ? ' filtered from ' + unfilteredTotalRows : '') + ')</span>';
+  html += '  <div style="display:flex;gap:8px;">';
+  html += '    <button class="button button-secondary button-sm" onclick="changeTablePage(' + (data.page - 1) + ')" ' + (data.page <= 1 ? 'disabled' : '') + '>Previous</button>';
+  html += '    <button class="button button-secondary button-sm" onclick="changeTablePage(' + (data.page + 1) + ')" ' + (data.page >= data.totalPages ? 'disabled' : '') + '>Next</button>';
+  html += '  </div>';
+  html += '</div>';
+
+  html += '</div>'; // end table-card
+
+  container.innerHTML = html;
+}
+
+// ─── Table Query Helpers (Filters, Search, Sort, Pagination) ────────────────
+
+var searchDebounceTimer = null;
+function handleSearchInput(event) {
+  clearTimeout(searchDebounceTimer);
+  var val = event.target.value;
+  searchDebounceTimer = setTimeout(function() {
+    AppState.tableParams.search = val;
+    AppState.tableParams.page = 1;
+    loadSheetTable(AppState.currentSheetName);
+  }, 400);
+}
+
+function handleCategoryFilterChange(col, val) {
+  if (!AppState.tableParams.filters) AppState.tableParams.filters = {};
+  if (val && String(val).trim().length > 0) {
+    AppState.tableParams.filters[col] = String(val).trim();
+  } else {
+    delete AppState.tableParams.filters[col];
+  }
+  AppState.tableParams.page = 1;
+  loadSheetTable(AppState.currentSheetName);
+}
+
+function removeCategoryFilter(col) {
+  if (AppState.tableParams.filters) {
+    delete AppState.tableParams.filters[col];
+  }
+  AppState.tableParams.page = 1;
+  loadSheetTable(AppState.currentSheetName);
+}
+
+function handleDateChange(dateCol) {
+  var from = document.getElementById('filter-date-from') ? document.getElementById('filter-date-from').value : null;
+  var to = document.getElementById('filter-date-to') ? document.getElementById('filter-date-to').value : null;
+  AppState.tableParams.dateColumn = dateCol;
+  AppState.tableParams.dateFrom = from || null;
+  AppState.tableParams.dateTo = to || null;
+  AppState.tableParams.page = 1;
+  loadSheetTable(AppState.currentSheetName);
+}
+
+function clearDateFilter() {
+  AppState.tableParams.dateFrom = null;
+  AppState.tableParams.dateTo = null;
+  AppState.tableParams.page = 1;
+  loadSheetTable(AppState.currentSheetName);
+}
+
+function clearSearchFilter() {
+  AppState.tableParams.search = '';
+  AppState.tableParams.page = 1;
+  loadSheetTable(AppState.currentSheetName);
+}
+
+function handleSort(colName) {
+  if (AppState.tableParams.sortBy === colName) {
+    AppState.tableParams.sortDir = (AppState.tableParams.sortDir === 'asc') ? 'desc' : 'asc';
+  } else {
+    AppState.tableParams.sortBy = colName;
+    AppState.tableParams.sortDir = 'asc';
+  }
+  AppState.tableParams.page = 1;
+  loadSheetTable(AppState.currentSheetName);
+}
+
+function changeTablePage(p) {
+  if (p < 1) return;
+  AppState.tableParams.page = p;
+  loadSheetTable(AppState.currentSheetName);
+}
+
+function resetTableParams() {
+  AppState.tableParams = {
+    page: 1,
+    pageSize: 50,
+    sortBy: null,
+    sortDir: 'asc',
+    search: '',
+    filters: {},
+    dateColumn: null,
+    dateFrom: null,
+    dateTo: null
+  };
+  loadSheetTable(AppState.currentSheetName);
+}
+
+// ─── Overview & Division Client-Side Search Filters ─────────────────────────
+
+var currentOverviewCategory = 'ALL';
+function setOverviewCategoryFilter(cat, btn) {
+  currentOverviewCategory = cat;
+  var pills = document.querySelectorAll('#overview-category-pills .filter-pill-tab');
+  pills.forEach(function(p) { p.classList.remove('active'); });
+  if (btn) btn.classList.add('active');
+  filterOverviewDivisions();
+}
+
+function filterOverviewDivisions() {
+  var q = (document.getElementById('overview-division-search') ? document.getElementById('overview-division-search').value : '').toLowerCase().trim();
+  var cards = document.querySelectorAll('#divisions-grid .service-card');
+  var visibleCount = 0;
+
+  cards.forEach(function(card) {
+    var text = card.textContent.toLowerCase();
+    var divKey = card.getAttribute('data-division-key') || '';
+    var matchesSearch = !q || text.indexOf(q) !== -1;
+    var matchesCategory = true;
+
+    if (currentOverviewCategory === 'MACHINING') {
+      matchesCategory = (divKey === 'PRODUCTION' || divKey === 'MAINTENANCE');
+    } else if (currentOverviewCategory === 'QUALITY') {
+      matchesCategory = (divKey === 'QAQC' || divKey === 'HSE');
+    } else if (currentOverviewCategory === 'SUPPLY') {
+      matchesCategory = (divKey === 'SUPPLY_CHAIN' || divKey === 'LOGISTICS');
+    } else if (currentOverviewCategory === 'COMMERCIAL') {
+      matchesCategory = (divKey === 'FINANCE' || divKey === 'SALES' || divKey === 'RND' || divKey === 'HR' || divKey === 'IT');
+    }
+
+    if (matchesSearch && matchesCategory) {
+      card.style.display = 'flex';
+      visibleCount++;
+    } else {
+      card.style.display = 'none';
+    }
+  });
+
+  var emptyNotice = document.getElementById('overview-division-empty');
+  if (!emptyNotice && visibleCount === 0) {
+    var notice = document.createElement('div');
+    notice.id = 'overview-division-empty';
+    notice.className = 'empty-state-box';
+    notice.style.gridColumn = '1 / -1';
+    notice.innerHTML = '<div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:36px;height:36px;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></div><div class="empty-state-title">No Divisions Found</div><div class="empty-state-desc">No plant divisions match your search or category filter.</div><button class="button button-secondary button-sm" onclick="clearOverviewDivisionFilters()">Reset Division Filters</button>';
+    var grid = document.getElementById('divisions-grid');
+    if (grid) grid.appendChild(notice);
+  } else if (emptyNotice) {
+    emptyNotice.style.display = visibleCount === 0 ? 'block' : 'none';
+  }
+}
+
+function clearOverviewDivisionFilters() {
+  var input = document.getElementById('overview-division-search');
+  if (input) input.value = '';
+  currentOverviewCategory = 'ALL';
+  var pills = document.querySelectorAll('#overview-category-pills .filter-pill-tab');
+  pills.forEach(function(p, i) { if (i === 0) p.classList.add('active'); else p.classList.remove('active'); });
+  filterOverviewDivisions();
+}
+
+function filterDivisionSheets() {
+  var q = (document.getElementById('division-sheet-search') ? document.getElementById('division-sheet-search').value : '').toLowerCase().trim();
+  var cards = document.querySelectorAll('#division-sheets-grid .sheet-card');
+  var visibleCount = 0;
+
+  cards.forEach(function(card) {
+    var name = (card.getAttribute('data-sheet-name') || '').toLowerCase();
+    if (!q || name.indexOf(q) !== -1) {
+      card.style.display = 'block';
+      visibleCount++;
+    } else {
+      card.style.display = 'none';
+    }
+  });
+
+  var counter = document.getElementById('division-sheets-counter');
+  if (counter) {
+    counter.textContent = 'Showing ' + visibleCount + ' of ' + cards.length + ' worksheets';
+  }
+}
+
+// ─── View 4: Policy Audit (RBAC) Landing View ──────────────────────────────
+
+function navigateToAuditView() {
+  AppState.currentView = 'audit';
+  AppState.currentDivisionKey = null;
+  AppState.currentSheetName = null;
+
+  closeMobileSidebar();
+  setActiveSidebarItem('nav-item-audit');
+  updateTopbarBreadcrumb('Policy Audit (RBAC)');
+
+  hideAllViews();
+  document.getElementById('view-audit').style.display = 'block';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  if (!AppState.auditData) {
+    executeAuditTestSuite();
+  }
+}
+
+function executeAuditTestSuite() {
+  var list = document.getElementById('audit-results-list');
+  var btn = document.getElementById('btn-run-audit');
+
+  if (btn) btn.disabled = true;
+  list.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Executing 22 server-side policy assertions across all 4 roles and 11 divisions…</span></div>';
+
+  google.script.run
+    .withSuccessHandler(function(report) {
+      if (btn) btn.disabled = false;
+      if (!report || !report.data) {
+        list.innerHTML = '<div class="test-badge-row test-fail">Test execution returned invalid payload.</div>';
+        return;
+      }
+
+      AppState.auditData = report.data;
+      var d = report.data;
+
+      // Update Audit KPI Cards
+      document.getElementById('audit-stat-total').textContent = d.total;
+      document.getElementById('audit-stat-passed').textContent = d.passed;
+      document.getElementById('audit-stat-failed').textContent = d.failed;
+      document.getElementById('audit-stat-duration').textContent = d.durationMs + ' ms';
+      document.getElementById('audit-timestamp').textContent = 'Executed at: ' + d.timestamp;
+
+      // Render Assertion Results List
+      var html = '';
+      var passSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:16px;height:16px;color:var(--success);flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg>';
+      var failSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:16px;height:16px;color:var(--crimson);flex-shrink:0;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+      for (var i = 0; i < d.results.length; i++) {
+        var t = d.results[i];
+        html += '<div class="test-badge-row ' + (t.passed ? 'test-pass' : 'test-fail') + '">';
+        html += '  <span style="display:inline-flex;align-items:center;padding-top:2px;">' + (t.passed ? passSvg : failSvg) + '</span>';
+        html += '  <div style="flex:1;">';
+        html += '    <strong style="color:var(--navy);">' + escapeHtml(t.testName) + '</strong>';
+        html += '    <div style="font-size:11.5px;margin-top:2px;opacity:0.9;">' + escapeHtml(t.details) + '</div>';
+        html += '  </div>';
+        html += '</div>';
+      }
+
+      list.innerHTML = html;
+      showToast('Audit complete: ' + d.passed + ' of ' + d.total + ' passed', 'info');
+    })
+    .withFailureHandler(function(err) {
+      if (btn) btn.disabled = false;
+      list.innerHTML = '<div class="test-badge-row test-fail">Execution Error: ' + escapeHtml(err.message) + '</div>';
+      showToast('Audit error: ' + err.message, 'error');
+    })
+    .api_runAccessTests();
+}
+
+// ─── View 5: System Health & Diagnostics Landing View ───────────────────────
+
+function navigateToHealthView() {
+  AppState.currentView = 'health';
+  AppState.currentDivisionKey = null;
+  AppState.currentSheetName = null;
+
+  closeMobileSidebar();
+  setActiveSidebarItem('nav-item-health');
+  updateTopbarBreadcrumb('System Health & Diagnostics');
+
+  hideAllViews();
+  document.getElementById('view-health').style.display = 'block';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  loadHealthData();
+}
+
+function loadHealthData() {
+  var container = document.getElementById('telemetry-cards-container');
+  container.innerHTML = '<div class="view-loading-box" style="grid-column:1/-1;"><div class="view-loading-spinner"></div><span>Querying Google Apps Script health telemetry…</span></div>';
+
+  google.script.run
+    .withSuccessHandler(function(response) {
+      if (!response.ok) {
+        container.innerHTML = '<div class="empty-state-box" style="grid-column:1/-1;"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" style="width:36px;height:36px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 1 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div><div class="empty-state-title">Diagnostics Error</div><div class="empty-state-desc">' + escapeHtml(response.error.message) + '</div></div>';
+        return;
+      }
+      AppState.healthData = response.data;
+      renderHealthData(response.data);
+    })
+    .withFailureHandler(function(err) {
+      container.innerHTML = '<div class="empty-state-box" style="grid-column:1/-1;"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" style="width:36px;height:36px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 1 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div><div class="empty-state-title">Telemetry Error</div><div class="empty-state-desc">' + escapeHtml(err.message) + '</div></div>';
+    })
+    .api_healthCheck(AppState.sessionToken);
+}
+
+function renderHealthData(data) {
+  var container = document.getElementById('telemetry-cards-container');
+  var html = '';
+
+  // 1. Google Account & Identity Card
+  html += '<div class="telemetry-card">';
+  html += '  <div class="telemetry-card-title">Google Identity Session</div>';
+  html += '  <div class="telemetry-card-body">';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Status</span><span class="telemetry-val" style="color:var(--success);">' + (data.authenticated ? '● Authenticated' : '○ Anonymous') + '</span></div>';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Detected Email</span><span class="telemetry-val">' + escapeHtml(data.email || 'None') + '</span></div>';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Role Assigned</span><span class="telemetry-val">' + (data.roleAssigned ? 'Yes' : 'No') + '</span></div>';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Role Key</span><span class="telemetry-val">' + escapeHtml(data.role || 'Unassigned') + '</span></div>';
+  html += '  </div>';
+  html += '</div>';
+
+  // 2. Google Sheets Workbook Connection Card
+  html += '<div class="telemetry-card">';
+  html += '  <div class="telemetry-card-title">Live Workbook Connectivity</div>';
+  html += '  <div class="telemetry-card-body">';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Configured</span><span class="telemetry-val">' + (data.workbookConfigured ? 'Yes (ID Set)' : 'No') + '</span></div>';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Accessible via API</span><span class="telemetry-val" style="color:' + (data.workbookAccessible ? 'var(--success)' : 'var(--crimson)') + ';">' + (data.workbookAccessible ? '● Online & Readable' : '● Inaccessible') + '</span></div>';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Access Mode</span><span class="telemetry-val">Read-Only</span></div>';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Source ID</span><span class="telemetry-val">1pPHWnZLLnd...</span></div>';
+  html += '  </div>';
+  html += '</div>';
+
+  // 3. Operational Registry Card
+  html += '<div class="telemetry-card">';
+  html += '  <div class="telemetry-card-title">Division Registry</div>';
+  html += '  <div class="telemetry-card-body">';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Total Divisions</span><span class="telemetry-val">' + (data.divisionsCount || 11) + ' Registered</span></div>';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Prefix Enforcement</span><span class="telemetry-val">Active (11 Prefixes)</span></div>';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Role Hierarchy</span><span class="telemetry-val">4 Tiers (Board, CEO, COO, Dept Head)</span></div>';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Security Gate</span><span class="telemetry-val">Server-Side Enforced</span></div>';
+  html += '  </div>';
+  html += '</div>';
+
+  // 4. Server Runtime Telemetry Card
+  html += '<div class="telemetry-card">';
+  html += '  <div class="telemetry-card-title">Apps Script Server Telemetry</div>';
+  html += '  <div class="telemetry-card-body">';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Runtime Engine</span><span class="telemetry-val">Google V8 Engine</span></div>';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Time Zone</span><span class="telemetry-val">Asia/Kolkata</span></div>';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Server Timestamp</span><span class="telemetry-val" style="font-size:11px;">' + escapeHtml(data.timestamp || '—') + '</span></div>';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Portal Version</span><span class="telemetry-val">v2.4 Live</span></div>';
+  html += '  </div>';
+  html += '</div>';
+
+  container.innerHTML = html;
+}
+
+// ─── General UI Helpers & View Switcher ─────────────────────────────────────
+
+function hideAllViews() {
+  var vOverview = document.getElementById('view-overview');
+  var vDivision = document.getElementById('view-division');
+  var vSheet = document.getElementById('view-sheet');
+  var vAudit = document.getElementById('view-audit');
+  var vHealth = document.getElementById('view-health');
+  var vAdmin = document.getElementById('view-admin-users');
+
+  if (vOverview) vOverview.style.display = 'none';
+  if (vDivision) vDivision.style.display = 'none';
+  if (vSheet) vSheet.style.display = 'none';
+  if (vAudit) vAudit.style.display = 'none';
+  if (vHealth) vHealth.style.display = 'none';
+  if (vAdmin) vAdmin.style.display = 'none';
+}
+
+function refreshCurrentView() {
+  if (AppState.currentView === 'overview') {
+    loadOverview();
+  } else if (AppState.currentView === 'division') {
+    navigateToDivision(AppState.currentDivisionKey);
+  } else if (AppState.currentView === 'sheet') {
+    loadSheetTable(AppState.currentSheetName);
+  } else if (AppState.currentView === 'audit') {
+    executeAuditTestSuite();
+  } else if (AppState.currentView === 'health') {
+    loadHealthData();
+  } else if (AppState.currentView === 'admin-users') {
+    loadAdminUserAssignments();
+  }
+  showToast('Live data refreshed from Google Sheets', 'info');
+}
+
+// ─── View: Super-Admin User & Division Assignments ──────────────────────────
+
+function navigateToAdminUsersView() {
+  if (!AppState.user || !AppState.user.isAdmin) {
+    showToast('Super-admin authorization required.', 'error');
+    navigateToOverview();
+    return;
+  }
+
+  AppState.currentView = 'admin-users';
+  AppState.currentDivisionKey = null;
+  AppState.currentSheetName = null;
+
+  closeMobileSidebar();
+  setActiveSidebarItem('nav-item-admin-users');
+  updateTopbarBreadcrumb('Administration / User Assignments');
+
+  hideAllViews();
+  var vAdmin = document.getElementById('view-admin-users');
+  if (vAdmin) vAdmin.style.display = 'block';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  loadAdminUserAssignments();
+}
+
+function loadAdminUserAssignments() {
+  var tbody = document.getElementById('admin-assignments-table-body');
+  if (tbody) {
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:36px;color:var(--slate);"><div class="view-loading-spinner" style="margin:0 auto 12px;"></div>Loading user assignments from server…</td></tr>';
+  }
+
+  google.script.run
+    .withSuccessHandler(renderAdminUserAssignments)
+    .withFailureHandler(function(err) {
+      if (tbody) {
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:36px;color:var(--crimson);">Failed to load assignments: ' + escapeHtml(err.message) + '</td></tr>';
+      }
+      showToast('Admin error: ' + err.message, 'error');
+    })
+    .api_getUserAssignments(AppState.sessionToken);
+}
+
+function renderAdminUserAssignments(response) {
+  var tbody = document.getElementById('admin-assignments-table-body');
+  var countBadge = document.getElementById('admin-assignments-count');
+  if (!tbody) return;
+
+  if (!response || !response.ok) {
+    var errMsg = (response && response.error) ? response.error.message : 'Failed to retrieve assignments.';
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:36px;color:var(--crimson);">' + escapeHtml(errMsg) + '</td></tr>';
+    return;
+  }
+
+  var list = response.data || [];
+  if (countBadge) {
+    countBadge.textContent = list.length + ' Registered Entries';
+  }
+
+  if (list.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:36px;color:var(--slate);">No user assignments found.</td></tr>';
+    return;
+  }
+
+  var html = '';
+  for (var i = 0; i < list.length; i++) {
+    var u = list[i];
+    var divLabel = u.divisionLabel || 'All Authorized Divisions';
+    var iconSvg = getDivisionSvgIcon(u.divisionKey);
+    var isPlaceholder = u.isPlaceholder === true;
+    var isSuperAdmin = (u.email === 'sudarsandiwaghar11@gmail.com');
+
+    var emailDisplay = isPlaceholder 
+      ? '<span class="status-pill status-pill-placeholder">[Unassigned - Inactive Placeholder]</span>' 
+      : '<strong style="color:var(--navy);font-family:var(--font-mono);font-size:13px;">' + escapeHtml(u.email) + '</strong>';
+
+    var statusDisplay = isPlaceholder
+      ? '<span class="status-pill status-pill-inactive">Inactive</span>'
+      : (u.status === 'ACTIVE'
+          ? '<span class="status-pill status-pill-active">● Active</span>'
+          : '<span class="status-pill status-pill-inactive">Deactivated</span>');
+
+    html += '<tr>';
+    html += '  <td><div style="display:flex;align-items:center;gap:8px;"><span class="sidebar-link-icon" style="display:inline-flex;width:18px;height:18px;color:var(--accent-blue);">' + iconSvg + '</span><span style="font-weight:600;color:var(--navy);">' + escapeHtml(divLabel) + '</span></div></td>';
+    html += '  <td>' + emailDisplay + '</td>';
+    html += '  <td><span style="font-weight:600;font-size:12.5px;color:var(--neutral);">' + escapeHtml(u.roleLabel || u.role) + '</span></td>';
+    html += '  <td>' + statusDisplay + '</td>';
+    html += '  <td style="text-align:right;white-space:nowrap;">';
+    if (!isPlaceholder) {
+      html += '    <button class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;margin-right:6px;" onclick="editAdminUser(\'' + escapeHtml(u.email) + '\', \'' + escapeHtml(u.divisionKey || '') + '\', \'' + escapeHtml(u.role || 'DEPARTMENT_HEAD') + '\', \'' + escapeHtml(u.status || 'ACTIVE') + '\')">Edit</button>';
+      if (!isSuperAdmin) {
+        html += '    <button class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;color:var(--crimson);border-color:var(--red-border);" onclick="deleteAdminUser(\'' + escapeHtml(u.email) + '\')">✕ Remove</button>';
+      }
+    } else {
+      html += '    <button class="button button-primary button-sm" style="padding:4px 10px;font-size:11.5px;" onclick="assignPlaceholderDivision(\'' + escapeHtml(u.divisionKey || '') + '\')">+ Assign Email</button>';
+    }
+    html += '  </td>';
+    html += '</tr>';
+  }
+
+  tbody.innerHTML = html;
+}
+
+function assignPlaceholderDivision(divisionKey) {
+  resetAdminUserForm();
+  var divSel = document.getElementById('admin-user-division');
+  if (divSel && divisionKey) {
+    divSel.value = divisionKey;
+  }
+  var emailInput = document.getElementById('admin-user-email');
+  if (emailInput) {
+    emailInput.focus();
+  }
+  var panel = document.getElementById('admin-form-panel');
+  if (panel) panel.scrollIntoView({ behavior: 'smooth' });
+}
+
+function editAdminUser(email, divisionKey, roleKey, status) {
+  var emailInput = document.getElementById('admin-user-email');
+  var divSel = document.getElementById('admin-user-division');
+  var roleSel = document.getElementById('admin-user-role');
+  var statusSel = document.getElementById('admin-user-status');
+  var heading = document.getElementById('admin-form-heading');
+
+  if (emailInput) emailInput.value = email;
+  if (divSel) divSel.value = divisionKey || '';
+  if (roleSel) roleSel.value = roleKey || 'DEPARTMENT_HEAD';
+  if (statusSel) statusSel.value = status || 'ACTIVE';
+  if (heading) heading.textContent = 'Update Assignment: ' + email;
+
+  var panel = document.getElementById('admin-form-panel');
+  if (panel) panel.scrollIntoView({ behavior: 'smooth' });
+}
+
+function resetAdminUserForm() {
+  var form = document.getElementById('admin-user-assignment-form');
+  if (form) form.reset();
+  var pwdInput = document.getElementById('admin-user-password');
+  if (pwdInput) pwdInput.value = '';
+  var heading = document.getElementById('admin-form-heading');
+  if (heading) heading.textContent = 'Assign Real Google Account to Plant Division';
+}
+
+function submitAdminUserAssignment() {
+  var email = (document.getElementById('admin-user-email') ? document.getElementById('admin-user-email').value : '').toLowerCase().trim();
+  var divisionKey = document.getElementById('admin-user-division') ? document.getElementById('admin-user-division').value : '';
+  var roleKey = document.getElementById('admin-user-role') ? document.getElementById('admin-user-role').value : 'DEPARTMENT_HEAD';
+  var status = document.getElementById('admin-user-status') ? document.getElementById('admin-user-status').value : 'ACTIVE';
+  var password = document.getElementById('admin-user-password') ? document.getElementById('admin-user-password').value : '';
+
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    showToast('Please enter a valid Google email address.', 'error');
+    return;
+  }
+
+  var btn = document.getElementById('btn-save-assignment');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Saving…';
+  }
+
+  var payload = {
+    email: email,
+    divisionKey: divisionKey,
+    roleKey: roleKey,
+    status: status,
+    password: password
+  };
+
+  google.script.run
+    .withSuccessHandler(function(response) {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Save Assignment';
+      }
+      if (!response.ok) {
+        showToast('Error saving: ' + response.error.message, 'error');
+        return;
+      }
+      showToast('Assignment saved for ' + email, 'info');
+      resetAdminUserForm();
+      loadAdminUserAssignments();
+    })
+    .withFailureHandler(function(err) {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Save Assignment';
+      }
+      showToast('Server error: ' + err.message, 'error');
+    })
+    .api_saveUserAssignment(payload, AppState.sessionToken);
+}
+
+function deleteAdminUser(email) {
+  if (!confirm('Are you sure you want to remove the assignment for ' + email + '?')) {
+    return;
+  }
+
+  google.script.run
+    .withSuccessHandler(function(response) {
+      if (!response.ok) {
+        showToast('Error: ' + response.error.message, 'error');
+        return;
+      }
+      showToast('Assignment removed for ' + email, 'info');
+      loadAdminUserAssignments();
+    })
+    .withFailureHandler(function(err) {
+      showToast('Server error: ' + err.message, 'error');
+    })
+    .api_deleteUserAssignment(email, AppState.sessionToken);
+}
+
+
+function showToast(message, type) {
+  var box = document.getElementById('toast-container');
+  var toast = document.createElement('div');
+  toast.className = 'toast';
+  toast.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;flex-shrink:0;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg> <span>' + escapeHtml(message) + '</span>';
+  box.appendChild(toast);
+  setTimeout(function() {
+    toast.remove();
+  }, 3500);
+}
+
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+</script>
