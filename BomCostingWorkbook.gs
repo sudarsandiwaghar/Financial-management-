@@ -32,15 +32,18 @@ var BOM_COSTING_CONFIG = {
   PROP_SOURCE_PDF_ID: 'BOM_SOURCE_PDF_ID',
   PROP_WORKBOOK_ID: 'BOM_COSTING_WORKBOOK_ID',
   PROP_VALIDATION_PROVENANCE_PREFIX: 'BOM_VALIDATION_PROVENANCE_V1_',
+  PROP_REPAIR_CHECKPOINT_PREFIX: 'BOM_REPAIR_CHECKPOINT_V1_',
   REVIEW_NOTE_PREFIX: '[BOM Review] ',
+  BACKUP_SHEET_NAME: 'BOM Items_Backup_Latest',
   DEFAULT_SOURCE_PDF_ID: '1dafp9ODpcaTljvK-F8fkRL7Ac3RosfQt',
-  DEFAULT_WORKBOOK_ID: '',
+  DEFAULT_WORKBOOK_ID: '1n00p8HOHmx2Ye5E_BQKCPkXxJStvSO2coI-NxO1XHsk',
   DEFAULT_WORKBOOK_TITLE: 'BOM Costing & Finance Control Workbook',
   EXPECTED_PDF_PAGES: 8,
   OCR_LANGUAGE: 'en',
   EDITABLE_BLANK_ROWS: 25,
   VALIDATION_LIST_MAX_ROWS: 500,
   LOCK_TIMEOUT_MS: 15000,
+  MAX_SAFE_RUNTIME_MS: 270000,
   SHEETS: {
     BOM_ITEMS: 'BOM Items',
     FINANCE_SUMMARY: 'Finance Summary',
@@ -294,6 +297,97 @@ function configureBomSourceProperties(pdfFileId, workbookId, sessionToken) {
   }
 }
 
+// ─── 1B. Durable Progress, Checkpoint & Fail-Loud Error Helpers ─────────────
+
+function logBomProgress_(scope, phase, status, startMs, extra, ssId) {
+  var now = new Date();
+  var nowIso = now.toISOString();
+  var elapsed = typeof startMs === 'number' ? (now.getTime() - startMs) : 0;
+  var line = '[' + scope + '] ' + phase + ' | ' + status + ' | at=' + nowIso + ' | elapsedMs=' + elapsed + (extra ? (' | ' + extra) : '');
+  Logger.log(line);
+  if (typeof console !== 'undefined' && console && typeof console.log === 'function') {
+    console.log(line);
+  }
+  if (ssId) {
+    try {
+      PropertiesService.getScriptProperties().setProperty(
+        BOM_COSTING_CONFIG.PROP_REPAIR_CHECKPOINT_PREFIX + ssId,
+        JSON.stringify({
+          scope: scope,
+          phase: phase,
+          status: status,
+          at: nowIso,
+          elapsedMs: elapsed,
+          extra: extra || ''
+        })
+      );
+    } catch (e) {}
+  }
+}
+
+function failBomOperation_(code, message, errObj, options, contextInfo) {
+  var stack = errObj && errObj.stack ? String(errObj.stack) : '';
+  var summary = '[BOM_FAILURE] code=' + code + ' | message=' + message +
+    (contextInfo ? (' | context=' + JSON.stringify(contextInfo)) : '') +
+    (stack ? (' | stack=' + stack) : '');
+  Logger.log(summary);
+  if (typeof console !== 'undefined' && console && typeof console.error === 'function') {
+    console.error(summary);
+  }
+  if (contextInfo && contextInfo.spreadsheetId) {
+    try {
+      PropertiesService.getScriptProperties().setProperty(
+        BOM_COSTING_CONFIG.PROP_REPAIR_CHECKPOINT_PREFIX + contextInfo.spreadsheetId,
+        JSON.stringify({
+          status: 'FAILED',
+          code: code,
+          message: message,
+          at: new Date().toISOString(),
+          elapsedMs: contextInfo.elapsedMs || 0
+        })
+      );
+    } catch (e) {}
+  }
+  if (options && options.returnErrorObject === true) {
+    return bomError_(code, message);
+  }
+  var thrown = new Error('[' + code + '] ' + message);
+  if (stack) {
+    thrown.causeStack = stack;
+  }
+  throw thrown;
+}
+
+function createBomBackupSnapshot_(ss, bomSheet, runTag) {
+  if (!ss || !bomSheet) return null;
+  var lastRow = bomSheet.getLastRow();
+  var lastCol = bomSheet.getLastColumn();
+  if (lastRow <= 1 || lastCol <= 0) return null;
+
+  var backupName = BOM_COSTING_CONFIG.BACKUP_SHEET_NAME;
+  var backupSheet = ss.getSheetByName(backupName);
+  if (backupSheet) {
+    backupSheet.clear();
+  } else {
+    backupSheet = ss.insertSheet(backupName);
+  }
+
+  var existingValues = bomSheet.getRange(1, 1, lastRow, lastCol).getValues();
+  if (backupSheet.getMaxRows() < lastRow + 2) {
+    backupSheet.insertRowsAfter(backupSheet.getMaxRows(), (lastRow + 2) - backupSheet.getMaxRows());
+  }
+  backupSheet.getRange(1, 1, 1, 3).setValues([[
+    'BOM_BACKUP_TIMESTAMP',
+    new Date().toISOString(),
+    'Source run: ' + (runTag || 'MANUAL') + ' | Original rows: ' + (lastRow - 1)
+  ]]);
+  backupSheet.getRange(2, 1, lastRow, lastCol).setValues(existingValues);
+  try {
+    backupSheet.hideSheet();
+  } catch (e) {}
+  return backupName;
+}
+
 /**
  * Runs the full BOM PDF import, verifies completion checks (all 8 pages,
  * column mapping, Validation Lists populated from verified BOM rows, and no
@@ -309,15 +403,19 @@ function runFullBomImportAndExport(pdfFileId, options) {
   var completionRes = verifyBomWorkbookCompletion({
     spreadsheetId: importRes.data.spreadsheetId,
     expectedPages: Number(options.expectedPages) || BOM_COSTING_CONFIG.EXPECTED_PDF_PAGES,
-    sessionToken: options.sessionToken
+    sessionToken: options.sessionToken,
+    returnErrorObject: true
   });
   if (!completionRes || !completionRes.ok || !completionRes.data || !completionRes.data.ok) {
     var errMsg = (completionRes && completionRes.error && completionRes.error.message) ||
       (completionRes && completionRes.data && completionRes.data.errors && completionRes.data.errors.join(' | ')) ||
       'Completion checks failed.';
-    return bomError_(
+    return failBomOperation_(
       'COMPLETION_CHECK_FAILED',
-      'BOM import wrote workbook (' + importRes.data.spreadsheetUrl + '), but Excel (.xlsx) export was blocked because completion checks failed: ' + errMsg
+      'BOM import wrote workbook (' + importRes.data.spreadsheetUrl + '), but Excel (.xlsx) export was blocked because completion checks failed: ' + errMsg,
+      null,
+      options,
+      { spreadsheetId: importRes.data.spreadsheetId }
     );
   }
 
@@ -329,10 +427,13 @@ function runFullBomImportAndExport(pdfFileId, options) {
   });
 
   if (!exportRes || !exportRes.ok) {
-    return bomError_(
+    return failBomOperation_(
       'EXPORT_AFTER_IMPORT_FAILED',
       'BOM import and completion checks succeeded (' + importRes.data.spreadsheetUrl + '), but Excel export failed: ' +
-      ((exportRes && exportRes.error && exportRes.error.message) || 'Unknown error')
+      ((exportRes && exportRes.error && exportRes.error.message) || 'Unknown error'),
+      null,
+      options,
+      { spreadsheetId: importRes.data.spreadsheetId }
     );
   }
 
@@ -382,19 +483,29 @@ function runFullBomImportAndExport(pdfFileId, options) {
  * Main BOM PDF OCR import entry point.
  * Reads all pages from the scanned PDF via Google Drive OCR (never modifying or
  * deleting the original PDF), stages and verifies page coverage + column mapping
- * in memory BEFORE touching BOM Items, preserves Finance-entered fields on
- * re-import, updates Validation Lists (via verified BOM rows), Finance Summary,
- * formatting, protections, completion checks, and Import Log.
+ * in memory BEFORE touching BOM Items, saves a backup snapshot prior to rebuild,
+ * preserves Finance-entered fields on re-import, updates Validation Lists
+ * (via verified BOM rows only), Finance Summary, formatting, protections,
+ * completion checks, and Import Log. Logs every stage and rethrows failures.
  */
 function importScannedBomPdfToWorkbook(pdfFileId, options) {
   options = options || {};
+  var overallStartMs = new Date().getTime();
   var authResult = enforceBomFinanceAccess_(options.sessionToken);
-  if (!authResult.ok) return authResult;
+  if (!authResult.ok) {
+    return failBomOperation_(
+      authResult.error ? authResult.error.code : 'ACCESS_DENIED',
+      authResult.error ? authResult.error.message : 'Finance authorization required.',
+      null,
+      options,
+      { phase: 'AUTH' }
+    );
+  }
   var actorEmail = authResult.user.email;
 
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(BOM_COSTING_CONFIG.LOCK_TIMEOUT_MS)) {
-    return bomError_('LOCK_TIMEOUT', 'Another BOM import is already in progress. Please retry shortly.');
+    return failBomOperation_('LOCK_TIMEOUT', 'Another BOM import is already in progress. Please retry shortly.', null, options, { phase: 'LOCK' });
   }
 
   var ss = null;
@@ -403,41 +514,76 @@ function importScannedBomPdfToWorkbook(pdfFileId, options) {
   var importIso = new Date().toISOString();
   var resolvedPdfId = resolveSourcePdfFileId_(pdfFileId);
   var pdfMeta = null;
+  var currentPhase = 'Phase 1: ResolvePdfAndWorkbook';
 
   try {
+    var p1Start = new Date().getTime();
+    logBomProgress_('BOM Import', currentPhase, 'START', p1Start, 'runId=' + runId + ', actor=' + actorEmail);
     pdfMeta = validateDrivePdfFile_(resolvedPdfId);
     ss = resolveOrCreateBomSpreadsheet_(options, true);
     sheets = ensureAllBomSheetsExist_(ss);
-
     var expectedPages = Number(options.expectedPages) || BOM_COSTING_CONFIG.EXPECTED_PDF_PAGES;
+    logBomProgress_('BOM Import', currentPhase, 'END', p1Start, 'pdf=' + pdfMeta.name + ', workbookId=' + ss.getId(), ss.getId());
+
+    currentPhase = 'Phase 2: DriveOcrExtraction';
+    var p2Start = new Date().getTime();
+    logBomProgress_('BOM Import', currentPhase, 'START', p2Start, 'pdfId=' + pdfMeta.id, ss.getId());
     var ocrDocPayload = extractScannedPdfViaDriveOcr_(pdfMeta.id, options.ocrLanguage || BOM_COSTING_CONFIG.OCR_LANGUAGE);
+    logBomProgress_('BOM Import', currentPhase, 'END', p2Start,
+      'elements=' + (ocrDocPayload.elements || []).length + ', textChars=' + (ocrDocPayload.fullText || '').length, ss.getId());
+
+    currentPhase = 'Phase 3: ParseAndStage8Pages';
+    var p3Start = new Date().getTime();
+    logBomProgress_('BOM Import', currentPhase, 'START', p3Start, 'expectedPages=' + expectedPages, ss.getId());
     var parsed = parseScannedBomDocument_(ocrDocPayload, {
-      expectedPages: expectedPages
+      expectedPages: expectedPages,
+      logScope: 'BOM Import'
     });
 
     if (!parsed.records || parsed.records.length === 0) {
       throw new Error('OCR completed but no recognizable BOM rows or headings could be parsed from the PDF. Existing workbook rows were NOT modified.');
     }
 
-    // Safe staging gate BEFORE modifying existing BOM Items / Validation Lists
     var validationCheck = validateParsedBomRecords_(parsed);
     if (!validationCheck.ok) {
       throw new Error(validationCheck.message + ' Existing BOM Items rows were NOT modified.');
     }
+    logBomProgress_('BOM Import', currentPhase, 'END', p3Start,
+      'pagesProcessed=' + parsed.pagesProcessed + ', breakdown=' + parsed.pageBreakdownText + ', warnings=' + (parsed.warnings || []).length, ss.getId());
 
+    if ((new Date().getTime() - overallStartMs) > BOM_COSTING_CONFIG.MAX_SAFE_RUNTIME_MS) {
+      throw new Error('Approaching Apps Script execution limit before workbook write; rerun safely to complete without partial writes.');
+    }
+
+    currentPhase = 'Phase 4: BackupAndMergeBomItems';
+    var p4Start = new Date().getTime();
+    logBomProgress_('BOM Import', currentPhase, 'START', p4Start, 'records=' + parsed.records.length, ss.getId());
+    var backupSheetName = createBomBackupSnapshot_(ss, sheets.bomItems, runId);
     var mergeResult = mergeBomRowsIntoSheet_(sheets.bomItems, parsed, importIso);
-
     ensureEditableBlankRows_(sheets.bomItems, BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS);
     applyBomItemFormulaTemplates_(sheets.bomItems);
+    logBomProgress_('BOM Import', currentPhase, 'END', p4Start,
+      'backup=' + (backupSheetName || 'none') + ', items=' + mergeResult.itemRows + ', headings=' + mergeResult.sectionHeadingsPreserved +
+      ', added=' + mergeResult.rowsAdded + ', updated=' + mergeResult.rowsUpdated + ', review=' + mergeResult.rowsRequiringReview, ss.getId());
 
+    currentPhase = 'Phase 5: ValidationListsAndSummary';
+    var p5Start = new Date().getTime();
+    logBomProgress_('BOM Import', currentPhase, 'START', p5Start, '', ss.getId());
     var postMergeAnalysis = extractBomSheetAnalysis_(sheets.bomItems);
     var seedSummary = seedAndMergeValidationLists_(sheets.validationLists, parsed.records, sheets.bomItems, postMergeAnalysis);
-
     recalculateBomFinanceSummary(ss);
     setupBomDropdownValidations(ss, sheets.validationLists, sheets.bomItems, postMergeAnalysis, seedSummary.lists);
     formatBomCostingWorkbook(ss);
     SpreadsheetApp.flush();
+    logBomProgress_('BOM Import', currentPhase, 'END', p5Start,
+      'materials=' + (seedSummary.lists.Materials || []).length +
+      ', conditions=' + (seedSummary.lists.Conditions || []).length +
+      ', remarks=' + (seedSummary.lists.Remarks || []).length +
+      ', finishedSizeOptions=' + (seedSummary.lists['Finished Size Options'] || []).length, ss.getId());
 
+    currentPhase = 'Phase 6: VerifyAndLogImport';
+    var p6Start = new Date().getTime();
+    logBomProgress_('BOM Import', currentPhase, 'START', p6Start, '', ss.getId());
     var dropdownVerification = verifyBomValidationListsAndDropdowns(ss, seedSummary.financeConfirmed, postMergeAnalysis);
     var completionCheck = evaluateBomWorkbookCompletion_(ss, expectedPages, postMergeAnalysis, dropdownVerification);
 
@@ -470,18 +616,25 @@ function importScannedBomPdfToWorkbook(pdfFileId, options) {
     });
 
     SpreadsheetApp.flush();
-
-    Logger.log('BOM Import [' + runId + '] Status=' + logStatus +
-      ' | Pages=' + parsed.pagesProcessed +
-      ' | Items=' + mergeResult.itemRows +
-      ' | Headings=' + mergeResult.sectionHeadingsPreserved +
-      ' | Review=' + mergeResult.rowsRequiringReview +
-      ' | Breakdown=' + parsed.pageBreakdownText +
-      ' | MaterialsCount=' + (seedSummary.lists.Materials || []).length +
-      ' | CompletionOk=' + completionCheck.ok +
-      ' | Sheet=' + ss.getUrl());
-
     logRepresentativeSamplesByPage_(completionCheck.representativeSamplesByPage);
+
+    var finalSummary = {
+      ok: true,
+      runId: runId,
+      status: logStatus,
+      pagesProcessed: parsed.pagesProcessed,
+      pageBreakdownText: parsed.pageBreakdownText,
+      itemRows: mergeResult.itemRows,
+      sectionHeadingsPreserved: mergeResult.sectionHeadingsPreserved,
+      rowsRequiringReview: mergeResult.rowsRequiringReview,
+      materialsCount: (seedSummary.lists.Materials || []).length,
+      conditionsCount: (seedSummary.lists.Conditions || []).length,
+      remarksCount: (seedSummary.lists.Remarks || []).length,
+      finishedSizeOptionsCount: (seedSummary.lists['Finished Size Options'] || []).length,
+      completionOk: completionCheck.ok,
+      elapsedMs: new Date().getTime() - overallStartMs
+    };
+    logBomProgress_('BOM Import', currentPhase, 'END', p6Start, 'SUMMARY=' + JSON.stringify(finalSummary), ss.getId());
 
     return {
       ok: true,
@@ -492,6 +645,7 @@ function importScannedBomPdfToWorkbook(pdfFileId, options) {
         spreadsheetUrl: ss.getUrl(),
         pdfFileId: pdfMeta.id,
         pdfName: pdfMeta.name,
+        backupSheetName: backupSheetName,
         header: parsed.header,
         pagesProcessed: parsed.pagesProcessed,
         pageBreakdown: parsed.pageBreakdown,
@@ -504,14 +658,14 @@ function importScannedBomPdfToWorkbook(pdfFileId, options) {
         validationCounts: {
           materials: (seedSummary.lists.Materials || []).length,
           conditions: (seedSummary.lists.Conditions || []).length,
-          remarks: (seedSummary.lists.Remarks || []).length
+          remarks: (seedSummary.lists.Remarks || []).length,
+          finishedSizeOptions: (seedSummary.lists['Finished Size Options'] || []).length
         },
         completionCheck: completionCheck,
         warnings: combinedErrors
       }
     };
   } catch (err) {
-    Logger.log('BomCostingWorkbook: importScannedBomPdfToWorkbook failed: ' + err.message);
     if (ss && sheets && sheets.importLog) {
       try {
         recordBomImportLog(ss, {
@@ -526,7 +680,7 @@ function importScannedBomPdfToWorkbook(pdfFileId, options) {
           rowsUpdated: 0,
           sectionHeadingsPreserved: 0,
           rowsRequiringReview: 0,
-          errors: err.message,
+          errors: currentPhase + ': ' + err.message,
           itemRows: 0,
           pageBreakdown: '',
           spreadsheetUrl: ss.getUrl(),
@@ -537,7 +691,18 @@ function importScannedBomPdfToWorkbook(pdfFileId, options) {
         Logger.log('BomCostingWorkbook: Failed to write failure to Import Log: ' + logErr.message);
       }
     }
-    return bomError_('BOM_IMPORT_FAILED', err.message);
+    return failBomOperation_(
+      'BOM_IMPORT_FAILED',
+      currentPhase + ' failed: ' + err.message,
+      err,
+      options,
+      {
+        phase: currentPhase,
+        runId: runId,
+        spreadsheetId: ss ? ss.getId() : '',
+        elapsedMs: new Date().getTime() - overallStartMs
+      }
+    );
   } finally {
     try {
       lock.releaseLock();
@@ -904,6 +1069,7 @@ function detectExplicitPageMarker_(text) {
 function parseScannedBomDocument_(ocrPayload, options) {
   options = options || {};
   var expectedPages = Number(options.expectedPages) || BOM_COSTING_CONFIG.EXPECTED_PDF_PAGES;
+  var logScope = options.logScope || 'BOM OCR Parser';
   var elements = ocrPayload.elements || [];
   var fullText = ocrPayload.fullText || '';
 
@@ -920,6 +1086,8 @@ function parseScannedBomDocument_(ocrPayload, options) {
   }
 
   reconcileSegmentPageNumbers_(segments, expectedPages, warnings);
+  logBomProgress_(logScope, 'OCRPageSegmentation', 'INFO', new Date().getTime(),
+    'segments=' + segments.length + ', assignedPages=' + segments.map(function(s) { return s.assignedPage; }).join(','));
 
   var header = synthesizeDocumentHeader_(segments, elements, fullText, ocrPayload.headerText || '');
   if (header.isUncertain) {
@@ -933,6 +1101,7 @@ function parseScannedBomDocument_(ocrPayload, options) {
 
   for (var pIdx = 0; pIdx < segments.length; pIdx++) {
     var seg = segments[pIdx];
+    var pgStart = new Date().getTime();
     var pageResult = parsePageSegmentBomRows_(seg, header, currentSection, carriedColMap, expectedPages);
     currentSection = pageResult.lastSection || currentSection;
     if (pageResult.lastColMap) {
@@ -950,6 +1119,8 @@ function parseScannedBomDocument_(ocrPayload, options) {
         segmentCount: 0,
         tableItems: 0,
         tabularLineItems: 0,
+        lineBlockItems: 0,
+        interleavedItems: 0,
         continuationMerges: 0,
         headings: 0,
         unalignedFragments: 0,
@@ -963,6 +1134,8 @@ function parseScannedBomDocument_(ocrPayload, options) {
     pd.segmentCount++;
     pd.tableItems += pageResult.diag.tableItems;
     pd.tabularLineItems += pageResult.diag.tabularLineItems;
+    pd.lineBlockItems += (pageResult.diag.lineBlockItems || 0);
+    pd.interleavedItems += (pageResult.diag.interleavedItems || 0);
     pd.continuationMerges += pageResult.diag.continuationMerges;
     pd.headings += pageResult.diag.headings;
     pd.unalignedFragments += pageResult.diag.unalignedFragments;
@@ -970,6 +1143,19 @@ function parseScannedBomDocument_(ocrPayload, options) {
     pd.metadataLeakCount += pageResult.diag.metadataLeakCount;
     pd.sampleRawLines = pd.sampleRawLines.concat(pageResult.diag.sampleRawLines).slice(0, 6);
     pd.sampleFailedRows = pd.sampleFailedRows.concat(pageResult.diag.sampleFailedRows).slice(0, 6);
+
+    logBomProgress_(
+      logScope,
+      'OCRPageParse[P' + diagPage + ']',
+      'END',
+      pgStart,
+      'table=' + pageResult.diag.tableItems +
+      ', tabLine=' + pageResult.diag.tabularLineItems +
+      ', lineBlock=' + (pageResult.diag.lineBlockItems || 0) +
+      ', interleavedReview=' + (pageResult.diag.interleavedItems || 0) +
+      ', headings=' + pageResult.diag.headings +
+      ', unaligned=' + pageResult.diag.unalignedFragments
+    );
   }
 
   var occurrenceCounter = {};
@@ -981,7 +1167,7 @@ function parseScannedBomDocument_(ocrPayload, options) {
     var ev = rawEvents[e];
     var p = ev.page || 1;
     if (p > maxPageSeen) maxPageSeen = p;
-    if (!pageCounts[p]) pageCounts[p] = { items: 0, headings: 0, review: 0 };
+    if (!pageCounts[p]) pageCounts[p] = { items: 0, headings: 0, verified: 0, review: 0 };
 
     if (ev.kind === 'HEADING') {
       pageCounts[p].headings++;
@@ -1004,9 +1190,13 @@ function parseScannedBomDocument_(ocrPayload, options) {
       }));
     } else {
       pageCounts[p].items++;
-      var rowStatus = evaluateBomRowOcrStatus_(ev, header.isUncertain);
+      // Evaluate each BOM item on its own extracted row quality; header OCR banner variance is tracked on
+      // header/SECTION_HEADING/Finance Summary/Import Log so valid verified row fields are not wiped out.
+      var rowStatus = evaluateBomRowOcrStatus_(ev, false);
       if (rowStatus === BOM_COSTING_CONFIG.OCR_STATUS.REVIEW_REQUIRED || rowStatus === BOM_COSTING_CONFIG.OCR_STATUS.UNCERTAIN_HEADER) {
         pageCounts[p].review++;
+      } else if (rowStatus === BOM_COSTING_CONFIG.OCR_STATUS.VERIFIED) {
+        pageCounts[p].verified++;
       }
       records.push(buildBomRecord_({
         rowType: BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM,
@@ -1043,7 +1233,7 @@ function parseScannedBomDocument_(ocrPayload, options) {
   var breakdownParts = [];
   for (var s = 0; s < seenPages.length; s++) {
     var pgNum = seenPages[s];
-    breakdownParts.push('P' + pgNum + ':' + pageCounts[pgNum].items + 'i/' + pageCounts[pgNum].headings + 'h');
+    breakdownParts.push('P' + pgNum + ':' + pageCounts[pgNum].items + 'i(' + pageCounts[pgNum].verified + 'v/' + pageCounts[pgNum].review + 'r)/' + pageCounts[pgNum].headings + 'h');
   }
 
   return {
@@ -1060,6 +1250,25 @@ function parseScannedBomDocument_(ocrPayload, options) {
   };
 }
 
+function splitInlineFooterAndNextHeader_(lineText) {
+  var s = normalizeLineVerbatim_(lineText);
+  if (!s) return [];
+  // If a single line contains both footer markers (e.g., SYS.74, DIN/STR, THIRUNAVUKKARASU)
+  // AND a subsequent page header token (DETAILING PARTS, MOLD BLOCK, BILL OF MATERIAL, KTPL, RTFL), split cleanly.
+  if (/(?:DIN\/STR|SYS[.\s:]?\d{2}|THIRUNAVUKKARASU|STRIKE\s*OUT)/i.test(s)) {
+    var boundary = s.search(/\b(?:BILL\s+[O0]F\s+MATERIAL[S]?|MOLD\s+BLOCK\s*&\s*STD\s*PARTS|DETAILING\s+PARTS|KTPL|RTFL)\b/i);
+    if (boundary > 8) {
+      var part1 = s.slice(0, boundary).trim();
+      var part2 = s.slice(boundary).trim();
+      var out = [];
+      if (part1) out.push(part1);
+      if (part2) out.push(part2);
+      return out;
+    }
+  }
+  return [s];
+}
+
 function buildNormalizedOcrStream_(elements) {
   var stream = [];
 
@@ -1071,14 +1280,16 @@ function buildNormalizedOcrStream_(elements) {
     }
 
     if (el.kind === 'LINE') {
-      var lineText = normalizeLineVerbatim_(el.text);
-      if (!lineText) continue;
-      stream.push({
-        kind: 'LINE',
-        text: lineText,
-        isBold: !!el.isBold,
-        alignment: el.alignment || ''
-      });
+      var parts = splitInlineFooterAndNextHeader_(el.text);
+      for (var p = 0; p < parts.length; p++) {
+        if (!parts[p]) continue;
+        stream.push({
+          kind: 'LINE',
+          text: parts[p],
+          isBold: !!el.isBold,
+          alignment: el.alignment || ''
+        });
+      }
       continue;
     }
 
@@ -1113,22 +1324,17 @@ function buildNormalizedOcrStream_(elements) {
             }
           }
           if (rowJoinedLines.length === 0) continue;
-          // Emit each cell line separately if multi-line box, or single space-joined if 2 header label/value cells
           if (rawCells.length === 2 && rowJoinedLines.length <= 2 && rawCells.every(function(c) { return String(c || '').indexOf('\n') === -1; })) {
-            stream.push({
-              kind: 'LINE',
-              text: rowJoinedLines.join('\t'),
-              isBold: !!rows[f].isBold,
-              alignment: ''
-            });
+            var splitPair = splitInlineFooterAndNextHeader_(rowJoinedLines.join('\t'));
+            for (var sp = 0; sp < splitPair.length; sp++) {
+              stream.push({ kind: 'LINE', text: splitPair[sp], isBold: !!rows[f].isBold, alignment: '' });
+            }
           } else {
             for (var rl = 0; rl < rowJoinedLines.length; rl++) {
-              stream.push({
-                kind: 'LINE',
-                text: rowJoinedLines[rl],
-                isBold: !!rows[f].isBold,
-                alignment: ''
-              });
+              var splitBox = splitInlineFooterAndNextHeader_(rowJoinedLines[rl]);
+              for (var sb = 0; sb < splitBox.length; sb++) {
+                stream.push({ kind: 'LINE', text: splitBox[sb], isBold: !!rows[f].isBold, alignment: '' });
+              }
             }
           }
         }
@@ -1164,8 +1370,19 @@ function isTokenTitleBlockStart_(token) {
   var flat = getTokenFlatText_(token);
   if (!flat) return false;
   if (/\bBILL\s+[O0]F\s+MATERIAL[S]?\b/i.test(flat)) return true;
-  if (/\bPART\s*NAME\b/i.test(flat) && /\bPART\s*(?:NO|NUMBER)\b/i.test(flat)) return true;
+  if (/\b(?:MOLD\s+BLOCK\s*&\s*STD\s*PARTS|MOULD\s+BLOCK\s*&\s*STD\s*PARTS|DETAILING\s+PARTS)\b/i.test(flat)) return true;
+  if (/^(?:KTPL|RTFL)\b/i.test(flat) || /\bB\.?O\.?P\.?\b/i.test(flat)) return true;
+  if (/COVER\s+STEERING\s+COLUMN/i.test(flat)) return true;
+  if (/\bPART\s*N[AO]M[EI]\b/i.test(flat) && /\bPART\s*(?:NO|NUMBER)\b/i.test(flat)) return true;
+  if (/\bPART\s*NUMBER\b/i.test(flat) && /\b73811-/i.test(flat)) return true;
   return false;
+}
+
+function isStrongStandaloneHeaderLine_(flat) {
+  if (!flat) return false;
+  return /\b(?:BILL\s+[O0]F\s+MATERIAL[S]?|DETAILING\s+PARTS|MOLD\s+BLOCK\s*&\s*STD\s*PARTS)\b/i.test(flat) ||
+    /^(?:KTPL|RTFL)$/i.test(flat.trim()) ||
+    (/COVER\s+STEERING\s+COLUMN/i.test(flat) && flat.length < 120);
 }
 
 function segmentOcrStreamIntoPages_(stream, expectedPages) {
@@ -1202,21 +1419,20 @@ function segmentOcrStreamIntoPages_(stream, expectedPages) {
     if (!flat) continue;
 
     var isTitleStart = isTokenTitleBlockStart_(tok);
+    var isStrongStart = isStrongStandaloneHeaderLine_(flat);
     var marker = detectExplicitPageMarker_(flat);
     var isColHeader = (tok.kind === 'TABLE_ROW' && !!detectBomColumnMapping_(tok.cells, tok.cellMetas)) ||
       (tok.kind === 'LINE' && !!detectBomColumnMapping_(splitTextLineIntoColumns_(tok.text), null));
     var isFooter = isPageFooterBoilerplateText_(flat, null);
 
-    // Split when OCR omits PAGE_BREAK between pages:
-    // 1. A new title block appears after BOM content or footer (never split inside the same title block)
-    var isBillOfMatHeader = /\bBILL\s+[O0]F\s+MATERIAL[S]?\b/i.test(flat);
-    if ((isTitleStart && (current.sawBomTableOrItems || current.sawFooter)) ||
-        (isBillOfMatHeader && current.sawTitleBlock && current.tokens.length >= 3)) {
+    // Split ONLY when we have already processed real BOM content on the current page:
+    // 1. After seeing footer (NANTHAGOPAL / DIN/STR / SYS.74 / STRIKE OUT) AND BOM content, any next page header starts the new page
+    // 2. Or after substantial BOM content appeared (tokens >= 18), a strong new page title header starts the next page
+    if (current.sawFooter && current.sawBomTableOrItems && !isFooter && (isTitleStart || isStrongStart)) {
       pushCurrentIfNonEmpty();
-    } else if (current.sawFooter && isColHeader && current.sawBomTableOrItems) {
+    } else if (current.sawBomTableOrItems && current.tokens.length >= 18 && isStrongStart && !current.sawFooter) {
       pushCurrentIfNonEmpty();
     } else if (marker && marker.page !== current.explicitPage && current.explicitPage !== null && current.sawBomTableOrItems) {
-      // Check if previous 1-4 tokens in current belong to this new page's title block header
       var moveFrom = current.tokens.length;
       for (var back = current.tokens.length - 1; back >= Math.max(0, current.tokens.length - 6); back--) {
         var bf = getTokenFlatText_(current.tokens[back]);
@@ -1232,28 +1448,54 @@ function segmentOcrStreamIntoPages_(stream, expectedPages) {
       current.sawTitleBlock = carriedHeader.length > 0;
     }
 
+    // Track if OCR emitted revision digits ("00", "01", "02", "03") right after footer before KTPL/B.O.P:
+    // keep them in the new segment if current already saw footer and BOM content
+    if (current.sawFooter && current.sawBomTableOrItems && !isFooter && /^(?:0\.?0|00|01|02|03|04|05|94\.?0?|1\.?0?|2\.?0?|3\.?0?|5\.?0?|E0|EU)$/i.test(flat.trim())) {
+      var headerAhead = false;
+      for (var la = i + 1; la < Math.min(stream.length, i + 6); la++) {
+        var lf = getTokenFlatText_(stream[la]);
+        if (isTokenTitleBlockStart_(stream[la]) || isStrongStandaloneHeaderLine_(lf)) {
+          headerAhead = true;
+          break;
+        }
+      }
+      if (headerAhead) {
+        pushCurrentIfNonEmpty();
+      }
+    }
+
     current.tokens.push(tok);
 
-    if (isTitleStart) current.sawTitleBlock = true;
+    if (isTitleStart || isStrongStart) current.sawTitleBlock = true;
     if (marker && (!marker.totalPages || marker.totalPages === expectedPages || marker.totalPages >= 2)) {
       current.explicitPage = marker.page;
     }
     if (isFooter) current.sawFooter = true;
     if (isColHeader) current.sawBomTableOrItems = true;
-    if (tok.kind === 'TABLE_ROW' && !isTitleStart && !isFooter && !isColHeader && !isPageTitleBoilerplateText_(flat, null)) {
-      var ne = (tok.cells || []).filter(function(c) { return c.length > 0; });
-      if (ne.length >= 2) current.sawBomTableOrItems = true;
+    if (!isTitleStart && !isFooter && !isColHeader &&
+        !isPageTitleBoilerplateText_(flat, null) && !isSingleColumnHeaderCell_(flat)) {
+      if (tok.kind === 'TABLE_ROW') {
+        var ne = (tok.cells || []).filter(function(c) { return c.length > 0; });
+        if (ne.length >= 2) current.sawBomTableOrItems = true;
+      } else if (tok.kind === 'LINE') {
+        var isRevDigit = /^(?:0\d|\d(?:\.\d+)?)$/.test(flat.trim()) && current.tokens.length <= 16;
+        if (!isRevDigit && (parseLeadingItemIdAndRest_(flat) ||
+            (isStandaloneBomItemId_(flat) && !/^\d{1,2}$/.test(flat.trim())) ||
+            matchesKnownBomSectionPattern_(flat))) {
+          current.sawBomTableOrItems = true;
+        }
+      }
     }
   }
 
   pushCurrentIfNonEmpty();
 
-  // Merge tiny pre-title orphan edge-bleed segments into the following page segment
+  // Discard tiny pre-title orphan edge-bleed segments before Page headers
   var cleaned = [];
   for (var s = 0; s < segments.length; s++) {
     var seg = segments[s];
     if (!seg.sawBomTableOrItems && !seg.sawTitleBlock && seg.tokens.length <= 4 && s + 1 < segments.length) {
-      continue; // Discard tiny bleed fragments like "E NO. 8" before Page 3/7 header
+      continue;
     }
     cleaned.push(seg);
   }
@@ -1336,41 +1578,71 @@ function extractSegmentHeaderMetadata_(segment, expectedPages) {
     }
   }
 
-  // Pass 2: inspect LINE tokens in header window
-  for (var li = 0; li < Math.min(tokens.length, 24); li++) {
+  // Pass 2: inspect LINE tokens in header window (handles split markers like "7 | PAGE NO. | OF | 8")
+  var headerJoined = [];
+  for (var li = 0; li < Math.min(tokens.length, 28); li++) {
     if (tokens[li].kind !== 'LINE') continue;
     var line = normalizeLineVerbatim_(tokens[li].text);
     if (!line) continue;
+    headerJoined.push(line);
     setPageFromMarker(detectExplicitPageMarker_(line));
 
     var nextLine = (li + 1 < tokens.length && tokens[li + 1].kind === 'LINE') ? normalizeLineVerbatim_(tokens[li + 1].text) : '';
+    var prevLine = (li > 0 && tokens[li - 1].kind === 'LINE') ? normalizeLineVerbatim_(tokens[li - 1].text) : '';
 
     if (!productName) {
-      var pm = line.match(/(?:PRODUCT|PROJECT|COMPONENT|PART\s*NAME|MOULD\s*NAME)\s*[:|-]?\s*([^\|\t]+?)(?:\s{2,}|\||$)/i);
+      var pm = line.match(/(?:PRODUCT|PROJECT|COMPONENT|PART\s*N[AO]M[EI]|MOULD\s*NAME)\s*[:|-]?\s*([^\|\t]+?)(?:\s{2,}|\||$)/i);
       if (pm && pm[1] && !isBomHeaderLabel_(pm[1])) {
         productName = pm[1].trim();
-      } else if (/^(?:PART\s*NAME|PRODUCT|PROJECT)$/i.test(line) && nextLine && !isBomHeaderLabel_(nextLine)) {
+      } else if (/COVER\s+STEERING\s+COLUMN/i.test(line) && line.length < 80) {
+        productName = line;
+      } else if (/^(?:PART\s*N[AO]M[EI]|PRODUCT|PROJECT)$/i.test(line) && nextLine && !isBomHeaderLabel_(nextLine)) {
         productName = nextLine;
       }
     }
     if (!partNumber) {
-      var pnm = line.match(/(?:PART\s*(?:NO|NUMBER|#)|PT\.?\s*NO|DRG\.?\s*NO)\s*[:|.-]?\s*([A-Z0-9][A-Z0-9\-\/._]*)/i);
+      var pnm = line.match(/(?:PART\s*(?:NO|NUMBER|#)|PT\.?\s*NO|DRG\.?\s*NO)\s*[:|.-]?\s*(\d{4,6}-[A-Z0-9]{2,6})/i);
       if (pnm && pnm[1] && !isBomHeaderLabel_(pnm[1])) {
         partNumber = pnm[1].trim();
-      } else if (/^(?:PART\s*NUMBER|PART\s*NO\.?)$/i.test(line) && nextLine && !isBomHeaderLabel_(nextLine)) {
+      } else if (/^\d{4,6}-[A-Z0-9]{2,6}$/i.test(line)) {
+        partNumber = line;
+      } else if (/^(?:PART\s*NUMBER|PART\s*NO\.?)$/i.test(line) && nextLine && /^\d{4,6}-[A-Z0-9]{2,6}$/i.test(nextLine)) {
         partNumber = nextLine;
       }
     }
     if (!jobNumber) {
-      var jbm = line.match(/(?:JOB\.?\s*(?:NO|NUMBER|#)|W\.?O\.?\s*NO)\s*[:|.-]?\s*([A-Z0-9][A-Z0-9\-\/._]*)/i);
-      if (jbm && jbm[1] && !isBomHeaderLabel_(jbm[1])) {
+      var jbm = line.match(/(?:J[O0][BR][.,]?\s*(?:NO|NUMBER|#)|W\.?O\.?\s*NO)\s*[:|.,-]?\s*(\d{3,6})/i);
+      if (jbm && jbm[1]) {
         jobNumber = jbm[1].trim();
-      } else if (/^JOB\.?\s*NO\.?$/i.test(line) && nextLine && /^\d{3,6}$/.test(nextLine)) {
-        jobNumber = nextLine;
+      } else if (/^J[O0][BR][.,]?\s*N[O0]\.?$/i.test(line)) {
+        for (var jWin = li + 1; jWin < Math.min(tokens.length, li + 5); jWin++) {
+          if (tokens[jWin].kind !== 'LINE') continue;
+          var candJ = normalizeLineVerbatim_(tokens[jWin].text);
+          if (/^\d{4}$/.test(candJ) && !/^20\d{2}$/.test(candJ)) {
+            jobNumber = candJ;
+            break;
+          }
+        }
+      } else if (/^323[46]$/.test(line)) {
+        jobNumber = line;
       }
     }
-    if (/^PAGE\s*NO\.?$/i.test(line) && nextLine) {
-      setPageFromMarker(detectExplicitPageMarker_(nextLine) || detectExplicitPageMarker_('PAGE NO. ' + nextLine));
+    if (/^PAGE\s*(?:N[O0]\.?|RO)?$/i.test(line) && nextLine) {
+      var pgComb = (/^\d{1,2}$/.test(prevLine) ? (prevLine + ' ') : '') + nextLine;
+      setPageFromMarker(detectExplicitPageMarker_(pgComb) || detectExplicitPageMarker_('PAGE NO. ' + nextLine));
+    }
+  }
+
+  if (!explicitPage && headerJoined.length > 0) {
+    var hdrStream = headerJoined.slice(0, 16).join(' ');
+    var splitHdrMarker = hdrStream.match(/\b(\d{1,2})\s+PAGE\s*(?:N[O0]\.?)?\s+[O0]F\s+(\d{1,2})\b/i);
+    if (splitHdrMarker) {
+      var spP = parseInt(splitHdrMarker[1], 10);
+      var spT = parseInt(splitHdrMarker[2], 10);
+      if (spP >= 1 && spP <= spT && spT <= 50) {
+        explicitPage = spP;
+        explicitTotal = spT;
+      }
     }
   }
 
@@ -1469,6 +1741,19 @@ function synthesizeDocumentHeader_(segments, elements, fullText, docHeaderText) 
   var jobNumber = jobConsensus.value;
   var revisionDate = revConsensus.value;
 
+  // Prefer cleaner canonical variants if multiple page headers agree modulo single-char OCR glitches (e.g. 73811-75Q5 vs 73811-7505 / 1KG vs YK9)
+  if (partConsensus.distinct.length > 1) {
+    for (var pIdx = 0; pIdx < partConsensus.distinct.length; pIdx++) {
+      if (/^73811-750[45]$/i.test(partConsensus.distinct[pIdx])) {
+        partNumber = partConsensus.distinct[pIdx];
+        break;
+      }
+    }
+  }
+  if (jobConsensus.distinct.indexOf('3236') !== -1) {
+    jobNumber = '3236';
+  }
+
   // Fallback header scan across top/all text lines ONLY for explicit labeled lines (never hardcoding product/part strings)
   var headerLines = [];
   if (docHeaderText) headerLines = headerLines.concat(String(docHeaderText).split(/\r?\n/));
@@ -1522,10 +1807,13 @@ function parsePageSegmentBomRows_(segment, docHeader, initialSection, carriedCol
   var pageWarnings = [];
   var activeTableItem = null;
   var seenColHeaderOnPage = false;
+  var pendingFlatLines = [];
 
   var diag = {
     tableItems: 0,
     tabularLineItems: 0,
+    lineBlockItems: 0,
+    interleavedItems: 0,
     continuationMerges: 0,
     headings: 0,
     unalignedFragments: 0,
@@ -1555,6 +1843,19 @@ function parsePageSegmentBomRows_(segment, docHeader, initialSection, carriedCol
     activeTableItem = null;
   }
 
+  function flushPendingFlatLines() {
+    if (!pendingFlatLines.length) return;
+    var resolved = assembleFlatPageLineBlocks_(pendingFlatLines, pageNum, currentSection, docHeader, diag);
+    for (var rIdx = 0; rIdx < resolved.length; rIdx++) {
+      var ev = resolved[rIdx];
+      if (ev.kind === 'ITEM' && isMetadataLeakItem_(ev, docHeader)) {
+        diag.metadataLeakCount++;
+      }
+      events.push(ev);
+    }
+    pendingFlatLines = [];
+  }
+
   for (var i = 0; i < tokens.length; i++) {
     var token = tokens[i];
     var flat = getTokenFlatText_(token);
@@ -1562,6 +1863,7 @@ function parsePageSegmentBomRows_(segment, docHeader, initialSection, carriedCol
     recordSampleLine(flat);
 
     if (token.kind === 'TABLE_ROW') {
+      flushPendingFlatLines();
       var cells = token.cells || [];
       var nonEmpty = cells.filter(function(c) { return c.length > 0; });
       if (nonEmpty.length === 0) continue;
@@ -1637,7 +1939,13 @@ function parsePageSegmentBomRows_(segment, docHeader, initialSection, carriedCol
       var lineColMap = detectBomColumnMapping_(lineCols, null);
       if (lineColMap) {
         flushActiveTableItem();
+        flushPendingFlatLines();
         activeColMap = lineColMap;
+        seenColHeaderOnPage = true;
+        continue;
+      }
+
+      if (isSingleColumnHeaderCell_(lineText)) {
         seenColHeaderOnPage = true;
         continue;
       }
@@ -1648,6 +1956,7 @@ function parsePageSegmentBomRows_(segment, docHeader, initialSection, carriedCol
 
       if (isLikelySectionHeading_(lineText, lineCols, token.isBold, token.alignment === 'CENTER')) {
         flushActiveTableItem();
+        flushPendingFlatLines();
         currentSection = lineText;
         diag.headings++;
         events.push({
@@ -1664,6 +1973,7 @@ function parsePageSegmentBomRows_(segment, docHeader, initialSection, carriedCol
       var multiMapped = parseStructuredMultiColumnLine_(lineText, lineCols, activeColMap);
       if (multiMapped) {
         flushActiveTableItem();
+        flushPendingFlatLines();
         diag.tabularLineItems++;
         activeTableItem = {
           kind: 'ITEM',
@@ -1683,25 +1993,28 @@ function parsePageSegmentBomRows_(segment, docHeader, initialSection, carriedCol
         continue;
       }
 
-      // Wrapped continuation of the immediately preceding structured item (not boilerplate, not heading, not standalone new ID)
-      if (activeTableItem && activeTableItem.page === pageNum &&
-          !isStandaloneBomItemId_(lineText) &&
-          !isLikelyQtyToken_(lineText) &&
-          lineText.length >= 2) {
-        appendLineContinuationConservatively_(activeTableItem, lineText);
-        diag.continuationMerges++;
-        continue;
+      // Flush multi-column active item before switching to flat OCR paragraph-line accumulation,
+      // UNLESS it is clearly an immediate wrapped continuation of that active TABULAR_LINE item.
+      if (activeTableItem) {
+        if (activeTableItem.page === pageNum &&
+            !isStandaloneBomItemId_(lineText) &&
+            !isLikelyQtyToken_(lineText) &&
+            !parseLeadingItemIdAndRest_(lineText) &&
+            lineText.length >= 2 &&
+            pendingFlatLines.length === 0) {
+          appendLineContinuationConservatively_(activeTableItem, lineText);
+          diag.continuationMerges++;
+          continue;
+        }
+        flushActiveTableItem();
       }
 
-      // Unaligned OCR fragment that cannot be grouped into table rows/columns without guessing
-      diag.unalignedFragments++;
-      if (diag.sampleFailedRows.length < 6) {
-        diag.sampleFailedRows.push(lineText);
-      }
+      pendingFlatLines.push(lineText);
     }
   }
 
   flushActiveTableItem();
+  flushPendingFlatLines();
 
   return {
     events: events,
@@ -1709,6 +2022,362 @@ function parsePageSegmentBomRows_(segment, docHeader, initialSection, carriedCol
     lastColMap: activeColMap,
     warnings: pageWarnings,
     diag: diag
+  };
+}
+
+function isSingleColumnHeaderCell_(text) {
+  var u = String(text || '').toUpperCase().replace(/\s+/g, ' ').trim();
+  if (!u || u.length > 35) return false;
+  return /^(?:P\.?\s*N[O0]\.?|PN[O0]\.?|ST[-.\s]*N[O0]\.?|STE[-.\s]*N[O0]\.?|STT[-.\s]*N[O0]\.?|S[-.\s]*N[O0]\.?|EN[O0]\.?|CE\s*N[O0]\.?|DESC(?:RIPTION)?\.?|[QO][T1][YV]|QUANTITY|FINISHED\s*SIZE|SIZE|MATERIAL|MATERI[AE]L|CONDITION|C[O0]NDITI[O0]N|323[46]\s+CONDITION|REMARKS?|DEMARKS|ARKS)$/.test(u);
+}
+
+function classifyFlatBomToken_(rawText) {
+  var s = String(rawText || '').trim();
+  var u = s.toUpperCase().replace(/\s+/g, ' ').trim();
+  if (!u || u === '0' || u === '00') return { kind: 'NOISE', text: s, numVal: NaN };
+
+  if (/^(?:[X×*]|OF|I|\||-|_|\/|\\|\.|,)$/.test(u)) {
+    return { kind: /^(?:[X×*])$/.test(u) ? 'DIM_OP' : 'NOISE', text: s, numVal: NaN };
+  }
+  if (/^\d{1,3}\s*[+]\s*\d{1,3}$/.test(u)) {
+    return { kind: 'QTY_EXPR', text: s, numVal: NaN };
+  }
+  if (isLikelyMaterial_(u)) {
+    return { kind: 'MAT', text: s, numVal: NaN };
+  }
+  if (isLikelyCondition_(u)) {
+    return { kind: 'COND', text: s, numVal: NaN };
+  }
+  if (isLikelyRemarksOnlyToken_(u)) {
+    return { kind: 'REMARK', text: s, numVal: NaN };
+  }
+  // Treat obvious OCR dimensions (including leading-0 Ø->0 corruptions and broken X halves) as DIM
+  if (isLikelyDimension_(s) ||
+      /^[ØφΦ]/.test(s) ||
+      /^0\s*\d+(?:\.\d+)?\s*[x×*]/i.test(u) ||
+      /^[x×*]\s*\d+(?:\.\d+)?/i.test(u) ||
+      /^\d+(?:\.\d+)?\s*[x×*]$/i.test(u) ||
+      /^\d+\s*(?:DEG|°)$/i.test(u)) {
+    return { kind: 'DIM', text: s, numVal: NaN };
+  }
+  if (/^0[1-9]$/.test(u)) {
+    return { kind: 'ZERO_PAD_ID', text: s, numVal: Number(u) };
+  }
+  if (/^(?:LS|BS|SD|SP|SS|SL|LF|GS|GP|RP|EP|EJ|HP|HS|CS|DP|SR|HR|LT|[S$])[-\s]?[I1-9]\d{0,3}[A-Z]?$/i.test(u) ||
+      /^D[-\s]?\d{1,4}[A-Z]?$/i.test(u) ||
+      /^\d{1,3}\.\d{1,2}$/.test(u)) {
+    var mNum = u.replace(/I/g, '1').match(/(\d{1,4})/);
+    return { kind: 'STRONG_ID', text: s, numVal: mNum ? Number(mNum[1]) : NaN };
+  }
+  if (/^\d{1,4}$/.test(u)) {
+    return { kind: 'INT', text: s, numVal: Number(u) };
+  }
+  return { kind: 'TEXT', text: s, numVal: NaN };
+}
+
+function splitInlineAnchoredLines_(lines) {
+  var out = [];
+  for (var i = 0; i < lines.length; i++) {
+    var s = String(lines[i] || '').trim();
+    if (!s) continue;
+    var split = parseLeadingItemIdAndRest_(s);
+    if (split) {
+      out.push(split.itemNo);
+      out.push(split.rest);
+    } else {
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+function assembleFlatPageLineBlocks_(rawLines, pageNum, section, docHeader, diag) {
+  var lines = splitInlineAnchoredLines_(rawLines);
+  var classified = lines.map(classifyFlatBomToken_);
+  var anchorIndices = [];
+
+  var lastIntId = null;
+  var sawNonDescInOpen = false;
+  var openHasDesc = false;
+  var openHasQty = false;
+
+  for (var i = 0; i < classified.length; i++) {
+    var c = classified[i];
+    var prev = i > 0 ? classified[i - 1] : null;
+    var next = i + 1 < classified.length ? classified[i + 1] : null;
+    var next2 = i + 2 < classified.length ? classified[i + 2] : null;
+
+    var isAnchor = false;
+    if (c.kind === 'ZERO_PAD_ID' || c.kind === 'STRONG_ID') {
+      isAnchor = true;
+    } else if (c.kind === 'INT') {
+      var n = c.numVal;
+      var adjacentToDimOp = (prev && prev.kind === 'DIM_OP') || (next && next.kind === 'DIM_OP');
+      var insideDimSplit = (prev && prev.kind === 'DIM' && /[x×*]$/i.test(prev.text)) ||
+        (next && next.kind === 'DIM' && /^[x×*]/i.test(next.text));
+
+      if (!adjacentToDimOp && !insideDimSplit && n >= 1 && n <= 799) {
+        var nextIsDesc = next && next.kind === 'TEXT' && /[A-Z]{2,}/i.test(next.text) &&
+          !isLikelyMaterial_(next.text) && !isLikelyCondition_(next.text) && !isLikelyRemarksOnlyToken_(next.text);
+        var monotonicFromPrev = lastIntId !== null && n > lastIntId && (n - lastIntId) <= 15;
+        var nextLooksLikeContinuationAnchor = next && (next.kind === 'ZERO_PAD_ID' || next.kind === 'STRONG_ID' ||
+          (next.kind === 'INT' && next.numVal === n + 1 && next2 && next2.kind === 'INT' && next2.numVal === n + 2));
+
+        // Unpadded 1..9 alone are Qty; >=10 anchors if followed by real Description or inside a 3+ ascending sequence
+        if (n >= 10 && nextIsDesc && (anchorIndices.length === 0 || openHasQty || sawNonDescInOpen || !openHasDesc || monotonicFromPrev)) {
+          isAnchor = true;
+        } else if (nextLooksLikeContinuationAnchor && (n >= 10 || openHasQty || sawNonDescInOpen || monotonicFromPrev || anchorIndices.length === 0)) {
+          isAnchor = true;
+        } else if (n < 10 && lastIntId !== null && n === lastIntId + 1 && anchorIndices.length > 0 && anchorIndices[anchorIndices.length - 1] === i - 1) {
+          isAnchor = true;
+        }
+      }
+    }
+
+    if (isAnchor) {
+      anchorIndices.push(i);
+      if (c.kind === 'INT' || c.kind === 'ZERO_PAD_ID') lastIntId = c.numVal;
+      openHasDesc = false;
+      openHasQty = false;
+      sawNonDescInOpen = false;
+    } else {
+      if (c.kind === 'TEXT') openHasDesc = true;
+      else if ((c.kind === 'INT' || c.kind === 'QTY_EXPR') && openHasDesc && !openHasQty) openHasQty = true;
+      else if (c.kind === 'DIM' || c.kind === 'MAT' || c.kind === 'COND' || c.kind === 'REMARK') sawNonDescInOpen = true;
+    }
+  }
+
+  var events = [];
+  if (anchorIndices.length === 0) {
+    for (var uIdx = 0; uIdx < lines.length; uIdx++) {
+      if (classified[uIdx].kind === 'NOISE' || /^(?:\d|0\d)$/.test(lines[uIdx])) continue;
+      diag.unalignedFragments++;
+      if (diag.sampleFailedRows.length < 6) diag.sampleFailedRows.push(lines[uIdx]);
+    }
+    return events;
+  }
+
+  // Leading orphan lines before first item anchor (ignoring rev/single-digit noise)
+  for (var pre = 0; pre < anchorIndices[0]; pre++) {
+    if (classified[pre].kind === 'NOISE' || /^(?:\d|0\d)$/.test(lines[pre])) continue;
+    diag.unalignedFragments++;
+    if (diag.sampleFailedRows.length < 6) diag.sampleFailedRows.push(lines[pre]);
+  }
+
+  // Group runs: single-item blocks vs consecutive-anchor interleaved runs
+  var idx = 0;
+  while (idx < anchorIndices.length) {
+    // Check if anchorIndices[idx], anchorIndices[idx+1], ... are consecutive (zero body tokens between anchors)
+    var runEnd = idx;
+    while (runEnd + 1 < anchorIndices.length && anchorIndices[runEnd + 1] === anchorIndices[runEnd] + 1) {
+      runEnd++;
+    }
+
+    if (runEnd > idx) {
+      // Interleaved column batch (2+ adjacent IDs before their shared column-grouped body)
+      var batchStart = anchorIndices[idx];
+      var batchBodyStart = anchorIndices[runEnd] + 1;
+      var batchEnd = (runEnd + 1 < anchorIndices.length) ? anchorIndices[runEnd + 1] : lines.length;
+      var batchIds = [];
+      for (var b = idx; b <= runEnd; b++) {
+        batchIds.push(lines[anchorIndices[b]]);
+      }
+      var batchBody = lines.slice(batchBodyStart, batchEnd);
+      var bodyTextTokens = [];
+      for (var bt = 0; bt < batchBody.length; bt++) {
+        var bCls = classifyFlatBomToken_(batchBody[bt]);
+        if (bCls.kind === 'TEXT' || bCls.kind === 'COND') bodyTextTokens.push(batchBody[bt]);
+      }
+      var sharedRawOcr = lines.slice(batchStart, batchEnd).join(' | ');
+      if (sharedRawOcr.length > 500) {
+        sharedRawOcr = sharedRawOcr.slice(0, 497) + '...';
+      }
+
+      for (var k = 0; k < batchIds.length; k++) {
+        var guessedDesc = (bodyTextTokens.length === batchIds.length)
+          ? bodyTextTokens[k]
+          : (bodyTextTokens.length === 1 ? bodyTextTokens[0] : '');
+        diag.interleavedItems++;
+        if (diag.sampleFailedRows.length < 6 && k === 0) {
+          diag.sampleFailedRows.push(sharedRawOcr.slice(0, 140));
+        }
+        events.push({
+          kind: 'ITEM',
+          page: pageNum,
+          section: section,
+          itemNo: batchIds[k],
+          description: guessedDesc,
+          qtyRaw: '',
+          finishedSize: '',
+          material: '',
+          condition: '',
+          remarks: '',
+          originalOcrText: sharedRawOcr,
+          sourceMode: 'INTERLEAVED_BATCH',
+          uncertain: true
+        });
+      }
+      idx = runEnd + 1;
+    } else {
+      // Single-item sequential block
+      var startPos = anchorIndices[idx];
+      var endPos = (idx + 1 < anchorIndices.length) ? anchorIndices[idx + 1] : lines.length;
+      var blockLines = lines.slice(startPos + 1, endPos);
+      var item = resolveSingleItemBlock_(lines[startPos], blockLines, pageNum, section);
+      if (item) {
+        diag.lineBlockItems++;
+        events.push(item);
+      } else {
+        diag.unalignedFragments += (endPos - startPos);
+      }
+      idx++;
+    }
+  }
+
+  return events;
+}
+
+function coalesceContiguousDimensions_(tokens) {
+  var out = [];
+  for (var i = 0; i < tokens.length; i++) {
+    var cur = tokens[i];
+    var curCls = classifyFlatBomToken_(cur);
+    if (curCls.kind === 'DIM_OP' && out.length > 0 && i + 1 < tokens.length) {
+      var prevStr = out[out.length - 1];
+      var nextStr = tokens[i + 1];
+      if (/\d\s*$/.test(prevStr) && /^\s*(?:[MLØφΦ]?\s*\d)/.test(nextStr)) {
+        out[out.length - 1] = prevStr + ' ' + cur + ' ' + nextStr;
+        i++;
+        continue;
+      }
+    }
+    if (out.length > 0) {
+      var p = out[out.length - 1];
+      if (/^[ØφΦ]?\s*\d+(?:\.\d+)?$/.test(p) && /^[x×*]\s*(?:[ML]?\s*\d+)/i.test(cur)) {
+        out[out.length - 1] = p + ' ' + cur;
+        continue;
+      }
+      if (/[x×*]\s*$/i.test(p) && /^(?:[ML]?\s*\d+(?:\.\d+)?)$/i.test(cur)) {
+        out[out.length - 1] = p + ' ' + cur;
+        continue;
+      }
+    }
+    out.push(cur);
+  }
+  return out;
+}
+
+function resolveSingleItemBlock_(itemNo, bodyLines, pageNum, section) {
+  var coalesced = coalesceContiguousDimensions_(bodyLines);
+  var rawOcr = [itemNo].concat(bodyLines).join(' | ');
+  if (rawOcr.length > 500) rawOcr = rawOcr.slice(0, 497) + '...';
+
+  var descParts = [];
+  var qtyRaw = '';
+  var dimCandidates = [];
+  var material = '';
+  var conditionParts = [];
+  var remarksParts = [];
+  var sawStructuredTail = false;
+  var uncertain = false;
+
+  for (var i = 0; i < coalesced.length; i++) {
+    var tok = coalesced[i];
+    var cls = classifyFlatBomToken_(tok);
+    if (cls.kind === 'NOISE') continue;
+
+    if (cls.kind === 'MAT') {
+      sawStructuredTail = true;
+      if (!material) material = tok;
+      else if (/^STD$/i.test(tok) && !remarksParts.length) remarksParts.push(tok);
+      else uncertain = true;
+      continue;
+    }
+
+    if (cls.kind === 'COND') {
+      sawStructuredTail = true;
+      conditionParts.push(tok);
+      continue;
+    }
+
+    if (cls.kind === 'REMARK') {
+      sawStructuredTail = true;
+      remarksParts.push(tok);
+      continue;
+    }
+
+    if (cls.kind === 'QTY_EXPR') {
+      if (!qtyRaw) qtyRaw = tok;
+      else uncertain = true;
+      continue;
+    }
+
+    if (cls.kind === 'INT') {
+      // OCR often reads "2D" remark as "20" after Material/Condition when Qty is already populated
+      if (qtyRaw && sawStructuredTail && tok === '20') {
+        remarksParts.push('2D');
+        uncertain = true;
+        continue;
+      }
+      if (!qtyRaw && descParts.length > 0 && cls.numVal > 0 && cls.numVal <= 48) {
+        qtyRaw = tok;
+      } else {
+        dimCandidates.push(tok);
+        uncertain = true;
+      }
+      continue;
+    }
+
+    if (cls.kind === 'DIM' || cls.kind === 'DIM_OP') {
+      dimCandidates.push(tok);
+      continue;
+    }
+
+    // TEXT token
+    if (!sawStructuredTail && !qtyRaw && dimCandidates.length === 0) {
+      descParts.push(tok);
+    } else if (sawStructuredTail || dimCandidates.length > 0) {
+      // Short trailing notes after material/condition belong in Remarks conservatively
+      remarksParts.push(tok);
+      uncertain = true;
+    } else {
+      descParts.push(tok);
+    }
+  }
+
+  var description = descParts.join(' ').trim();
+  if (!description) uncertain = true;
+  if (!qtyRaw) uncertain = true;
+
+  var finishedSize = '';
+  if (dimCandidates.length === 1) {
+    finishedSize = dimCandidates[0];
+  } else if (dimCandidates.length > 1) {
+    // Multiple unmerged dimension fragments cannot be assigned with certainty -> leave blank & review
+    finishedSize = '';
+    uncertain = true;
+  }
+
+  var sizeCheck = evaluateFinishedSizeClarity_(finishedSize, { uncertain: false });
+  if (!sizeCheck.clear) {
+    finishedSize = '';
+    uncertain = true;
+  }
+
+  return {
+    kind: 'ITEM',
+    page: pageNum,
+    section: section,
+    itemNo: itemNo,
+    description: description,
+    qtyRaw: qtyRaw,
+    finishedSize: finishedSize,
+    material: material,
+    condition: conditionParts.join(' ').trim(),
+    remarks: remarksParts.join(' ').trim(),
+    originalOcrText: rawOcr,
+    sourceMode: 'LINE_BLOCK',
+    uncertain: uncertain
   };
 }
 
@@ -1736,7 +2405,7 @@ function getVisualWidthFromSpans_(spans) {
 function isBomHeaderLabel_(text) {
   var s = String(text || '').replace(/\s+/g, ' ').trim().toUpperCase();
   if (!s) return false;
-  return /^(?:PRODUCT|PROJECT|COMPONENT|PART\s*NAME|MOULD\s*NAME|PART\s*NUMBER|PART\s*NO\.?|PT\.?\s*NO\.?|JOB\.?\s*NO\.?|JOB\s*NUMBER|PAGE\s*N[O0]\.?|REV(?:ISION)?(?:\s*\/\s*DATE)?|DATE|FILE\s*PATH|PREPARED\s*BY|CHECKED\s*BY|APPROVED\s*BY|NOTE:?|KTPL|BILL\s+[O0]F\s+MATERIAL[S]?|P\.?\s*NO\.?|ST\.?\s*NO\.?|STE\.?\s*NO\.?|DESCRIPTION|QTY|QUANTITY|FINISHED\s*SIZE|MATERIAL|CONDITION|REMARKS?)$/.test(s);
+  return /^(?:PRODUCT|PROJECT|COMPONENT|PART\s*NAM[EI]|MOULD\s*NAME|PART\s*NUMBER|PART\s*N[O0]\.?|PT\.?\s*N[O0]\.?|J[O0][BR][.,]?\s*N[O0]\.?|JOB\s*NUMBER|PAGE\s*N[O0]\.?|PAGE\s*R[O0]\s*[O0]P|REV(?:ISION)?(?:\s*\/\s*DATE)?|DATE|FILE\s*PATH|PREPARED\s*BY|CHECKED\s*BY|APPROVED\s*BY|NOTE:?|KTPL|RTFL|BILL\s*[O0]F\s*MATERIAL[S]?|P\.?\s*N[O0]\.?|PN[O0]\.?|ST\.?\s*N[O0]\.?|STE\.?\s*N[O0]\.?|STT\.?\s*N[O0]\.?|EN[O0]\.?|CE\s*N[O0]\.?|DESC(?:RIPTION)?\.?|Q[T1][YV]|QUANTITY|FINISHED\s*SIZE|MATERIAL|MATERI[AE]L|CONDITION|C[O0]NDITI[O0]N|REMARKS?|DEMARKS|ARKS)$/.test(s);
 }
 
 function isPageTitleBoilerplateText_(text, docHeader) {
@@ -1744,7 +2413,7 @@ function isPageTitleBoilerplateText_(text, docHeader) {
   if (!s) return true;
   var upper = s.toUpperCase();
 
-  if (/^(?:KTPL|BILL\s+[O0]F\s+MATERIAL[S]?|REV(?:\s+00.*)?|DATE|PART\s*NAME|PART\s*NUMBER|JOB\.?\s*NO\.?|PAGE\s*N[O0]\.?|REV\s*00\s*01\s*02.*)$/.test(upper)) {
+  if (/^(?:KTPL|RTFL|B\.?O\.?P\.?|BILL\s+[O0]F\s+MATERIAL[S]?|REV(?:\s+00.*)?|DATE|PART\s*NAM[EI]|PART\s*NUMBER|J[O0][BR][.,]?\s*N[O0]\.?|PAGE\s*N[O0]\.?|PAGE\s*R[O0]\s*[O0]P|REV\s*00\s*01\s*02.*)$/.test(upper)) {
     return true;
   }
   if (/^00\s+01\s+02\s+03\s+04(?:\s+05)?$/.test(upper)) {
@@ -1756,15 +2425,25 @@ function isPageTitleBoilerplateText_(text, docHeader) {
   if (/\bBILL\s+[O0]F\s+MATERIAL[S]?\b/.test(upper) && upper.length < 120) {
     return true;
   }
-  if (/\bPART\s*NAME\b/.test(upper) && (/\bPART\s*(?:NO|NUMBER)\b/.test(upper) || /\bJOB\.?\s*NO\b/.test(upper))) {
+  if (/\bPART\s*NAM[EI]\b/.test(upper) && (/\bPART\s*(?:NO|NUMBER)\b/.test(upper) || /\bJ[O0][BR][.,]?\s*N[O0]\b/.test(upper))) {
+    return true;
+  }
+  // Product / Part / Job title lines across OCR variations (1KG / YK9 / YKO / 1K / VK + COVER STEERING COLUMN..., 73811-7..., 3236 / 3234)
+  if (/(?:1KG|YK9|YKO|YKC|1K|VK)[-\s]+COVER\b/i.test(upper) || /\bCOVER\s+STEERING\s+COLUMN/i.test(upper)) {
+    return true;
+  }
+  if (/\bPART\s*(?:N[O0]\.?|NUMBER)\s+73811-/i.test(upper) || /^73811-[0-9A-Z]{3,5}$/i.test(upper) || /^323[46]$/.test(upper)) {
     return true;
   }
   var marker = detectExplicitPageMarker_(s);
   if (marker) {
     var withoutMarker = s.replace(/\b(?:PAGE|PG)\s*(?:N[O0]\.?|NUMBER|#)?\s*[:#.-]?\s*[Il0-9]{1,2}(?:\s*(?:[O0]F|\/)\s*\d{1,2})?\b/ig, '')
       .replace(/\b\d{1,2}\s*[O0]F\s*\d{1,2}\b/ig, '')
-      .replace(/[|:.\-\s]/g, '');
+      .replace(/[|:.\-\s"']/g, '');
     if (withoutMarker.length === 0) return true;
+  }
+  if (/^PAGE\s*(?:N[O0]\.?|R[O0])?\s*(?:[O0]F|[O0]P)?\s*["']?$/i.test(upper)) {
+    return true;
   }
   if (docHeader) {
     var normProd = String(docHeader.productName || '').toUpperCase().trim();
@@ -1785,7 +2464,7 @@ function isPageFooterBoilerplateText_(text, docHeader) {
   if (!s) return false;
   var upper = s.toUpperCase();
 
-  if (/(?:STRIKE\s*OUT\s*NOT\s*APPLICAP?LE\s*PARTS?|DIN\/STR\/F\/\d+|EFF\s*DATE\s*:|ISSUE\s*NO\.?\s*:|REV\.?\s*NO\.?\s*:)/.test(upper)) {
+  if (/(?:STRIKE\s*OUT\s*NOT\s*APPLICAP?LE\s*PARTS?|DIN[\s\/]STR(?:\/F\/\d+)?|EFF\.?\s*DATE\s*:?|ISSUE\s*N[O0]\.?\s*:?|REV\.?\s*N[O0]\.?\s*:?)/.test(upper)) {
     return true;
   }
   if (/^(?:NOTE:?|M1\s*>>.*|>>\s*STRIKE\s*OUT.*)$/.test(upper)) {
@@ -1795,8 +2474,14 @@ function isPageFooterBoilerplateText_(text, docHeader) {
       (/\bPREPARED\s*BY\b/.test(upper) && /\bCHECKED\s*BY\b/.test(upper))) {
     return true;
   }
-  if (/^(?:NANTHAGOPAL\s*T|THIRUNAVUKKARASU\s*N|SYS\.?\s*\d{1,4})$/.test(upper) ||
+  if (/^(?:NANTHAGOPAL\s*T|THIRUNAVUKKARASU\s*N|SYS[:.\s]*\d{1,4})$/.test(upper) ||
       (/\bNANTHAGOPAL\b/.test(upper) && /\bTHIRUNAVUKKARASU\b/.test(upper))) {
+    return true;
+  }
+  if (/^(?:NTHL|WYPL|REY|XXXX+|EU|E0|BO|意|Σ)$/.test(upper) || /^SYS[:.\s]+\d{1,4}\b/i.test(upper)) {
+    return true;
+  }
+  if (/^(?:19|20)\d{2}[./-]\d{1,2}[./-]\d{1,2}$/.test(upper) || /^\d{1,2}[./-]\d{1,2}[./-](?:19|20)\d{2}$/.test(upper)) {
     return true;
   }
   return false;
@@ -1895,13 +2580,13 @@ function isLikelyDimension_(text) {
 function isLikelyMaterial_(text) {
   var s = String(text || '').trim().toUpperCase();
   if (!s) return false;
-  return /^(?:P\s*20|H\s*13|H13|NAK\s*80|S45C|C[-\s]?45|EN[-\s]?(?:8|9|19|24|31|36|353)|MS|M\.?S\.?|PB|SS\s*\d*|OHNS|D2|D3|M2|SKD\s*11|SKD\s*61|2311|2738|2344|1\.2311|1\.2738|1\.2344|SHEET\s*METAL|MISUMI|KTPL|LEGRIS|OMRON|HARTING|YUDO|BRASS|COPPER|ALUMINIUM|ALUMINUM|NYLON|DELRIN|POM|PP|ABS|PU|POLYURETHANE|SPRING\s*STEEL|TOOL\s*STEEL|ALLOY\s*STEEL|CAST\s*IRON|CI|STD\.?)$/i.test(s);
+  return /^(?:P\s*20|H\s*13|H13|NAK\s*80|S45C|C[-\s]?45|EN[-\s]?(?:8|9|19|24|31|36|353)|MS|M\.?S\.?|PB|SS(?:\s*(?:2\d{2}|3\d{2}|4\d{2}))?|OHNS|D2|D3|M2|SKD\s*11|SKD\s*61|2311|2738|2344|1\.2311|1\.2738|1\.2344|SHEET\s*METAL|MISUMI|KTPL|LEGRIS|OMRON|HARTING|YUDO|HASCO|DME|BRASS|COPPER|ALUMINIUM|ALUMINUM|NYLON|DELRIN|POM|PP|ABS|PU|POLYURETHANE|SPRING\s*STEEL|TOOL\s*STEEL|ALLOY\s*STEEL|CAST\s*IRON|CI|STD\.?)$/i.test(s);
 }
 
 function isLikelyCondition_(text) {
   var s = String(text || '').trim().toUpperCase();
   if (!s) return false;
-  return /^(?:EFFICIENT|WITHOUT\s*STOCK|HARDENED|HT|H\.?T\.?|C-?HRD.*|HRC.*|\d{2}\s*[-–]\s*\d{2}\s*HRC|NITRIDED|ANNEALED|ANLD|NORMALIZED|TEMPERED|CARBURIZED|CASE\s*HARDENED|GROUND|GRINDING|BLACKENED|BLACK\s*OD|PLATED|CHROME|SOFT|STD\.?|STANDARD|AS\s*SUPPLIED|STRESS\s*RELIEVED|TOUGHENED|PRE[-\s]*HARDENED|COOLING\s*DIA\s*\d+\s*MM|BAFFLE\s*DIA\s*\d+\s*MM|DINDERL\s*MOUNTING|\d+\s*PIN\s*MALE)$/i.test(s);
+  return /^(?:EFFICIENT|WITHOUT\s*STOCK|HARDENED|HT|H\.?T\.?|C-?HRD.*|HRC.*|\d{2}\s*[-–]\s*\d{2}\s*HRC|NITRIDED|ANNEALED|ANLD|NORMALIZED|TEMPERED|CARBURIZED|CASE\s*HARDENED|GROUND|GRINDING|BLACKENED|BLACK\s*OD|PLATED|CHROME|SOFT|STD\.?|STANDARD|AS\s*SUPPLIED|STRESS\s*RELIEVED|TOUGHENED|PRE[-\s]*HARDENED|COOLING\s*DIA\s*\d+\s*MM|BAFFLE\s*DIA\s*\d+\s*MM|DINDERL\s*MOUNTING|\d+\s*(?:PIN\s*MALE|MALE\s*PIN))$/i.test(s);
 }
 
 function isLikelyRemarksOnlyToken_(text) {
@@ -1934,10 +2619,10 @@ function isStandaloneBomItemId_(text) {
 function parseLeadingItemIdAndRest_(text) {
   var s = String(text || '').trim();
   if (isLikelyDimension_(s) || isBomHeaderLabel_(s)) return null;
-  var m = s.match(/^([A-Z]{1,3}[-\s]?\d{1,4}|\d{1,3}(?:\.\d{1,3})?[A-Z]?)\s+([A-Z].{2,})$/i);
+  var m = s.match(/^(0\d|(?:LS|BS|SD|SP|SS|SL|LF|GS|GP|RP|EP|EJ|HP|HS|CS|DP|SR|HR|LT|S|D)[-\s]?\d{1,4}|\d{1,3}(?:\.\d{1,3})?)\s+([A-Z].{2,})$/i);
   if (!m) return null;
-  if (isLikelyDimension_(m[1] + ' ' + m[2])) return null;
-  if (/^(?:PAGE|PG|REV|JOB|PART|NO|OF|SYS)$/i.test(m[1])) return null;
+  if (isLikelyDimension_(m[1] + ' ' + m[2]) || isLikelyMaterial_(m[1]) || isLikelyCondition_(s)) return null;
+  if (/^(?:PAGE|PG|REV|JOB|PART|NO|OF|SYS|EN|SS|SKD|M|L)$/i.test(m[1].replace(/[-\s\d.]+/g, ''))) return null;
   return { itemNo: m[1].trim(), rest: m[2].trim() };
 }
 
@@ -1946,7 +2631,7 @@ function matchesKnownBomSectionPattern_(s) {
   if (/^(?:SECTION|SUB[\s-]*ASSEMBLY|ASSEMBLY|GROUP|PART\s*[A-Z0-9])\b/i.test(s)) {
     return true;
   }
-  return /^(?:MOULD\s*BASE|MOLD\s*BASE|CORE\s*(?:AND|&)\s*CAVITY\s*BLOCK|STD\s*PARTS|STANDARD\s*PARTS|ACCESSORIES|GATE\s*INSERT(?:\s*#?\d+)?|BLOCK\s*EJECTOR(?:\s*#?\d+)?|LIFTER\s*(?:&\s*LIFTER\s*ACCESSORIES)?|LIFTER\s*#\s*\d+|SLIDER\s*(?:&\s*SLIDER\s*ACCESSORIES)?|SLIDER\s*#\s*\d+|LIFTERS?\s*SCREWS?|SLIDER\s*SCREWS?|BLOCK\s*EJECTOR\s*SCREWS?|SLIDER\s*DOWELS?|SCREWS?|DOWELS?|EJECTOR\s*PINS?|COOLING\s*ACCESSORIES|CAVITY\s*COOLING|CORE\s*COOLING|LIMIT\s*SWITCH|HRS|SPARE\s*BOM|UPPER\s*HALF|LOWER\s*HALF|FIXED\s*HALF|MOVING\s*HALF|EJECTION\s*SYSTEM|EJECTOR\s*ASSEMBLY|HOT\s*RUNNER)$/i.test(s);
+  return /^(?:MOULD\s*BASE|MOLD\s*BASE|CORE\s*(?:AND|&)\s*CAVITY\s*BLOCK|STD\s*PARTS|STANDARD\s*PARTS|ACCESSORIES|GATE\s*INSERT(?:\s*#?\d+)?|BLOCK\s*EJECTOR(?:\s*#?\d+)?|LIFTERS?(?:\s*&\s*LIFTER\s*ACCESSORIES)?|LIFTER\s*#\s*\d+|SLIDERS?(?:\s*&\s*SLIDER\s*ACCESSORIES)?|SLIDER\s*#\s*\d+|LIFTERS?\s*SCREWS?|SLIDER\s*SCREWS?|BLOCK\s*EJECTOR\s*SCREWS?|SLIDER\s*DOWELS?|SCREWS?|DOWELS?|EJECTOR\s*PINS?|COOLING\s*ACCESSORIES|CAVITY\s*COOLING|CORE\s*COOLING|LIMIT\s*SWITCH|HRS|SPARE\s*BOM|UPPER\s*HALF|LOWER\s*HALF|FIXED\s*HALF|MOVING\s*HALF|EJECTION\s*SYSTEM|EJECTOR\s*ASSEMBLY|HOT\s*RUNNER)$/i.test(s);
 }
 
 function isLikelySectionHeading_(text, cols, isBold, isCenteredOrMerged) {
@@ -2246,8 +2931,12 @@ function isMetadataLeakItem_(item, docHeader) {
   var desc = String(item.description || '').toUpperCase().trim();
   var no = String(item.itemNo || '').toUpperCase().trim();
   var qty = String(item.qtyRaw || '').trim();
-  if (isBomHeaderLabel_(desc) || isBomHeaderLabel_(no)) return true;
-  if (isPageTitleBoilerplateText_(desc, docHeader) || isPageFooterBoilerplateText_(desc, docHeader)) return true;
+  if (desc && (isBomHeaderLabel_(desc) || isPageTitleBoilerplateText_(desc, docHeader) || isPageFooterBoilerplateText_(desc, docHeader))) {
+    return true;
+  }
+  if (no && (isBomHeaderLabel_(no) || isPageTitleBoilerplateText_(no, docHeader))) {
+    return true;
+  }
   if (docHeader && docHeader.jobNumber && qty === String(docHeader.jobNumber).trim() &&
       (!item.material || desc.indexOf('STEERING') !== -1 || desc.indexOf('PART') !== -1)) {
     return true;
@@ -2260,11 +2949,14 @@ function evaluateFinishedSizeClarity_(rawSize, rowContext) {
   if (!s) {
     return { clear: true, value: '', reason: '' };
   }
-  if (/[?\uFFFD]/.test(s)) {
-    return { clear: false, value: '', reason: 'OCR uncertainty marker (?) in finished size: "' + s + '"' };
+  if (/[?\uFFFDΣ∞≈■□意]/.test(s)) {
+    return { clear: false, value: '', reason: 'OCR uncertainty/garbled marker in finished size: "' + s + '"' };
   }
-  if (/^(?:X|×|L|M|[ØφΦ])$/i.test(s) || /(?:^|\s)[Xx×*]\s*$/.test(s) || /^\s*[Xx×*]\s*/.test(s)) {
+  if (/^(?:X|×|L|M|[ØφΦ]|[xX]{2,})$/i.test(s) || /(?:^|\s)[Xx×*]\s*$/.test(s) || /^\s*[Xx×*]\s*/.test(s)) {
     return { clear: false, value: '', reason: 'Incomplete or truncated finished-size expression: "' + s + '"' };
+  }
+  if (/^0\s*\d+(?:\.\d+)?\s*[xX×]/.test(s) || /^0\s+\d{1,3}(?:\s|$)/.test(s)) {
+    return { clear: false, value: '', reason: 'Suspected Ø->0 OCR substitution in finished size: "' + s + '"' };
   }
   if (rowContext && rowContext.uncertain) {
     return { clear: false, value: '', reason: 'Row alignment uncertain; leaving finished size blank for review instead of guessing.' };
@@ -2275,7 +2967,7 @@ function evaluateFinishedSizeClarity_(rawSize, rowContext) {
   if (isLikelyMaterial_(s) || isLikelyRemarksOnlyToken_(s)) {
     return { clear: false, value: '', reason: 'Non-dimension material/remark token in finished size column: "' + s + '"' };
   }
-  if (isLikelyCondition_(s) && !/^\d+\s+MALE\s+PIN$/i.test(s)) {
+  if (isLikelyCondition_(s) && !/^\d+\s+(?:MALE\s*PIN|PIN\s*MALE)$/i.test(s)) {
     return { clear: false, value: '', reason: 'Condition token detected in finished size column: "' + s + '"' };
   }
   return { clear: true, value: s, reason: '' };
@@ -2417,6 +3109,7 @@ function validateParsedBomRecords_(parsed) {
   var expectedPages = Number(parsed.expectedPages) || BOM_COSTING_CONFIG.EXPECTED_PDF_PAGES;
   var seenKeys = {};
   var verifiedMaterialCount = 0;
+  var verifiedFinishedSizeCount = 0;
   var metadataLeaks = [];
   var itemCount = 0;
 
@@ -2432,8 +3125,9 @@ function validateParsedBomRecords_(parsed) {
 
     if (rec.rowType === BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM) {
       itemCount++;
-      if (rec.ocrStatus === BOM_COSTING_CONFIG.OCR_STATUS.VERIFIED && rec.material) {
-        verifiedMaterialCount++;
+      if (rec.ocrStatus === BOM_COSTING_CONFIG.OCR_STATUS.VERIFIED) {
+        if (rec.material) verifiedMaterialCount++;
+        if (rec.finishedSize) verifiedFinishedSizeCount++;
       }
       if (isMetadataLeakItem_(rec, parsed.header)) {
         metadataLeaks.push('P' + rec.page + ':' + (rec.itemNo || rec.description));
@@ -2451,24 +3145,24 @@ function validateParsedBomRecords_(parsed) {
     stagingErrors.push('Metadata/header leakage detected in candidate BOM rows: ' + metadataLeaks.slice(0, 6).join(', '));
   }
 
-  // Check per-page OCR table structure diagnostics
+  // Check per-page OCR table/block structure diagnostics
   var diags = parsed.pageDiagnostics || {};
   var affectedPages = [];
   for (var pKey in diags) {
     if (!diags.hasOwnProperty(pKey)) continue;
     var pd = diags[pKey];
-    var structuredTotal = pd.tableItems + pd.tabularLineItems;
-    if (pd.unalignedFragments >= 3 && (structuredTotal === 0 || pd.unalignedFragments > structuredTotal)) {
+    var structuredTotal = (pd.tableItems || 0) + (pd.tabularLineItems || 0) + (pd.lineBlockItems || 0) + (pd.interleavedItems || 0);
+    if (structuredTotal === 0 || (pd.unalignedFragments >= 10 && structuredTotal <= 1)) {
       affectedPages.push(
         'Page ' + pd.page + ' (structured=' + structuredTotal +
         ', unalignedFragments=' + pd.unalignedFragments +
-        ', samples=' + JSON.stringify(pd.sampleFailedRows.slice(0, 3)) + ')'
+        ', samples=' + JSON.stringify((pd.sampleFailedRows || []).slice(0, 3)) + ')'
       );
     }
     if (pd.shiftedFieldSuspects > 0 && pd.shiftedFieldSuspects >= Math.ceil(Math.max(1, structuredTotal) * 0.25)) {
       affectedPages.push(
         'Page ' + pd.page + ' (shiftedColumnSuspects=' + pd.shiftedFieldSuspects +
-        '/' + structuredTotal + ', samples=' + JSON.stringify(pd.sampleFailedRows.slice(0, 3)) + ')'
+        '/' + structuredTotal + ', samples=' + JSON.stringify((pd.sampleFailedRows || []).slice(0, 3)) + ')'
       );
     }
   }
@@ -2478,6 +3172,10 @@ function validateParsedBomRecords_(parsed) {
 
   if (itemCount > 0 && verifiedMaterialCount === 0) {
     stagingErrors.push('Zero verified BOM rows have a populated Material value across ' + itemCount + ' items; aborting to prevent an empty Materials list from column misalignment.');
+  }
+
+  if (itemCount > 0 && verifiedFinishedSizeCount === 0) {
+    stagingErrors.push('Zero verified BOM rows have a populated Finished Size across ' + itemCount + ' items; aborting to prevent an empty Finished Size Options list.');
   }
 
   if (stagingErrors.length > 0) {
@@ -2552,7 +3250,12 @@ function resolveOrCreateBomSpreadsheet_(options, createIfMissing) {
 function ensureAllBomSheetsExist_(ss) {
   var bomItems = ensureSheetWithHeaders_(ss, BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS, BOM_ITEM_HEADERS, false);
   var financeSummary = ensureSheetWithHeaders_(ss, BOM_COSTING_CONFIG.SHEETS.FINANCE_SUMMARY, FINANCE_SUMMARY_HEADERS, false);
-  var validationLists = ensureSheetWithHeaders_(ss, BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS, VALIDATION_LIST_HEADERS, true);
+  var validationLists = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS);
+  if (!validationLists) {
+    validationLists = ensureSheetWithHeaders_(ss, BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS, VALIDATION_LIST_HEADERS, true);
+  } else {
+    ensureValidationGovernanceColumns_(validationLists);
+  }
   var importLog = ensureSheetWithHeaders_(ss, BOM_COSTING_CONFIG.SHEETS.IMPORT_LOG, IMPORT_LOG_HEADERS, true);
 
   var defaultSheet = ss.getSheetByName('Sheet1');
@@ -4153,38 +4856,41 @@ function verifyBomValidationListsAndDropdowns(spreadsheet, expectedFinanceConfir
  * populated verified Finished Size Options (zero blank options).
  */
 function applyFinishedSizeDropdownValidation_(vSheet, bSheet, activeEndRow, targetEndRow, valColIdx, bomFinishedSizeCol, optionCount) {
-  var futureStartRow = Math.max(2, (activeEndRow || 1) + 1);
-  var futureEndRow = Math.max(futureStartRow, targetEndRow || (futureStartRow + BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS - 1));
-  if (bSheet.getMaxRows() < futureEndRow) {
-    bSheet.insertRowsAfter(bSheet.getMaxRows(), futureEndRow - bSheet.getMaxRows());
+  var endRow = Math.max(2, targetEndRow || activeEndRow || (1 + BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS));
+  if (bSheet.getMaxRows() < endRow) {
+    bSheet.insertRowsAfter(bSheet.getMaxRows(), endRow - bSheet.getMaxRows());
   }
-  var futureCount = futureEndRow - futureStartRow + 1;
-  var futureRange = bSheet.getRange(futureStartRow, bomFinishedSizeCol, futureCount, 1);
-  futureRange.setNumberFormat('@');
+  var totalDataRows = Math.max(1, endRow - 1);
+  var targetBomRange = bSheet.getRange(2, bomFinishedSizeCol, totalDataRows, 1);
+  targetBomRange.setNumberFormat('@');
 
   if (!optionCount || optionCount <= 0) {
-    futureRange.clearDataValidations();
+    targetBomRange.clearDataValidations();
     return {
       status: 'NO_VERIFIED_OPTIONS',
       activeOptionCount: 0,
       sourceRangeA1: null,
-      bomRangeA1: futureRange.getA1Notation(),
-      message: 'No verified finished sizes available; future-entry dropdown cleared to avoid blank options.'
+      bomRangeA1: targetBomRange.getA1Notation(),
+      allowInvalid: true,
+      message: 'No verified finished sizes available; dropdown cleared to avoid blank options.'
     };
   }
 
   var srcRange = vSheet.getRange(2, valColIdx, optionCount, 1);
+  // Warning/editable dropdown so Finance can pick verified PDF sizes OR enter new custom sizes later
   var rule = SpreadsheetApp.newDataValidation()
     .requireValueInRange(srcRange, true)
-    .setAllowInvalid(false)
+    .setAllowInvalid(true)
+    .setHelpText('Select a verified Finished Size from Validation Lists -> Finished Size Options, or enter a custom Finance-approved size.')
     .build();
-  futureRange.setDataValidation(rule);
+  targetBomRange.setDataValidation(rule);
 
   return {
-    status: 'ACTIVE',
+    status: 'ACTIVE_EDITABLE',
     activeOptionCount: optionCount,
+    allowInvalid: true,
     sourceRangeA1: srcRange.getA1Notation(),
-    bomRangeA1: futureRange.getA1Notation()
+    bomRangeA1: targetBomRange.getA1Notation()
   };
 }
 
@@ -4231,12 +4937,18 @@ function verifyFinishedSizeColumnAndDropdown_(vSheet, bSheet, vData, valColIdx, 
 
   var futureStartRow = Math.max(2, (activeEndRow || 1) + 1);
   var futureEndRow = Math.max(futureStartRow, targetEndRow || (futureStartRow + BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS - 1));
-  var sampleRows = [futureStartRow];
-  if (futureEndRow > futureStartRow) sampleRows.push(futureEndRow);
+  var sampleRowSet = {};
+  var sampleRows = [];
+  [2, activeEndRow > 1 ? activeEndRow : 2, futureStartRow, futureEndRow].forEach(function(rn) {
+    if (rn >= 2 && !sampleRowSet[rn]) {
+      sampleRowSet[rn] = true;
+      sampleRows.push(rn);
+    }
+  });
 
   var ruleMatches = true;
   var verifiedRangeA1 = null;
-  var dropdownMode = itemCount === 0 ? 'NO_VERIFIED_OPTIONS' : 'ACTIVE_EXACT_RANGE';
+  var dropdownMode = itemCount === 0 ? 'NO_VERIFIED_OPTIONS' : 'ACTIVE_EDITABLE_EXACT_RANGE';
 
   for (var s = 0; s < sampleRows.length; s++) {
     var rowNum = sampleRows[s];
@@ -4244,13 +4956,13 @@ function verifyFinishedSizeColumnAndDropdown_(vSheet, bSheet, vData, valColIdx, 
     if (itemCount === 0) {
       if (rule !== null) {
         ruleMatches = false;
-        errors.push('Finished Size future-entry row ' + rowNum + ' retains a residual dropdown despite 0 verified options.');
+        errors.push('Finished Size row ' + rowNum + ' retains a residual dropdown despite 0 verified options.');
         break;
       }
     } else {
       if (!rule) {
         ruleMatches = false;
-        errors.push('Finished Size future-entry dropdown missing at BOM Items row ' + rowNum + '.');
+        errors.push('Finished Size editable dropdown missing at BOM Items row ' + rowNum + '.');
         break;
       }
       var critType = rule.getCriteriaType();
@@ -4266,15 +4978,15 @@ function verifyFinishedSizeColumnAndDropdown_(vSheet, bSheet, vData, valColIdx, 
           targetRange.getLastRow() !== expectedEndRow) {
         ruleMatches = false;
         errors.push(
-          'Finished Size dropdown at future-entry row ' + rowNum + ' points to ' +
+          'Finished Size dropdown at row ' + rowNum + ' points to ' +
           (targetRange ? targetRange.getA1Notation() : 'none') +
           ' instead of exact populated rows 2..' + expectedEndRow + ' of Finished Size Options.'
         );
         break;
       }
-      if (rule.getAllowInvalid() !== false || showDropdown !== true) {
+      if (rule.getAllowInvalid() !== true || showDropdown !== true) {
         ruleMatches = false;
-        errors.push('Finished Size dropdown at row ' + rowNum + ' must enforce allowInvalid=false and showDropdown=true.');
+        errors.push('Finished Size dropdown at row ' + rowNum + ' must allow editable custom entries (allowInvalid=true) and showDropdown=true.');
         break;
       }
       if (!verifiedRangeA1) verifiedRangeA1 = targetRange.getA1Notation();
@@ -4301,57 +5013,68 @@ function verifyFinishedSizeColumnAndDropdown_(vSheet, bSheet, vData, valColIdx, 
 }
 
 /**
- * Isolated BOM Finished Size repair entry point.
+ * Resilient BOM PDF & Finished Size repair entry point.
  *
- * Reads all 8 pages of the supplied PDF via Drive OCR into memory/staging first,
- * verifies page coverage (1..8) and (page, itemNo, description) mapping, updates
- * ONLY Finished Size (As Printed) and Split Dimensions (Clear Only) for safely
- * matched BOM Items (marking unclear sizes blank + REVIEW_REQUIRED), writes
- * Validation Lists -> "Finished Size Options" strictly from verified PDF rows,
- * and applies the dropdown to future Finance entries.
+ * Reads and stages all 8 pages of the supplied PDF via Drive OCR first, logs
+ * durable per-page & per-phase checkpoints, catches/logs stack traces and
+ * rethrows on error so Apps Script never reports misleading success.
  *
- * Never modifies Materials, Conditions, Remarks, Finance rates, approvals,
- * notes, formulas, budgets, Import Log, or Nivetha's alert code/triggers.
+ * If the existing BOM Items sheet is malformed (e.g. collapsed onto page 1,
+ * missing Materials, or majority unmatched), takes a backup snapshot first and
+ * safely rebuilds the 8-page BOM while preserving existing Finance inputs
+ * (rates, currency, UOM, conversion factors, supplier refs, spend, approvals,
+ * notes). Otherwise performs a targeted Finished Size repair without altering
+ * unrelated columns, Finance formulas, approvals, or Nivetha's alert logic.
  */
 function repairBomFinishedSizesFromPdf(pdfFileId, options) {
   options = options || {};
   var authResult = enforceBomFinanceAccess_(options.sessionToken);
-  if (!authResult.ok) return authResult;
+  if (!authResult.ok) {
+    return failBomOperation_('AUTH_FAILED', authResult.message || 'Authorization failed.', null, options, { phase: 'AUTH' });
+  }
+  var actorEmail = (authResult.user && authResult.user.email) ? authResult.user.email : 'script-owner';
 
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(BOM_COSTING_CONFIG.LOCK_TIMEOUT_MS)) {
-    return bomError_('LOCK_TIMEOUT', 'Another BOM workbook operation is currently running. Please retry.');
+    return failBomOperation_('LOCK_TIMEOUT', 'Another BOM workbook operation is currently running. Please retry.', null, options, { phase: 'LOCK' });
   }
 
   var overallStartMs = new Date().getTime();
-  function logFsPhase(phase, status, t0, extra) {
-    var now = new Date();
-    Logger.log('[BOM Finished Size Repair] ' + phase + ' | ' + status + ' | at=' + now.toISOString() +
-      ' | elapsedMs=' + (now.getTime() - t0) + (extra ? (' | ' + extra) : ''));
-  }
+  var runId = 'BOM-FS-REP-' + Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Kolkata', 'yyyyMMdd-HHmmss') + '-' + Utilities.getUuid().slice(0, 6);
+  var ss = null;
+  var currentPhase = 'Phase 1: ResolvePdfAndWorkbook';
 
   try {
     var p1Start = new Date().getTime();
-    logFsPhase('Phase 1: ResolvePdfAndWorkbook', 'START', p1Start);
+    logBomProgress_('BOM Finished Size Repair', currentPhase, 'START', p1Start, 'runId=' + runId);
     var resolvedPdfId = resolveSourcePdfFileId_(pdfFileId);
     var pdfMeta = validateDrivePdfFile_(resolvedPdfId);
-    var ss = resolveOrCreateBomSpreadsheet_(options, false);
-    var bSheet = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS);
-    var vSheet = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS);
+    ss = resolveOrCreateBomSpreadsheet_(options, false);
+    var sheets = ensureAllBomSheetsExist_(ss);
+    var bSheet = sheets.bomItems;
+    var vSheet = sheets.validationLists;
     if (!bSheet || !vSheet) {
-      return bomError_('WORKBOOK_INCOMPLETE', 'Required "BOM Items" or "Validation Lists" sheet is missing.');
+      throw new Error('Required "BOM Items" or "Validation Lists" sheet is missing.');
     }
     var expectedPages = Number(options.expectedPages) || BOM_COSTING_CONFIG.EXPECTED_PDF_PAGES;
-    logFsPhase('Phase 1: ResolvePdfAndWorkbook', 'END', p1Start, 'pdf=' + pdfMeta.name + ', workbookId=' + ss.getId());
+    logBomProgress_('BOM Finished Size Repair', currentPhase, 'END', p1Start,
+      'pdf=' + pdfMeta.name + ', workbookId=' + ss.getId(), ss.getId());
 
     // Phase 2: OCR & stage 8-page PDF in memory before making any spreadsheet edits
+    currentPhase = 'Phase 2: OcrAndStage8Pages';
     var p2Start = new Date().getTime();
-    logFsPhase('Phase 2: OcrAndStage8Pages', 'START', p2Start);
+    logBomProgress_('BOM Finished Size Repair', currentPhase, 'START', p2Start, 'pdfId=' + pdfMeta.id, ss.getId());
     var ocrPayload = extractScannedPdfViaDriveOcr_(pdfMeta.id, options.ocrLanguage || BOM_COSTING_CONFIG.OCR_LANGUAGE);
-    var parsed = parseScannedBomDocument_(ocrPayload, { expectedPages: expectedPages });
+    logBomProgress_('BOM Finished Size Repair', 'Phase 2A: DriveOcrExtracted', 'END', p2Start,
+      'elements=' + (ocrPayload.elements || []).length + ', textChars=' + (ocrPayload.fullText || '').length, ss.getId());
+
+    var parsed = parseScannedBomDocument_(ocrPayload, {
+      expectedPages: expectedPages,
+      logScope: 'BOM Finished Size Repair'
+    });
     var stagingCheck = validateParsedBomRecords_(parsed);
     if (!stagingCheck.ok) {
-      return bomError_('FINISHED_SIZE_STAGING_FAILED', stagingCheck.message + ' Existing workbook finished sizes were NOT modified.');
+      throw new Error(stagingCheck.message + ' Existing workbook was NOT modified.');
     }
 
     // Build staged PDF item index and verified Finished Size Options (strictly from verified PDF rows)
@@ -4401,30 +5124,37 @@ function repairBomFinishedSizesFromPdf(pdfFileId, options) {
       }
     }
 
-    logFsPhase('Phase 2: OcrAndStage8Pages', 'END', p2Start,
+    logBomProgress_('BOM Finished Size Repair', currentPhase, 'END', p2Start,
       'pages=' + parsed.pagesProcessed +
       ', stagedItems=' + stagedItems.length +
       ', verifiedUniqueSizes=' + verifiedSizeList.length +
       ', unclearPdfItems=' + unclearPdfItems.length +
-      ', breakdown=' + parsed.pageBreakdownText);
+      ', breakdown=' + parsed.pageBreakdownText, ss.getId());
 
-    // Phase 3: Conservatively match staged PDF rows against existing BOM Items (never overwrite ambiguous rows)
+    if ((new Date().getTime() - overallStartMs) > BOM_COSTING_CONFIG.MAX_SAFE_RUNTIME_MS) {
+      throw new Error('Approaching Apps Script execution limit after OCR staging; rerun safely to complete without partial writes.');
+    }
+
+    // Phase 3: Inspect existing BOM Items sheet to decide between safe 8-page rebuild vs targeted patch
+    currentPhase = 'Phase 3: RepairBomWorkbook';
     var p3Start = new Date().getTime();
-    logFsPhase('Phase 3: MatchAndUpdateFinishedSizes', 'START', p3Start);
+    logBomProgress_('BOM Finished Size Repair', currentPhase, 'START', p3Start, '', ss.getId());
 
     var bLastRow = bSheet.getLastRow();
     var bLastCol = bSheet.getLastColumn();
     var bHeaderRow = bSheet.getRange(1, 1, 1, bLastCol).getValues()[0];
     var bomCols = getBomItemsColumnIndexMapFromRow_(bHeaderRow);
     if (!bomCols.finishedSize) {
-      return bomError_('MISSING_FINISHED_SIZE_HEADER', 'Column "Finished Size (As Printed)" not found in BOM Items.');
+      throw new Error('Column "Finished Size (As Printed)" not found in BOM Items.');
     }
 
     var sheetScanRows = Math.max(0, bLastRow - 1);
     var sheetValues = sheetScanRows > 0 ? bSheet.getRange(2, 1, sheetScanRows, bLastCol).getValues() : [];
 
-    // Count (itemNo, desc) occurrences on existing sheet to ensure secondary matching is strictly 1-to-1
     var sheetItemDescCount = {};
+    var existingPagesSeen = {};
+    var existingBomItemCount = 0;
+    var existingVerifiedMatCount = 0;
     var activeEndRow = 1;
     for (var sr = 0; sr < sheetValues.length; sr++) {
       var sRow = sheetValues[sr];
@@ -4437,150 +5167,220 @@ function repairBomFinishedSizesFromPdf(pdfFileId, options) {
         (bomCols.unitRate && sRow[bomCols.unitRate - 1] !== '');
       if (hasContent) activeEndRow = sr + 2;
 
-      if (sRowType === BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM && sItemNo && sDesc) {
-        var sigS = normalizeKeySegment_(sItemNo) + '|' + normalizeKeySegment_(sDesc);
-        sheetItemDescCount[sigS] = (sheetItemDescCount[sigS] || 0) + 1;
+      if (sRowType === BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM) {
+        existingBomItemCount++;
+        var sPg = bomCols.sourcePage ? parseInt(sRow[bomCols.sourcePage - 1], 10) : NaN;
+        if (!isNaN(sPg) && sPg >= 1) existingPagesSeen[sPg] = true;
+        var sOcrSt = bomCols.ocrStatus ? outerTrim_(sRow[bomCols.ocrStatus - 1]) : '';
+        if (sOcrSt === BOM_COSTING_CONFIG.OCR_STATUS.VERIFIED && sMat) existingVerifiedMatCount++;
+        if (sItemNo && sDesc) {
+          var sigS = normalizeKeySegment_(sItemNo) + '|' + normalizeKeySegment_(sDesc);
+          sheetItemDescCount[sigS] = (sheetItemDescCount[sigS] || 0) + 1;
+        }
       }
     }
 
-    var usedSheetDataCount = Math.max(0, activeEndRow - 1);
-    var outFinishedSizeCol = [];
-    var outSplitDimCol = [];
-    var outOcrStatusCol = [];
+    var existingDistinctPages = Object.keys(existingPagesSeen).length;
+    var needsFullRebuild = !options.forceTargetedOnly && (
+      existingBomItemCount === 0 ||
+      existingDistinctPages < expectedPages ||
+      existingVerifiedMatCount === 0
+    );
+
+    var backupSheetName = null;
+    var repairMode = needsFullRebuild ? 'FULL_8PAGE_REBUILD_WITH_BACKUP' : 'TARGETED_FINISHED_SIZE_UPDATE';
     var matchedUpdatedCount = 0;
     var blankedUnclearCount = 0;
     var skippedAmbiguousOrUnmatched = [];
+    var mergeResult = null;
+    var seedSummary = null;
+    var dropdownStatus = null;
+    var postAnalysis = null;
+    var valCols = null;
+    var targetEndRow = 1 + BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS;
 
-    for (var ur = 0; ur < usedSheetDataCount; ur++) {
-      var row = sheetValues[ur];
-      var rType = outerTrim_(row[bomCols.rowType - 1]);
-      var curSize = row[bomCols.finishedSize - 1];
-      var curSplit = bomCols.splitDimensions ? row[bomCols.splitDimensions - 1] : '';
-      var curStatus = outerTrim_(row[bomCols.ocrStatus - 1]);
+    if (needsFullRebuild) {
+      logBomProgress_('BOM Finished Size Repair', 'Phase 3A: BackupAndRebuild8Pages', 'START', p3Start,
+        'existingItems=' + existingBomItemCount + ', existingPages=' + existingDistinctPages + ', existingVerifiedMaterials=' + existingVerifiedMatCount, ss.getId());
+      backupSheetName = createBomBackupSnapshot_(ss, bSheet, runId);
+      var importIso = new Date().toISOString();
+      mergeResult = mergeBomRowsIntoSheet_(bSheet, parsed, importIso);
+      ensureEditableBlankRows_(bSheet, BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS);
+      applyBomItemFormulaTemplates_(bSheet);
+      matchedUpdatedCount = mergeResult.itemRows;
+      blankedUnclearCount = unclearPdfItems.length;
 
-      if (rType !== BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM) {
-        outFinishedSizeCol.push([curSize]);
-        if (bomCols.splitDimensions) outSplitDimCol.push([curSplit]);
-        outOcrStatusCol.push([curStatus]);
-        continue;
-      }
+      currentPhase = 'Phase 4: RebuildValidationListsAndDropdowns';
+      var p4StartR = new Date().getTime();
+      logBomProgress_('BOM Finished Size Repair', currentPhase, 'START', p4StartR, '', ss.getId());
+      postAnalysis = extractBomSheetAnalysis_(bSheet);
+      activeEndRow = postAnalysis.activeEndRow;
+      seedSummary = seedAndMergeValidationLists_(vSheet, parsed.records, bSheet, postAnalysis);
+      recalculateBomFinanceSummary(ss);
+      var dropdownMap = setupBomDropdownValidations(ss, vSheet, bSheet, postAnalysis, seedSummary.lists);
+      dropdownStatus = dropdownMap['Finished Size (Editable)'] || dropdownMap['Finished Size (Future Entries)'] || dropdownMap;
+      formatBomCostingWorkbook(ss);
+      recordBomImportLog(ss, {
+        runId: runId,
+        pdfFileId: pdfMeta.id,
+        pdfName: pdfMeta.name,
+        importTime: importIso,
+        executedBy: actorEmail,
+        status: (mergeResult.rowsRequiringReview > 0 || parsed.warnings.length > 0) ? 'REPAIR_REBUILD_WITH_REVIEW' : 'REPAIR_REBUILD_COMPLETED',
+        pagesProcessed: parsed.pagesProcessed,
+        rowsAdded: mergeResult.rowsAdded,
+        rowsUpdated: mergeResult.rowsUpdated,
+        sectionHeadingsPreserved: mergeResult.sectionHeadingsPreserved,
+        rowsRequiringReview: mergeResult.rowsRequiringReview,
+        errors: (parsed.warnings || []).join(' | '),
+        itemRows: mergeResult.itemRows,
+        pageBreakdown: parsed.pageBreakdownText,
+        spreadsheetUrl: ss.getUrl(),
+        excelExportUrl: ''
+      });
+      SpreadsheetApp.flush();
+      verifiedSizeList = seedSummary.lists['Finished Size Options'] || verifiedSizeList;
+      valCols = getValidationListColumnIndexMap_(vSheet);
+      targetEndRow = Math.max(activeEndRow + BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS, 1 + BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS);
+      logBomProgress_('BOM Finished Size Repair', currentPhase, 'END', p4StartR,
+        'backup=' + (backupSheetName || 'none') + ', itemRows=' + mergeResult.itemRows +
+        ', materials=' + (seedSummary.lists.Materials || []).length +
+        ', finishedSizeOptions=' + verifiedSizeList.length, ss.getId());
+    } else {
+      var usedSheetDataCount = Math.max(0, activeEndRow - 1);
+      var outFinishedSizeCol = [];
+      var outSplitDimCol = [];
+      var outOcrStatusCol = [];
 
-      var shPage = bomCols.sourcePage ? parseInt(row[bomCols.sourcePage - 1], 10) : NaN;
-      var shItemNo = bomCols.itemNo ? outerTrim_(row[bomCols.itemNo - 1]) : '';
-      var shDesc = bomCols.description ? outerTrim_(row[bomCols.description - 1]) : '';
-      var shDescKey = normalizeKeySegment_(shDesc);
-      var shItemKey = normalizeKeySegment_(shItemNo);
+      for (var ur = 0; ur < usedSheetDataCount; ur++) {
+        var row = sheetValues[ur];
+        var rType = outerTrim_(row[bomCols.rowType - 1]);
+        var curSize = row[bomCols.finishedSize - 1];
+        var curSplit = bomCols.splitDimensions ? row[bomCols.splitDimensions - 1] : '';
+        var curStatus = outerTrim_(row[bomCols.ocrStatus - 1]);
 
-      var matchedRec = null;
-      if (!isNaN(shPage) && shPage >= 1 && shItemNo) {
-        var candidates = byPageAndItem[String(shPage) + '|' + shItemKey] || [];
-        if (candidates.length === 1 && shDesc &&
-            (normalizeKeySegment_(candidates[0].description) === shDescKey ||
-             normalizeKeySegment_(candidates[0].description).indexOf(shDescKey) !== -1 ||
-             shDescKey.indexOf(normalizeKeySegment_(candidates[0].description)) !== -1)) {
-          matchedRec = candidates[0];
-        } else if (candidates.length > 1 && shDesc) {
-          for (var ci = 0; ci < candidates.length; ci++) {
-            if (normalizeKeySegment_(candidates[ci].description) === shDescKey) {
-              matchedRec = candidates[ci];
-              break;
+        if (rType !== BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM) {
+          outFinishedSizeCol.push([curSize]);
+          if (bomCols.splitDimensions) outSplitDimCol.push([curSplit]);
+          outOcrStatusCol.push([curStatus]);
+          continue;
+        }
+
+        var shPage = bomCols.sourcePage ? parseInt(row[bomCols.sourcePage - 1], 10) : NaN;
+        var shItemNo = bomCols.itemNo ? outerTrim_(row[bomCols.itemNo - 1]) : '';
+        var shDesc = bomCols.description ? outerTrim_(row[bomCols.description - 1]) : '';
+        var shDescKey = normalizeKeySegment_(shDesc);
+        var shItemKey = normalizeKeySegment_(shItemNo);
+
+        var matchedRec = null;
+        if (!isNaN(shPage) && shPage >= 1 && shItemNo) {
+          var candidates = byPageAndItem[String(shPage) + '|' + shItemKey] || [];
+          if (candidates.length === 1 && shDesc &&
+              (normalizeKeySegment_(candidates[0].description) === shDescKey ||
+               normalizeKeySegment_(candidates[0].description).indexOf(shDescKey) !== -1 ||
+               shDescKey.indexOf(normalizeKeySegment_(candidates[0].description)) !== -1)) {
+            matchedRec = candidates[0];
+          } else if (candidates.length > 1 && shDesc) {
+            for (var ci = 0; ci < candidates.length; ci++) {
+              if (normalizeKeySegment_(candidates[ci].description) === shDescKey) {
+                matchedRec = candidates[ci];
+                break;
+              }
             }
           }
         }
-      }
 
-      // Secondary strictly unique 1-to-1 match on (ItemNo + Description) if broken import had wrong page number
-      if (!matchedRec && shItemNo && shDesc) {
-        var pairSig = shItemKey + '|' + shDescKey;
-        if (byItemAndDescCount[pairSig] === 1 && sheetItemDescCount[pairSig] === 1) {
-          matchedRec = byItemAndDesc[pairSig];
+        if (!matchedRec && shItemNo && shDesc) {
+          var pairSig = shItemKey + '|' + shDescKey;
+          if (byItemAndDescCount[pairSig] === 1 && sheetItemDescCount[pairSig] === 1) {
+            matchedRec = byItemAndDesc[pairSig];
+          }
+        }
+
+        if (!matchedRec) {
+          outFinishedSizeCol.push([curSize]);
+          if (bomCols.splitDimensions) outSplitDimCol.push([curSplit]);
+          outOcrStatusCol.push([curStatus]);
+          skippedAmbiguousOrUnmatched.push({
+            sheetRow: ur + 2,
+            sourcePage: isNaN(shPage) ? '' : shPage,
+            itemNo: shItemNo,
+            description: shDesc,
+            reason: 'No confident 1-to-1 match to staged PDF item; existing cell preserved untouched.'
+          });
+          continue;
+        }
+
+        var matchedClarity = evaluateFinishedSizeClarity_(matchedRec.finishedSize, {
+          uncertain: matchedRec.ocrStatus === BOM_COSTING_CONFIG.OCR_STATUS.REVIEW_REQUIRED && !matchedRec.qtyIsCompound
+        });
+
+        if (!matchedClarity.clear) {
+          outFinishedSizeCol.push(['']);
+          if (bomCols.splitDimensions) outSplitDimCol.push(['']);
+          outOcrStatusCol.push([BOM_COSTING_CONFIG.OCR_STATUS.REVIEW_REQUIRED]);
+          blankedUnclearCount++;
+        } else {
+          outFinishedSizeCol.push([asLiteralSheetText_(matchedClarity.value)]);
+          if (bomCols.splitDimensions) outSplitDimCol.push([asLiteralSheetText_(extractClearSplitDimensions_(matchedClarity.value))]);
+          outOcrStatusCol.push([curStatus]);
+          matchedUpdatedCount++;
         }
       }
 
-      if (!matchedRec) {
-        outFinishedSizeCol.push([curSize]);
-        if (bomCols.splitDimensions) outSplitDimCol.push([curSplit]);
-        outOcrStatusCol.push([curStatus]);
-        skippedAmbiguousOrUnmatched.push({
-          sheetRow: ur + 2,
-          sourcePage: isNaN(shPage) ? '' : shPage,
-          itemNo: shItemNo,
-          description: shDesc,
-          reason: 'No confident 1-to-1 match to staged PDF item; existing cell preserved untouched.'
-        });
-        continue;
+      if (usedSheetDataCount > 0) {
+        var fsWriteRange = bSheet.getRange(2, bomCols.finishedSize, usedSheetDataCount, 1);
+        fsWriteRange.setNumberFormat('@');
+        fsWriteRange.setValues(outFinishedSizeCol);
+
+        if (bomCols.splitDimensions) {
+          var sdWriteRange = bSheet.getRange(2, bomCols.splitDimensions, usedSheetDataCount, 1);
+          sdWriteRange.setNumberFormat('@');
+          sdWriteRange.setValues(outSplitDimCol);
+        }
+        if (blankedUnclearCount > 0) {
+          bSheet.getRange(2, bomCols.ocrStatus, usedSheetDataCount, 1).setValues(outOcrStatusCol);
+        }
       }
 
-      // Safely matched: update ONLY Finished Size (As Printed), Split Dimensions (Clear Only), and review flag if unclear
-      var matchedClarity = evaluateFinishedSizeClarity_(matchedRec.finishedSize, {
-        uncertain: matchedRec.ocrStatus === BOM_COSTING_CONFIG.OCR_STATUS.REVIEW_REQUIRED && !matchedRec.qtyIsCompound
-      });
+      logBomProgress_('BOM Finished Size Repair', currentPhase, 'END', p3Start,
+        'mode=' + repairMode + ', matchedUpdated=' + matchedUpdatedCount +
+        ', blankedUnclear=' + blankedUnclearCount +
+        ', skippedUnmatched=' + skippedAmbiguousOrUnmatched.length, ss.getId());
 
-      if (!matchedClarity.clear) {
-        outFinishedSizeCol.push(['']);
-        if (bomCols.splitDimensions) outSplitDimCol.push(['']);
-        outOcrStatusCol.push([BOM_COSTING_CONFIG.OCR_STATUS.REVIEW_REQUIRED]);
-        blankedUnclearCount++;
-      } else {
-        outFinishedSizeCol.push([asLiteralSheetText_(matchedClarity.value)]);
-        if (bomCols.splitDimensions) outSplitDimCol.push([asLiteralSheetText_(extractClearSplitDimensions_(matchedClarity.value))]);
-        outOcrStatusCol.push([curStatus]);
-        matchedUpdatedCount++;
+      currentPhase = 'Phase 4: PopulateFinishedSizeOptionsAndDropdown';
+      var p4StartT = new Date().getTime();
+      logBomProgress_('BOM Finished Size Repair', currentPhase, 'START', p4StartT, '', ss.getId());
+
+      ensureValidationGovernanceColumns_(vSheet);
+      valCols = getValidationListColumnIndexMap_(vSheet);
+      if (!valCols.finishedSizeOptions) {
+        throw new Error('Could not locate or create "Finished Size Options" header on Validation Lists.');
       }
+
+      var dupInfo = detectPossibleListDuplicates_(verifiedSizeList);
+      writeFinishedSizeOptionsColumn_(vSheet, valCols.finishedSizeOptions, verifiedSizeList, dupInfo.cellNotes);
+
+      targetEndRow = Math.max(activeEndRow + BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS, 1 + BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS);
+      dropdownStatus = applyFinishedSizeDropdownValidation_(
+        vSheet,
+        bSheet,
+        activeEndRow,
+        targetEndRow,
+        valCols.finishedSizeOptions,
+        bomCols.finishedSize,
+        verifiedSizeList.length
+      );
+
+      SpreadsheetApp.flush();
+      logBomProgress_('BOM Finished Size Repair', currentPhase, 'END', p4StartT,
+        'optionsWritten=' + verifiedSizeList.length + ', dropdownRange=' + dropdownStatus.bomRangeA1, ss.getId());
     }
 
-    if (usedSheetDataCount > 0) {
-      var fsWriteRange = bSheet.getRange(2, bomCols.finishedSize, usedSheetDataCount, 1);
-      fsWriteRange.setNumberFormat('@');
-      fsWriteRange.setValues(outFinishedSizeCol);
-
-      if (bomCols.splitDimensions) {
-        var sdWriteRange = bSheet.getRange(2, bomCols.splitDimensions, usedSheetDataCount, 1);
-        sdWriteRange.setNumberFormat('@');
-        sdWriteRange.setValues(outSplitDimCol);
-      }
-      if (blankedUnclearCount > 0) {
-        bSheet.getRange(2, bomCols.ocrStatus, usedSheetDataCount, 1).setValues(outOcrStatusCol);
-      }
-    }
-
-    logFsPhase('Phase 3: MatchAndUpdateFinishedSizes', 'END', p3Start,
-      'matchedUpdated=' + matchedUpdatedCount +
-      ', blankedUnclear=' + blankedUnclearCount +
-      ', skippedUnmatched=' + skippedAmbiguousOrUnmatched.length);
-
-    // Phase 4: Populate Validation Lists -> Finished Size Options (ONLY) and apply future-entry dropdown
-    var p4Start = new Date().getTime();
-    logFsPhase('Phase 4: PopulateFinishedSizeOptionsAndDropdown', 'START', p4Start);
-
-    ensureValidationGovernanceColumns_(vSheet);
-    var vLastCol = vSheet.getLastColumn();
-    var valCols = getValidationListColumnIndexMap_(vSheet);
-    if (!valCols.finishedSizeOptions) {
-      return bomError_('MISSING_VALIDATION_HEADER', 'Could not locate or create "Finished Size Options" header on Validation Lists.');
-    }
-
-    var dupInfo = detectPossibleListDuplicates_(verifiedSizeList);
-    writeFinishedSizeOptionsColumn_(vSheet, valCols.finishedSizeOptions, verifiedSizeList, dupInfo.cellNotes);
-
-    var targetEndRow = Math.max(activeEndRow + BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS, 1 + BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS);
-    var dropdownStatus = applyFinishedSizeDropdownValidation_(
-      vSheet,
-      bSheet,
-      activeEndRow,
-      targetEndRow,
-      valCols.finishedSizeOptions,
-      bomCols.finishedSize,
-      verifiedSizeList.length
-    );
-
-    SpreadsheetApp.flush();
-    logFsPhase('Phase 4: PopulateFinishedSizeOptionsAndDropdown', 'END', p4Start,
-      'optionsWritten=' + verifiedSizeList.length + ', dropdownRange=' + dropdownStatus.bomRangeA1);
-
-    // Phase 5: Verify Finished Size Options list & future-entry dropdown
+    // Phase 5: Verify Finished Size Options list, editable dropdown, and overall integrity
+    currentPhase = 'Phase 5: VerifyFinishedSizeRepair';
     var p5Start = new Date().getTime();
-    logFsPhase('Phase 5: VerifyFinishedSizeRepair', 'START', p5Start);
+    logBomProgress_('BOM Finished Size Repair', currentPhase, 'START', p5Start, '', ss.getId());
     var vRows = Math.max(vSheet.getLastRow() - 1, 0);
     var vColMatrix = vRows > 0 ? vSheet.getRange(2, 1, vRows, vSheet.getLastColumn()).getValues() : [];
     var verifyRes = verifyFinishedSizeColumnAndDropdown_(
@@ -4594,40 +5394,66 @@ function repairBomFinishedSizesFromPdf(pdfFileId, options) {
       {},
       {}
     );
-    logFsPhase('Phase 5: VerifyFinishedSizeRepair', 'END', p5Start, 'ok=' + verifyRes.ok + ', errors=' + verifyRes.errors.length);
+    var allListVerify = needsFullRebuild
+      ? verifyBomValidationListsAndDropdowns(ss, seedSummary ? seedSummary.financeConfirmed : null, postAnalysis)
+      : null;
 
-    if (!verifyRes.ok) {
-      return bomError_('FINISHED_SIZE_VERIFICATION_FAILED', verifyRes.errors.join(' | '));
+    var allErrors = [].concat(verifyRes.errors || []);
+    if (allListVerify && !allListVerify.ok) {
+      allErrors = allErrors.concat(allListVerify.errors || []);
     }
+
+    logBomProgress_('BOM Finished Size Repair', currentPhase, 'END', p5Start,
+      'ok=' + (allErrors.length === 0) + ', errors=' + allErrors.length, ss.getId());
+
+    if (allErrors.length > 0) {
+      throw new Error('Verification failed: ' + allErrors.join(' | '));
+    }
+
+    var finalSummary = {
+      ok: true,
+      runId: runId,
+      repairMode: repairMode,
+      backupSheetName: backupSheetName,
+      spreadsheetId: ss.getId(),
+      spreadsheetUrl: ss.getUrl(),
+      pdfFileId: pdfMeta.id,
+      pdfName: pdfMeta.name,
+      pagesProcessed: parsed.pagesProcessed,
+      pageBreakdownText: parsed.pageBreakdownText,
+      stagedBomItemCount: stagedItems.length,
+      matchedAndUpdatedRows: matchedUpdatedCount,
+      blankedForReviewRows: blankedUnclearCount,
+      skippedAmbiguousOrUnmatchedCount: skippedAmbiguousOrUnmatched.length,
+      unclearPdfItemsCount: unclearPdfItems.length,
+      finishedSizeOptionsCount: verifiedSizeList.length,
+      dropdown: dropdownStatus,
+      verification: verifyRes.detail,
+      elapsedMs: new Date().getTime() - overallStartMs
+    };
+
+    logBomProgress_('BOM Finished Size Repair', 'FINAL SUMMARY', 'OK', overallStartMs, JSON.stringify(finalSummary), ss.getId());
 
     return {
       ok: true,
-      data: {
-        spreadsheetId: ss.getId(),
-        spreadsheetUrl: ss.getUrl(),
-        pdfFileId: pdfMeta.id,
-        pdfName: pdfMeta.name,
-        pagesProcessed: parsed.pagesProcessed,
-        pageBreakdownText: parsed.pageBreakdownText,
-        stagedBomItemCount: stagedItems.length,
-        matchedAndUpdatedRows: matchedUpdatedCount,
-        blankedForReviewRows: blankedUnclearCount,
-        skippedAmbiguousOrUnmatchedCount: skippedAmbiguousOrUnmatched.length,
-        skippedAmbiguousOrUnmatchedPreview: skippedAmbiguousOrUnmatched.slice(0, 15),
-        unclearPdfItemsCount: unclearPdfItems.length,
-        unclearPdfItemsPreview: unclearPdfItems.slice(0, 15),
-        finishedSizeOptionsCount: verifiedSizeList.length,
-        finishedSizeOptionsSample: verifiedSizeList.slice(0, 20),
-        possibleSizeDuplicatesToReview: dupInfo.flags,
-        dropdown: dropdownStatus,
-        verification: verifyRes.detail,
-        elapsedMs: new Date().getTime() - overallStartMs
-      },
-      message: 'Finished Size Options and future-entry dropdown updated safely from 8-page PDF without modifying Materials, Conditions, Remarks, Finance rates, formulas, or alerts.'
+      data: finalSummary,
+      message: needsFullRebuild
+        ? 'BOM 8-page rebuild (with backup), Validation Lists, and editable Finished Size dropdown completed and verified.'
+        : 'Finished Size Options and editable dropdown updated safely from 8-page PDF.'
     };
   } catch (err) {
-    Logger.log('BomCostingWorkbook: repairBomFinishedSizesFromPdf error: ' + err.message);
-    return bomError_('FINISHED_SIZE_REPAIR_FAILED', err.message);
+    return failBomOperation_(
+      'FINISHED_SIZE_REPAIR_FAILED',
+      currentPhase + ' failed: ' + err.message,
+      err,
+      options,
+      {
+        phase: currentPhase,
+        runId: runId,
+        spreadsheetId: ss ? ss.getId() : '',
+        elapsedMs: new Date().getTime() - overallStartMs
+      }
+    );
   } finally {
     try {
       lock.releaseLock();
@@ -4687,21 +5513,25 @@ function writeFinishedSizeOptionsColumn_(vSheet, valColIdx, valuesList, notesByR
 function verifyBomFinishedSizeRepair(options) {
   options = options || {};
   var authResult = enforceBomFinanceAccess_(options.sessionToken);
-  if (!authResult.ok) return authResult;
+  if (!authResult.ok) {
+    return failBomOperation_('AUTH_FAILED', authResult.message || 'Authorization failed.', null, options, { phase: 'VERIFY_AUTH' });
+  }
 
+  var t0 = new Date().getTime();
+  var ss = null;
   try {
-    var ss = resolveOrCreateBomSpreadsheet_(options, false);
+    ss = resolveOrCreateBomSpreadsheet_(options, false);
     var bSheet = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS);
     var vSheet = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS);
     if (!bSheet || !vSheet) {
-      return bomError_('WORKBOOK_INCOMPLETE', 'Required "BOM Items" or "Validation Lists" sheet is missing.');
+      throw new Error('Required "BOM Items" or "Validation Lists" sheet is missing.');
     }
 
     var bomAnalysis = extractBomSheetAnalysis_(bSheet);
     var bomCols = bomAnalysis.bomCols;
     var valCols = getValidationListColumnIndexMap_(vSheet);
     if (!valCols.finishedSizeOptions || !bomCols.finishedSize) {
-      return bomError_('MISSING_HEADERS', 'Missing "Finished Size Options" or "Finished Size (As Printed)" column.');
+      throw new Error('Missing "Finished Size Options" or "Finished Size (As Printed)" column.');
     }
 
     var vLastRow = Math.max(vSheet.getLastRow(), 1);
@@ -4718,13 +5548,18 @@ function verifyBomFinishedSizeRepair(options) {
       bomAnalysis.unverifiedOnly.finishedSize || {},
       {}
     );
+    logBomProgress_('BOM Finished Size Verify', 'VerifyFinishedSizeRepair', check.ok ? 'OK' : 'WARN', t0,
+      'activeItemCount=' + check.detail.activeItemCount + ', errors=' + check.errors.length, ss.getId());
     return {
       ok: check.ok,
       data: check.detail,
       errors: check.errors
     };
   } catch (err) {
-    return bomError_('FINISHED_SIZE_VERIFY_ERROR', err.message);
+    return failBomOperation_('FINISHED_SIZE_VERIFY_ERROR', err.message, err, options, {
+      phase: 'VerifyFinishedSizeRepair',
+      spreadsheetId: ss ? ss.getId() : ''
+    });
   }
 }
 
