@@ -547,4 +547,243 @@ function api_clearSimulatedAlertsRecord(sessionToken) {
   }
 }
 
+// ─── Mould Costing, 40% Operational Budget & 95% Hard Stop Endpoints ─────────
+
+function api_getMouldCostDashboard(sessionToken, filters) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getMouldCostDashboardData(user, filters || {});
+  } catch (e) {
+    Logger.log('API: api_getMouldCostDashboard error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load mould cost dashboard: ' + e.message);
+  }
+}
+
+function api_getMouldDetail(mouldNo, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getMouldDetailForUser(user, mouldNo);
+  } catch (e) {
+    Logger.log('API: api_getMouldDetail error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load mould detail: ' + e.message);
+  }
+}
+
+function api_addMouldPoEntry(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return addMouldPoEntryForUser(user, payload);
+  } catch (e) {
+    Logger.log('API: api_addMouldPoEntry error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to submit mould PO entry: ' + e.message);
+  }
+}
+
+function api_addMouldActualCostEntry(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return addMouldActualCostEntryForUser(user, payload);
+  } catch (e) {
+    Logger.log('API: api_addMouldActualCostEntry error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to record actual cost: ' + e.message);
+  }
+}
+
+function api_runMouldThresholdCheck(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return runAllMouldThresholdChecksForUser(user, {});
+  } catch (e) {
+    Logger.log('API: api_runMouldThresholdCheck error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to run mould threshold check: ' + e.message);
+  }
+}
+
+function api_clearMouldAlertHistory(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    var authErr = enforceAuth(user);
+    if (authErr) return authErr;
+    if (!canViewFullMouldAmount(user)) {
+      return errorResponse('FORBIDDEN', 'Only Finance or Admin users can reset mould alert history.');
+    }
+    saveMouldAlertHistory({});
+    saveMouldInAppAlerts([]);
+    return {
+      ok: true,
+      message: 'Mould threshold alert history cleared.'
+    };
+  } catch (e) {
+    Logger.log('API: api_clearMouldAlertHistory error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to clear mould alert history: ' + e.message);
+  }
+}
+
+function api_exportMouldCostCsv(sessionToken, mouldNo) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return buildMouldCostCsvForUser(user, mouldNo);
+  } catch (e) {
+    Logger.log('API: api_exportMouldCostCsv error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to export mould CSV report: ' + e.message);
+  }
+}
+
+function api_getMouldEmailRecipients(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    var authErr = enforceAuth(user);
+    if (authErr) return authErr;
+    if (!canViewFullMouldAmount(user)) {
+      return errorResponse('FORBIDDEN', 'Only Finance or Admin users can view alert recipient settings.');
+    }
+    return {
+      ok: true,
+      data: getMouldEmailRecipientsConfig()
+    };
+  } catch (e) {
+    Logger.log('API: api_getMouldEmailRecipients error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load email recipient settings.');
+  }
+}
+
+function api_saveMouldEmailRecipients(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    var authErr = enforceAuth(user);
+    if (authErr) return authErr;
+    if (!canViewFullMouldAmount(user)) {
+      return errorResponse('FORBIDDEN', 'Only Finance or Admin users can update alert recipient settings.');
+    }
+    var saved = saveMouldEmailRecipientsConfig(payload || {});
+    return {
+      ok: true,
+      data: saved,
+      message: 'Mould alert email recipients updated.'
+    };
+  } catch (e) {
+    Logger.log('API: api_saveMouldEmailRecipients error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save email recipient settings.');
+  }
+}
+
+// ─── Real Multi-Project Costing & Dedicated Project Page Endpoints ──────────
+
+function api_getProjectsDashboard(sessionToken, filters) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getProjectsDashboardData(user, filters || {});
+  } catch (e) {
+    Logger.log('API: api_getProjectsDashboard error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load projects dashboard: ' + e.message);
+  }
+}
+
+function api_getProjectDetail(projectId, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getProjectDetailForUser(user, projectId);
+  } catch (e) {
+    Logger.log('API: api_getProjectDetail error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load project details: ' + e.message);
+  }
+}
+
+function api_saveProject(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return saveProjectForUser(user, payload, {});
+  } catch (e) {
+    Logger.log('API: api_saveProject error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save project: ' + e.message);
+  }
+}
+
+function api_runProjectThresholdCheck(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return runAllProjectThresholdChecksForUser(user, {});
+  } catch (e) {
+    Logger.log('API: api_runProjectThresholdCheck error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to run project threshold check: ' + e.message);
+  }
+}
+
+function api_clearProjectAlertHistory(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    var authErr = enforceAuth(user);
+    if (authErr) return authErr;
+    if (!canViewFullMouldAmount(user)) {
+      return errorResponse('FORBIDDEN', 'Only Finance or Admin users can reset project alert history.');
+    }
+    saveProjectAlertHistory({});
+    saveProjectInAppAlerts([]);
+    return { ok: true, message: 'Project threshold alert history cleared.' };
+  } catch (e) {
+    Logger.log('API: api_clearProjectAlertHistory error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to clear project alert history: ' + e.message);
+  }
+}
+
+function api_exportProjectCostCsv(sessionToken, projectId, exportMode) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return buildProjectCostCsvForUser(user, projectId, exportMode);
+  } catch (e) {
+    Logger.log('API: api_exportProjectCostCsv error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to export project CSV report: ' + e.message);
+  }
+}
+
+function api_getAvailablePoSources(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getAvailablePoSourcesForUser(user);
+  } catch (e) {
+    Logger.log('API: api_getAvailablePoSources error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load PO sources: ' + e.message);
+  }
+}
+
+function api_extractProjectFromPo(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return createProjectFromPoSourceForUser(user, payload, {});
+  } catch (e) {
+    Logger.log('API: api_extractProjectFromPo error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to extract project from PO: ' + e.message);
+  }
+}
+
+function api_syncProjectsFromPoSheet(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return syncProjectsFromPoSheetForUser(user, {});
+  } catch (e) {
+    Logger.log('API: api_syncProjectsFromPoSheet error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to sync projects from PO sheet: ' + e.message);
+  }
+}
+
+function api_createManualProjectAlert(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return createManualProjectAlertForUser(user, payload);
+  } catch (e) {
+    Logger.log('API: api_createManualProjectAlert error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to create manual project alert: ' + e.message);
+  }
+}
+
+function api_deleteProject(projectId, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return deleteProjectForUser(user, projectId);
+  } catch (e) {
+    Logger.log('API: api_deleteProject error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to delete project: ' + e.message);
+  }
+}
+
 

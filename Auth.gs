@@ -332,6 +332,7 @@ function formatUserProfileForClient(user) {
     divisionLabel: user.divisionLabel,
     accessibleDivisions: mappedDivs,
     isAdmin: user.isAdmin,
+    canViewFullMouldAmount: canViewFullMouldAmount(user),
     status: user.status,
     isWorkbookConfigured: isWorkbookConfigured()
   };

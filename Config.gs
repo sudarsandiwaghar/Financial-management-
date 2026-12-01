@@ -68,6 +68,7 @@ var CACHE_TTL = {
 
 var PROP_KEYS = {
   WORKBOOK_ID:              'WORKBOOK_ID',
+  MOULD_WORKBOOK_ID:        'MOULD_WORKBOOK_ID',
   USER_ROLE_MAP:            'USER_ROLE_MAP',
   USER_DIVISION_MAP:        'USER_DIVISION_MAP',
   USER_STATUS_MAP:          'USER_STATUS_MAP',
@@ -79,13 +80,30 @@ var PROP_KEYS = {
   SMS_PROVIDER:             'SMS_PROVIDER',             // 'SIMULATED' (In-website dry run)
   DEPARTMENT_SMS_RECIPIENTS:'DEPARTMENT_SMS_RECIPIENTS',// JSON mapping of non-Finance dept contacts
   SENT_UTILIZATION_ALERTS:  'SENT_UTILIZATION_ALERTS',  // Bounded persistent sent-alert history
-  IN_APP_ALERT_EVENTS:      'IN_APP_ALERT_EVENTS'       // Bounded persistent in-app alert events
+  IN_APP_ALERT_EVENTS:      'IN_APP_ALERT_EVENTS',      // Bounded persistent in-app alert events
+  // Mould Cost Tracking & Operational Budget Alert Keys
+  MOULD_PO_ENTRIES:         'MOULD_PO_ENTRIES',         // Portal-submitted PO / ECN / Actual entries
+  MOULD_ALERT_HISTORY:      'MOULD_ALERT_HISTORY',      // Deduplicated mould threshold email alert map
+  MOULD_IN_APP_ALERTS:      'MOULD_IN_APP_ALERTS',      // Persistent mould threshold alert feed
+  MOULD_EMAIL_RECIPIENTS:   'MOULD_EMAIL_RECIPIENTS',   // Finance/Admin & operational email recipients
+  // Real Project Costing Stores (Two-way synced with Projects_Master & Project_Cost_Entries sheets)
+  PROJECTS_MASTER_STORE:    'PROJECTS_MASTER_STORE',    // Real projects entered via Dashboard / Sheet
+  PROJECT_COST_ENTRIES_STORE:'PROJECT_COST_ENTRIES_STORE', // Project PO / Actual / ECN entries
+  PROJECT_ALERT_HISTORY:    'PROJECT_ALERT_HISTORY',    // Deduplicated per-project threshold alerts
+  PROJECT_IN_APP_ALERTS:    'PROJECT_IN_APP_ALERTS',    // Persistent project alert feed
+  PROJECT_DELETED_IDS:      'PROJECT_DELETED_IDS'       // Deleted project IDs (prevents re-sync from untouched Customer_POs)
 };
 
 // ─── 6b. Finance Order Utilization & Alert Thresholds ────────────────────────
 
 var UTILIZATION_ALERT_THRESHOLDS = [20, 40, 60, 80, 90, 95];
 var FINANCIAL_STOP_THRESHOLD = 95;
+
+// ─── 6c. Mould Costing Operational Budget & Alert Thresholds ─────────────────
+
+var MOULD_OPERATIONAL_BUDGET_RATIO = 0.40; // Operational budget = 40% of Finance/Admin full amount
+var MOULD_ALERT_THRESHOLDS = [20, 40, 60, 80, 90, 92, 94];
+var MOULD_HARD_STOP_THRESHOLD = 95;
 
 /**
  * The 10 manufacturing departments receiving utilization alerts (excluding Finance).
@@ -276,6 +294,244 @@ function getAdminEmails() {
     list.push('sudarsandiwaghar11@gmail.com');
   }
   return list;
+}
+
+/**
+ * Returns true ONLY for Finance Department Head and Admin users.
+ * All other users must see only the 40% operational budget as their 100% total.
+ */
+function canViewFullMouldAmount(userProfile) {
+  if (!userProfile || !userProfile.authenticated) return false;
+  if (userProfile.isAdmin === true) return true;
+  if (userProfile.division === 'FINANCE') return true;
+  return false;
+}
+
+function getMouldWorkbookId() {
+  var prop = getScriptProp(PROP_KEYS.MOULD_WORKBOOK_ID);
+  if (prop && prop.trim().length > 0) return prop.trim();
+  return getWorkbookId();
+}
+
+function getMouldEmailRecipientsConfig() {
+  var cfg = getJsonProp(PROP_KEYS.MOULD_EMAIL_RECIPIENTS, null);
+  var adminEmails = getAdminEmails();
+  var roleMap = getUserRoleMap();
+  var divMap = getUserDivisionMap();
+  var statusMap = getUserStatusMap();
+
+  var defaultFinanceAdmin = adminEmails.slice();
+  var defaultOperational = [];
+  for (var em in roleMap) {
+    if (statusMap[em] === 'INACTIVE') continue;
+    var isFinOrAdmin = (adminEmails.indexOf(em) !== -1 || divMap[em] === 'FINANCE');
+    if (isFinOrAdmin) {
+      if (defaultFinanceAdmin.indexOf(em) === -1) defaultFinanceAdmin.push(em);
+    } else if (divMap[em] === 'PRODUCTION' || divMap[em] === 'SUPPLY_CHAIN' || divMap[em] === 'RND') {
+      defaultOperational.push(em);
+    }
+  }
+
+  return {
+    financeAdminEmails: (cfg && Array.isArray(cfg.financeAdminEmails)) ? cfg.financeAdminEmails : defaultFinanceAdmin,
+    operationalEmails: (cfg && Array.isArray(cfg.operationalEmails)) ? cfg.operationalEmails : defaultOperational
+  };
+}
+
+function saveMouldEmailRecipientsConfig(cfg) {
+  var cleanList = function(arr) {
+    if (!Array.isArray(arr)) return [];
+    var out = [];
+    for (var i = 0; i < arr.length; i++) {
+      var s = String(arr[i] || '').toLowerCase().trim();
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) && out.indexOf(s) === -1) {
+        out.push(s);
+      }
+    }
+    return out;
+  };
+  var payload = {
+    financeAdminEmails: cleanList(cfg && cfg.financeAdminEmails),
+    operationalEmails: cleanList(cfg && cfg.operationalEmails)
+  };
+  PropertiesService.getScriptProperties().setProperty(PROP_KEYS.MOULD_EMAIL_RECIPIENTS, JSON.stringify(payload));
+  return payload;
+}
+
+function getMouldPoEntriesStore() {
+  var list = getJsonProp(PROP_KEYS.MOULD_PO_ENTRIES, []);
+  return Array.isArray(list) ? list : [];
+}
+
+function saveMouldPoEntriesStore(entries) {
+  if (!Array.isArray(entries)) entries = [];
+  if (entries.length > 80) {
+    entries = entries.slice(entries.length - 80);
+  }
+  var json = JSON.stringify(entries);
+  while (json.length > 8500 && entries.length > 0) {
+    entries = entries.slice(1);
+    json = JSON.stringify(entries);
+  }
+  try {
+    PropertiesService.getScriptProperties().setProperty(PROP_KEYS.MOULD_PO_ENTRIES, json);
+    return true;
+  } catch (e) {
+    Logger.log('Config: Failed to persist MOULD_PO_ENTRIES: ' + e.message);
+    return false;
+  }
+}
+
+function getMouldAlertHistory() {
+  var rec = getJsonProp(PROP_KEYS.MOULD_ALERT_HISTORY, {});
+  return (rec && typeof rec === 'object' && !Array.isArray(rec)) ? rec : {};
+}
+
+function saveMouldAlertHistory(history) {
+  if (!history || typeof history !== 'object') history = {};
+  var keys = Object.keys(history);
+  if (keys.length > 220) {
+    keys.sort(function(a, b) {
+      return new Date(history[a] && history[a].sentAt || 0).getTime() - new Date(history[b] && history[b].sentAt || 0).getTime();
+    });
+    for (var i = 0; i < keys.length - 220; i++) {
+      delete history[keys[i]];
+    }
+  }
+  var json = JSON.stringify(history);
+  if (json.length > 8500) {
+    keys = Object.keys(history).sort(function(a, b) {
+      return new Date(history[a] && history[a].sentAt || 0).getTime() - new Date(history[b] && history[b].sentAt || 0).getTime();
+    });
+    while (json.length > 8500 && keys.length > 0) {
+      delete history[keys.shift()];
+      json = JSON.stringify(history);
+    }
+  }
+  try {
+    PropertiesService.getScriptProperties().setProperty(PROP_KEYS.MOULD_ALERT_HISTORY, json);
+    return true;
+  } catch (e) {
+    Logger.log('Config: Failed to persist MOULD_ALERT_HISTORY: ' + e.message);
+    return false;
+  }
+}
+
+function getMouldInAppAlerts() {
+  var list = getJsonProp(PROP_KEYS.MOULD_IN_APP_ALERTS, []);
+  return Array.isArray(list) ? list : [];
+}
+
+function saveMouldInAppAlerts(alerts) {
+  if (!Array.isArray(alerts)) alerts = [];
+  if (alerts.length > 50) {
+    alerts = alerts.slice(alerts.length - 50);
+  }
+  var json = JSON.stringify(alerts);
+  while (json.length > 8500 && alerts.length > 0) {
+    alerts = alerts.slice(1);
+    json = JSON.stringify(alerts);
+  }
+  try {
+    PropertiesService.getScriptProperties().setProperty(PROP_KEYS.MOULD_IN_APP_ALERTS, json);
+    return true;
+  } catch (e) {
+    Logger.log('Config: Failed to persist MOULD_IN_APP_ALERTS: ' + e.message);
+    return false;
+  }
+}
+
+function saveBoundedArrayProp(propKey, items, maxCount) {
+  if (!Array.isArray(items)) items = [];
+  if (maxCount && items.length > maxCount) {
+    items = items.slice(items.length - maxCount);
+  }
+  var json = JSON.stringify(items);
+  while (json.length > 8500 && items.length > 0) {
+    items = items.slice(1);
+    json = JSON.stringify(items);
+  }
+  try {
+    PropertiesService.getScriptProperties().setProperty(propKey, json);
+    return true;
+  } catch (e) {
+    Logger.log('Config: Failed to persist ' + propKey + ': ' + e.message);
+    return false;
+  }
+}
+
+function saveBoundedMapProp(propKey, mapObj, maxKeys) {
+  if (!mapObj || typeof mapObj !== 'object' || Array.isArray(mapObj)) mapObj = {};
+  var keys = Object.keys(mapObj);
+  var byTime = function(a, b) {
+    return new Date((mapObj[a] && mapObj[a].sentAt) || 0).getTime() - new Date((mapObj[b] && mapObj[b].sentAt) || 0).getTime();
+  };
+  if (maxKeys && keys.length > maxKeys) {
+    keys.sort(byTime);
+    for (var i = 0; i < keys.length - maxKeys; i++) {
+      delete mapObj[keys[i]];
+    }
+  }
+  var json = JSON.stringify(mapObj);
+  if (json.length > 8500) {
+    keys = Object.keys(mapObj).sort(byTime);
+    while (json.length > 8500 && keys.length > 0) {
+      delete mapObj[keys.shift()];
+      json = JSON.stringify(mapObj);
+    }
+  }
+  try {
+    PropertiesService.getScriptProperties().setProperty(propKey, json);
+    return true;
+  } catch (e) {
+    Logger.log('Config: Failed to persist ' + propKey + ': ' + e.message);
+    return false;
+  }
+}
+
+function getProjectsMasterStore() {
+  var list = getJsonProp(PROP_KEYS.PROJECTS_MASTER_STORE, []);
+  return Array.isArray(list) ? list : [];
+}
+
+function saveProjectsMasterStore(list) {
+  return saveBoundedArrayProp(PROP_KEYS.PROJECTS_MASTER_STORE, list, 100);
+}
+
+function getProjectCostEntriesStore() {
+  var list = getJsonProp(PROP_KEYS.PROJECT_COST_ENTRIES_STORE, []);
+  return Array.isArray(list) ? list : [];
+}
+
+function saveProjectCostEntriesStore(list) {
+  return saveBoundedArrayProp(PROP_KEYS.PROJECT_COST_ENTRIES_STORE, list, 100);
+}
+
+function getProjectAlertHistory() {
+  var rec = getJsonProp(PROP_KEYS.PROJECT_ALERT_HISTORY, {});
+  return (rec && typeof rec === 'object' && !Array.isArray(rec)) ? rec : {};
+}
+
+function saveProjectAlertHistory(history) {
+  return saveBoundedMapProp(PROP_KEYS.PROJECT_ALERT_HISTORY, history, 220);
+}
+
+function getProjectInAppAlerts() {
+  var list = getJsonProp(PROP_KEYS.PROJECT_IN_APP_ALERTS, []);
+  return Array.isArray(list) ? list : [];
+}
+
+function saveProjectInAppAlerts(alerts) {
+  return saveBoundedArrayProp(PROP_KEYS.PROJECT_IN_APP_ALERTS, alerts, 50);
+}
+
+function getDeletedProjectIdsStore() {
+  var list = getJsonProp(PROP_KEYS.PROJECT_DELETED_IDS, []);
+  return Array.isArray(list) ? list : [];
+}
+
+function saveDeletedProjectIdsStore(ids) {
+  return saveBoundedArrayProp(PROP_KEYS.PROJECT_DELETED_IDS, ids, 200);
 }
 
 // ─── 8b. In-Website Dry-Run SMS Simulation Engine ──────────────────────────

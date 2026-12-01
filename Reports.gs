@@ -54,6 +54,17 @@ function getOverviewDashboard(userProfile) {
   // Compute Automotive Mould Supplier Operational Metrics from actual workbook sheets
   var mouldMetrics = computeMouldDomainMetrics(accessibleDivisions);
 
+  // Compute role-sanitized Real Project Cost Control Summary (40% operational budget basis; excludes legacy Excel archive)
+  var projectCostSummary = null;
+  try {
+    var pcRes = getProjectsDashboardData(userProfile, {});
+    if (pcRes && pcRes.ok && pcRes.data) {
+      projectCostSummary = pcRes.data.summary;
+    }
+  } catch (e) {
+    Logger.log('Reports: Failed to compute projectCostSummary: ' + e.message);
+  }
+
   return {
     ok: true,
     data: {
@@ -63,6 +74,7 @@ function getOverviewDashboard(userProfile) {
       totalRecords: totalRecords,
       divisions: divisionSummaries,
       mouldSupplierKpis: mouldMetrics,
+      projectCostSummary: projectCostSummary,
       isSampleData: isSample
     },
     meta: {

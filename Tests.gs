@@ -415,6 +415,209 @@ function runAllAccessPolicyTests() {
   record('Dashboard Scope: All 11 division dashboards display alerts with simulation controls on Finance only',
     all11DashboardsCovered, 'Verified 11 division dashboards: Finance has simulation controls; 10 are read-only');
 
+  // 38. Mould Costing: 40% Operational Budget & Thresholds [20, 40, 60, 80, 90, 92, 94]
+  var sampleMouldSeed = {
+    mouldNo: 'T-3251',
+    customer: 'TEST_OEM',
+    mouldName: 'Test Mould',
+    fullBudget: 1000000,
+    items: [['P', '1', 'Cavity', 1000000, 'PO-1', '2026-05-01', 250000, 395000, '']],
+    revisions: [],
+    ecns: []
+  };
+  var computedSample = computeInternalMouldRecord(sampleMouldSeed, []);
+  var opBudgetOk = (computedSample.operationalBudget === 400000) &&
+    (computedSample.utilizationPct === 62.5) &&
+    (computedSample.totalActualCost === 395000) &&
+    (computedSample.hardStopActive === false) &&
+    (computedSample.crossedThresholds.join(',') === '20,40,60');
+  record('Mould Costing: Operational budget is 40% of full amount and actual cost is excluded from thresholds/stop',
+    opBudgetOk, 'OpBudget: ' + computedSample.operationalBudget + ', Util%: ' + computedSample.utilizationPct + ', Thresholds: ' + computedSample.crossedThresholds.join(','));
+
+  // 39. Mould Costing: Role-Based Amount Visibility & Leakage Prevention
+  var finCanSee = canViewFullMouldAmount(finUser);
+  var adminCanSee = canViewFullMouldAmount(ceoUser);
+  var prodCanSee = canViewFullMouldAmount(prodUser);
+  var cooNonAdmin = { authenticated: true, email: 'coo@plant.com', role: 'COO', isAdmin: false, division: null, accessibleDivisions: all11Keys };
+  var cooCanSee = canViewFullMouldAmount(cooNonAdmin);
+
+  var sanitizedFin = sanitizeMouldDetailForUser(computedSample, finCanSee, {});
+  var sanitizedOp = sanitizeMouldDetailForUser(computedSample, prodCanSee, {});
+  var opCsvRes = buildMouldCostCsvForUser(prodUser, '');
+  var opCsvClean = opCsvRes && opCsvRes.ok && opCsvRes.data && (opCsvRes.data.csv.indexOf('1451000') === -1) && (opCsvRes.data.csv.indexOf('Finance/Admin Full Budget') === -1);
+  var visibilityOk = finCanSee && adminCanSee && !prodCanSee && !cooCanSee &&
+    (sanitizedFin.fullAmount === 1000000) &&
+    (sanitizedOp.fullAmount === undefined) &&
+    (sanitizedOp.fullVariation === undefined) &&
+    (sanitizedOp.items[0].fullEstimationCost === undefined) &&
+    (sanitizedOp.budgetAmount === 400000) &&
+    opCsvClean;
+  record('Mould Security: Finance & Admin see full amount; other users see ONLY operational budget as 100% across API & CSV',
+    visibilityOk, 'Fin fullAmount=' + sanitizedFin.fullAmount + ', Op fullAmount=' + sanitizedOp.fullAmount + ', Op csv clean=' + opCsvClean);
+
+  // 40. Mould Costing: Alert Message Consistency (Operational vs Finance/Admin)
+  var opAlertMsg = formatMouldThresholdAlertMessage(computedSample, [20, 40, 60], 'PO-1', false);
+  var finAlertMsg = formatMouldThresholdAlertMessage(computedSample, [20, 40, 60], 'PO-1', true);
+  var alertConsistencyOk = (opAlertMsg.indexOf('10,00,000') === -1) &&
+    (opAlertMsg.indexOf('1,000,000') === -1) &&
+    (opAlertMsg.indexOf('40%') === -1 || opAlertMsg.indexOf('20%, 40%, 60%') !== -1) &&
+    (opAlertMsg.indexOf('4,00,000') !== -1 || opAlertMsg.indexOf('400,000') !== -1) &&
+    (finAlertMsg.indexOf('10,00,000') !== -1 || finAlertMsg.indexOf('1,000,000') !== -1);
+  record('Mould Alerts: Alert text enforces role-consistent amount visibility and lists all crossed thresholds',
+    alertConsistencyOk, 'Op alert hides full budget; Fin alert includes full budget');
+
+  // 41. Mould Costing: 95% Hard Stop Enforcement Calculation
+  var nearStopSeed = {
+    mouldNo: 'T-3252',
+    customer: 'TEST_OEM',
+    mouldName: 'Near Stop Mould',
+    fullBudget: 1000000, // Operational = 400,000; 95% hard stop = 380,000
+    items: [['P', '1', 'Cavity', 1000000, 'PO-1', '2026-05-01', 370000, 500000, '']],
+    revisions: [],
+    ecns: []
+  };
+  var nearStopCalc = computeInternalMouldRecord(nearStopSeed, []);
+  var projectedIfAdd10k = nearStopCalc.cumulativePoCost + 10000; // 380,000 -> 95% -> must block
+  var projectedPct10k = Number(((projectedIfAdd10k / nearStopCalc.operationalBudget) * 100).toFixed(2));
+  var hardStopMathOk = (nearStopCalc.hardStopActive === false) &&
+    (nearStopCalc.remainingHardStopCapacity === 10000) &&
+    (projectedPct10k >= MOULD_HARD_STOP_THRESHOLD) &&
+    (nearStopCalc.crossedThresholds.join(',') === '20,40,60,80,90,92');
+  record('Mould Hard Stop: 95% hard stop triggers when projected POs reach >=95% of operational budget despite higher actual cost',
+    hardStopMathOk, 'Cap remaining=' + nearStopCalc.remainingHardStopCapacity + ', Projected%=' + projectedPct10k + '%, Thresholds=' + nearStopCalc.crossedThresholds.join(','));
+
+  // 42. Real Projects: Legacy Excel Archive is excluded from real project totals
+  var realProjectsDash = getProjectsDashboardData(finUser, {});
+  var legacyExcludedOk = realProjectsDash && realProjectsDash.ok && realProjectsDash.data &&
+    (realProjectsDash.data.summary.totalProjects === loadAllRawProjects().length);
+  record('Real Projects: Only real projects entered via Dashboard/Sheets are counted (legacy Excel archive isolated)',
+    legacyExcludedOk, 'Real project count: ' + (realProjectsDash && realProjectsDash.data ? realProjectsDash.data.summary.totalProjects : 'err'));
+
+  // 43. Real Projects: Create/Edit Project strictly restricted to Finance & Admin
+  var prodCreateRes = saveProjectForUser(prodUser, { projectName: 'Unauthorized Project', customer: 'X', fullBudget: 500000 }, { skipEmail: true });
+  var prodBlocked = (prodCreateRes.ok === false) && (prodCreateRes.error && prodCreateRes.error.code === 'FORBIDDEN');
+  record('Project Security: Non-Finance / non-Admin users strictly blocked from creating or editing projects',
+    prodBlocked, 'Prod Head error code: ' + (prodCreateRes.error ? prodCreateRes.error.code : 'none'));
+
+  // 44. Real Projects: 40% Operational Budget & Dedicated Page Sanitization
+  var testProjInternal = computeInternalProjectRecord(
+    { projectId: 'PRJ-T1', projectName: 'EV Bumper Program', customer: 'OEM-1', fullBudget: 2000000, status: 'Active' },
+    [
+      { entryId: 'E1', projectId: 'PRJ-T1', mouldNo: 'M-1', entryType: 'PO', section: 'PURCHASE_COST', description: 'Steel', poNumber: 'PO-1', poDate: '2026-12-01', poCost: 500000, actualCost: 790000 }
+    ]
+  );
+  var projFinView = sanitizeProjectDetailForUser(testProjInternal, true, {}, []);
+  var projOpView = sanitizeProjectDetailForUser(testProjInternal, false, {}, []);
+  var projVisibilityOk = (testProjInternal.operationalBudget === 800000) &&
+    (testProjInternal.utilizationPct === 62.5) &&
+    (testProjInternal.crossedThresholds.join(',') === '20,40,60') &&
+    (testProjInternal.hardStopActive === false) &&
+    (projFinView.fullAmount === 2000000) &&
+    (projOpView.fullAmount === undefined) &&
+    (projOpView.budgetAmount === 800000) &&
+    (projOpView.totalActualCost === 790000);
+  record('Project Detail: 40% operational budget, separate actual cost, and strict role visibility enforced',
+    projVisibilityOk, 'OpBudget=' + projOpView.budgetAmount + ', FinFull=' + projFinView.fullAmount + ', OpFull=' + projOpView.fullAmount);
+
+  // 45. PO-Derived Project Budget Extraction (no manual budget input; non-Finance blocked)
+  var prevProjStore = getProjectsMasterStore();
+  var prevEntriesStore = getProjectCostEntriesStore();
+  var prevHistStore = getProjectAlertHistory();
+  var prevAlertsStore = getProjectInAppAlerts();
+  var prevDelIdsStore = getDeletedProjectIdsStore();
+  var nonFinPoSrc = getAvailablePoSourcesForUser(prodUser);
+  var poSrcRes = getAvailablePoSourcesForUser(finUser);
+  var samplePo = (poSrcRes && poSrcRes.ok && poSrcRes.data.sources.length > 0) ? poSrcRes.data.sources[0] : null;
+  var extPoRes = samplePo ? createProjectFromPoSourceForUser(finUser, {
+    poRef: samplePo.poRef,
+    sourceSheet: samplePo.sourceSheet
+  }, { skipEmail: true }) : errorResponse('NO_PO', 'No sample PO');
+  var extProj = (extPoRes && extPoRes.ok) ? extPoRes.data : {};
+  var expectedOpBudget = samplePo ? (Math.round(samplePo.fullBudget * MOULD_OPERATIONAL_BUDGET_RATIO * 100) / 100) : -1;
+  var poExtractOk = (nonFinPoSrc && !nonFinPoSrc.ok && nonFinPoSrc.error.code === 'FORBIDDEN') &&
+    Boolean(samplePo) &&
+    (extPoRes && extPoRes.ok) &&
+    (extProj.fullAmount === samplePo.fullBudget) &&
+    (extProj.budgetAmount === expectedOpBudget) &&
+    (extProj.sourcePoRef === samplePo.poRef);
+  record('PO Extraction: Finance auto-extracts 100% & 40% budgets from Sales/Purchase Order without manual typing',
+    poExtractOk, 'PO=' + (samplePo ? samplePo.poRef : 'none') + ', Full=' + extProj.fullAmount + ', Op40=' + extProj.budgetAmount);
+
+  // 46. Dashboard-Only Alerts (Automatic + Manual Custom Alert) & Role Isolation
+  var manAlertRes = extProj.projectId ? createManualProjectAlertForUser(finUser, {
+    projectId: extProj.projectId,
+    severity: 'WARNING',
+    customMessage: 'Hold secondary POs pending tooling review.'
+  }) : errorResponse('NO_PROJ', 'No project');
+  var dashForProd = getProjectsDashboardData(prodUser, {});
+  var dashAlertsProd = (dashForProd && dashForProd.ok) ? dashForProd.data.alerts : [];
+  var latestProdAlert = dashAlertsProd[0] || {};
+  var fullFmtStr = samplePo ? Number(samplePo.fullBudget).toLocaleString('en-IN') : '';
+  var manAlertOk = (manAlertRes && manAlertRes.ok) &&
+    (latestProdAlert.alertOrigin === 'MANUAL') &&
+    (latestProdAlert.fullAmount === undefined) &&
+    (latestProdAlert.financeMessage === undefined) &&
+    (String(latestProdAlert.message || '').indexOf(String(samplePo ? samplePo.fullBudget : 'XXX')) === -1) &&
+    (!fullFmtStr || String(latestProdAlert.message || '').indexOf(fullFmtStr) === -1) &&
+    (String(latestProdAlert.message || '').indexOf('40%') === -1);
+  record('Dashboard Alerts: Manual & automatic alerts are dashboard-only and strictly hide full budget from non-Finance',
+    manAlertOk, 'Origin=' + latestProdAlert.alertOrigin + ', HasFull=' + (latestProdAlert.fullAmount !== undefined));
+
+  // 47. Share-Safe CSV vs Finance-Internal CSV Export Enforcement
+  var shareSafeFinCsv = extProj.projectId ? buildProjectCostCsvForUser(finUser, extProj.projectId, 'SHARE_SAFE') : errorResponse('NO_PROJ', 'No project');
+  var finInternalFinCsv = extProj.projectId ? buildProjectCostCsvForUser(finUser, extProj.projectId, 'FINANCE_INTERNAL') : errorResponse('NO_PROJ', 'No project');
+  var finInternalProdCsv = extProj.projectId ? buildProjectCostCsvForUser(prodUser, extProj.projectId, 'FINANCE_INTERNAL') : errorResponse('NO_PROJ', 'No project');
+  var shareCsvText = (shareSafeFinCsv && shareSafeFinCsv.ok) ? shareSafeFinCsv.data.csv : '';
+  var intCsvText = (finInternalFinCsv && finInternalFinCsv.ok) ? finInternalFinCsv.data.csv : '';
+  var fullRawStr = samplePo ? String(samplePo.fullBudget) : 'XXX';
+  var exportRulesOk = (shareSafeFinCsv && shareSafeFinCsv.ok) &&
+    (shareCsvText.indexOf(fullRawStr) === -1) &&
+    (shareCsvText.indexOf('Finance/Admin Full Budget') === -1) &&
+    (shareCsvText.indexOf('Project Budget (INR)') !== -1) &&
+    (finInternalFinCsv && finInternalFinCsv.ok) &&
+    (intCsvText.indexOf(fullRawStr) !== -1) &&
+    (finInternalProdCsv && !finInternalProdCsv.ok && finInternalProdCsv.error.code === 'FORBIDDEN');
+  record('CSV Exports: Share-Safe hides full budget even for Finance; Finance-Internal restricted to Finance/Admin',
+    exportRulesOk, 'ShareHasFull=' + (shareCsvText.indexOf(fullRawStr) !== -1) + ', ProdInternal=' + (finInternalProdCsv && finInternalProdCsv.error && finInternalProdCsv.error.code));
+
+  // 48. Delete Project (Admin/Finance only, source POs untouched) + Automatic Threshold Alert on Load
+  if (extProj.projectId) {
+    // Seed a direct entry exceeding 20% without calling addProjectPoEntryForUser to verify auto-alert on dashboard load
+    persistProjectCostEntry({
+      entryId: 'AUTO-ENT-1',
+      projectId: extProj.projectId,
+      mouldNo: 'M-AUTO',
+      entryType: 'PO',
+      section: 'PURCHASE_COST',
+      description: 'Auto-Threshold Test Cost',
+      poNumber: 'PO-AUTO-1',
+      poDate: '2026-12-01',
+      poCost: Math.round(extProj.budgetAmount * 0.25 * 100) / 100,
+      actualCost: 0
+    });
+    var dashAfterDirectCost = getProjectsDashboardData(finUser, {});
+    var autoAlertsAfterLoad = (dashAfterDirectCost && dashAfterDirectCost.ok)
+      ? dashAfterDirectCost.data.alerts.filter(function(a) { return a.projectId === extProj.projectId && a.threshold === 20; })
+      : [];
+    var prodDelRes = deleteProjectForUser(prodUser, extProj.projectId);
+    var finDelRes = deleteProjectForUser(finUser, extProj.projectId);
+    var poSrcAfterDel = getAvailablePoSourcesForUser(finUser);
+    var stillExists = loadAllRawProjects().some(function(p) { return p.projectId === extProj.projectId; });
+    var delAndAutoOk = (autoAlertsAfterLoad.length === 1) &&
+      (autoAlertsAfterLoad[0].alertOrigin === 'AUTOMATIC') &&
+      (prodDelRes && !prodDelRes.ok && prodDelRes.error.code === 'FORBIDDEN') &&
+      (finDelRes && finDelRes.ok && !stillExists) &&
+      (poSrcAfterDel && poSrcAfterDel.ok && poSrcAfterDel.data.sources.length === poSrcRes.data.sources.length);
+    record('Delete Project & Auto Thresholds: Dashboard auto-alerts crossed thresholds; Finance/Admin delete leaves POs untouched',
+      delAndAutoOk, 'AutoAlert20=' + autoAlertsAfterLoad.length + ', ProdDel=' + (prodDelRes.error && prodDelRes.error.code) + ', StillExists=' + stillExists);
+  }
+
+  saveProjectsMasterStore(prevProjStore);
+  saveProjectCostEntriesStore(prevEntriesStore);
+  saveProjectAlertHistory(prevHistStore);
+  saveProjectInAppAlerts(prevAlertsStore);
+  saveDeletedProjectIdsStore(prevDelIdsStore);
+
   var totalTests = results.length;
   var passedTests = results.filter(function(r) { return r.passed; }).length;
   var failedTests = totalTests - passedTests;

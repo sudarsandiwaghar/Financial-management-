@@ -813,6 +813,7 @@ function renderOverview(data) {
 
   // Render Automotive Mould Supplier Specific KPIs & Missing Fields
   renderMouldSupplierKpis(data.mouldSupplierKpis);
+  renderOverviewMouldCostSummary(data.projectCostSummary);
 
   // Render Service Grid (Capability Cards)
   var grid = document.getElementById('divisions-grid');
@@ -1045,8 +1046,11 @@ function renderDivisionLandingView(data) {
   // Optional Division Scope & Context Note
   var mouldCtx = DIVISION_MOULD_CONTEXT[data.divisionKey];
   if (mouldCtx) {
-    html += '<div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin-bottom:24px;font-size:13px;color:var(--slate);line-height:1.5;">';
-    html += '  <strong style="color:var(--navy);">' + escapeHtml(mouldCtx.focusTitle) + ':</strong> ' + escapeHtml(mouldCtx.desc);
+    html += '<div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin-bottom:24px;font-size:13px;color:var(--slate);line-height:1.5;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">';
+    html += '  <div><strong style="color:var(--navy);">' + escapeHtml(mouldCtx.focusTitle) + ':</strong> ' + escapeHtml(mouldCtx.desc) + '</div>';
+    if (data.divisionKey === 'FINANCE' || data.divisionKey === 'SUPPLY_CHAIN' || data.divisionKey === 'PRODUCTION' || data.divisionKey === 'RND') {
+      html += '  <button class="button button-primary button-sm" onclick="navigateToMouldCostingView()" style="white-space:nowrap;">Open Mould Cost Control →</button>';
+    }
     html += '</div>';
   }
 
@@ -2108,6 +2112,8 @@ function hideAllViews() {
   var vOverview = document.getElementById('view-overview');
   var vDivision = document.getElementById('view-division');
   var vSheet = document.getElementById('view-sheet');
+  var vMouldCost = document.getElementById('view-mould-costing');
+  var vProjectDetail = document.getElementById('view-project-detail');
   var vAudit = document.getElementById('view-audit');
   var vHealth = document.getElementById('view-health');
   var vAdmin = document.getElementById('view-admin-users');
@@ -2115,6 +2121,8 @@ function hideAllViews() {
   if (vOverview) vOverview.style.display = 'none';
   if (vDivision) vDivision.style.display = 'none';
   if (vSheet) vSheet.style.display = 'none';
+  if (vMouldCost) vMouldCost.style.display = 'none';
+  if (vProjectDetail) vProjectDetail.style.display = 'none';
   if (vAudit) vAudit.style.display = 'none';
   if (vHealth) vHealth.style.display = 'none';
   if (vAdmin) vAdmin.style.display = 'none';
@@ -2127,6 +2135,10 @@ function refreshCurrentView() {
     navigateToDivision(AppState.currentDivisionKey);
   } else if (AppState.currentView === 'sheet') {
     loadSheetTable(AppState.currentSheetName);
+  } else if (AppState.currentView === 'mould-costing') {
+    loadMouldCostDashboard();
+  } else if (AppState.currentView === 'project-detail') {
+    loadProjectDetailPage(AppState.currentProjectId);
   } else if (AppState.currentView === 'audit') {
     executeAuditTestSuite();
   } else if (AppState.currentView === 'health') {
@@ -2347,6 +2359,1045 @@ function deleteAdminUser(email) {
       showToast('Server error: ' + err.message, 'error');
     })
     .api_deleteUserAssignment(email, AppState.sessionToken);
+}
+
+
+// ─── Overview Project Cost Summary, Project Cost Control & Dedicated Project Page ───
+
+var ProjectCostState = {
+  search: '',
+  status: 'ALL',
+  data: null,
+  detailData: null,
+  detailTab: 'ALL_ENTRIES' // 'ALL_ENTRIES' | 'ACTUALS' | 'ECN_REV' | 'ALERTS'
+};
+
+function formatInr(val) {
+  var num = Number(val) || 0;
+  return '₹' + num.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+}
+
+function renderOverviewMouldCostSummary(summary) {
+  var box = document.getElementById('overview-mould-cost-summary');
+  if (!box) return;
+
+  if (!summary) {
+    box.innerHTML = '';
+    return;
+  }
+
+  var badgeEl = document.getElementById('badge-mould-count');
+  if (badgeEl && summary.totalProjects !== undefined) {
+    badgeEl.textContent = summary.totalProjects;
+  }
+
+  var canSeeFull = (summary.canViewFullAmount === true);
+  var budgetLabel = canSeeFull ? 'Operational Budget (40%)' : 'Approved Project Budget';
+
+  var html = '<div style="background:#fff;border:1px solid var(--line);border-radius:14px;padding:20px 22px;box-shadow:var(--shadow-sm);">';
+  html += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">';
+  html += '    <div>';
+  html += '      <h2 style="font-size:16px;font-weight:750;color:var(--navy);margin:0 0 2px;">Project Cost Control &amp; PO Guardrails</h2>';
+  html += '      <p style="font-size:12.5px;color:var(--slate);margin:0;">Active real projects: <strong>' + (summary.totalProjects || 0) + '</strong> · Dashboard alerts at 20%, 40%, 60%, 80%, 90%, 92%, 94% · Hard stop at 95%</p>';
+  html += '    </div>';
+  html += '    <div style="display:flex;gap:8px;flex-wrap:wrap;">';
+  if (canSeeFull) {
+    html += '      <button class="button button-primary button-sm" onclick="openExtractProjectFromPoModal()">+ Extract Project from PO</button>';
+  }
+  html += '      <button class="button button-secondary button-sm" onclick="navigateToMouldCostingView()">Open Project Cost Control →</button>';
+  html += '    </div>';
+  html += '  </div>';
+
+  html += '  <div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(185px, 1fr));gap:12px;">';
+  if (canSeeFull) {
+    html += '    <div class="division-kpi-card" style="border-top:3px solid var(--navy);">';
+    html += '      <div class="division-kpi-label">Finance / Admin Full Budget</div>';
+    html += '      <div class="division-kpi-value" style="font-size:19px;">' + formatInr(summary.fullBudgetTotal) + '</div>';
+    html += '      <div class="division-kpi-sub">Across ' + (summary.totalProjects || 0) + ' real project(s)</div>';
+    html += '    </div>';
+  }
+  html += '    <div class="division-kpi-card" style="border-top:3px solid var(--accent-blue);">';
+  html += '      <div class="division-kpi-label">' + escapeHtml(budgetLabel) + '</div>';
+  html += '      <div class="division-kpi-value" style="font-size:19px;">' + formatInr(summary.budgetTotal) + '</div>';
+  html += '      <div class="division-kpi-sub">100% PO threshold &amp; stop basis</div>';
+  html += '    </div>';
+  html += '    <div class="division-kpi-card" style="border-top:3px solid #f59e0b;">';
+  html += '      <div class="division-kpi-label">Cumulative PO Cost</div>';
+  html += '      <div class="division-kpi-value" style="font-size:19px;">' + formatInr(summary.cumulativePoCostTotal) + '</div>';
+  html += '      <div class="division-kpi-sub">' + Number(summary.overallUtilizationPct || 0).toFixed(1) + '% of budget committed</div>';
+  html += '    </div>';
+  html += '    <div class="division-kpi-card" style="border-top:3px solid var(--success);">';
+  html += '      <div class="division-kpi-label">Remaining Budget</div>';
+  html += '      <div class="division-kpi-value" style="font-size:19px;color:var(--success);">' + formatInr(summary.remainingOperationalTotal) + '</div>';
+  html += '      <div class="division-kpi-sub">Available across real projects</div>';
+  html += '    </div>';
+  html += '    <div class="division-kpi-card" style="border-top:3px solid #6366f1;">';
+  html += '      <div class="division-kpi-label">Actual Cost (Separate)</div>';
+  html += '      <div class="division-kpi-value" style="font-size:19px;">' + formatInr(summary.totalActualCost) + '</div>';
+  html += '      <div class="division-kpi-sub">Excluded from alerts &amp; 95% stop</div>';
+  html += '    </div>';
+  html += '    <div class="division-kpi-card" style="border-top:3px solid var(--crimson);">';
+  html += '      <div class="division-kpi-label">95% Hard-Stopped</div>';
+  html += '      <div class="division-kpi-value" style="font-size:19px;color:var(--crimson);">' + (summary.hardStoppedCount || 0) + ' <span style="font-size:13px;color:var(--slate);">/ ' + (summary.totalProjects || 0) + '</span></div>';
+  html += '      <div class="division-kpi-sub">New PO entries blocked at ≥95%</div>';
+  html += '    </div>';
+  html += '  </div>';
+  html += '</div>';
+
+  box.innerHTML = html;
+}
+
+function navigateToMouldCostingView() {
+  AppState.currentView = 'mould-costing';
+  AppState.currentDivisionKey = null;
+  AppState.currentSheetName = null;
+  AppState.currentProjectId = null;
+
+  closeMobileSidebar();
+  setActiveSidebarItem('nav-item-mould-costing');
+  updateTopbarBreadcrumb('Project Cost Control');
+
+  hideAllViews();
+  var viewEl = document.getElementById('view-mould-costing');
+  if (viewEl) viewEl.style.display = 'block';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  loadMouldCostDashboard();
+}
+
+function loadMouldCostDashboard() {
+  var container = document.getElementById('mould-costing-content');
+  if (!container) return;
+
+  container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading active projects &amp; PO budget guardrails…</span></div>';
+  google.script.run
+    .withSuccessHandler(function(response) {
+      if (!response || !response.ok) {
+        var msg = (response && response.error) ? response.error.message : 'Unable to load projects.';
+        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Access or Load Error</div><div class="empty-state-desc">' + escapeHtml(msg) + '</div><button class="button button-secondary" onclick="navigateToOverview()">← Return to Overview</button></div>';
+        return;
+      }
+      ProjectCostState.data = response.data;
+      renderRealProjectsDashboard(response.data);
+    })
+    .withFailureHandler(function(err) {
+      container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Connection Failure</div><div class="empty-state-desc">' + escapeHtml(err.message) + '</div><button class="button button-secondary" onclick="loadMouldCostDashboard()">Retry</button></div>';
+    })
+    .api_getProjectsDashboard(AppState.sessionToken, {
+      search: ProjectCostState.search,
+      status: ProjectCostState.status
+    });
+}
+
+function renderRealProjectsDashboard(data) {
+  var container = document.getElementById('mould-costing-content');
+  if (!container || !data) return;
+
+  var summary = data.summary || {};
+  var projects = data.projects || [];
+  var alerts = data.alerts || [];
+  var canSeeFull = (summary.canViewFullAmount === true);
+  var budgetColLabel = canSeeFull ? 'Operational Budget (40%)' : 'Project Budget (100%)';
+
+  var badgeEl = document.getElementById('badge-mould-count');
+  if (badgeEl && summary.totalProjects !== undefined) {
+    badgeEl.textContent = summary.totalProjects;
+  }
+
+  var html = '';
+
+  // Header
+  html += '<div class="view-header" style="margin-bottom:18px;">';
+  html += '  <div>';
+  html += '    <div class="landing-badge" style="margin-bottom:8px;">PO-Derived Project Budgets · Synced with Google Sheets (Customer_POs &amp; Projects_Master)</div>';
+  html += '    <h1 class="view-header-title" style="margin:0;font-size:22px;">Project Cost Control &amp; PO Guardrails</h1>';
+  html += '    <p class="view-header-desc" style="margin-top:4px;">Budgets are extracted directly from Purchase Orders (no double manual entry). Click any project to open its dedicated page. Dashboard alerts trigger at <strong>20%–94%</strong> and enforce a hard stop at <strong>95%</strong>.</p>';
+  html += '  </div>';
+  html += '  <div class="view-header-actions" style="display:flex;gap:8px;flex-wrap:wrap;">';
+  if (canSeeFull) {
+    html += '    <button class="button button-primary button-sm" onclick="openExtractProjectFromPoModal()">+ Extract Project from PO</button>';
+    html += '    <button class="button button-secondary button-sm" id="btn-sync-po-sheet" onclick="syncProjectsFromPoSheet()" title="Syncs Full Project Budget from POs without altering source PO entries">Sync Budgets from POs</button>';
+  }
+  if (projects.length > 0) {
+    html += '    <button class="button button-secondary button-sm" onclick="exportProjectCostCsv(\'\', \'SHARE_SAFE\')">Export Share-Safe CSV</button>';
+  }
+  if (canSeeFull) {
+    if (projects.length > 0) {
+      html += '    <button class="button button-secondary button-sm" onclick="exportProjectCostCsv(\'\', \'FINANCE_INTERNAL\')" title="Finance &amp; Admin only: includes Full Budget">Export Finance Internal CSV</button>';
+      html += '    <button class="button button-secondary button-sm" id="btn-proj-batch-check" onclick="runProjectBatchThresholdCheck()">Generate Threshold Alerts</button>';
+      html += '    <button class="button button-secondary button-sm" onclick="openCreateManualAlertModal(\'\')">+ Create Manual Alert</button>';
+    }
+  }
+  html += '  </div>';
+  html += '</div>';
+
+  // Top Active Dashboard Alerts Banner (No emails; Dashboard Alerts Only)
+  if (alerts.length > 0 || (summary.hardStoppedCount || 0) > 0) {
+    var latestAlert = alerts[0] || null;
+    html += '<div style="background:' + ((summary.hardStoppedCount || 0) > 0 ? '#fef2f2' : '#fffbeb') + ';border:1px solid ' + ((summary.hardStoppedCount || 0) > 0 ? '#fecaca' : '#fde68a') + ';border-radius:12px;padding:12px 16px;margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">';
+    html += '  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">';
+    html += '    <span class="stop-badge ' + ((summary.hardStoppedCount || 0) > 0 ? 'stop-active' : 'stop-normal') + '" style="font-size:11px;">DASHBOARD ALERTS: ' + alerts.length + '</span>';
+    if ((summary.hardStoppedCount || 0) > 0) {
+      html += '    <strong style="color:#991b1b;font-size:13px;">' + summary.hardStoppedCount + ' project(s) at 95% Hard Stop</strong>';
+    }
+    if (latestAlert) {
+      html += '    <span style="font-size:12.5px;color:var(--navy);">Latest: <strong>' + escapeHtml(latestAlert.projectId) + '</strong> — ' + escapeHtml(latestAlert.alertLabel || 'Alert') + ' (' + escapeHtml(latestAlert.alertOrigin || 'AUTOMATIC') + ')</span>';
+    }
+    html += '  </div>';
+    html += '  <button class="button button-secondary button-sm" onclick="var el=document.getElementById(\'project-dashboard-alerts-section\');if(el)el.scrollIntoView({behavior:\'smooth\'});">View Dashboard Alerts ↓</button>';
+    html += '</div>';
+  }
+
+  // Summary KPI Cards
+  html += '<div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(185px, 1fr));gap:14px;margin-bottom:22px;">';
+  if (canSeeFull) {
+    html += '  <div class="division-kpi-card" style="border-top:3px solid var(--navy);">';
+    html += '    <div class="division-kpi-label">Finance / Admin Full Budget</div>';
+    html += '    <div class="division-kpi-value" style="font-size:20px;">' + formatInr(summary.fullBudgetTotal) + '</div>';
+    html += '    <div class="division-kpi-sub">Across ' + (summary.totalProjects || 0) + ' real project(s)</div>';
+    html += '  </div>';
+  }
+  html += '  <div class="division-kpi-card" style="border-top:3px solid var(--accent-blue);">';
+  html += '    <div class="division-kpi-label">' + escapeHtml(budgetColLabel) + '</div>';
+  html += '    <div class="division-kpi-value" style="font-size:20px;">' + formatInr(summary.budgetTotal) + '</div>';
+  html += '    <div class="division-kpi-sub">100% PO threshold &amp; stop basis</div>';
+  html += '  </div>';
+  html += '  <div class="division-kpi-card" style="border-top:3px solid #f59e0b;">';
+  html += '    <div class="division-kpi-label">Cumulative PO Cost</div>';
+  html += '    <div class="division-kpi-value" style="font-size:20px;">' + formatInr(summary.cumulativePoCostTotal) + '</div>';
+  html += '    <div class="division-kpi-sub">' + Number(summary.overallUtilizationPct || 0).toFixed(1) + '% committed</div>';
+  html += '  </div>';
+  html += '  <div class="division-kpi-card" style="border-top:3px solid var(--success);">';
+  html += '    <div class="division-kpi-label">Remaining Budget</div>';
+  html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--success);">' + formatInr(summary.remainingOperationalTotal) + '</div>';
+  html += '    <div class="division-kpi-sub">Available capacity</div>';
+  html += '  </div>';
+  html += '  <div class="division-kpi-card" style="border-top:3px solid #6366f1;">';
+  html += '    <div class="division-kpi-label">Actual Cost (Separate)</div>';
+  html += '    <div class="division-kpi-value" style="font-size:20px;">' + formatInr(summary.totalActualCost) + '</div>';
+  html += '    <div class="division-kpi-sub">Excluded from thresholds</div>';
+  html += '  </div>';
+  html += '  <div class="division-kpi-card" style="border-top:3px solid var(--crimson);">';
+  html += '    <div class="division-kpi-label">95% Hard-Stopped</div>';
+  html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--crimson);">' + (summary.hardStoppedCount || 0) + ' <span style="font-size:13px;color:var(--slate);">projects</span></div>';
+  html += '    <div class="division-kpi-sub">Alerting: ' + (summary.alertActiveCount || 0) + ' · Normal: ' + (summary.normalCount || 0) + '</div>';
+  html += '  </div>';
+  html += '</div>';
+
+  // Filter Toolbar & Table
+  html += '<div class="table-card" style="margin-bottom:24px;">';
+  html += '  <div class="filter-panel">';
+  html += '    <div class="filter-row">';
+  html += '      <div class="search-input-wrap" style="width:300px;">';
+  html += '        <svg viewBox="0 0 24 24" fill="none" stroke="var(--slate)" stroke-width="2" style="width:14px;height:14px;flex-shrink:0;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
+  html += '        <input type="text" id="project-search-input" placeholder="Search project ID, name, customer…" value="' + escapeHtml(ProjectCostState.search || '') + '" onkeyup="handleProjectSearchKeyup(event)">';
+  html += '      </div>';
+  html += '      <div style="display:flex;gap:6px;flex-wrap:wrap;">';
+  var statusTabs = [
+    { key: 'ALL', label: 'All (' + (summary.totalProjects || 0) + ')' },
+    { key: 'NORMAL', label: 'Normal <20% (' + (summary.normalCount || 0) + ')' },
+    { key: 'ALERT_ACTIVE', label: 'Alerts 20–94% (' + (summary.alertActiveCount || 0) + ')' },
+    { key: 'HARD_STOP', label: '95% Hard Stop (' + (summary.hardStoppedCount || 0) + ')' },
+    { key: 'HAS_ECN', label: 'With ECN / Revisions' }
+  ];
+  for (var stIdx = 0; stIdx < statusTabs.length; stIdx++) {
+    var tab = statusTabs[stIdx];
+    var isAct = ProjectCostState.status === tab.key ? ' active' : '';
+    html += '        <button class="filter-pill-tab' + isAct + '" onclick="setProjectStatusFilter(\'' + tab.key + '\')">' + escapeHtml(tab.label) + '</button>';
+  }
+  html += '      </div>';
+  html += '    </div>';
+  html += '  </div>';
+
+  if ((summary.totalProjects || 0) === 0) {
+    html += '  <div style="padding:48px 24px;text-align:center;">';
+    html += '    <h3 style="margin:0 0 8px;color:var(--navy);font-size:17px;">No Projects Loaded Yet</h3>';
+    html += '    <p style="margin:0 auto 18px;max-width:540px;font-size:13px;color:var(--slate);line-height:1.5;">Extract a project directly from an incoming Purchase Order (or add PO rows in <code>Customer_POs</code> / <code>Projects_Master</code> in Google Sheets). No manual budget typing needed—the system sets the budget cap, 20–94% dashboard alerts, and 95% hard stop automatically.</p>';
+    if (canSeeFull) {
+      html += '    <button class="button button-primary button-sm" onclick="openExtractProjectFromPoModal()">+ Extract First Project from PO</button>';
+    }
+    html += '  </div>';
+  } else {
+    html += '  <div class="util-table-wrap">';
+    html += '    <table class="util-table">';
+    html += '      <thead><tr>';
+    html += '        <th>Project &amp; Customer</th>';
+    if (canSeeFull) html += '<th style="text-align:right;">Full Amount (₹)</th>';
+    html += '        <th style="text-align:right;">' + escapeHtml(budgetColLabel) + '</th>';
+    html += '        <th style="text-align:right;">Cumulative PO Cost</th>';
+    html += '        <th style="text-align:right;">Remaining &amp; 95% Cap</th>';
+    html += '        <th>PO Utilization %</th>';
+    html += '        <th>Thresholds (20–94%)</th>';
+    html += '        <th>Hard Stop</th>';
+    html += '        <th style="text-align:right;">Actual Cost (Separate)</th>';
+    html += '        <th style="text-align:right;">Actions</th>';
+    html += '      </tr></thead><tbody>';
+
+    if (projects.length === 0) {
+      html += '<tr><td colspan="' + (canSeeFull ? 10 : 9) + '" style="text-align:center;padding:36px;color:var(--slate);">No projects match the current search or filter.</td></tr>';
+    } else {
+      var allThresh = [20, 40, 60, 80, 90, 92, 94];
+      for (var i = 0; i < projects.length; i++) {
+        var p = projects[i];
+        var pct = Number(p.utilizationPct || 0);
+        var fillColor = p.hardStopActive ? '#dc2626' : (pct >= 90 ? '#ea580c' : (pct >= 80 ? '#f59e0b' : (pct >= 60 ? '#eab308' : '#10b981')));
+
+        html += '<tr class="' + (p.hardStopActive ? 'row-stopped' : '') + '" style="cursor:pointer;" onclick="navigateToProjectDetail(\'' + escapeHtml(p.projectId) + '\')">';
+        html += '  <td>';
+        html += '    <strong style="color:var(--accent-blue);font-size:13.5px;">' + escapeHtml(p.projectId) + ' — ' + escapeHtml(p.projectName) + '</strong><br>';
+        html += '    <span style="font-size:11.5px;color:var(--slate);">Customer: <strong>' + escapeHtml(p.customer) + '</strong>' + (p.sourcePoRef ? (' · PO: <code>' + escapeHtml(p.sourcePoRef) + '</code>') : '') + ' · Status: ' + escapeHtml(p.status) + ' · Entries: ' + (p.entryCount || 0) + '</span>';
+        html += '  </td>';
+        if (canSeeFull) {
+          html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:600;color:var(--navy);">' + formatInr(p.fullAmount) + '</td>';
+        }
+        html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:600;">' + formatInr(p.budgetAmount) + '</td>';
+        html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;color:' + (p.hardStopActive ? '#b91c1c' : 'var(--navy)') + ';">' + formatInr(p.cumulativePoCost) + '</td>';
+        html += '  <td style="text-align:right;font-family:var(--font-mono);">' + formatInr(p.remainingBudget) + '<br><span style="font-size:10.5px;color:var(--slate);">Before 95%: ' + formatInr(p.remainingHardStopCapacity) + '</span></td>';
+        html += '  <td><div style="display:flex;align-items:center;gap:6px;"><div class="util-progress-wrap"><div class="util-progress-fill" style="width:' + Math.min(100, pct) + '%;background:' + fillColor + ';"></div></div><strong style="font-family:var(--font-mono);font-size:12px;">' + pct.toFixed(1) + '%</strong></div></td>';
+        html += '  <td><div class="thresh-badge-list">';
+        for (var t = 0; t < allThresh.length; t++) {
+          var th = allThresh[t];
+          var reached = (p.crossedThresholds || []).indexOf(th) !== -1;
+          var cls = reached ? (th >= 90 ? 'thresh-stop' : 'thresh-reached') : 'thresh-unreached';
+          html += '<span class="thresh-badge ' + cls + '">' + th + '%</span>';
+        }
+        html += '  </div></td>';
+        html += '  <td>' + (p.hardStopActive ? '<span class="stop-badge stop-active">95% STOP</span>' : '<span class="stop-badge stop-normal">Open</span>') + '</td>';
+        html += '  <td style="text-align:right;font-family:var(--font-mono);"><strong>' + formatInr(p.totalActualCost) + '</strong></td>';
+        html += '  <td style="text-align:right;white-space:nowrap;" onclick="event.stopPropagation();">';
+        html += '    <button class="button button-primary button-sm" style="padding:4px 10px;font-size:11px;margin-right:4px;" onclick="navigateToProjectDetail(\'' + escapeHtml(p.projectId) + '\')">Open Page →</button>';
+        if (canSeeFull) {
+          html += '    <button class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;margin-right:4px;" onclick="openCreateEditProjectModal(\'' + escapeHtml(p.projectId) + '\')">Edit</button>';
+          html += '    <button class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;color:var(--crimson);border-color:var(--red-border);" onclick="openDeleteProjectConfirmModal(\'' + escapeHtml(p.projectId) + '\', \'' + escapeHtml(p.projectName) + '\')">Delete</button>';
+        }
+        html += '  </td>';
+        html += '</tr>';
+      }
+    }
+    html += '      </tbody>';
+    html += '    </table>';
+    html += '  </div>';
+  }
+  html += '</div>';
+
+  // Project Alerts Section
+  html += '<div id="project-dashboard-alerts-section" class="finance-alerts-section">';
+  html += '  <div class="finance-alerts-header">';
+  html += '    <div>';
+  html += '      <h3 class="finance-alerts-title">Project Dashboard Alerts — Automatic &amp; Manual (' + alerts.length + ')</h3>';
+  html += '      <p style="font-size:12.5px;color:var(--slate);margin:3px 0 0;">Dashboard-only alerts triggered automatically when POs cross 20%–94%, via manual threshold scan, or posted manually by Finance/Admin.</p>';
+  html += '    </div>';
+  if (canSeeFull) {
+    html += '    <div style="display:flex;gap:8px;flex-wrap:wrap;">';
+    if (projects.length > 0) {
+      html += '      <button class="button button-primary button-sm" onclick="openCreateManualAlertModal(\'\')">+ Create Manual Alert</button>';
+    }
+    if (alerts.length > 0) {
+      html += '      <button class="button button-secondary button-sm" onclick="clearProjectAlertsHistory()">Reset Alert Log</button>';
+    }
+    html += '    </div>';
+  }
+  html += '  </div>';
+
+  if (alerts.length === 0) {
+    html += '  <div class="alerts-empty-state"><div class="alerts-empty-title">No Project Alerts Triggered Yet</div><div class="alerts-empty-desc">Dashboard alerts appear here automatically when a PO crosses 20%, 40%, 60%, 80%, 90%, 92%, or 94%, or when Finance/Admin posts a manual alert.</div></div>';
+  } else {
+    html += renderProjectAlertCardsHtml(alerts, canSeeFull);
+  }
+  html += '</div>';
+
+  container.innerHTML = html;
+}
+
+function renderProjectAlertCardsHtml(alerts, canSeeFull) {
+  var html = '<div class="in-app-alerts-container">';
+  for (var a = 0; a < alerts.length; a++) {
+    var al = alerts[a];
+    var isThreshold = (al.threshold !== null && al.threshold !== undefined && al.threshold !== '');
+    var isCritical = (al.severity === 'CRITICAL' || al.severity === 'HOLD' || (isThreshold && Number(al.threshold) >= 90));
+    var isWarn = (al.severity === 'WARNING' || (isThreshold && Number(al.threshold) >= 80));
+    var borderCls = isCritical ? 'alert-stop-border' : (isWarn ? 'alert-warning-border' : 'alert-notice-border');
+    var badgeLabel = isThreshold ? (al.threshold + '% THRESHOLD') : (al.alertLabel || 'MANUAL ALERT');
+    var originLabel = al.alertOrigin === 'MANUAL' ? 'MANUAL ALERT' : (al.alertOrigin === 'MANUAL_SCAN' ? 'MANUAL SCAN' : 'AUTOMATIC');
+    var displayMsg = (canSeeFull && al.financeMessage) ? al.financeMessage : al.message;
+    html += '  <div class="in-app-alert-card ' + borderCls + '">';
+    html += '    <div class="in-app-alert-header">';
+    html += '      <div class="in-app-alert-left">';
+    html += '        <span class="thresh-badge ' + (isCritical ? 'thresh-stop' : 'thresh-reached') + '" style="font-size:11px;padding:3px 8px;">' + escapeHtml(badgeLabel) + '</span>';
+    html += '        <strong style="color:var(--navy);">' + escapeHtml(al.projectId) + ' — ' + escapeHtml(al.projectName) + '</strong>';
+    html += '        <span class="sms-tag sms-sent">' + escapeHtml(originLabel) + '</span>';
+    html += '      </div>';
+    html += '      <div class="in-app-alert-time">' + escapeHtml(al.timestamp) + '</div>';
+    html += '    </div>';
+    html += '    <div class="in-app-alert-body"><pre class="in-app-alert-msg" style="margin:0;white-space:pre-wrap;font-family:var(--font-mono);font-size:12px;">' + escapeHtml(displayMsg) + '</pre></div>';
+    html += '  </div>';
+  }
+  html += '</div>';
+  return html;
+}
+
+// ─── Separate Dedicated Single Project Detail Page ──────────────────────────
+
+function navigateToProjectDetail(projectId) {
+  if (!projectId) return;
+  AppState.currentView = 'project-detail';
+  AppState.currentProjectId = projectId;
+  AppState.currentDivisionKey = null;
+  AppState.currentSheetName = null;
+  ProjectCostState.detailTab = 'ALL_ENTRIES';
+
+  closeMobileSidebar();
+  setActiveSidebarItem('nav-item-mould-costing');
+  updateTopbarBreadcrumb('Project / ' + projectId);
+
+  hideAllViews();
+  var el = document.getElementById('view-project-detail');
+  if (el) el.style.display = 'block';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  loadProjectDetailPage(projectId);
+}
+
+function loadProjectDetailPage(projectId) {
+  var container = document.getElementById('project-detail-content');
+  if (!container) return;
+  container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading Project ' + escapeHtml(projectId) + ' budget &amp; ledger…</span></div>';
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok) {
+        var msg = (res && res.error) ? res.error.message : 'Unable to load project details.';
+        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Project Unavailable</div><div class="empty-state-desc">' + escapeHtml(msg) + '</div><button class="button button-secondary" onclick="navigateToMouldCostingView()">← Back to All Projects</button></div>';
+        return;
+      }
+      ProjectCostState.detailData = res.data;
+      renderProjectDetailPage(res.data);
+    })
+    .withFailureHandler(function(err) {
+      container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Error</div><div class="empty-state-desc">' + escapeHtml(err.message) + '</div><button class="button button-secondary" onclick="navigateToMouldCostingView()">← Back to All Projects</button></div>';
+    })
+    .api_getProjectDetail(projectId, AppState.sessionToken);
+}
+
+function setProjectDetailTab(tabKey) {
+  ProjectCostState.detailTab = tabKey;
+  if (ProjectCostState.detailData) {
+    renderProjectDetailPage(ProjectCostState.detailData);
+  }
+}
+
+function renderProjectDetailPage(p) {
+  var container = document.getElementById('project-detail-content');
+  if (!container || !p) return;
+
+  var canSeeFull = (p.canViewFullAmount === true);
+  var budgetLabel = canSeeFull ? 'Operational Budget (40%)' : 'Approved Project Budget (100%)';
+  var pct = Number(p.utilizationPct || 0);
+  var fillColor = p.hardStopActive ? '#dc2626' : (pct >= 90 ? '#ea580c' : (pct >= 80 ? '#f59e0b' : (pct >= 60 ? '#eab308' : '#10b981')));
+
+  var html = '';
+
+  // Top Header + Back Navigation
+  html += '<div class="view-header" style="margin-bottom:18px;">';
+  html += '  <div>';
+  html += '    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">';
+  html += '      <button class="button button-secondary button-sm" onclick="navigateToMouldCostingView()">← Back to All Projects</button>';
+  html += '      <span class="service-badge">' + escapeHtml(p.projectId) + '</span>';
+  html += '      <span class="stop-badge ' + (p.hardStopActive ? 'stop-active' : 'stop-normal') + '">' + (p.hardStopActive ? '95% HARD STOP' : escapeHtml(p.status)) + '</span>';
+  html += '    </div>';
+  html += '    <h1 class="view-header-title" style="margin:0;font-size:24px;">' + escapeHtml(p.projectName) + '</h1>';
+  html += '    <p class="view-header-desc" style="margin-top:4px;">Customer: <strong>' + escapeHtml(p.customer) + '</strong> · Source: <code>' + escapeHtml(p.source || 'DASHBOARD') + '</code>' + (p.notes ? (' · ' + escapeHtml(p.notes)) : '') + '</p>';
+  html += '  </div>';
+  html += '  <div class="view-header-actions" style="display:flex;gap:8px;flex-wrap:wrap;">';
+  if (canSeeFull) {
+    html += '    <button class="button button-secondary button-sm" onclick="openCreateEditProjectModal(\'' + escapeHtml(p.projectId) + '\')">Edit Details</button>';
+  }
+  html += '    <button class="button button-secondary button-sm" onclick="exportProjectCostCsv(\'' + escapeHtml(p.projectId) + '\', \'SHARE_SAFE\')">Export Share-Safe CSV</button>';
+  if (canSeeFull) {
+    html += '    <button class="button button-secondary button-sm" onclick="exportProjectCostCsv(\'' + escapeHtml(p.projectId) + '\', \'FINANCE_INTERNAL\')" title="Finance &amp; Admin only: includes Full Budget">Export Finance Internal CSV</button>';
+    html += '    <button class="button button-secondary button-sm" onclick="openCreateManualAlertModal(\'' + escapeHtml(p.projectId) + '\')">+ Manual Alert</button>';
+    html += '    <button class="button button-secondary button-sm" style="color:var(--crimson);border-color:var(--red-border);" onclick="openDeleteProjectConfirmModal(\'' + escapeHtml(p.projectId) + '\', \'' + escapeHtml(p.projectName) + '\')">Delete Project</button>';
+  }
+  html += '  </div>';
+  html += '</div>';
+
+  // Hard Stop Warning Banner
+  if (p.hardStopActive) {
+    html += '<div class="finance-stop-banner" style="margin-bottom:20px;">';
+    html += '  <svg class="finance-stop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>';
+    html += '  <div class="finance-stop-content">';
+    html += '    <h4>95% HARD STOP ACTIVE ON PROJECT ' + escapeHtml(p.projectId) + '</h4>';
+    html += '    <p>Cumulative PO commitments (' + formatInr(p.cumulativePoCost) + ' / ' + pct.toFixed(2) + '%) have reached or exceeded 95% of the project budget. New PO entries are blocked server-side. Remaining PO capacity before 95% stop: <strong>₹0</strong>.</p>';
+    html += '  </div>';
+    html += '</div>';
+  }
+
+  // Budget KPI Cards
+  html += '<div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(185px, 1fr));gap:14px;margin-bottom:20px;">';
+  if (canSeeFull) {
+    html += '  <div class="division-kpi-card" style="border-top:3px solid var(--navy);">';
+    html += '    <div class="division-kpi-label">Finance / Admin Full Budget</div>';
+    html += '    <div class="division-kpi-value" style="font-size:20px;">' + formatInr(p.fullAmount) + '</div>';
+    html += '    <div class="division-kpi-sub">Full Variation: ' + formatInr(p.fullVariation) + '</div>';
+    html += '  </div>';
+  }
+  html += '  <div class="division-kpi-card" style="border-top:3px solid var(--accent-blue);">';
+  html += '    <div class="division-kpi-label">' + escapeHtml(budgetLabel) + '</div>';
+  html += '    <div class="division-kpi-value" style="font-size:20px;">' + formatInr(p.budgetAmount) + '</div>';
+  html += '    <div class="division-kpi-sub">95% Hard Stop Limit: ' + formatInr(p.hardStopLimit) + '</div>';
+  html += '  </div>';
+  html += '  <div class="division-kpi-card" style="border-top:3px solid #f59e0b;">';
+  html += '    <div class="division-kpi-label">Cumulative PO Cost</div>';
+  html += '    <div class="division-kpi-value" style="font-size:20px;color:' + (p.hardStopActive ? 'var(--crimson)' : 'var(--navy)') + ';">' + formatInr(p.cumulativePoCost) + '</div>';
+  html += '    <div class="division-kpi-sub">' + pct.toFixed(2) + '% utilized (' + (p.poCount || 0) + ' POs)</div>';
+  html += '  </div>';
+  html += '  <div class="division-kpi-card" style="border-top:3px solid var(--success);">';
+  html += '    <div class="division-kpi-label">Remaining Budget</div>';
+  html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--success);">' + formatInr(p.remainingBudget) + '</div>';
+  html += '    <div class="division-kpi-sub">Before 95% Stop: <strong>' + formatInr(p.remainingHardStopCapacity) + '</strong></div>';
+  html += '  </div>';
+  html += '  <div class="division-kpi-card" style="border-top:3px solid #6366f1;">';
+  html += '    <div class="division-kpi-label">Actual Cost (Separate)</div>';
+  html += '    <div class="division-kpi-value" style="font-size:20px;">' + formatInr(p.totalActualCost) + '</div>';
+  html += '    <div class="division-kpi-sub">Δ vs PO: ' + (p.actualVsPoVariance >= 0 ? '+' : '') + formatInr(p.actualVsPoVariance) + '</div>';
+  html += '  </div>';
+  html += '</div>';
+
+  // Threshold Bar Card
+  html += '<div style="background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin-bottom:20px;box-shadow:var(--shadow-sm);">';
+  html += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">';
+  html += '    <strong style="color:var(--navy);font-size:14px;">Budget Utilization &amp; Threshold Status (' + pct.toFixed(2) + '%)</strong>';
+  html += '    <span style="font-size:12px;color:var(--slate);">Next threshold: ' + (p.hardStopActive ? '95% Hard Stop Active' : (p.nextThreshold ? (p.nextThreshold + '%') : '95% Hard Stop')) + '</span>';
+  html += '  </div>';
+  html += '  <div style="height:10px;background:#e2e8f0;border-radius:99px;overflow:hidden;margin-bottom:12px;"><div style="height:100%;width:' + Math.min(100, pct) + '%;background:' + fillColor + ';border-radius:99px;"></div></div>';
+  html += '  <div class="thresh-badge-list">';
+  var allThresh = [20, 40, 60, 80, 90, 92, 94];
+  for (var t = 0; t < allThresh.length; t++) {
+    var th = allThresh[t];
+    var reached = (p.crossedThresholds || []).indexOf(th) !== -1;
+    var cls = reached ? (th >= 90 ? 'thresh-stop' : 'thresh-reached') : 'thresh-unreached';
+    html += '    <span class="thresh-badge ' + cls + '" style="padding:4px 10px;font-size:11.5px;">' + th + '% ' + (reached ? '✓ Crossed' : '') + '</span>';
+  }
+  html += '    <span class="thresh-badge ' + (p.hardStopActive ? 'thresh-stop' : 'thresh-unreached') + '" style="padding:4px 10px;font-size:11.5px;">95% HARD STOP</span>';
+  html += '  </div>';
+  html += '</div>';
+
+  // Category Breakdown Strip (Purchase / Job Work / ECN / Revision / Mould Tags)
+  html += '<div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(150px, 1fr));gap:10px;margin-bottom:20px;">';
+  html += '  <div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:10px 14px;"><div style="font-size:11px;color:var(--slate);font-weight:700;">PURCHASE POs</div><strong style="color:var(--navy);font-size:15px;">' + formatInr(p.purchasePoCost) + '</strong></div>';
+  html += '  <div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:10px 14px;"><div style="font-size:11px;color:var(--slate);font-weight:700;">JOB WORK POs</div><strong style="color:var(--navy);font-size:15px;">' + formatInr(p.jobWorkPoCost) + '</strong></div>';
+  html += '  <div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:10px 14px;"><div style="font-size:11px;color:var(--slate);font-weight:700;">ECN POs</div><strong style="color:var(--navy);font-size:15px;">' + formatInr(p.ecnPoCost) + '</strong></div>';
+  html += '  <div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:10px 14px;"><div style="font-size:11px;color:var(--slate);font-weight:700;">REVISIONS POs</div><strong style="color:var(--navy);font-size:15px;">' + formatInr(p.revisionPoCost) + '</strong></div>';
+  html += '  <div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:10px 14px;"><div style="font-size:11px;color:var(--slate);font-weight:700;">GENERAL POs</div><strong style="color:var(--navy);font-size:15px;">' + formatInr(p.generalPoCost) + '</strong></div>';
+  html += '</div>';
+
+  // Optional Mould / Sub-Component Rollup (only if entries tagged a Mould #)
+  if (p.mouldRollups && p.mouldRollups.length > 0) {
+    html += '<div style="background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-bottom:20px;">';
+    html += '  <strong style="font-size:13.5px;color:var(--navy);display:block;margin-bottom:10px;">Tagged Moulds / Sub-Components in this Project (' + p.mouldRollups.length + ')</strong>';
+    html += '  <div style="display:flex;gap:10px;flex-wrap:wrap;">';
+    for (var mr = 0; mr < p.mouldRollups.length; mr++) {
+      var mItem = p.mouldRollups[mr];
+      html += '    <div style="background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:12px;">';
+      html += '      <strong>' + escapeHtml(mItem.mouldNo) + '</strong> · PO: ' + formatInr(mItem.poCost) + ' · Actual: ' + formatInr(mItem.actualCost) + ' (' + mItem.entryCount + ' entries)';
+      html += '    </div>';
+    }
+    html += '  </div>';
+    html += '</div>';
+  }
+
+  // Detail Ledger Tabs
+  var dTab = ProjectCostState.detailTab || 'ALL_ENTRIES';
+  html += '<div class="table-card">';
+  html += '  <div class="filter-panel"><div style="display:flex;gap:8px;flex-wrap:wrap;">';
+  html += '    <button class="filter-pill-tab' + (dTab === 'ALL_ENTRIES' ? ' active' : '') + '" onclick="setProjectDetailTab(\'ALL_ENTRIES\')">All Cost Entries (' + (p.entries || []).length + ')</button>';
+  html += '    <button class="filter-pill-tab' + (dTab === 'ACTUALS' ? ' active' : '') + '" onclick="setProjectDetailTab(\'ACTUALS\')">Actual Costs Separate (' + (p.actualEntries || []).length + ')</button>';
+  html += '    <button class="filter-pill-tab' + (dTab === 'ECN_REV' ? ' active' : '') + '" onclick="setProjectDetailTab(\'ECN_REV\')">ECN &amp; Revisions (' + ((p.ecnEntries || []).length + (p.revisionEntries || []).length) + ')</button>';
+  html += '    <button class="filter-pill-tab' + (dTab === 'ALERTS' ? ' active' : '') + '" onclick="setProjectDetailTab(\'ALERTS\')">Project Dashboard Alerts (' + (p.alerts || []).length + ')</button>';
+  html += '  </div></div>';
+
+  if (dTab === 'ALERTS') {
+    html += '<div style="padding:18px;">';
+    if (canSeeFull) {
+      html += '<div style="display:flex;justify-content:flex-end;margin-bottom:12px;"><button class="button button-primary button-sm" onclick="openCreateManualAlertModal(\'' + escapeHtml(p.projectId) + '\')">+ Create Manual Alert for ' + escapeHtml(p.projectId) + '</button></div>';
+    }
+    if (!p.alerts || p.alerts.length === 0) {
+      html += '<div class="alerts-empty-state"><div class="alerts-empty-title">No Alerts for ' + escapeHtml(p.projectId) + '</div><div class="alerts-empty-desc">No PO thresholds have been crossed and no manual alerts posted on this project yet.</div></div>';
+    } else {
+      html += renderProjectAlertCardsHtml(p.alerts, canSeeFull);
+    }
+    html += '</div>';
+  } else {
+    var rowsToRender = p.entries || [];
+    if (dTab === 'ACTUALS') rowsToRender = p.actualEntries || [];
+    else if (dTab === 'ECN_REV') rowsToRender = (p.ecnEntries || []).concat(p.revisionEntries || []);
+
+    html += '<div class="util-table-wrap"><table class="util-table"><thead><tr>';
+    html += '  <th>Entry ID</th><th>Type</th><th>Section</th><th>Mould / Tag</th><th>Description</th><th>PO #</th><th>PO Date</th><th style="text-align:right;">PO Cost</th><th style="text-align:right;">Actual Cost (Sep.)</th><th>Remarks / By</th>';
+    html += '</tr></thead><tbody>';
+
+    if (rowsToRender.length === 0) {
+      html += '<tr><td colspan="10" style="text-align:center;padding:36px;color:var(--slate);">No cost entries synced in this section yet. Entries added in <code>Project_Cost_Entries</code> appear here automatically.</td></tr>';
+    } else {
+      for (var r = 0; r < rowsToRender.length; r++) {
+        var row = rowsToRender[r];
+        html += '<tr>';
+        html += '  <td><code>' + escapeHtml(row.entryId) + '</code></td>';
+        html += '  <td><span class="service-badge">' + escapeHtml(row.entryType) + '</span></td>';
+        html += '  <td><code>' + escapeHtml(row.section) + '</code></td>';
+        html += '  <td>' + escapeHtml(row.mouldNo || '—') + '</td>';
+        html += '  <td><strong>' + escapeHtml(row.description) + '</strong>' + (row.reason ? ('<br><span style="font-size:11px;color:var(--slate);">Reason: ' + escapeHtml(row.reason) + '</span>') : '') + '</td>';
+        html += '  <td>' + escapeHtml(row.poNumber || '—') + '</td>';
+        html += '  <td>' + escapeHtml(row.poDate || '—') + '</td>';
+        html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + (row.poCost ? formatInr(row.poCost) : '—') + '</td>';
+        html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:600;color:#4f46e5;">' + (row.actualCost ? formatInr(row.actualCost) : '—') + '</td>';
+        html += '  <td><span style="font-size:11.5px;">' + escapeHtml(row.remarks || '—') + '</span><br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(row.enteredBy || '') + '</span></td>';
+        html += '</tr>';
+      }
+    }
+    html += '</tbody></table></div>';
+  }
+  html += '</div>';
+
+  container.innerHTML = html;
+}
+
+// ─── Real Project Modals (Create/Edit Project, Add PO, Add Actual) ──────────
+
+function openCreateEditProjectModal(projectId) {
+  var existing = null;
+  if (projectId) {
+    var list = (ProjectCostState.data && ProjectCostState.data.projects) || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].projectId === projectId) { existing = list[i]; break; }
+    }
+    if (!existing && ProjectCostState.detailData && ProjectCostState.detailData.projectId === projectId) {
+      existing = ProjectCostState.detailData;
+    }
+  }
+
+  if (!existing) {
+    openExtractProjectFromPoModal();
+    return;
+  }
+
+  var hasPoLink = Boolean(existing.sourcePoRef);
+  var html = '';
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:16px;">';
+  html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">Edit Project: ' + escapeHtml(existing.projectId) + '</h3>';
+  html += '  <button onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  html += '</div>';
+  html += '<p style="font-size:12.5px;color:var(--slate);background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:14px;">' + (hasPoLink ? ('Budget was automatically extracted from PO <code>' + escapeHtml(existing.sourcePoRef) + '</code>. Update project name, status, or notes below.') : 'Update project details synced with <code>Projects_Master</code>.') + '</p>';
+  html += '<div id="proj-modal-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
+  html += '<form onsubmit="event.preventDefault(); submitCreateEditProject();">';
+  html += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:12px;">';
+  html += '    <div class="form-group"><label>Project ID</label><input id="proj-id" class="form-control" value="' + escapeHtml(existing.projectId) + '" readonly></div>';
+  html += '    <div class="form-group"><label>Project Name *</label><input id="proj-name" class="form-control" value="' + escapeHtml(existing.projectName) + '" required></div>';
+  html += '    <div class="form-group"><label>Customer *</label><input id="proj-customer" class="form-control" value="' + escapeHtml(existing.customer) + '" required></div>';
+  html += '    <div class="form-group"><label>Full Project Budget (₹) ' + (hasPoLink ? '(Extracted from PO)' : '*') + '</label><input id="proj-full-budget" type="number" step="0.01" min="1" class="form-control" value="' + escapeHtml(existing.fullAmount) + '" oninput="previewOperationalBudgetCalc()" ' + (hasPoLink ? 'readonly' : 'required') + '></div>';
+  html += '    <div class="form-group"><label>Status</label><select id="proj-status" class="form-control"><option value="Active"' + (existing.status === 'Active' ? ' selected' : '') + '>Active</option><option value="Closed"' + (existing.status === 'Closed' ? ' selected' : '') + '>Closed</option></select></div>';
+  html += '    <div class="form-group"><label>Notes</label><input id="proj-notes" class="form-control" value="' + escapeHtml(existing.notes || '') + '" placeholder="Optional program notes"></div>';
+  html += '  </div>';
+  html += '  <div id="proj-op-preview" style="margin-top:12px;padding:10px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;font-size:12.5px;color:var(--navy);"></div>';
+  html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">';
+  html += '    <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Cancel</button>';
+  html += '    <button type="submit" id="btn-save-project" class="button button-primary button-sm">Save Project Changes</button>';
+  html += '  </div>';
+  html += '</form>';
+
+  openMouldModalShell(html, '660px');
+  previewOperationalBudgetCalc();
+}
+
+function previewOperationalBudgetCalc() {
+  var inp = document.getElementById('proj-full-budget');
+  var box = document.getElementById('proj-op-preview');
+  if (!inp || !box) return;
+  var full = Number(inp.value) || 0;
+  var op = Math.round(full * 0.40 * 100) / 100;
+  var stop = Math.round(op * 0.95 * 100) / 100;
+  box.innerHTML = '<strong>Calculated Operational Budget (40%):</strong> ' + formatInr(op) +
+    ' · <strong>95% Hard Stop Limit:</strong> ' + formatInr(stop);
+}
+
+function submitCreateEditProject() {
+  var btn = document.getElementById('btn-save-project');
+  var errBox = document.getElementById('proj-modal-err');
+  if (errBox) errBox.style.display = 'none';
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+
+  var payload = {
+    projectId: document.getElementById('proj-id').value,
+    projectName: document.getElementById('proj-name').value,
+    customer: document.getElementById('proj-customer').value,
+    fullBudget: Number(document.getElementById('proj-full-budget').value) || 0,
+    status: document.getElementById('proj-status').value,
+    notes: document.getElementById('proj-notes').value
+  };
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save Project'; }
+      if (!res || !res.ok) {
+        var msg = (res && res.error) ? res.error.message : 'Failed to save project.';
+        if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; }
+        showToast(msg, 'error');
+        return;
+      }
+      closeMouldModal();
+      showToast(res.message || 'Project saved.', 'success');
+      if (AppState.currentView === 'project-detail' && res.data && res.data.projectId) {
+        loadProjectDetailPage(res.data.projectId);
+      } else if (AppState.currentView === 'overview') {
+        loadOverview();
+      } else {
+        loadMouldCostDashboard();
+      }
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save Project'; }
+      if (errBox) { errBox.textContent = 'Error: ' + err.message; errBox.style.display = 'block'; }
+    })
+    .api_saveProject(payload, AppState.sessionToken);
+}
+
+var projectSearchTimer = null;
+function handleProjectSearchKeyup(e) {
+  clearTimeout(projectSearchTimer);
+  var val = e.target.value;
+  projectSearchTimer = setTimeout(function() {
+    ProjectCostState.search = val;
+    loadMouldCostDashboard();
+  }, 300);
+}
+
+function setProjectStatusFilter(statusKey) {
+  ProjectCostState.status = statusKey;
+  loadMouldCostDashboard();
+}
+
+function runProjectBatchThresholdCheck() {
+  var btn = document.getElementById('btn-proj-batch-check');
+  if (btn) { btn.disabled = true; btn.textContent = 'Scanning…'; }
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Generate Threshold Alerts'; }
+      if (!res || !res.ok) { showToast(res && res.error ? res.error.message : 'Failed', 'error'); return; }
+      showToast(res.message, 'success');
+      loadMouldCostDashboard();
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Generate Threshold Alerts'; }
+      showToast('Error: ' + err.message, 'error');
+    })
+    .api_runProjectThresholdCheck(AppState.sessionToken);
+}
+
+function clearProjectAlertsHistory() {
+  if (!confirm('Clear recorded project threshold alert history?')) return;
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok) { showToast(res && res.error ? res.error.message : 'Failed', 'error'); return; }
+      showToast(res.message, 'success');
+      loadMouldCostDashboard();
+    })
+    .api_clearProjectAlertHistory(AppState.sessionToken);
+}
+
+function exportProjectCostCsv(projectId, exportMode) {
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok || !res.data) {
+        showToast(res && res.error ? res.error.message : 'Export failed', 'error');
+        return;
+      }
+      var blob = new Blob([res.data.csv], { type: 'text/csv;charset=utf-8;' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = res.data.filename || 'projects_cost_report.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast('Exported ' + (res.data.filename || 'report'), 'success');
+    })
+    .withFailureHandler(function(err) {
+      showToast('Export error: ' + err.message, 'error');
+    })
+    .api_exportProjectCostCsv(AppState.sessionToken, projectId || '', exportMode || 'SHARE_SAFE');
+}
+
+function openMouldModalShell(innerHtml, maxWidth) {
+  var modal = document.getElementById('mould-cost-modal');
+  if (!modal) return;
+  modal.innerHTML = '<div style="background:#fff;border-radius:14px;width:100%;max-width:' + (maxWidth || '860px') + ';max-height:90vh;overflow-y:auto;padding:24px;box-shadow:0 24px 48px rgba(15,23,42,0.28);">' + innerHtml + '</div>';
+  modal.style.display = 'flex';
+}
+
+function closeMouldModal() {
+  var modal = document.getElementById('mould-cost-modal');
+  if (modal) modal.style.display = 'none';
+}
+
+var CachedPoSourcesList = [];
+
+function openExtractProjectFromPoModal() {
+  openMouldModalShell('<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Scanning PO categories for project budgets…</span></div>', '680px');
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok || !res.data) {
+        closeMouldModal();
+        showToast(res && res.error ? res.error.message : 'Cannot load PO sources', 'error');
+        return;
+      }
+      var sources = res.data.sources || [];
+      CachedPoSourcesList = sources;
+      var html = '';
+      html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:16px;">';
+      html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">Extract Project Budget from Purchase Order</h3>';
+      html += '  <button onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+      html += '</div>';
+      html += '<p style="font-size:12.5px;color:var(--slate);background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:14px;">Select a PO from your PO category below. The project\'s <strong>Full Budget</strong> is extracted automatically from the PO (no manual budget entry needed) and the <strong>40% Operational Budget</strong> is applied for threshold &amp; 95% stop tracking.</p>';
+
+      if (sources.length === 0) {
+        html += '<div class="alerts-empty-state"><div class="alerts-empty-title">No PO Sources Found</div><div class="alerts-empty-desc">Add PO entries in <code>Customer_POs</code>, <code>SMCR_1_Sales Orders</code>, or <code>SCPS_3_Purchase Orders</code> in Google Sheets.</div></div>';
+        openMouldModalShell(html, '680px');
+        return;
+      }
+
+      html += '<div id="extract-po-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
+      html += '<form onsubmit="event.preventDefault(); submitExtractProjectFromPo();">';
+      html += '  <div class="form-group" style="margin-bottom:12px;">';
+      html += '    <label>Select Source PO *</label>';
+      html += '    <select id="extract-po-select" class="form-control" onchange="previewSelectedPoExtraction()" required>';
+      for (var i = 0; i < sources.length; i++) {
+        var s = sources[i];
+        var tag = s.alreadyLinked ? (' [Linked → ' + s.alreadyLinkedProjectId + ']') : '';
+        html += '      <option value="' + i + '">' + escapeHtml(s.poRef) + ' (' + escapeHtml(s.sourceSheet) + ') — ' + escapeHtml(s.customer) + ' — ' + formatInr(s.fullBudget) + escapeHtml(tag) + '</option>';
+      }
+      html += '    </select>';
+      html += '  </div>';
+      html += '  <div id="extract-po-preview" style="margin-bottom:12px;padding:12px 14px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;font-size:12.5px;color:var(--navy);"></div>';
+      html += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:12px;">';
+      html += '    <div class="form-group"><label>Project ID (optional override)</label><input id="extract-proj-id" class="form-control" placeholder="Auto e.g. PRJ-001"></div>';
+      html += '    <div class="form-group"><label>Project Name (defaults to PO item/product)</label><input id="extract-proj-name" class="form-control"></div>';
+      html += '  </div>';
+      html += '  <div class="form-group" style="margin-top:10px;"><label>Notes (optional)</label><input id="extract-proj-notes" class="form-control" placeholder="Optional notes"></div>';
+      html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">';
+      html += '    <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Cancel</button>';
+      html += '    <button type="submit" id="btn-extract-po-submit" class="button button-primary button-sm">Extract &amp; Create Project</button>';
+      html += '  </div>';
+      html += '</form>';
+
+      openMouldModalShell(html, '680px');
+      previewSelectedPoExtraction();
+    })
+    .withFailureHandler(function(err) {
+      closeMouldModal();
+      showToast('Error loading POs: ' + err.message, 'error');
+    })
+    .api_getAvailablePoSources(AppState.sessionToken);
+}
+
+function previewSelectedPoExtraction() {
+  var sel = document.getElementById('extract-po-select');
+  var box = document.getElementById('extract-po-preview');
+  var nameInp = document.getElementById('extract-proj-name');
+  var idInp = document.getElementById('extract-proj-id');
+  if (!sel || !box) return;
+  var src = CachedPoSourcesList[Number(sel.value)];
+  if (!src) return;
+  if (nameInp) nameInp.value = src.projectName || '';
+  if (idInp) idInp.value = src.suggestedProjectId || '';
+  var stopCap = Math.round(src.operationalBudget * 0.95 * 100) / 100;
+  box.innerHTML = '<strong>Extracted Full Project Budget:</strong> ' + formatInr(src.fullBudget) +
+    '<br><strong>Auto Operational Budget (40%):</strong> ' + formatInr(src.operationalBudget) +
+    ' · <strong>95% Hard Stop Limit:</strong> ' + formatInr(stopCap) +
+    '<br><span style="font-size:11.5px;color:var(--slate);">Customer: ' + escapeHtml(src.customer) + ' · PO Date: ' + escapeHtml(src.poDate || 'N/A') + ' · Sheet: <code>' + escapeHtml(src.sourceSheet) + '</code></span>';
+}
+
+function submitExtractProjectFromPo() {
+  var sel = document.getElementById('extract-po-select');
+  var errBox = document.getElementById('extract-po-err');
+  var btn = document.getElementById('btn-extract-po-submit');
+  if (!sel) return;
+  var src = CachedPoSourcesList[Number(sel.value)];
+  if (!src) return;
+
+  if (errBox) errBox.style.display = 'none';
+  if (btn) { btn.disabled = true; btn.textContent = 'Extracting…'; }
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Extract & Create Project'; }
+      if (!res || !res.ok) {
+        var msg = (res && res.error) ? res.error.message : 'Failed to extract project from PO.';
+        if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; }
+        showToast(msg, 'error');
+        return;
+      }
+      closeMouldModal();
+      showToast(res.message || 'Project extracted from PO.', 'success');
+      if (AppState.currentView === 'overview') loadOverview();
+      else loadMouldCostDashboard();
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Extract & Create Project'; }
+      if (errBox) { errBox.textContent = 'Error: ' + err.message; errBox.style.display = 'block'; }
+    })
+    .api_extractProjectFromPo({
+      poRef: src.poRef,
+      sourceSheet: src.sourceSheet,
+      projectId: document.getElementById('extract-proj-id').value,
+      projectName: document.getElementById('extract-proj-name').value,
+      notes: document.getElementById('extract-proj-notes').value
+    }, AppState.sessionToken);
+}
+
+function syncProjectsFromPoSheet() {
+  var btn = document.getElementById('btn-sync-po-sheet');
+  if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Sync Budgets from POs'; }
+      if (!res || !res.ok) {
+        showToast(res && res.error ? res.error.message : 'Sync failed', 'error');
+        return;
+      }
+      showToast(res.message, 'success');
+      loadMouldCostDashboard();
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Sync Budgets from POs'; }
+      showToast('Sync error: ' + err.message, 'error');
+    })
+    .api_syncProjectsFromPoSheet(AppState.sessionToken);
+}
+
+function openCreateManualAlertModal(preselectedProjectId) {
+  var projects = (ProjectCostState.data && ProjectCostState.data.projects) || [];
+  if (projects.length === 0 && ProjectCostState.detailData) {
+    projects = [ProjectCostState.detailData];
+  }
+  if (projects.length === 0) {
+    showToast('Extract at least one project first before posting a manual alert.', 'error');
+    return;
+  }
+
+  var optionsHtml = '';
+  for (var i = 0; i < projects.length; i++) {
+    var p = projects[i];
+    var sel = (String(p.projectId) === String(preselectedProjectId)) ? ' selected' : '';
+    optionsHtml += '<option value="' + escapeHtml(p.projectId) + '"' + sel + '>' + escapeHtml(p.projectId) + ' — ' + escapeHtml(p.projectName) + ' (' + Number(p.utilizationPct || 0).toFixed(1) + '%)</option>';
+  }
+
+  var html = '';
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:16px;">';
+  html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">Create Manual Dashboard Alert</h3>';
+  html += '  <button onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  html += '</div>';
+  html += '<p style="font-size:12.5px;color:var(--slate);background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:14px;">Post a dashboard alert on a project. Non-Finance users will see only the approved operational budget (never the full project budget).</p>';
+  html += '<div id="manual-alert-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
+  html += '<form onsubmit="event.preventDefault(); submitManualProjectAlert();">';
+  html += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:12px;">';
+  html += '    <div class="form-group"><label>Project *</label><select id="ma-project-id" class="form-control" required>' + optionsHtml + '</select></div>';
+  html += '    <div class="form-group"><label>Severity *</label><select id="ma-severity" class="form-control"><option value="INFO">Info Notice</option><option value="WARNING" selected>Warning</option><option value="CRITICAL">Critical Warning</option><option value="HOLD">Budget Hold Notice</option></select></div>';
+  html += '    <div class="form-group"><label>Related PO # (optional)</label><input id="ma-po-number" class="form-control" placeholder="e.g. PO-2026-014"></div>';
+  html += '  </div>';
+  html += '  <div class="form-group" style="margin-top:12px;"><label>Dashboard Alert Message *</label><textarea id="ma-message" class="form-control" rows="3" placeholder="e.g. Hold further tooling subcontract POs until ECN review completes." required></textarea></div>';
+  html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">';
+  html += '    <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Cancel</button>';
+  html += '    <button type="submit" id="btn-ma-submit" class="button button-primary button-sm">Post Dashboard Alert</button>';
+  html += '  </div>';
+  html += '</form>';
+
+  openMouldModalShell(html, '620px');
+}
+
+function submitManualProjectAlert() {
+  var errBox = document.getElementById('manual-alert-err');
+  var btn = document.getElementById('btn-ma-submit');
+  if (errBox) errBox.style.display = 'none';
+  if (btn) { btn.disabled = true; btn.textContent = 'Posting…'; }
+
+  var payload = {
+    projectId: document.getElementById('ma-project-id').value,
+    severity: document.getElementById('ma-severity').value,
+    poNumber: document.getElementById('ma-po-number').value,
+    customMessage: document.getElementById('ma-message').value
+  };
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Post Dashboard Alert'; }
+      if (!res || !res.ok) {
+        var msg = (res && res.error) ? res.error.message : 'Failed to post alert.';
+        if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; }
+        showToast(msg, 'error');
+        return;
+      }
+      closeMouldModal();
+      showToast(res.message || 'Manual alert posted.', 'success');
+      if (AppState.currentView === 'project-detail' && ProjectCostState.detailData) {
+        loadProjectDetailPage(ProjectCostState.detailData.projectId);
+      } else {
+        loadMouldCostDashboard();
+      }
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Post Dashboard Alert'; }
+      if (errBox) { errBox.textContent = 'Error: ' + err.message; errBox.style.display = 'block'; }
+    })
+    .api_createManualProjectAlert(payload, AppState.sessionToken);
+}
+
+function openDeleteProjectConfirmModal(projectId, projectName) {
+  var html = '';
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:16px;">';
+  html += '  <h3 style="margin:0;font-size:17px;color:#b91c1c;">Delete Project: ' + escapeHtml(projectId) + '</h3>';
+  html += '  <button onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  html += '</div>';
+  html += '<p style="font-size:13.5px;color:var(--navy);margin:0 0 10px;">Are you sure you want to delete <strong>' + escapeHtml(projectId) + ' — ' + escapeHtml(projectName || projectId) + '</strong>?</p>';
+  html += '<p style="font-size:12.5px;color:var(--slate);background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:16px;">This permanently removes the project record, its cost entries, and its dashboard alerts from Project Cost Control. <strong>Your separate Purchase Order (PO) records are not touched.</strong></p>';
+  html += '<div id="del-proj-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
+  html += '<div style="display:flex;justify-content:flex-end;gap:8px;">';
+  html += '  <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Cancel</button>';
+  html += '  <button type="button" id="btn-confirm-del-proj" class="button button-primary button-sm" style="background:#dc2626;border-color:#dc2626;" onclick="submitDeleteProject(\'' + escapeHtml(projectId) + '\')">Yes, Delete Project</button>';
+  html += '</div>';
+  openMouldModalShell(html, '520px');
+}
+
+function submitDeleteProject(projectId) {
+  var btn = document.getElementById('btn-confirm-del-proj');
+  var errBox = document.getElementById('del-proj-err');
+  if (errBox) errBox.style.display = 'none';
+  if (btn) { btn.disabled = true; btn.textContent = 'Deleting…'; }
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Yes, Delete Project'; }
+      if (!res || !res.ok) {
+        var msg = (res && res.error) ? res.error.message : 'Failed to delete project.';
+        if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; }
+        showToast(msg, 'error');
+        return;
+      }
+      closeMouldModal();
+      showToast(res.message || 'Project deleted.', 'success');
+      if (AppState.currentView === 'project-detail') {
+        navigateToMouldCostingView();
+      } else if (AppState.currentView === 'overview') {
+        loadOverview();
+      } else {
+        loadMouldCostDashboard();
+      }
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Yes, Delete Project'; }
+      if (errBox) { errBox.textContent = 'Error: ' + err.message; errBox.style.display = 'block'; }
+    })
+    .api_deleteProject(projectId, AppState.sessionToken);
 }
 
 
