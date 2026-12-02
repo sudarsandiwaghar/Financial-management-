@@ -91,7 +91,13 @@ var PROP_KEYS = {
   PROJECT_COST_ENTRIES_STORE:'PROJECT_COST_ENTRIES_STORE', // Project PO / Actual / ECN entries
   PROJECT_ALERT_HISTORY:    'PROJECT_ALERT_HISTORY',    // Deduplicated per-project threshold alerts
   PROJECT_IN_APP_ALERTS:    'PROJECT_IN_APP_ALERTS',    // Persistent project alert feed
-  PROJECT_DELETED_IDS:      'PROJECT_DELETED_IDS'       // Deleted project IDs (prevents re-sync from untouched Customer_POs)
+  PROJECT_DELETED_IDS:      'PROJECT_DELETED_IDS',      // Deleted project IDs (prevents re-sync from untouched Customer_POs)
+  // Purchase Bills, Purchase Requests, Payments, Policy & Audit Stores
+  PURCHASE_BILLS_STORE:     'PURCHASE_BILLS_STORE',     // Finance Purchase Bills ledger
+  PURCHASE_REQUESTS_STORE:  'PURCHASE_REQUESTS_STORE',  // Department & Finance Purchase Requests
+  PURCHASE_PAYMENTS_STORE:  'PURCHASE_PAYMENTS_STORE',  // Bill settlement / credit-transfer payment records
+  PURCHASE_AUDIT_LOG_STORE: 'PURCHASE_AUDIT_LOG_STORE', // Immutable lifecycle audit trail
+  PURCHASE_POLICY_CONFIG:   'PURCHASE_POLICY_CONFIG'    // Porter 15-day payment cycle & due-window policy
 };
 
 // ─── 6b. Finance Order Utilization & Alert Thresholds ────────────────────────

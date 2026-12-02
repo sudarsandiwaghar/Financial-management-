@@ -755,6 +755,53 @@ function runAllAccessPolicyTests() {
   record('BOM Project Link: Unmapped job never guesses project and keeps BOM estimates separate from commitments/alerts',
     cmpOk, 'Mapped=' + cmpUnmapped.mapped + ', EstTotal=' + cmpUnmapped.bomEstimatedCostTotal);
 
+  // 52. Purchase Bills RBAC & Department PR Isolation
+  var itUser = { authenticated: true, email: 'it.automation.div@gmail.com', role: 'DEPARTMENT_HEAD', division: 'IT', accessibleDivisions: ['IT'] };
+  var nonFinBillDenied = getPurchaseBillsWorkspaceData(itUser);
+  var crossDeptPrDenied = getDepartmentPurchaseRequestsData(itUser, 'PRODUCTION');
+  var finBillAllowed = canAccessPurchaseFinance_(finUser) && canAccessPurchaseFinance_(ceoUser);
+  record('Purchase Bills Security: Non-Finance roles blocked from Bills ledger & cross-department PRs',
+    (nonFinBillDenied && !nonFinBillDenied.ok && nonFinBillDenied.error.code === 'FORBIDDEN') &&
+    (crossDeptPrDenied && !crossDeptPrDenied.ok && crossDeptPrDenied.error.code === 'FORBIDDEN') &&
+    finBillAllowed,
+    'NonFinBill=' + (nonFinBillDenied.error && nonFinBillDenied.error.code) + ', CrossDept=' + (crossDeptPrDenied.error && crossDeptPrDenied.error.code));
+
+  // 53. Porter 15-Day Cycle Date & Policy Derivation
+  var policyCfg = getPurchasePolicyConfig();
+  var porterDue = addDaysIso_('2026-12-01', policyCfg.porterCycleDays);
+  var porterDiff = diffDaysIso_('2026-12-01', porterDue);
+  record('Purchase Bills Non-PO Cycle: Porter payment due derives cleanly from configurable ' + policyCfg.porterCycleDays + '-day policy',
+    (policyCfg.porterCycleDays === 15 && porterDue === '2026-12-16' && porterDiff === 15),
+    'Start=2026-12-01, Due=' + porterDue + ', Cycle=' + policyCfg.porterCycleDays);
+
+  // 54. Duplicate Bill Prevention & Partial PO Billing Check
+  var sampleBillsForDup = [{
+    billId: 'BILL-TST-1', billMode: 'PO_BACKED', supplierName: 'Apex Steels Pvt Ltd',
+    billNumber: 'INV/2026/001', poRef: 'PO-STL-10', totalAmount: 40000, paidAmount: 0,
+    balanceDue: 40000, paymentStatus: 'Approved', recordState: 'LOCKED_APPROVED', department: 'PRODUCTION'
+  }];
+  var dupMatch = checkDuplicateBill_(sampleBillsForDup, '', 'apex steels pvt ltd', 'INV-2026-001', 'PO-STL-10');
+  var nonDupPartial = checkDuplicateBill_(sampleBillsForDup, '', 'Apex Steels Pvt Ltd', 'INV/2026/002', 'PO-STL-10');
+  record('Purchase Bills Validation: Duplicate bill detection blocks same supplier+invoice while allowing distinct partial bills on same PO',
+    Boolean(dupMatch && dupMatch.billId === 'BILL-TST-1') && !nonDupPartial,
+    'DupDetected=' + Boolean(dupMatch) + ', PartialAllowed=' + (!nonDupPartial));
+
+  // 55. Financial Measure Separation (No Double-Counting Across BOM, PR Estimate, PO Commitment, Billed & Paid)
+  var sepSummary = buildPurchaseDashboardSummary_(
+    sampleBillsForDup,
+    [{ prId: 'PR-TST-1', status: 'Submitted', estimatedTotal: 25000 }],
+    [{ paymentId: 'PAY-TST-1', billId: 'BILL-TST-1', amount: 15000 }],
+    { poSources: [{ poRef: 'PO-STL-10', poAmount: 100000, billedToDate: 40000 }], bomApprovedEstimatedTotal: 500000 },
+    policyCfg
+  );
+  var sepOk = (sepSummary.bomApprovedEstimatedTotal === 500000) &&
+    (sepSummary.prTotalEstimatedAmount === 25000) &&
+    (sepSummary.poCommittedTotalAmount === 100000) &&
+    (sepSummary.totalBilledAmount === 40000) &&
+    (sepSummary.paidTotalAmount === 15000);
+  record('Purchase Bills Ledger Separation: BOM estimate, PR estimate, PO commitment, Billed total & Paid total remain strictly separate',
+    sepOk, 'BOM=' + sepSummary.bomApprovedEstimatedTotal + ', PR=' + sepSummary.prTotalEstimatedAmount + ', PO=' + sepSummary.poCommittedTotalAmount + ', Billed=' + sepSummary.totalBilledAmount + ', Paid=' + sepSummary.paidTotalAmount);
+
   var totalTests = results.length;
   var passedTests = results.filter(function(r) { return r.passed; }).length;
   var failedTests = totalTests - passedTests;

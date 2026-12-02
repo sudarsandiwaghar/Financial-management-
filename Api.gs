@@ -831,4 +831,116 @@ function api_saveBomJobProjectMapping(payload, sessionToken) {
   }
 }
 
+// ─── Purchase Bills & Purchase Requests Endpoints ───────────────────────────
+
+function api_getPurchaseBillsWorkspace(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getPurchaseBillsWorkspaceData(user);
+  } catch (e) {
+    Logger.log('API: api_getPurchaseBillsWorkspace error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load Purchase Bills workspace.');
+  }
+}
+
+function api_getDepartmentPurchaseRequests(requestedDept, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getDepartmentPurchaseRequestsData(user, requestedDept);
+  } catch (e) {
+    Logger.log('API: api_getDepartmentPurchaseRequests error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load Purchase Requests.');
+  }
+}
+
+function api_savePurchaseBill(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return savePurchaseBillForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_savePurchaseBill error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save Purchase Bill.');
+  }
+}
+
+function api_approveOrRejectPurchaseBill(billId, decision, note, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return approveOrRejectPurchaseBillForUser(user, billId, decision, note);
+  } catch (e) {
+    Logger.log('API: api_approveOrRejectPurchaseBill error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to process Purchase Bill decision.');
+  }
+}
+
+function api_recordPurchaseBillPayment(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return recordPurchaseBillPaymentForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_recordPurchaseBillPayment error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to record bill payment.');
+  }
+}
+
+function api_reverseOrCorrectPurchaseBill(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return reverseOrCorrectPurchaseBillForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_reverseOrCorrectPurchaseBill error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to reverse or correct Purchase Bill.');
+  }
+}
+
+function api_savePurchaseRequest(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return savePurchaseRequestForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_savePurchaseRequest error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save Purchase Request.');
+  }
+}
+
+function api_transitionPurchaseRequest(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return transitionPurchaseRequestForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_transitionPurchaseRequest error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to update Purchase Request status.');
+  }
+}
+
+function api_updatePurchasePolicy(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return updatePurchasePolicyConfigForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_updatePurchasePolicy error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to update Purchase Bills policy.');
+  }
+}
+
+function api_uploadPurchaseAttachment(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return uploadPurchaseAttachmentForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_uploadPurchaseAttachment error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to upload attachment.');
+  }
+}
+
+function api_exportPurchaseBillsCsv(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return buildPurchaseBillsCsvForUser(user);
+  } catch (e) {
+    Logger.log('API: api_exportPurchaseBillsCsv error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to export Purchase Bills CSV.');
+  }
+}
+
 
