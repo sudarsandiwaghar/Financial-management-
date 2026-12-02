@@ -943,4 +943,24 @@ function api_exportPurchaseBillsCsv(sessionToken) {
   }
 }
 
+function api_correctPurchaseBillOcrField(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return correctPurchaseBillOcrFieldForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_correctPurchaseBillOcrField error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save OCR review / correction.');
+  }
+}
+
+function api_resetPurchaseDemoOverrides(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return resetPurchaseDemoOverridesForUser(user);
+  } catch (e) {
+    Logger.log('API: api_resetPurchaseDemoOverrides error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to reset Demo sample review overrides.');
+  }
+}
+
 

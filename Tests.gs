@@ -802,6 +802,35 @@ function runAllAccessPolicyTests() {
   record('Purchase Bills Ledger Separation: BOM estimate, PR estimate, PO commitment, Billed total & Paid total remain strictly separate',
     sepOk, 'BOM=' + sepSummary.bomApprovedEstimatedTotal + ', PR=' + sepSummary.prTotalEstimatedAmount + ', PO=' + sepSummary.poCommittedTotalAmount + ', Billed=' + sepSummary.totalBilledAmount + ', Paid=' + sepSummary.paidTotalAmount);
 
+  // 56. Sample PDF Demo Fixture: Steel Mismatch Preserved (PO_VARIANCE_REVIEW, Never Auto-Reconciled)
+  var demoSnap = loadPurchaseDemoSamplesReadOnly_(policyCfg, '2026-12-02');
+  var steelDemo = demoSnap.bills.filter(function(b) { return b.billId === 'DEMO-BILL-01'; })[0];
+  var steelVariancePreserved = Boolean(steelDemo && steelDemo.isDemoRecord === true &&
+    steelDemo.reviewStatus === 'PO_VARIANCE_REVIEW' &&
+    steelDemo.baseAmount === 64980 && steelDemo.poApprovedAmount === 58824 && steelDemo.totalAmount === 76676 &&
+    steelDemo.uncertainFields[0].extractedValue.indexOf('228 kg') !== -1 &&
+    steelDemo.uncertainFields[0].conflictingValue.indexOf('206.4 kg') !== -1 &&
+    steelDemo.uncertainFields[0].conflictingValue.indexOf('288 kg') !== -1);
+  record('Sample PDF Bundles: Steel quantity mismatch (228 vs 206.4 vs 288 kg) stays PO_VARIANCE_REVIEW & unadjusted',
+    steelVariancePreserved, 'Review=' + (steelDemo && steelDemo.reviewStatus) + ', DemoTotal=' + (steelDemo && steelDemo.totalAmount));
+
+  // 57. Sample PDF Demo Fixture: Porter RCM Tax & Courier 15-Day Terms vs Cadence Separation
+  var porterDemo = demoSnap.bills.filter(function(b) { return b.billId === 'DEMO-BILL-07'; })[0];
+  var courierDemo = demoSnap.bills.filter(function(b) { return b.billId === 'DEMO-BILL-06'; })[0];
+  var rcmAndTermsOk = Boolean(porterDemo && porterDemo.totalAmount === 10453 && porterDemo.reverseChargeTaxAmount === 522.64 &&
+    porterDemo.paymentStatus === 'Pending Approval' && porterDemo.settlementStatus === 'UNSETTLED' &&
+    porterDemo.paymentTermLabel && porterDemo.paymentRunCadence === '15_DAY_PAYMENT_RUN' &&
+    courierDemo && courierDemo.totalAmount === 127237.75 && courierDemo.cgstAmount === 9704.57 &&
+    courierDemo.sgstAmount === 9704.57 && courierDemo.paymentMethod === 'CREDIT_TRANSFER' && courierDemo.paidAmount === 0);
+  record('Sample PDF Bundles: Porter RCM tax (522.64) kept separate from supplier payable (10453) & Courier/Porter remain unsettled',
+    rcmAndTermsOk, 'PorterPayable=' + (porterDemo && porterDemo.totalAmount) + ', RCM=' + (porterDemo && porterDemo.reverseChargeTaxAmount));
+
+  // 58. PR Workflow Partially Paid State Machine Support
+  var prStatusesOk = PURCHASE_CONSTANTS.PR_STATUSES.indexOf('Partially Paid') !== -1 &&
+    PURCHASE_CONSTANTS.PR_STATUSES.indexOf('Paid') !== -1;
+  record('Purchase Request Workflow: PR status flow supports Bill Received -> Partially Paid -> Paid',
+    prStatusesOk, 'Statuses=' + PURCHASE_CONSTANTS.PR_STATUSES.join(' -> '));
+
   var totalTests = results.length;
   var passedTests = results.filter(function(r) { return r.passed; }).length;
   var failedTests = totalTests - passedTests;

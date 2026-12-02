@@ -74,7 +74,9 @@ var PURCHASE_CONSTANTS = {
     'MOULD_COMPONENT', 'TOOLING_SERVICE', 'PORTER_DELIVERY', 'COURIER_CHARGES', 'OTHER'
   ],
   BILL_STATUSES: ['Draft', 'Pending Approval', 'Approved', 'Partially Paid', 'Paid', 'Rejected', 'Reversed'],
-  PR_STATUSES: ['Draft', 'Submitted', 'Finance Review', 'Approved', 'Rejected', 'Ordered', 'Bill Received', 'Paid', 'Cancelled'],
+  PR_STATUSES: ['Draft', 'Submitted', 'Finance Review', 'Approved', 'Rejected', 'Ordered', 'Bill Received', 'Partially Paid', 'Paid', 'Cancelled'],
+  REVIEW_STATUSES: ['VERIFIED', 'OCR_REVIEW_REQUIRED', 'PO_VARIANCE_REVIEW', 'PR_LINK_CONFIRMATION_NEEDED', 'DEPARTMENT_CONFIRMATION_NEEDED', 'REVIEWED_CORRECTED'],
+  SETTLEMENT_STATUSES: ['UNSETTLED', 'PARTIALLY_SETTLED', 'SETTLED'],
   PAYMENT_METHODS: ['CREDIT_TRANSFER', 'NEFT_RTGS', 'UPI', 'CHEQUE', 'CASH', 'OTHER'],
   CURRENCIES: ['INR', 'USD', 'EUR', 'GBP', 'JPY', 'CHF'],
   DEFAULT_POLICY: {
@@ -922,6 +924,28 @@ function enrichBillForView_(bill, poMap, policy, todayIso) {
     clone.poRemainingBalance = 0;
   }
 
+  clone.isDemoRecord = Boolean(clone.isDemoRecord);
+  clone.cgstAmount = purchaseRound2_(Number(clone.cgstAmount) || 0);
+  clone.sgstAmount = purchaseRound2_(Number(clone.sgstAmount) || 0);
+  clone.reverseChargeTaxAmount = purchaseRound2_(Number(clone.reverseChargeTaxAmount) || 0);
+  clone.rcmCgstAmount = purchaseRound2_(Number(clone.rcmCgstAmount) || 0);
+  clone.rcmSgstAmount = purchaseRound2_(Number(clone.rcmSgstAmount) || 0);
+  clone.paymentTermLabel = purchaseTrim_(clone.paymentTermLabel);
+  clone.paymentMethod = purchaseTrim_(clone.paymentMethod) || (clone.settlementMode === 'CREDIT_TRANSFER' ? 'CREDIT_TRANSFER' : 'STANDARD');
+  clone.paymentRunCadence = purchaseTrim_(clone.paymentRunCadence) || (clone.porterCycleDaysApplied ? (clone.porterCycleDaysApplied + '_DAY_PAYMENT_RUN') : '');
+  clone.scheduledPaymentRunDate = parsePurchaseDateIso_(clone.scheduledPaymentRunDate);
+  clone.settlementStatus = clone.paymentStatus === 'Paid' ? 'SETTLED' : (paid > 0 ? 'PARTIALLY_SETTLED' : 'UNSETTLED');
+  clone.prStatusNote = purchaseTrim_(clone.prStatusNote) || (clone.prId ? ('LINKED:' + clone.prId) : 'PR_NOT_LINKED_CONFIRMATION_NEEDED');
+  clone.poStatusNote = purchaseTrim_(clone.poStatusNote);
+  clone.reviewStatus = purchaseTrim_(clone.reviewStatus) || 'VERIFIED';
+  clone.uncertainFields = Array.isArray(clone.uncertainFields) ? clone.uncertainFields : [];
+  clone.lines = Array.isArray(clone.lines) ? clone.lines : [];
+  clone.supportingDocs = Array.isArray(clone.supportingDocs) ? clone.supportingDocs : [];
+  clone.poLines = Array.isArray(clone.poLines) ? clone.poLines : [];
+  clone.sourceFileName = purchaseTrim_(clone.sourceFileName);
+  clone.sourcePageCount = Number(clone.sourcePageCount) || 0;
+  clone.sourcePageRefs = purchaseTrim_(clone.sourcePageRefs);
+
   return clone;
 }
 
@@ -933,12 +957,14 @@ function buildPurchaseDashboardSummary_(enrichedBills, enrichedPrs, payments, ca
     totalBilledAmount: 0,
     poBackedBilledAmount: 0,
     nonPoBilledAmount: 0,
+    reverseChargeTaxTotal: 0,
     unpaidBillsCount: 0,
     unpaidAmount: 0,
     dueSoonCount: 0,
     dueSoonAmount: 0,
     overdueCount: 0,
     overdueAmount: 0,
+    awaitingReviewCount: 0,
     paidTotalAmount: 0,
     prAwaitingApprovalCount: 0,
     prTotalEstimatedAmount: 0,
@@ -954,6 +980,12 @@ function buildPurchaseDashboardSummary_(enrichedBills, enrichedPrs, payments, ca
     if (b.recordState === 'REVERSED' || b.paymentStatus === 'Rejected') continue;
     sum.totalBillsCount++;
     sum.totalBilledAmount = purchaseRound2_(sum.totalBilledAmount + b.totalAmount);
+    sum.reverseChargeTaxTotal = purchaseRound2_(sum.reverseChargeTaxTotal + (Number(b.reverseChargeTaxAmount) || 0));
+    if (b.reviewStatus && b.reviewStatus !== 'VERIFIED' && b.reviewStatus !== 'REVIEWED_CORRECTED') {
+      sum.awaitingReviewCount++;
+    } else if (Array.isArray(b.uncertainFields) && b.uncertainFields.some(function(u) { return !u.reviewed; })) {
+      sum.awaitingReviewCount++;
+    }
     if (b.billMode === 'PO_BACKED') {
       sum.poBackedCount++;
       sum.poBackedBilledAmount = purchaseRound2_(sum.poBackedBilledAmount + b.totalAmount);
@@ -1025,6 +1057,9 @@ function getPurchaseBillsWorkspaceData(userProfile) {
   });
 
   var summary = buildPurchaseDashboardSummary_(enrichedBills, rawPrs, payments, catalogs, policy);
+  var demoSamples = (typeof loadPurchaseDemoSamplesReadOnly_ === 'function')
+    ? loadPurchaseDemoSamplesReadOnly_(policy, todayIso, catalogs)
+    : { banner: 'DEMO / NOT POSTED / PENDING REVIEW', bills: [], requests: [], poSources: [], auditLog: [], summary: { totalBillsCount: 0, awaitingReviewCount: 0, reverseChargeTaxTotal: 0, totalBilledAmount: 0 } };
 
   return {
     ok: true,
@@ -1034,6 +1069,7 @@ function getPurchaseBillsWorkspaceData(userProfile) {
       payments: payments,
       auditLog: auditLog.slice(0, 150),
       summary: summary,
+      demoSamples: demoSamples,
       policy: policy,
       catalogs: {
         poSources: catalogs.poSources,
@@ -1206,10 +1242,12 @@ function syncLinkedPrTotals_(prId, allBills, allPrs, actor) {
   if (activeLinked.length > 0 && pr.status === 'Ordered') {
     pr.status = 'Bill Received';
   }
-  if (activeLinked.length > 0 && pr.status === 'Bill Received') {
+  if (activeLinked.length > 0 && (pr.status === 'Bill Received' || pr.status === 'Partially Paid')) {
     var allPaid = activeLinked.every(function(b) { return b.paymentStatus === 'Paid' && b.balanceDue <= 0; });
     if (allPaid && pr.paidAmountTotal > 0) {
       pr.status = 'Paid';
+    } else if (pr.paidAmountTotal > 0) {
+      pr.status = 'Partially Paid';
     }
   }
   pr.updatedBy = actor ? actor.email : pr.updatedBy;
@@ -1450,10 +1488,30 @@ function savePurchaseBillForUser(userProfile, payload) {
       currency: currency,
       baseAmount: baseAmount,
       taxAmount: taxAmount,
+      cgstAmount: purchaseRound2_(Number(payload.cgstAmount) || 0),
+      sgstAmount: purchaseRound2_(Number(payload.sgstAmount) || 0),
+      reverseChargeTaxAmount: purchaseRound2_(Number(payload.reverseChargeTaxAmount) || 0),
+      rcmCgstAmount: purchaseRound2_(Number(payload.rcmCgstAmount) || 0),
+      rcmSgstAmount: purchaseRound2_(Number(payload.rcmSgstAmount) || 0),
       totalAmount: totalAmount,
       paidAmount: 0,
       balanceDue: totalAmount,
       paymentStatus: initialStatus,
+      settlementStatus: 'UNSETTLED',
+      paymentTermLabel: purchaseTrim_(payload.paymentTermLabel),
+      paymentMethod: purchaseTrim_(payload.paymentMethod) || (settlementMode === 'CREDIT_TRANSFER' ? 'CREDIT_TRANSFER' : 'STANDARD'),
+      paymentRunCadence: purchaseTrim_(payload.paymentRunCadence) || (porterCycleDaysApplied ? (porterCycleDaysApplied + '_DAY_PAYMENT_RUN') : ''),
+      scheduledPaymentRunDate: parsePurchaseDateIso_(payload.scheduledPaymentRunDate),
+      prStatusNote: prId ? ('LINKED:' + prId) : (purchaseTrim_(payload.prStatusNote) || 'PR_NOT_LINKED_CONFIRMATION_NEEDED'),
+      poStatusNote: purchaseTrim_(payload.poStatusNote),
+      reviewStatus: purchaseTrim_(payload.reviewStatus) || (varianceApproved ? 'PO_VARIANCE_REVIEW' : 'VERIFIED'),
+      uncertainFields: Array.isArray(payload.uncertainFields) ? payload.uncertainFields : (existingBill && Array.isArray(existingBill.uncertainFields) ? existingBill.uncertainFields : []),
+      lines: Array.isArray(payload.lines) ? payload.lines : (existingBill && Array.isArray(existingBill.lines) ? existingBill.lines : []),
+      supportingDocs: Array.isArray(payload.supportingDocs) ? payload.supportingDocs : (existingBill && Array.isArray(existingBill.supportingDocs) ? existingBill.supportingDocs : []),
+      sourceFileName: purchaseTrim_(payload.sourceFileName),
+      sourcePageCount: Number(payload.sourcePageCount) || 0,
+      sourcePageRefs: purchaseTrim_(payload.sourcePageRefs),
+      isDemoRecord: false,
       recordState: 'ACTIVE',
       varianceApproved: varianceApproved,
       varianceAmount: varianceAmount,
@@ -1631,6 +1689,7 @@ function recordPurchaseBillPaymentForUser(userProfile, payload) {
     updatedBill.paidAmount = newPaid;
     updatedBill.balanceDue = newBalance;
     updatedBill.paymentStatus = toStatus;
+    updatedBill.settlementStatus = newBalance <= 0 ? 'SETTLED' : 'PARTIALLY_SETTLED';
     updatedBill.recordState = 'LOCKED_PAID';
     if (method === 'CREDIT_TRANSFER' || updatedBill.category === 'COURIER_CHARGES') {
       updatedBill.creditTransferBankRef = ref;
@@ -1915,7 +1974,8 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
       'Finance Review': ['Approved', 'Rejected'],
       'Approved': ['Ordered'],
       'Ordered': ['Bill Received'],
-      'Bill Received': ['Paid']
+      'Bill Received': ['Partially Paid', 'Paid'],
+      'Partially Paid': ['Paid']
     };
     if (!allowedMap[currentStatus] || allowedMap[currentStatus].indexOf(targetStatus) === -1) {
       return errorResponse('INVALID_TRANSITION', 'Cannot transition PR from "' + currentStatus + '" to "' + targetStatus + '".');
@@ -1986,6 +2046,15 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
       });
       updated.linkedBillIds = refreshedBills.map(function(b) { return b.billId; });
       updated.billedAmountTotal = purchaseRound2_(refreshedBills.reduce(function(a, b) { return a + (Number(b.totalAmount) || 0); }, 0));
+    } else if (targetStatus === 'Partially Paid') {
+      var partialBills = loadAllPurchaseBills_().filter(function(b) {
+        return b.prId === prId && b.recordState !== 'REVERSED' && b.paymentStatus !== 'Rejected';
+      });
+      var partialPaidSum = purchaseRound2_(partialBills.reduce(function(a, b) { return a + (Number(b.paidAmount) || 0); }, 0));
+      if (partialBills.length === 0 || partialPaidSum <= 0) {
+        return errorResponse('PAYMENT_REQUIRED', 'PR cannot be marked Partially Paid without a posted partial payment on a linked bill.');
+      }
+      updated.paidAmountTotal = partialPaidSum;
     } else if (targetStatus === 'Paid') {
       var payBills = loadAllPurchaseBills_().filter(function(b) {
         return b.prId === prId && b.recordState !== 'REVERSED' && b.paymentStatus !== 'Rejected';
@@ -2140,5 +2209,177 @@ function buildPurchaseBillsCsvForUser(userProfile) {
       filename: 'purchase_bills_ledger_' + purchaseTodayIso_() + '.csv',
       csvContent: lines.join('\n')
     }
+  };
+}
+
+// ─── 9. Finance-Only OCR Uncertainty Review & Audit Corrections ─────────────
+
+function correctPurchaseBillOcrFieldForUser(userProfile, payload) {
+  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  if (authErr) return authErr;
+
+  payload = payload || {};
+  var entityType = purchaseTrim_(payload.entityType).toUpperCase() || 'BILL';
+  var entityId = purchaseTrim_(payload.entityId || payload.billId || payload.prId);
+  var fieldKey = purchaseTrim_(payload.fieldKey);
+  var correctedVal = payload.correctedValue !== undefined ? purchaseTrim_(payload.correctedValue) : '';
+  var reviewNote = purchaseTrim_(payload.reviewNote);
+  var keepVarianceFlag = Boolean(payload.keepVarianceFlag);
+
+  if (!entityId || !fieldKey || !reviewNote) {
+    return errorResponse('INVALID_INPUT', 'Entity ID, uncertain field key, and Finance audit review note are required.');
+  }
+
+  var confirmedDept = '';
+  if (fieldKey === 'department' && correctedVal) {
+    confirmedDept = validatePurchaseDepartmentKey_(correctedVal);
+    if (!confirmedDept) {
+      return errorResponse('INVALID_INPUT', 'Confirmed department "' + correctedVal + '" is not a valid plant division.');
+    }
+  }
+
+  var isDemo = Boolean(payload.isDemoRecord) || entityId.indexOf('DEMO-') === 0;
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var nowIso = purchaseNowIso_();
+
+    // Isolated Demo Sample Review Path — NEVER writes to live ledger stores or live Sheets
+    if (isDemo) {
+      if (typeof PURCHASE_SAMPLE_DEMO_BUNDLES === 'undefined' || typeof getPurchaseDemoOverridesReadOnly_ !== 'function') {
+        return errorResponse('DEMO_UNAVAILABLE', 'Demo fixtures are unavailable.');
+      }
+      var list = entityType === 'PR' ? PURCHASE_SAMPLE_DEMO_BUNDLES.requests : PURCHASE_SAMPLE_DEMO_BUNDLES.bills;
+      var demoTarget = null;
+      for (var di = 0; di < list.length; di++) {
+        if ((entityType === 'PR' ? list[di].prId : list[di].billId) === entityId) {
+          demoTarget = list[di];
+          break;
+        }
+      }
+      if (!demoTarget) {
+        return errorResponse('NOT_FOUND', 'Demo record "' + entityId + '" not found.');
+      }
+
+      var ov = getPurchaseDemoOverridesReadOnly_();
+      var bucket = entityType === 'PR' ? ov.prOverrides : ov.billOverrides;
+      if (!bucket[entityId]) bucket[entityId] = { fieldUpdates: {} };
+      if (!bucket[entityId].fieldUpdates) bucket[entityId].fieldUpdates = {};
+
+      bucket[entityId].fieldUpdates[fieldKey] = {
+        reviewedValue: confirmedDept || correctedVal || 'CONFIRMED_REVIEW_NOTE',
+        reviewNote: reviewNote,
+        reviewedBy: userProfile.email,
+        reviewedAt: nowIso
+      };
+      if (confirmedDept) {
+        bucket[entityId].department = confirmedDept;
+      }
+
+      // Preserve PO_VARIANCE_REVIEW when explicitly kept or when unreviewed fields remain;
+      // never silently clear or reconcile PO vs invoice mismatches!
+      var mergedTarget = applyUncertainReviewOverlay_(demoTarget, bucket[entityId]);
+      var remainingUnreviewed = (mergedTarget.uncertainFields || []).some(function(u) { return !u.reviewed; });
+      if (demoTarget.reviewStatus === 'PO_VARIANCE_REVIEW' && keepVarianceFlag !== false && fieldKey === 'qty_mismatch' && !payload.resolveVarianceExplicitly) {
+        bucket[entityId].reviewStatus = 'PO_VARIANCE_REVIEW';
+      } else {
+        bucket[entityId].reviewStatus = remainingUnreviewed ? demoTarget.reviewStatus : 'REVIEWED_CORRECTED';
+      }
+
+      ov.auditLog.unshift({
+        auditId: purchaseGenId_('DAUD'),
+        timestamp: nowIso,
+        entityType: 'DEMO_' + entityType,
+        entityId: entityId,
+        action: 'OCR_FIELD_REVIEWED',
+        fromStatus: demoTarget.reviewStatus || '',
+        toStatus: bucket[entityId].reviewStatus,
+        amountSnapshot: String(demoTarget.totalAmount || demoTarget.estimatedTotal || ''),
+        linkedIds: fieldKey,
+        actorEmail: userProfile.email,
+        actorRole: userProfile.role,
+        details: '[DEMO ONLY - NOT POSTED] Field "' + fieldKey + '" reviewed (' + (confirmedDept || correctedVal || 'note recorded') + '): ' + reviewNote
+      });
+      if (ov.auditLog.length > 200) ov.auditLog = ov.auditLog.slice(0, 200);
+      savePurchaseJsonProp_(PROP_KEYS.PURCHASE_DEMO_OVERRIDES, ov);
+
+      return {
+        ok: true,
+        isDemoRecord: true,
+        data: applyUncertainReviewOverlay_(demoTarget, bucket[entityId]),
+        message: 'Recorded Demo OCR review on ' + entityId + ' (isolated from live finance ledger).'
+      };
+    }
+
+    // Live Ledger Bill OCR Review Path
+    var bills = loadAllPurchaseBills_();
+    var target = null;
+    for (var bi = 0; bi < bills.length; bi++) {
+      if (bills[bi].billId === entityId) { target = bills[bi]; break; }
+    }
+    if (!target) {
+      return errorResponse('NOT_FOUND', 'Purchase Bill "' + entityId + '" not found.');
+    }
+
+    var updated = JSON.parse(JSON.stringify(target));
+    var prevReview = updated.reviewStatus || 'OCR_REVIEW_REQUIRED';
+    if (!Array.isArray(updated.uncertainFields)) updated.uncertainFields = [];
+
+    var matched = false;
+    for (var ui = 0; ui < updated.uncertainFields.length; ui++) {
+      if (updated.uncertainFields[ui].fieldKey === fieldKey) {
+        updated.uncertainFields[ui].reviewed = true;
+        updated.uncertainFields[ui].reviewedValue = confirmedDept || correctedVal;
+        updated.uncertainFields[ui].note = reviewNote;
+        updated.uncertainFields[ui].reviewedBy = userProfile.email;
+        updated.uncertainFields[ui].reviewedAt = nowIso;
+        matched = true;
+      }
+    }
+    if (!matched) {
+      updated.uncertainFields.push({
+        fieldKey: fieldKey,
+        fieldLabel: fieldKey,
+        extractedValue: String(updated[fieldKey] || ''),
+        reviewed: true,
+        reviewedValue: confirmedDept || correctedVal,
+        note: reviewNote,
+        reviewedBy: userProfile.email,
+        reviewedAt: nowIso
+      });
+    }
+    if (confirmedDept) updated.department = confirmedDept;
+
+    var hasOpen = updated.uncertainFields.some(function(u) { return !u.reviewed; });
+    if (!(prevReview === 'PO_VARIANCE_REVIEW' && keepVarianceFlag)) {
+      updated.reviewStatus = hasOpen ? prevReview : 'REVIEWED_CORRECTED';
+    }
+    updated.updatedBy = userProfile.email;
+    updated.updatedAt = nowIso;
+
+    persistPurchaseBill_(updated, bills);
+    appendPurchaseAuditEvent_(userProfile, 'BILL', updated.billId, 'OCR_FIELD_REVIEWED',
+      prevReview, updated.reviewStatus, updated.totalAmount, fieldKey,
+      'Field "' + fieldKey + '" reviewed (' + (confirmedDept || correctedVal || 'confirmed') + '): ' + reviewNote);
+
+    return {
+      ok: true,
+      isDemoRecord: false,
+      data: updated,
+      message: 'Saved OCR review & audit log for ' + updated.billId + '.'
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function resetPurchaseDemoOverridesForUser(userProfile) {
+  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  if (authErr) return authErr;
+
+  PropertiesService.getScriptProperties().deleteProperty(PROP_KEYS.PURCHASE_DEMO_OVERRIDES);
+  return {
+    ok: true,
+    message: 'Reset all Demo Sample PDF review overlays to pristine sample state.'
   };
 }
