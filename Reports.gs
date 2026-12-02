@@ -190,7 +190,9 @@ function computeMouldDomainMetrics(accessibleDivisions) {
 
       kpis.quality = {
         incomingPassRatePct: incomingPassRate,
+        incomingInspectedUnits: incAccepted + incRejected,
         finalPassRatePct: finalPassRate,
+        finalInspectedUnits: finalInspected,
         totalNonconformances: q4 && q4.rows ? q4.rows.length : 0
       };
     } catch (e) {
@@ -277,7 +279,8 @@ function computeMouldDomainMetrics(accessibleDivisions) {
         totalBudgetINR: totalBudget,
         actualSpendINR: totalSpend,
         budgetUtilizationPct: totalBudget > 0 ? Math.round((totalSpend / totalBudget) * 100) : 0,
-        avgMouldMarginPct: avgMargin
+        avgMouldMarginPct: avgMargin,
+        costingRowsCount: (fa4 && fa4.rows) ? fa4.rows.length : 0
       };
     } catch (e) {
       Logger.log('Mould Metrics: Failed to compute finance: ' + e.message);

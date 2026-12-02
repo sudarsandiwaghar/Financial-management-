@@ -325,6 +325,7 @@ function formatUserProfileForClient(user) {
   return {
     authenticated: user.authenticated,
     email: user.email,
+    displayName: user.displayName || '',
     role: user.role,
     roleLabel: user.roleLabel,
     roleTier: user.roleTier,

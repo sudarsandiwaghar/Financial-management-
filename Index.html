@@ -25,8 +25,8 @@
        ══════════════════════════════════════════════════════════════════════════ -->
   <div id="loading-screen" style="position:fixed;inset:0;background:var(--surface);display:grid;place-items:center;z-index:99999;">
     <div style="text-align:center;max-width:420px;padding:36px;background:var(--white);border:1px solid var(--line-strong);border-radius:16px;box-shadow:var(--shadow);">
-      <div style="width:52px;height:52px;border-radius:12px;background:var(--primary-tint);border:1px solid var(--primary-border);color:var(--primary);display:grid;place-items:center;margin:0 auto 18px;box-shadow:var(--shadow-sm);">
-        <svg viewBox="0 0 24 24" fill="none" style="width:28px;height:28px;"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" stroke="currentColor" stroke-width="1.8"/><path d="m4.5 7.8 7.5 4.3 7.5-4.3M12 12.1V21" stroke="currentColor" stroke-width="1.8"/></svg>
+      <div class="loading-brand-icon">
+        <img class="ktpl-brand-logo" src="<?!= getKtplLogoDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited official logo">
       </div>
       <h2 style="font-size:21px;color:var(--ink);margin-bottom:8px;font-weight:700;">KTPL Financial Management</h2>
       <p style="font-size:13.5px;color:var(--slate);margin-bottom:22px;">Verifying session credentials &amp; loading plant division workspace…</p>
@@ -52,7 +52,7 @@
       <div class="landing-topbar-inner">
         <a class="landing-brand" href="#hero" onclick="event.preventDefault(); navigateToLanding();">
           <div class="landing-brand-icon">
-            <svg viewBox="0 0 24 24" fill="none" style="width:22px;height:22px;"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" stroke="currentColor" stroke-width="1.8"/><path d="m4.5 7.8 7.5 4.3 7.5-4.3M12 12.1V21" stroke="currentColor" stroke-width="1.8"/></svg>
+            <img class="ktpl-brand-logo" src="<?!= getKtplLogoDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited official logo">
           </div>
           <div class="landing-brand-text">
             <span class="landing-brand-title">KTPL</span>
@@ -352,8 +352,8 @@
 
     <div class="auth-main">
       <div class="auth-card">
-        <div class="auth-card-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" style="width:24px;height:24px;"><path d="m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <div class="auth-card-icon">
+          <img class="ktpl-brand-logo" src="<?!= getKtplLogoDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited official logo">
         </div>
 
         <h2 class="auth-title">Sign In</h2>
@@ -443,7 +443,7 @@
       <div class="sidebar-header">
         <div class="sidebar-brand" onclick="navigateToOverview()">
           <div class="sidebar-brand-icon">
-            <svg viewBox="0 0 24 24" fill="none" style="width:22px;height:22px;"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" stroke="currentColor" stroke-width="2"/><path d="m4.5 7.8 7.5 4.3 7.5-4.3M12 12.1V21" stroke="currentColor" stroke-width="2"/></svg>
+            <img class="ktpl-brand-logo" src="<?!= getKtplLogoDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited official logo">
           </div>
           <div class="sidebar-brand-text">
             <span class="sidebar-brand-title">KTPL <span>Portal</span></span>
@@ -553,6 +553,9 @@
           <button class="sidebar-toggle-btn" aria-label="Toggle Navigation Menu" onclick="openMobileSidebar()">
             <svg viewBox="0 0 24 24" fill="none" style="width:20px;height:20px;"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
           </button>
+          <div class="topbar-mobile-logo" onclick="navigateToOverview()">
+            <img class="ktpl-brand-logo" src="<?!= getKtplLogoDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited official logo">
+          </div>
           <div class="topbar-breadcrumb" id="topbar-breadcrumb">
             <span>Portal</span>
             <span style="color:var(--line-strong);">/</span>
@@ -561,10 +564,55 @@
         </div>
 
         <div class="topbar-actions">
-          <div class="topbar-pill">
-            <span class="status-dot"></span>
-            <span id="topbar-role-badge">CEO</span>
+          <div class="profile-dropdown-wrap" id="topbar-profile-wrap">
+            <button type="button"
+                    id="topbar-profile-btn"
+                    class="topbar-pill topbar-profile-trigger"
+                    aria-haspopup="true"
+                    aria-expanded="false"
+                    aria-controls="topbar-profile-menu"
+                    aria-label="Signed-in user profile and permissions"
+                    onclick="toggleProfileMenu(event)">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span id="topbar-role-badge">Role</span>
+              <svg class="profile-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                <path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+
+            <div id="topbar-profile-menu"
+                 class="profile-popover-card"
+                 role="region"
+                 aria-label="User profile and authorization summary"
+                 aria-hidden="true">
+              <div class="profile-popover-header">
+                <div class="profile-popover-avatar" id="profile-popover-avatar" aria-hidden="true">U</div>
+                <div class="profile-popover-identity">
+                  <div class="profile-popover-name" id="profile-popover-name">Signed-in User</div>
+                  <div class="profile-popover-email" id="profile-popover-email">user@company.com</div>
+                  <span class="profile-popover-role-badge" id="profile-popover-role-badge">Role</span>
+                </div>
+              </div>
+              <div class="profile-popover-meta">
+                <div class="profile-popover-row">
+                  <span class="profile-meta-label">Plant Scope</span>
+                  <span class="profile-meta-val" id="profile-popover-plant-scope">—</span>
+                </div>
+                <div class="profile-popover-row">
+                  <span class="profile-meta-label">Division Access Level</span>
+                  <span class="profile-meta-val profile-access-val" id="profile-popover-access-level">
+                    <span class="profile-access-dot" aria-hidden="true"></span>
+                    <span id="profile-popover-access-text">—</span>
+                  </span>
+                </div>
+                <div class="profile-popover-row profile-popover-row-last">
+                  <span class="profile-meta-label">Authorization</span>
+                  <span class="profile-meta-val" id="profile-popover-auth-level">—</span>
+                </div>
+              </div>
+            </div>
           </div>
+
           <button class="button button-secondary button-sm" onclick="refreshCurrentView()" title="Refresh latest data from Google Sheets" style="display:inline-flex;align-items:center;gap:6px;">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
             <span>Sync Data</span>
@@ -596,7 +644,7 @@
             </div>
           </div>
 
-          <!-- Essential High-Value KPIs (4 Clean Cards) -->
+          <!-- Essential Summary Strip (4 Clean Cards) -->
           <div class="proof" style="margin-bottom:28px;">
             <div class="proof-grid">
               <div class="proof-item">
@@ -612,23 +660,23 @@
                 <span>Operational Records</span>
               </div>
               <div class="proof-item">
-                <strong id="stat-security" style="color:var(--success);">Active</strong>
+                <strong id="stat-security" style="color:var(--success);display:inline-flex;align-items:center;gap:8px;"><span class="status-dot"></span>Active</strong>
                 <span>Scope Status</span>
               </div>
             </div>
           </div>
 
-          <!-- Automotive Mould Key Operational Metrics -->
-          <div style="margin-bottom:32px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+          <!-- Minimal Operational Performance Percentage Metrics (Only Valid Denominators) -->
+          <div id="overview-mould-perf-section" style="margin-bottom:28px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
               <h2 style="font-size:16px;font-weight:700;color:var(--navy);margin:0;">Mould Operational Performance</h2>
-              <span id="hero-progress-text" style="font-size:12px;color:var(--slate);font-weight:600;">11 of 11 Active</span>
+              <span id="hero-progress-text" class="overview-count-pill">11 of 11 Active</span>
             </div>
             <!-- Hidden DOM anchors for JS state bindings -->
             <div style="display:none;"><div id="hero-progress-bar"></div><span id="hero-role-pill"></span></div>
 
-            <!-- Mould KPIs Grid -->
-            <div class="division-kpi-grid" id="mould-kpis-grid" style="grid-template-columns:repeat(auto-fit, minmax(230px, 1fr));gap:16px;margin-bottom:16px;">
+            <!-- Minimal Percentage-Only KPIs Grid -->
+            <div class="overview-pct-grid" id="mould-kpis-grid">
               <div class="view-loading-box" style="grid-column:1/-1;">
                 <div class="view-loading-spinner"></div>
                 <span>Loading mould performance metrics…</span>
@@ -636,10 +684,10 @@
             </div>
 
             <!-- Collapsible Schema Notes (Tucked Away to Reduce Clutter) -->
-            <details class="schema-details" id="mould-missing-fields-box" style="background:var(--surface-subtle);border:1px solid var(--line);border-radius:10px;padding:12px 16px;font-size:12.5px;color:var(--slate);">
+            <details class="schema-details" id="mould-missing-fields-box" style="background:var(--white);border:1px solid var(--line);border-radius:10px;padding:12px 16px;font-size:12.5px;color:var(--slate);">
               <summary style="cursor:pointer;font-weight:600;color:var(--navy);outline:none;">View Schema Notes &amp; Pending Workbook Fields</summary>
               <p style="margin:8px 0 10px;font-size:12px;color:var(--muted);line-height:1.5;">
-                The metrics above are strictly calculated from the workbook's active sheets. The following metrics are pending column configuration in Google Sheets:
+                Metrics without a valid denominator in the workbook are omitted from the percentage cards above. Pending column configurations in Google Sheets:
               </p>
               <div id="mould-missing-fields-list" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:8px;">
                 <!-- Populated dynamically by JavaScript -->
@@ -647,30 +695,33 @@
             </details>
           </div>
 
-          <!-- Mould Costing & PO Budget Control Summary (Role-Sanitized) -->
-          <div id="overview-mould-cost-summary" style="margin-bottom:32px;"></div>
+          <!-- Mould Costing & PO Budget Control Summary (Compact Project Count Only) -->
+          <div id="overview-mould-cost-summary" style="margin-bottom:28px;"></div>
 
-          <!-- Section: Plant Divisions Directory -->
-          <div style="margin-top:28px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
+          <!-- Section: Plant Divisions Directory (Screenshot 2 Layout) -->
+          <div id="overview-divisions-section" style="margin-top:8px;">
+            <div class="overview-divisions-header">
               <div>
-                <h2 style="font-size:16px;font-weight:700;color:var(--navy);margin:0 0 2px;">Plant Divisions</h2>
-                <p style="font-size:13px;color:var(--slate);margin:0;">Select a division to inspect worksheets and row data.</p>
+                <div class="overview-divisions-title-row">
+                  <h2 style="font-size:16px;font-weight:700;color:var(--navy);margin:0;">Plant Divisions</h2>
+                  <span class="overview-count-pill" id="overview-divisions-count-pill">11 Total</span>
+                </div>
+                <p style="font-size:13px;color:var(--slate);margin:3px 0 0;">Manufacturing, engineering and commercial work units</p>
               </div>
 
-              <!-- Division Search & Category Filter Controls -->
-              <div class="search-input-wrap" style="width:260px;background:var(--white);">
-                <svg viewBox="0 0 24 24" fill="none" stroke="var(--slate)" stroke-width="2" style="width:15px;height:15px;flex-shrink:0;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input type="text" id="overview-division-search" placeholder="Search divisions…" onkeyup="filterOverviewDivisions()">
+              <div class="overview-divisions-controls">
+                <div class="search-input-wrap" style="width:220px;background:var(--white);">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="var(--slate)" stroke-width="2" style="width:14px;height:14px;flex-shrink:0;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input type="text" id="overview-division-search" placeholder="Search divisions…" onkeyup="filterOverviewDivisions()">
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;" id="overview-category-pills">
+                  <button type="button" class="filter-pill-tab active" onclick="setOverviewCategoryFilter('ALL', this)">All</button>
+                  <button type="button" class="filter-pill-tab" onclick="setOverviewCategoryFilter('MACHINING', this)">Machining</button>
+                  <button type="button" class="filter-pill-tab" onclick="setOverviewCategoryFilter('QUALITY', this)">Quality</button>
+                  <button type="button" class="filter-pill-tab" onclick="setOverviewCategoryFilter('SUPPLY', this)">Supply Chain</button>
+                  <button type="button" class="filter-pill-tab" onclick="setOverviewCategoryFilter('COMMERCIAL', this)">Commercial</button>
+                </div>
               </div>
-            </div>
-
-            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px;" id="overview-category-pills">
-              <button class="filter-pill-tab active" onclick="setOverviewCategoryFilter('ALL', this)">All</button>
-              <button class="filter-pill-tab" onclick="setOverviewCategoryFilter('MACHINING', this)">Machining</button>
-              <button class="filter-pill-tab" onclick="setOverviewCategoryFilter('QUALITY', this)">Quality</button>
-              <button class="filter-pill-tab" onclick="setOverviewCategoryFilter('SUPPLY', this)">Supply Chain</button>
-              <button class="filter-pill-tab" onclick="setOverviewCategoryFilter('COMMERCIAL', this)">Commercial</button>
             </div>
 
             <!-- Division Cards Grid -->
@@ -908,17 +959,17 @@
                 <div class="form-group">
                   <label for="admin-user-division">Assigned Plant Division *</label>
                   <select id="admin-user-division" class="form-control">
-                    <option value="PRODUCTION">1. Production / Manufacturing (PM_)</option>
-                    <option value="QAQC">2. Quality Assurance &amp; QC (QAQC_)</option>
-                    <option value="MAINTENANCE">3. Maintenance &amp; Engineering (ME_)</option>
-                    <option value="SUPPLY_CHAIN">4. Supply Chain, Procurement &amp; Stores (SCPS_)</option>
-                    <option value="RND">5. R&amp;D / Mould Design (RDPD_)</option>
-                    <option value="HSE">6. Health, Safety &amp; Environment (HSE_)</option>
-                    <option value="FINANCE">7. Finance &amp; Accounts (FA_)</option>
-                    <option value="HR">8. Human Resources &amp; Admin (HRA_)</option>
-                    <option value="LOGISTICS">9. Logistics, Dispatch &amp; Distribution (LDD_)</option>
-                    <option value="SALES">10. Sales, Marketing &amp; Customer Relations (SMCR_)</option>
-                    <option value="IT">11. IT &amp; Automation (ITA_)</option>
+                    <option value="PRODUCTION">Production / Manufacturing</option>
+                    <option value="QAQC">Quality Assurance &amp; QC</option>
+                    <option value="MAINTENANCE">Maintenance &amp; Engineering</option>
+                    <option value="SUPPLY_CHAIN">Supply Chain, Procurement &amp; Stores</option>
+                    <option value="RND">R&amp;D / Mould Design</option>
+                    <option value="HSE">Health, Safety &amp; Environment (HSE)</option>
+                    <option value="FINANCE">Finance &amp; Accounts</option>
+                    <option value="HR">Human Resources &amp; Admin</option>
+                    <option value="LOGISTICS">Logistics, Dispatch &amp; Distribution</option>
+                    <option value="SALES">Sales, Marketing &amp; Customer Relations</option>
+                    <option value="IT">IT &amp; Automation</option>
                     <option value="">Executive Scope (All Divisions)</option>
                   </select>
                 </div>

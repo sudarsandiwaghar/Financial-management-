@@ -536,17 +536,17 @@ function onProfileLoaded(response) {
 
   // Complete registry of all 11 plant divisions with full labels
   var CLIENT_DIVISION_REGISTRY = {
-    PRODUCTION:   { prefix: 'PM_',   label: '1. Production / Manufacturing',                     code: 'PM' },
-    QAQC:         { prefix: 'QAQC_', label: '2. Quality Assurance & QC (QA/QC)',                 code: 'QAQC' },
-    MAINTENANCE:  { prefix: 'ME_',   label: '3. Maintenance & Engineering',                      code: 'ME' },
-    SUPPLY_CHAIN: { prefix: 'SCPS_', label: '4. Supply Chain, Procurement & Stores',             code: 'SCPS' },
-    RND:          { prefix: 'RDPD_', label: '5. R&D / Mould Design',                             code: 'RDPD' },
-    HSE:          { prefix: 'HSE_',  label: '6. Health, Safety & Environment (HSE)',             code: 'HSE' },
-    FINANCE:      { prefix: 'FA_',   label: '7. Finance & Accounts',                             code: 'FA' },
-    HR:           { prefix: 'HRA_',  label: '8. Human Resources (HR) & Admin',                   code: 'HRA' },
-    LOGISTICS:    { prefix: 'LDD_',  label: '9. Logistics, Dispatch & Distribution',             code: 'LDD' },
-    SALES:        { prefix: 'SMCR_', label: '10. Sales, Marketing & Customer Relations',          code: 'SMCR' },
-    IT:           { prefix: 'ITA_',  label: '11. IT & Automation',                               code: 'ITA' }
+    PRODUCTION:   { prefix: 'PM_',   label: 'Production / Manufacturing',                     code: 'PM' },
+    QAQC:         { prefix: 'QAQC_', label: 'Quality Assurance & QC (QA/QC)',                 code: 'QAQC' },
+    MAINTENANCE:  { prefix: 'ME_',   label: 'Maintenance & Engineering',                      code: 'ME' },
+    SUPPLY_CHAIN: { prefix: 'SCPS_', label: 'Supply Chain, Procurement & Stores',             code: 'SCPS' },
+    RND:          { prefix: 'RDPD_', label: 'R&D / Mould Design',                             code: 'RDPD' },
+    HSE:          { prefix: 'HSE_',  label: 'Health, Safety & Environment (HSE)',             code: 'HSE' },
+    FINANCE:      { prefix: 'FA_',   label: 'Finance & Accounts',                             code: 'FA' },
+    HR:           { prefix: 'HRA_',  label: 'Human Resources (HR) & Admin',                   code: 'HRA' },
+    LOGISTICS:    { prefix: 'LDD_',  label: 'Logistics, Dispatch & Distribution',             code: 'LDD' },
+    SALES:        { prefix: 'SMCR_', label: 'Sales, Marketing & Customer Relations',          code: 'SMCR' },
+    IT:           { prefix: 'ITA_',  label: 'IT & Automation',                               code: 'ITA' }
   };
 
   // Normalize accessibleDivisions to full structured objects
@@ -554,9 +554,10 @@ function onProfileLoaded(response) {
     AppState.user.accessibleDivisions = AppState.user.accessibleDivisions.map(function(item) {
       var key = (typeof item === 'object' && item !== null && item.key) ? item.key : String(item);
       var meta = CLIENT_DIVISION_REGISTRY[key] || {};
+      var rawLbl = (typeof item === 'object' && item !== null && item.label) ? item.label : (meta.label || key);
       return {
         key: key,
-        label: (typeof item === 'object' && item !== null && item.label) ? item.label : (meta.label || key),
+        label: String(rawLbl).replace(/^\s*\d+\.\s*/, '').trim(),
         code: (typeof item === 'object' && item !== null && item.code) ? item.code : (meta.code || key),
         prefix: (typeof item === 'object' && item !== null && item.prefix) ? item.prefix : (meta.prefix || ''),
         icon: getDivisionSvgIcon(key)
@@ -564,10 +565,11 @@ function onProfileLoaded(response) {
     });
   }
 
-  // Render User Badges in Sidebar & Topbar
+  // Render User Badges in Sidebar & Topbar Profile Dropdown
   var email = AppState.user.email || 'user@company.com';
   var roleLabel = AppState.user.roleLabel || 'USER';
-  var initials = email.substring(0, 2).toUpperCase();
+  var displayName = deriveUserDisplayName(AppState.user);
+  var initials = getUserInitials(displayName, email);
 
   var sEmail = document.getElementById('sidebar-email');
   var sRole = document.getElementById('sidebar-role');
@@ -578,6 +580,9 @@ function onProfileLoaded(response) {
 
   var topBadge = document.getElementById('topbar-role-badge');
   if (topBadge) topBadge.textContent = roleLabel;
+
+  renderProfileDropdown(AppState.user, displayName, initials);
+  initProfileDropdownBehavior();
 
   var heroRole = document.getElementById('hero-role-pill');
   if (heroRole) heroRole.textContent = roleLabel + ' VERIFIED';
@@ -692,6 +697,7 @@ function signOutToLanding() {
   try {
     sessionStorage.removeItem('automould_session_token');
   } catch (e) {}
+  if (typeof closeProfileMenu === 'function') closeProfileMenu();
   navigateToLanding();
   showToast('You have exited the reporting dashboard.', 'info');
 }
@@ -706,7 +712,43 @@ function showFatalError(code, message) {
   document.getElementById('error-message').textContent = message || 'Access denied by server security policy.';
 }
 
-// ─── Sidebar Dynamic Navigation Renderer ────────────────────────────────────
+// ─── UI Label Formatting & Sidebar Dynamic Navigation Renderer ────────────────
+
+function stripDivisionOrdinal(label) {
+  if (label === null || label === undefined) return '';
+  return String(label).replace(/^\s*\d+\.\s*/, '').trim();
+}
+
+function formatDivisionHeaderTitle(label, fiscalYear) {
+  var clean = stripDivisionOrdinal(label);
+  if (!clean) return '';
+  var fy = fiscalYear || '2026–27';
+  if (clean.indexOf('(' + fy + ')') !== -1) return clean;
+  return clean + ' (' + fy + ')';
+}
+
+function toggleDivisionFocusCard(triggerEl) {
+  if (!triggerEl || typeof triggerEl.closest !== 'function') return;
+  var card = triggerEl.closest('.division-focus-card');
+  if (!card) return;
+  var expanded = card.classList.toggle('is-expanded');
+  triggerEl.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+}
+
+function handleDivisionFocusKeydown(event, el) {
+  if (!event || !el) return;
+  if (event.key === 'Escape') {
+    var card = typeof el.closest === 'function' ? el.closest('.division-focus-card') : el;
+    if (card) {
+      card.classList.remove('is-expanded');
+      var trigger = typeof card.querySelector === 'function' ? card.querySelector('.division-focus-trigger') : null;
+      if (trigger) {
+        trigger.setAttribute('aria-expanded', 'false');
+        if (typeof trigger.focus === 'function') trigger.focus();
+      }
+    }
+  }
+}
 
 function renderSidebarNav(accessibleDivisions) {
   var listContainer = document.getElementById('sidebar-divisions-list');
@@ -721,32 +763,32 @@ function renderSidebarNav(accessibleDivisions) {
     return;
   }
 
-  var SHORT_DIVISION_LABELS = {
-    PRODUCTION:   '1. Production',
-    QAQC:         '2. QA / QC',
-    MAINTENANCE:  '3. Maintenance',
-    SUPPLY_CHAIN: '4. Supply Chain',
-    RND:          '5. R&D Design',
-    HSE:          '6. Safety (HSE)',
-    FINANCE:      '7. Finance',
-    HR:           '8. HR & Admin',
-    LOGISTICS:    '9. Logistics',
-    SALES:        '10. Sales',
-    IT:           '11. IT & Auto'
+  var SIDEBAR_DIVISION_LABELS = {
+    PRODUCTION:   'Production / Manufacturing',
+    QAQC:         'Quality Assurance & QC',
+    MAINTENANCE:  'Maintenance & Engineering',
+    SUPPLY_CHAIN: 'Supply Chain & Stores',
+    RND:          'R&D / Product Design',
+    HSE:          'Safety (HSE)',
+    FINANCE:      'Finance & Accounts',
+    HR:           'Human Resources (HR) & Admin',
+    LOGISTICS:    'Logistics, Dispatch & Distribution',
+    SALES:        'Sales, Marketing & Customer Relations',
+    IT:           'IT & Automation'
   };
 
   var CLIENT_DIVISION_REGISTRY = {
-    PRODUCTION:   { prefix: 'PM_',   label: '1. Production / Manufacturing',                     code: 'PM' },
-    QAQC:         { prefix: 'QAQC_', label: '2. Quality Assurance & QC (QA/QC)',                 code: 'QAQC' },
-    MAINTENANCE:  { prefix: 'ME_',   label: '3. Maintenance & Engineering',                      code: 'ME' },
-    SUPPLY_CHAIN: { prefix: 'SCPS_', label: '4. Supply Chain, Procurement & Stores',             code: 'SCPS' },
-    RND:          { prefix: 'RDPD_', label: '5. R&D / Mould Design',                             code: 'RDPD' },
-    HSE:          { prefix: 'HSE_',  label: '6. Health, Safety & Environment (HSE)',             code: 'HSE' },
-    FINANCE:      { prefix: 'FA_',   label: '7. Finance & Accounts',                             code: 'FA' },
-    HR:           { prefix: 'HRA_',  label: '8. Human Resources (HR) & Admin',                   code: 'HRA' },
-    LOGISTICS:    { prefix: 'LDD_',  label: '9. Logistics, Dispatch & Distribution',             code: 'LDD' },
-    SALES:        { prefix: 'SMCR_', label: '10. Sales, Marketing & Customer Relations',          code: 'SMCR' },
-    IT:           { prefix: 'ITA_',  label: '11. IT & Automation',                               code: 'ITA' }
+    PRODUCTION:   { prefix: 'PM_',   label: 'Production / Manufacturing',                     code: 'PM' },
+    QAQC:         { prefix: 'QAQC_', label: 'Quality Assurance & QC (QA/QC)',                 code: 'QAQC' },
+    MAINTENANCE:  { prefix: 'ME_',   label: 'Maintenance & Engineering',                      code: 'ME' },
+    SUPPLY_CHAIN: { prefix: 'SCPS_', label: 'Supply Chain, Procurement & Stores',             code: 'SCPS' },
+    RND:          { prefix: 'RDPD_', label: 'R&D / Mould Design',                             code: 'RDPD' },
+    HSE:          { prefix: 'HSE_',  label: 'Health, Safety & Environment (HSE)',             code: 'HSE' },
+    FINANCE:      { prefix: 'FA_',   label: 'Finance & Accounts',                             code: 'FA' },
+    HR:           { prefix: 'HRA_',  label: 'Human Resources (HR) & Admin',                   code: 'HRA' },
+    LOGISTICS:    { prefix: 'LDD_',  label: 'Logistics, Dispatch & Distribution',             code: 'LDD' },
+    SALES:        { prefix: 'SMCR_', label: 'Sales, Marketing & Customer Relations',          code: 'SMCR' },
+    IT:           { prefix: 'ITA_',  label: 'IT & Automation',                               code: 'ITA' }
   };
 
   var html = '';
@@ -757,14 +799,13 @@ function renderSidebarNav(accessibleDivisions) {
 
     var meta = CLIENT_DIVISION_REGISTRY[divKey] || {};
     var iconSvg = getDivisionSvgIcon(divKey);
-    var code = (typeof item === 'object' && item !== null && item.code) ? item.code : (meta.code || divKey);
-    var fullLabel = (typeof item === 'object' && item !== null && item.label) ? item.label : (meta.label || divKey);
-    var shortLabel = SHORT_DIVISION_LABELS[divKey] || fullLabel;
+    var rawFullLabel = (typeof item === 'object' && item !== null && item.label) ? item.label : (meta.label || divKey);
+    var fullLabel = stripDivisionOrdinal(rawFullLabel);
+    var displayLabel = stripDivisionOrdinal(SIDEBAR_DIVISION_LABELS[divKey] || fullLabel);
 
     html += '<div class="sidebar-link" id="nav-item-' + divKey + '" onclick="navigateToDivision(\'' + divKey + '\')" title="' + escapeHtml(fullLabel) + '">';
     html += '  <span class="sidebar-link-icon">' + iconSvg + '</span>';
-    html += '  <span class="sidebar-link-text">' + escapeHtml(shortLabel) + '</span>';
-    html += '  <span class="sidebar-link-badge">' + escapeHtml(code) + '</span>';
+    html += '  <span class="sidebar-link-text">' + escapeHtml(displayLabel) + '</span>';
     html += '</div>';
   }
 
@@ -786,6 +827,238 @@ function updateTopbarBreadcrumb(title) {
   var breadcrumbTitle = document.getElementById('topbar-view-title');
   if (breadcrumbTitle) {
     breadcrumbTitle.textContent = title;
+  }
+}
+
+// ─── Topbar Authenticated Profile Popover (Hover, Touch, Keyboard, ARIA) ─────
+
+var _profileMenuState = {
+  open: false,
+  pinnedByClick: false,
+  hoverCloseTimer: null,
+  hoverOpenedAt: 0,
+  initialized: false
+};
+
+function deriveUserDisplayName(user) {
+  if (!user) return 'Signed-in User';
+  if (user.displayName && String(user.displayName).trim()) {
+    return String(user.displayName).trim();
+  }
+  if (user.name && String(user.name).trim()) {
+    return String(user.name).trim();
+  }
+  var email = String(user.email || '').toLowerCase().trim();
+  if (!email) return 'Signed-in User';
+  if (email === 'sudarsandiwaghar11@gmail.com') {
+    return 'Sudarsan Diwaghar';
+  }
+  var local = email.split('@')[0] || '';
+  var cleaned = local.replace(/\d+$/g, '').replace(/[._-]+/g, ' ').trim();
+  if (!cleaned) return email;
+  return cleaned.replace(/\b\w/g, function(ch) { return ch.toUpperCase(); });
+}
+
+function getUserInitials(displayName, email) {
+  var src = String(displayName || '').trim();
+  if (src) {
+    var parts = src.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0].charAt(0) + parts[1].charAt(0)).toUpperCase();
+    }
+    if (parts.length === 1 && parts[0].length >= 2) {
+      return parts[0].substring(0, 2).toUpperCase();
+    }
+  }
+  var e = String(email || 'U').trim();
+  return e.substring(0, 2).toUpperCase();
+}
+
+function computeUserAccessSummary(user) {
+  if (!user || !user.authenticated) {
+    return {
+      plantScope: 'Unauthenticated',
+      accessLevel: 'No Access',
+      authLevel: 'Sign-In Required'
+    };
+  }
+  var divs = user.accessibleDivisions || [];
+  var count = divs.length;
+  var plantScope = 'No Divisions Assigned';
+  if (count >= 11) {
+    plantScope = 'All ' + count + ' Divisions';
+  } else if (count > 1) {
+    plantScope = count + ' of 11 Divisions';
+  } else if (count === 1) {
+    var first = divs[0];
+    var rawPlantScope = (first && first.label) ? first.label : (user.divisionLabel || String(first || '1 Division'));
+    plantScope = stripDivisionOrdinal(rawPlantScope);
+  }
+
+  var accessLevel = 'Role-Restricted Access';
+  if (user.role === 'BOARD' || user.role === 'CEO') {
+    accessLevel = 'Unrestricted Global Access';
+  } else if (user.role === 'COO') {
+    accessLevel = count >= 11 ? 'Multi-Division Executive Access' : 'Scoped Multi-Division Access';
+  } else if (user.role === 'DEPARTMENT_HEAD') {
+    accessLevel = 'Single-Division Scoped Access';
+  }
+
+  var authLevel = 'Read-Only Session';
+  if (user.isAdmin && (user.role === 'BOARD' || user.role === 'CEO')) {
+    authLevel = 'Full Executive Audit';
+  } else if (user.role === 'BOARD' || user.role === 'CEO') {
+    authLevel = 'Executive Oversight & Audit';
+  } else if (user.role === 'COO') {
+    authLevel = 'Operations Oversight (Scoped)';
+  } else if (user.role === 'DEPARTMENT_HEAD' && user.division === 'FINANCE') {
+    authLevel = 'Finance Ledger, BOM & Approvals';
+  } else if (user.role === 'DEPARTMENT_HEAD') {
+    authLevel = 'Division Read & Purchase Requests';
+  } else if (user.isAdmin) {
+    authLevel = 'System Admin Access';
+  }
+
+  return {
+    plantScope: plantScope,
+    accessLevel: accessLevel,
+    authLevel: authLevel
+  };
+}
+
+function renderProfileDropdown(user, displayName, initials) {
+  if (!user) return;
+  var email = user.email || '';
+  var roleLabel = user.roleLabel || 'User';
+  var resolvedName = displayName || deriveUserDisplayName(user);
+  var resolvedInitials = initials || getUserInitials(resolvedName, email);
+  var summary = computeUserAccessSummary(user);
+
+  var setT = function(id, text) {
+    var el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  setT('profile-popover-avatar', resolvedInitials);
+  setT('profile-popover-name', resolvedName);
+  setT('profile-popover-email', email);
+  setT('profile-popover-role-badge', roleLabel);
+  setT('profile-popover-plant-scope', summary.plantScope);
+  setT('profile-popover-access-text', summary.accessLevel);
+  setT('profile-popover-auth-level', summary.authLevel);
+}
+
+function openProfileMenu(pinOnOpen) {
+  if (_profileMenuState.hoverCloseTimer) {
+    clearTimeout(_profileMenuState.hoverCloseTimer);
+    _profileMenuState.hoverCloseTimer = null;
+  }
+  var wrap = document.getElementById('topbar-profile-wrap');
+  var btn = document.getElementById('topbar-profile-btn');
+  var menu = document.getElementById('topbar-profile-menu');
+  if (!wrap || !btn || !menu) return;
+
+  _profileMenuState.open = true;
+  if (pinOnOpen) _profileMenuState.pinnedByClick = true;
+  wrap.classList.add('is-open');
+  btn.setAttribute('aria-expanded', 'true');
+  menu.setAttribute('aria-hidden', 'false');
+}
+
+function closeProfileMenu(returnFocusToTrigger) {
+  if (_profileMenuState.hoverCloseTimer) {
+    clearTimeout(_profileMenuState.hoverCloseTimer);
+    _profileMenuState.hoverCloseTimer = null;
+  }
+  var wrap = document.getElementById('topbar-profile-wrap');
+  var btn = document.getElementById('topbar-profile-btn');
+  var menu = document.getElementById('topbar-profile-menu');
+  _profileMenuState.open = false;
+  _profileMenuState.pinnedByClick = false;
+  if (wrap) wrap.classList.remove('is-open');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+  if (menu) menu.setAttribute('aria-hidden', 'true');
+  if (returnFocusToTrigger && btn && typeof btn.focus === 'function') {
+    btn.focus();
+  }
+}
+
+function toggleProfileMenu(event) {
+  if (event && typeof event.stopPropagation === 'function') {
+    event.stopPropagation();
+  }
+  // Prevent touch/tap firing mouseenter immediately followed by click from closing right away
+  if (_profileMenuState.open && !_profileMenuState.pinnedByClick && (Date.now() - _profileMenuState.hoverOpenedAt) < 220) {
+    _profileMenuState.pinnedByClick = true;
+    return;
+  }
+  if (_profileMenuState.open) {
+    closeProfileMenu(false);
+  } else {
+    openProfileMenu(true);
+  }
+}
+
+function initProfileDropdownBehavior() {
+  if (_profileMenuState.initialized) return;
+  _profileMenuState.initialized = true;
+
+  var wrap = document.getElementById('topbar-profile-wrap');
+  if (wrap && typeof wrap.addEventListener === 'function') {
+    wrap.addEventListener('mouseenter', function() {
+      if (_profileMenuState.hoverCloseTimer) {
+        clearTimeout(_profileMenuState.hoverCloseTimer);
+        _profileMenuState.hoverCloseTimer = null;
+      }
+      _profileMenuState.hoverOpenedAt = Date.now();
+      openProfileMenu(false);
+    });
+
+    wrap.addEventListener('mouseleave', function() {
+      if (_profileMenuState.pinnedByClick) return;
+      _profileMenuState.hoverCloseTimer = setTimeout(function() {
+        closeProfileMenu(false);
+      }, 140);
+    });
+
+    wrap.addEventListener('keydown', function(e) {
+      if (!e) return;
+      if (e.key === 'Escape' || e.key === 'Esc') {
+        if (_profileMenuState.open) {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          closeProfileMenu(true);
+        }
+      } else if (e.key === 'ArrowDown' && !_profileMenuState.open) {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        openProfileMenu(true);
+      }
+    });
+
+    wrap.addEventListener('focusout', function(e) {
+      var next = e ? e.relatedTarget : null;
+      if (_profileMenuState.open && (!next || (wrap.contains && !wrap.contains(next)))) {
+        setTimeout(function() {
+          var activeEl = (typeof document !== 'undefined') ? document.activeElement : null;
+          if (!wrap.contains || !activeEl || !wrap.contains(activeEl)) {
+            closeProfileMenu(false);
+          }
+        }, 0);
+      }
+    });
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('click', function(e) {
+      if (!_profileMenuState.open) return;
+      var w = document.getElementById('topbar-profile-wrap');
+      if (w && e && e.target && w.contains && !w.contains(e.target)) {
+        closeProfileMenu(false);
+      }
+    });
+    document.addEventListener('keydown', function(e) {
+      if (_profileMenuState.open && e && (e.key === 'Escape' || e.key === 'Esc')) {
+        closeProfileMenu(true);
+      }
+    });
   }
 }
 
@@ -846,153 +1119,159 @@ function renderOverview(data) {
   document.getElementById('stat-sheets').textContent = data.totalSheets;
   document.getElementById('stat-records').textContent = Number(data.totalRecords).toLocaleString();
 
-  // Update Hero Orbital Scope
+  // Update Hero Scope Progress Badge
   var pct = Math.round((data.accessibleDivisionCount / Math.max(1, data.totalDivisions)) * 100);
   document.getElementById('hero-progress-text').textContent = data.accessibleDivisionCount + ' of ' + data.totalDivisions + ' Active (' + pct + '%)';
   document.getElementById('hero-progress-bar').style.width = pct + '%';
 
-  // Render Automotive Mould Supplier Specific KPIs & Missing Fields
+  // Render Minimal Percentage KPIs & Compact Project Cost Control Count
   renderMouldSupplierKpis(data.mouldSupplierKpis);
   renderOverviewMouldCostSummary(data.projectCostSummary);
 
-  // Render Service Grid (Capability Cards)
+  // Render Screenshot 2 Plant Divisions Grid
   var grid = document.getElementById('divisions-grid');
-  var html = '';
+  var countPill = document.getElementById('overview-divisions-count-pill');
   var divs = data.divisions || [];
+  if (countPill) {
+    countPill.textContent = divs.length + ' Total';
+  }
 
   if (divs.length === 0) {
     grid.innerHTML = '<div class="empty-state-box" style="grid-column:1/-1;"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:36px;height:36px;"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div><div class="empty-state-title">No Divisions Assigned</div><div class="empty-state-desc">Your Google account does not currently have access to any division sheets.</div></div>';
     return;
   }
 
+  var html = '';
   for (var i = 0; i < divs.length; i++) {
     var d = divs[i];
     var iconSvg = getDivisionSvgIcon(d.divisionKey);
+    var divTitle = stripDivisionOrdinal(d.divisionLabel || d.divisionKey);
     var ctx = DIVISION_MOULD_CONTEXT[d.divisionKey];
-    var badgeText = ctx ? ctx.focusBadge : escapeHtml(d.code);
-    var descText = ctx ? (ctx.shortDesc || ctx.desc) : (d.sheetCount + ' Predefined Reporting Sheets');
+    var descText = (ctx && (ctx.shortDesc || ctx.desc)) ? (ctx.shortDesc || ctx.desc) : '';
 
-    html += '<article class="service-card" data-division-key="' + escapeHtml(d.divisionKey) + '" onclick="navigateToDivision(\'' + d.divisionKey + '\')">';
-    html += '  <div class="service-card-body">';
-    html += '    <div class="service-card-top">';
-    html += '      <span class="service-icon">' + iconSvg + '</span>';
-    html += '      <span class="service-badge">' + escapeHtml(badgeText) + '</span>';
+    html += '<article class="service-card" data-division-key="' + escapeHtml(d.divisionKey) + '" onclick="navigateToDivision(\'' + escapeHtml(d.divisionKey) + '\')">';
+    html += '  <div class="service-card-main">';
+    html += '    <span class="service-icon" aria-hidden="true">' + iconSvg + '</span>';
+    html += '    <div class="service-card-text">';
+    html += '      <h3 class="service-card-title">' + escapeHtml(divTitle) + '</h3>';
+    if (descText) {
+      html += '      <p class="service-card-desc">' + escapeHtml(descText) + '</p>';
+    }
     html += '    </div>';
-    html += '    <h3 class="service-card-title">' + escapeHtml(d.divisionLabel) + '</h3>';
-    html += '    <p class="service-card-desc">' + escapeHtml(descText) + '</p>';
     html += '  </div>';
-    html += '  <div class="service-card-footer">';
-    html += '    <span><strong>' + Number(d.recordCount).toLocaleString() + '</strong> Records (' + d.sheetCount + ' Sheets)</span>';
-    html += '    <span class="service-action-link">Open Division →</span>';
-    html += '  </div>';
+    html += '  <button type="button" class="service-action-link" onclick="event.stopPropagation(); navigateToDivision(\'' + escapeHtml(d.divisionKey) + '\')" aria-label="View ' + escapeHtml(divTitle) + '">View &rarr;</button>';
     html += '</article>';
   }
 
   grid.innerHTML = html;
+  if (typeof filterOverviewDivisions === 'function') {
+    filterOverviewDivisions();
+  }
 }
 
 /**
- * Renders verified domain metrics for automotive four-wheeler mould production
+ * Renders minimal percentage-only operational KPI cards from verified workbook data.
+ * Only metrics with a valid non-zero denominator are shown (metric heading + percentage only).
  */
 function renderMouldSupplierKpis(kpis) {
   var container = document.getElementById('mould-kpis-grid');
+  var section = document.getElementById('overview-mould-perf-section');
   if (!container) return;
 
   if (!kpis) {
-    container.innerHTML = '<div style="color:var(--muted);padding:20px;grid-column:1/-1;">No mould operational data available.</div>';
+    if (section) section.style.display = 'none';
+    container.innerHTML = '';
     return;
   }
 
-  var html = '';
+  var cards = [];
 
-  // 1. Tooling Production Output Card (PM_1, PM_2)
-  if (kpis.production) {
-    var p = kpis.production;
-    html += '<div class="division-kpi-card" style="border-top:3px solid var(--accent-blue);">';
-    html += '  <div class="division-kpi-label">Production Output</div>';
-    html += '  <div class="division-kpi-value">' + p.outputAchievementPct + '%</div>';
-    html += '  <div class="division-kpi-sub"><strong>' + Number(p.totalActualUnits).toLocaleString() + '</strong> of ' + Number(p.totalPlannedUnits).toLocaleString() + ' planned units</div>';
-    html += '  <div style="margin-top:10px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:8px;">';
-    html += '    Rejection Rate: <strong style="color:var(--crimson);">' + p.rejectionRatePct + '%</strong> (' + p.totalRejects + ' units)';
-    html += '  </div>';
-    html += '</div>';
+  // 1. Production Output (Actual_Units / Planned_Units, requires Planned_Units > 0)
+  if (kpis.production && Number(kpis.production.totalPlannedUnits) > 0) {
+    cards.push({
+      heading: 'Production Output',
+      pct: kpis.production.outputAchievementPct + '%',
+      borderColor: 'var(--primary)',
+      valueColor: 'var(--navy)'
+    });
   }
 
-  // 2. Quality & Tryout Validation Card (QAQC_1, QAQC_3, QAQC_4)
-  if (kpis.quality) {
-    var q = kpis.quality;
-    html += '<div class="division-kpi-card" style="border-top:3px solid var(--success);">';
-    html += '  <div class="division-kpi-label">Quality Sign-Off</div>';
-    html += '  <div class="division-kpi-value" style="color:var(--success);">' + q.finalPassRatePct + '%</div>';
-    html += '  <div class="division-kpi-sub">Final assembly &amp; tryout pass rate</div>';
-    html += '  <div style="margin-top:10px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:8px;">';
-    html += '    Raw Steel Pass: <strong>' + q.incomingPassRatePct + '%</strong> · Open NCRs: <strong>' + q.totalNonconformances + '</strong>';
-    html += '  </div>';
-    html += '</div>';
+  // 2. Quality Sign-Off (Units_Passed / Units_Inspected, requires Units_Inspected > 0)
+  if (kpis.quality && Number(kpis.quality.finalInspectedUnits) > 0) {
+    cards.push({
+      heading: 'Quality Sign-Off',
+      pct: kpis.quality.finalPassRatePct + '%',
+      borderColor: 'var(--success)',
+      valueColor: 'var(--success)'
+    });
   }
 
-  // 3. Mould Maintenance & Downtime Card (ME_2, PM_5)
-  if (kpis.maintenance) {
-    var m = kpis.maintenance;
-    html += '<div class="division-kpi-card" style="border-top:3px solid #f59e0b;">';
-    html += '  <div class="division-kpi-label">Maintenance Downtime</div>';
-    html += '  <div class="division-kpi-value">' + m.totalDowntimeHours + ' <span style="font-size:15px;">hrs</span></div>';
-    html += '  <div class="division-kpi-sub">Breakdown repair downtime</div>';
-    html += '  <div style="margin-top:10px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:8px;">';
-    html += '    Breakdowns: <strong>' + m.breakdownIncidents + ' incidents</strong> (' + m.totalRepairMinutes + ' min)';
-    html += '  </div>';
-    html += '</div>';
+  // 3. Incoming Inspection Pass Rate (Accepted / (Accepted + Rejected), requires > 0)
+  if (kpis.quality && Number(kpis.quality.incomingInspectedUnits) > 0) {
+    cards.push({
+      heading: 'Incoming Inspection Pass Rate',
+      pct: kpis.quality.incomingPassRatePct + '%',
+      borderColor: 'var(--primary-container)',
+      valueColor: 'var(--primary)'
+    });
   }
 
-  // 4. Finished Mould Dispatches to OEMs (LDD_1, LDD_2)
-  if (kpis.dispatch) {
-    var l = kpis.dispatch;
-    html += '<div class="division-kpi-card" style="border-top:3px solid var(--navy);">';
-    html += '  <div class="division-kpi-label">OEM Dispatches</div>';
-    html += '  <div class="division-kpi-value">' + Number(l.dispatchedQuantity).toLocaleString() + ' <span style="font-size:15px;">units</span></div>';
-    html += '  <div class="division-kpi-sub">Tooling assemblies shipped</div>';
-    html += '  <div style="margin-top:10px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:8px;">';
-    html += '    Dispatches Logged: <strong>' + l.totalDispatches + '</strong> · Active Shipments: <strong>' + l.activeShipments + '</strong>';
-    html += '  </div>';
-    html += '</div>';
+  // 4. Rejection Rate (Reject_Units / (Units_Produced + Reject_Units), requires > 0)
+  if (kpis.production && (Number(kpis.production.dailyProducedUnits || 0) + Number(kpis.production.totalRejects || 0)) > 0) {
+    cards.push({
+      heading: 'Rejection Rate',
+      pct: kpis.production.rejectionRatePct + '%',
+      borderColor: 'var(--crimson)',
+      valueColor: 'var(--crimson)'
+    });
   }
 
-  // 5. Tooling Costing & Gross Margin (FA_1, FA_4)
-  if (kpis.finance) {
-    var f = kpis.finance;
-    html += '<div class="division-kpi-card" style="border-top:3px solid var(--accent-blue);">';
-    html += '  <div class="division-kpi-label">Tooling Margin</div>';
-    html += '  <div class="division-kpi-value">' + f.avgMouldMarginPct + '%</div>';
-    html += '  <div class="division-kpi-sub">Average project gross margin</div>';
-    html += '  <div style="margin-top:10px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:8px;">';
-    html += '    Budget Utilization: <strong>' + f.budgetUtilizationPct + '%</strong>';
-    html += '  </div>';
-    html += '</div>';
+  // 5. Budget Utilization (Actual_Spend_INR / Budget_INR, requires Budget_INR > 0)
+  if (kpis.finance && Number(kpis.finance.totalBudgetINR) > 0) {
+    cards.push({
+      heading: 'Budget Utilization',
+      pct: kpis.finance.budgetUtilizationPct + '%',
+      borderColor: kpis.finance.budgetUtilizationPct >= 80 ? 'var(--secondary-accent)' : 'var(--primary)',
+      valueColor: kpis.finance.budgetUtilizationPct >= 95 ? 'var(--crimson)' : 'var(--navy)'
+    });
   }
 
-  // 6. Tooling Sales Orders & OEMs (SMCR_1, SMCR_2)
-  if (kpis.sales) {
-    var s = kpis.sales;
-    var crValue = (s.totalOrderValueINR / 10000000).toFixed(2);
-    html += '<div class="division-kpi-card" style="border-top:3px solid var(--navy);">';
-    html += '  <div class="division-kpi-label">Sales Order Book</div>';
-    html += '  <div class="division-kpi-value">₹' + crValue + ' <span style="font-size:15px;">Cr</span></div>';
-    html += '  <div class="division-kpi-sub">Active order book value</div>';
-    html += '  <div style="margin-top:10px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:8px;">';
-    html += '    Active Orders: <strong>' + s.activeOrdersCount + '</strong>';
-    html += '  </div>';
-    html += '</div>';
+  // 6. Tooling Gross Margin (mean Margin_Pct across costing rows, requires costingRowsCount > 0)
+  if (kpis.finance && Number(kpis.finance.costingRowsCount) > 0) {
+    cards.push({
+      heading: 'Tooling Gross Margin',
+      pct: kpis.finance.avgMouldMarginPct + '%',
+      borderColor: 'var(--primary)',
+      valueColor: 'var(--primary)'
+    });
   }
 
-  container.innerHTML = html;
+  // Note: Maintenance Downtime (hours/incidents), OEM Dispatches (units/shipments),
+  // and Sales Order Book (INR currency/count) have no valid percentage denominator and are omitted.
 
-  // Render Missing Fields Disclosure List
+  if (cards.length === 0) {
+    container.innerHTML = '<div style="grid-column:1/-1;background:var(--white);border:1px solid var(--line);border-radius:12px;padding:16px 20px;font-size:13px;color:var(--slate);">No percentage metrics with valid denominators are available for your division scope.</div>';
+  } else {
+    var html = '';
+    for (var i = 0; i < cards.length; i++) {
+      var c = cards[i];
+      html += '<div class="overview-pct-card" style="border-top-color:' + c.borderColor + ';">';
+      html += '  <div class="overview-pct-heading">' + escapeHtml(c.heading) + '</div>';
+      html += '  <div class="overview-pct-value" style="color:' + c.valueColor + ';">' + escapeHtml(c.pct) + '</div>';
+      html += '</div>';
+    }
+    container.innerHTML = html;
+  }
+
+  if (section) section.style.display = 'block';
+
+  // Render Missing Fields Disclosure List inside collapsible Schema Notes
   var missingContainer = document.getElementById('mould-missing-fields-list');
   if (missingContainer && kpis.missingFields) {
     var mfHtml = '';
-    for (var i = 0; i < kpis.missingFields.length; i++) {
-      var item = kpis.missingFields[i];
-      mfHtml += '<div style="background:var(--soft-blue);border:1px solid var(--line);border-radius:10px;padding:12px 14px;">';
+    for (var m = 0; m < kpis.missingFields.length; m++) {
+      var item = kpis.missingFields[m];
+      mfHtml += '<div style="background:var(--surface-muted);border:1px solid var(--line);border-radius:10px;padding:12px 14px;">';
       mfHtml += '  <div style="font-weight:700;color:var(--navy);font-size:12.5px;margin-bottom:4px;">' + escapeHtml(item.metric) + '</div>';
       mfHtml += '  <div style="font-size:11px;color:var(--crimson);font-weight:600;margin-bottom:4px;">● ' + escapeHtml(item.status) + '</div>';
       mfHtml += '  <div style="font-size:11.5px;color:var(--muted);line-height:1.4;">' + escapeHtml(item.reason) + '</div>';
@@ -1042,7 +1321,9 @@ function navigateToDivision(divisionKey) {
 }
 
 function renderDivisionLandingView(data) {
-  updateTopbarBreadcrumb(data.divisionLabel || data.divisionKey);
+  var cleanDivLabel = stripDivisionOrdinal(data.divisionLabel || data.label || data.divisionKey);
+  var divisionHeaderTitle = formatDivisionHeaderTitle(cleanDivLabel, data.fiscalYear || '2026–27');
+  updateTopbarBreadcrumb(cleanDivLabel || data.divisionKey);
 
   var container = document.getElementById('division-view-content');
   var html = '';
@@ -1051,10 +1332,9 @@ function renderDivisionLandingView(data) {
   // Concise Division Header
   html += '<div class="view-header" style="margin-bottom:20px;">';
   html += '  <div style="display:flex;align-items:center;gap:14px;">';
-  html += '    <div class="service-icon" style="width:48px;height:48px;border-radius:12px;background:#edf2f9;border:1px solid #cbd8ea;display:grid;place-items:center;color:var(--accent-blue);flex-shrink:0;">' + iconSvg + '</div>';
+  html += '    <div class="service-icon" style="width:48px;height:48px;border-radius:12px;background:var(--surface-low);border:1px solid var(--primary-border);display:grid;place-items:center;color:var(--primary);flex-shrink:0;">' + iconSvg + '</div>';
   html += '    <div>';
-  html += '      <h1 class="view-header-title" style="margin:0;font-size:22px;">' + escapeHtml(data.divisionLabel) + '</h1>';
-  html += '      <p class="view-header-desc" style="margin-top:2px;">Worksheet prefix: <code>' + escapeHtml(data.divisionKey) + '_</code></p>';
+  html += '      <h1 class="view-header-title" style="margin:0;font-size:22px;">' + escapeHtml(divisionHeaderTitle) + '</h1>';
   html += '    </div>';
   html += '  </div>';
   html += '  <div class="view-header-actions">';
@@ -1083,32 +1363,38 @@ function renderDivisionLandingView(data) {
   html += '  </div>';
   html += '</div>';
 
-  // Optional Division Scope & Context Note
+  // Interactive Division Context & Quick-Navigation Panel (hover, focus, click/tap reveal)
   var mouldCtx = DIVISION_MOULD_CONTEXT[data.divisionKey];
   if (mouldCtx) {
-    html += '<div style="background:var(--surface-subtle);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin-bottom:24px;font-size:13px;color:var(--slate);line-height:1.5;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">';
-    html += '  <div><strong style="color:var(--navy);">' + escapeHtml(mouldCtx.focusTitle) + ':</strong> ' + escapeHtml(mouldCtx.desc) + '</div>';
-    if (data.divisionKey === 'FINANCE' || data.divisionKey === 'SUPPLY_CHAIN' || data.divisionKey === 'PRODUCTION' || data.divisionKey === 'RND' || data.divisionKey === 'IT' || data.divisionKey === 'MAINTENANCE' || data.divisionKey === 'LOGISTICS') {
-      html += '  <div style="display:flex;gap:8px;flex-wrap:wrap;">';
-      if (data.divisionKey === 'FINANCE' && canUserAccessFinanceBom()) {
-        html += '    <button class="button button-primary button-sm" onclick="navigateToFinanceApprovalsView()" style="white-space:nowrap;">Open Finance Approvals →</button>';
-        html += '    <button class="button button-secondary button-sm" onclick="navigateToPurchaseBillsView()" style="white-space:nowrap;">Open Purchase Bills →</button>';
-        html += '    <button class="button button-secondary button-sm" onclick="navigateToBomCostingView()" style="white-space:nowrap;">Open BOM &amp; Costing →</button>';
-      }
-      html += '    <button class="button button-secondary button-sm" onclick="navigateToDeptPrView()" style="white-space:nowrap;">Purchase Requests →</button>';
-      if (data.divisionKey === 'FINANCE' || data.divisionKey === 'SUPPLY_CHAIN' || data.divisionKey === 'PRODUCTION' || data.divisionKey === 'RND') {
-        html += '    <button class="button button-secondary button-sm" onclick="navigateToMouldCostingView()" style="white-space:nowrap;">Open Mould Cost Control →</button>';
-      }
-      html += '  </div>';
-    } else {
-      html += '  <div><button class="button button-secondary button-sm" onclick="navigateToDeptPrView()" style="white-space:nowrap;">Purchase Requests →</button></div>';
+    html += '<section class="division-focus-card" onkeydown="handleDivisionFocusKeydown(event, this)">';
+    html += '  <button type="button" class="division-focus-trigger" aria-expanded="false" onclick="toggleDivisionFocusCard(this)">';
+    html += '    <span class="division-focus-title-group">';
+    html += '      <span class="division-focus-dot" aria-hidden="true"></span>';
+    html += '      <span class="division-focus-title">' + escapeHtml(mouldCtx.focusTitle) + '</span>';
+    html += '    </span>';
+    html += '    <svg class="division-focus-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
+    html += '  </button>';
+    html += '  <div class="division-focus-actions-wrap">';
+    html += '    <div class="division-focus-actions-inner">';
+    html += '      <div class="division-focus-actions">';
+    if (data.divisionKey === 'FINANCE' && canUserAccessFinanceBom()) {
+      html += '        <button type="button" class="button button-primary button-sm" onclick="navigateToFinanceApprovalsView()" style="white-space:nowrap;">Open Finance Approvals →</button>';
+      html += '        <button type="button" class="button button-secondary button-sm" onclick="navigateToPurchaseBillsView()" style="white-space:nowrap;">Open Purchase Bills →</button>';
+      html += '        <button type="button" class="button button-secondary button-sm" onclick="navigateToBomCostingView()" style="white-space:nowrap;">Open BOM &amp; Costing →</button>';
     }
-    html += '</div>';
+    html += '        <button type="button" class="button button-secondary button-sm" onclick="navigateToDeptPrView()" style="white-space:nowrap;">Purchase Requests →</button>';
+    if (data.divisionKey === 'FINANCE' || data.divisionKey === 'SUPPLY_CHAIN' || data.divisionKey === 'PRODUCTION' || data.divisionKey === 'RND') {
+      html += '        <button type="button" class="button button-secondary button-sm" onclick="navigateToMouldCostingView()" style="white-space:nowrap;">Open Mould Cost Control →</button>';
+    }
+    html += '      </div>';
+    html += '    </div>';
+    html += '  </div>';
+    html += '</section>';
   }
 
   // Division In-App Alerts Section (Enabled for all 11 plant divisions)
   html += '<div id="finance-alerts-container" style="margin-bottom:24px;">';
-  html += '  <div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading ' + escapeHtml(data.divisionLabel || data.label || 'division') + ' in-app budget alerts…</span></div>';
+  html += '  <div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading ' + escapeHtml(cleanDivLabel || 'division') + ' in-app budget alerts…</span></div>';
   html += '</div>';
 
   // Worksheets Section
@@ -1156,7 +1442,7 @@ function renderDivisionLandingView(data) {
   container.innerHTML = html;
 
   // Load In-App Budget Alerts for this division
-  loadFinanceUtilizationAlerts(data.divisionKey, data.divisionLabel || data.label);
+  loadFinanceUtilizationAlerts(data.divisionKey, cleanDivLabel);
 }
 
 // ─── Finance & Division Order Utilization Alerts Controller ────────────────
@@ -1166,7 +1452,8 @@ function loadFinanceUtilizationAlerts(divisionKey, divisionLabel) {
   if (!container) return;
 
   var divKey = divisionKey || (AppState.user && AppState.user.division) || 'FINANCE';
-  var divLabel = divisionLabel || (DIVISIONS[divKey] && DIVISIONS[divKey].label) || divKey;
+  var fallbackLabel = (typeof DIVISIONS !== 'undefined' && DIVISIONS[divKey] && DIVISIONS[divKey].label) || divKey;
+  var divLabel = stripDivisionOrdinal(divisionLabel || fallbackLabel);
 
   // Instant render from client cache if available (0ms lag on tab/division switch)
   AppState.financeAlertsCache = AppState.financeAlertsCache || {};
@@ -1239,6 +1526,7 @@ function formatUtilizationPercentText(pct) {
 function syncAlertMessagePercentDisplay(msgText, pctDisplay) {
   var text = String(msgText || '');
   if (!text) return '';
+  text = text.replace(/(Dept:\s*)\d+\.\s*/g, '$1');
   return text.replace(
     /(Utilized:\s*(?:Rs\.?|₹)[^\s|(]+\s*\()([+-]?(?:\d+(?:\.\d+)?|NaN|Infinity))(%\))/,
     '$1' + pctDisplay + '$3'
@@ -1250,17 +1538,18 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
   if (!container || !data) return;
 
   var divKey = divisionKey || 'FINANCE';
+  var cleanDivLabel = stripDivisionOrdinal(divisionLabel || divKey);
   var isFinanceView = (divKey === 'FINANCE');
   var isFinanceOrCeo = (divKey === 'FINANCE' || (AppState.user && (AppState.user.role === 'CEO' || AppState.user.role === 'BOARD' || AppState.user.division === 'FINANCE')));
   var canSimulate = !!data.canSimulate && isFinanceView;
 
   var displayTitle = isFinanceView
-    ? 'Finance Order Utilization & In-App Alert Simulation'
-    : (escapeHtml(divisionLabel || divKey) + ' Alerts');
+    ? 'Finance Order Utilization & In-App Alerts'
+    : (escapeHtml(cleanDivLabel || divKey) + ' Alerts');
 
   var displaySubtitle = isFinanceView
-    ? 'Monitors order budget utilization across plant divisions. Triggers in-app alerts at <strong>20%, 40%, 60%, 80%, 90%, 95%</strong> thresholds.'
-    : ('In-app alerts for ' + escapeHtml(divisionLabel || divKey) + ' orders crossing 20%, 40%, 60%, 80%, 90%, or 95% budget utilization.');
+    ? 'In-app alerts for plant division orders crossing <strong>20%, 40%, 60%, 80%, 90%, or 95%</strong> budget utilization.'
+    : ('In-app alerts for orders crossing 20%, 40%, 60%, 80%, 90%, or 95% budget utilization.');
 
   var orders = data.orders || [];
   var inAppAlerts = data.inAppAlerts || [];
@@ -1276,7 +1565,7 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
     html += '  <svg class="finance-stop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>';
     html += '  <div class="finance-stop-content">';
     html += '    <h4>CRITICAL WARNING: 95% FINANCIAL STOP ACTIVE</h4>';
-    html += '    <p>One or more ' + (isFinanceView ? 'plant' : escapeHtml(divisionLabel || 'division')) + ' orders have reached or exceeded 95% budget utilization. Further financial commitments within this website are halted server-side.</p>';
+    html += '    <p>One or more ' + (isFinanceView ? 'plant' : escapeHtml(cleanDivLabel || 'division')) + ' orders have reached or exceeded 95% budget utilization. Further financial commitments within this website are halted server-side.</p>';
     html += '    <p class="finance-stop-disclaimer">External ERP Notice: The Automotive Mould Manufacturing Portal enforces this stop server-side on all operations within this portal. As an analytics and reporting system, it alerts plant managers and locks portal actions, but cannot stop transactions in external third-party accounting, procurement, banking, or ERP systems.</p>';
     html += '  </div>';
     html += '</div>';
@@ -1360,7 +1649,7 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
         html += '<tr class="' + (isOverBudget ? 'row-stopped row-over-budget' : (isStop ? 'row-stopped' : '')) + '">';
         html += '  <td>';
         html += '    <strong style="color:var(--navy);">' + escapeHtml(o.orderRef) + '</strong><br>';
-        html += '    <span style="font-size:11.5px;color:var(--slate);">' + escapeHtml(o.departmentLabel) + '</span>';
+        html += '    <span style="font-size:11.5px;color:var(--slate);">' + escapeHtml(stripDivisionOrdinal(o.departmentLabel)) + '</span>';
         html += '  </td>';
         html += '  <td><code>' + escapeHtml(o.budgetPeriod) + '</code></td>';
         html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:600;">₹' + approvedVal.toLocaleString('en-IN') + '</td>';
@@ -1454,8 +1743,8 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
     if (inAppAlerts.length === 0) {
       html += '<div class="alerts-empty-state">';
       html += '  <div class="alerts-empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:22px;height:22px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></div>';
-      html += '  <div class="alerts-empty-title">No Active Budget Alerts for ' + escapeHtml(divisionLabel || divKey) + '</div>';
-      html += '  <div class="alerts-empty-desc">All purchase orders for this division are within approved limits. In-app alerts will appear here when an order reaches 20%, 40%, 60%, 80%, 90%, or 95% budget utilization.</div>';
+      html += '  <div class="alerts-empty-title">No Active Budget Alerts for ' + escapeHtml(cleanDivLabel || divKey) + '</div>';
+      html += '  <div class="alerts-empty-desc">All purchase orders for this division are within approved limits. In-app alerts appear here when an order reaches 20%, 40%, 60%, 80%, 90%, or 95% budget utilization.</div>';
       html += '</div>';
     } else {
       html += renderInAppAlertCardsHtml(inAppAlerts, orders);
@@ -1546,7 +1835,7 @@ function renderInAppAlertCardsHtml(alerts, orders) {
     html += '      <strong style="color:' + (isOverBudget ? '#991b1b' : 'var(--navy)') + ';font-size:13.5px;">' + escapeHtml(a.orderRef) + '</strong>';
     html += '      <code style="font-size:11.5px;color:var(--slate);">' + escapeHtml(a.budgetPeriod) + '</code>';
     if (a.departmentLabel) {
-      html += '      <span style="font-size:11.5px;color:var(--slate);">(' + escapeHtml(a.departmentLabel) + ')</span>';
+      html += '      <span style="font-size:11.5px;color:var(--slate);">(' + escapeHtml(stripDivisionOrdinal(a.departmentLabel)) + ')</span>';
     }
     if (isOverBudget) {
       html += '      <span class="over-budget-badge">OVER BUDGET</span>';
@@ -1698,7 +1987,7 @@ function renderSmsPreviewModal(data) {
   html += '      <span><strong>Period:</strong> ' + escapeHtml(data.budgetPeriod) + '</span>';
   html += '    </div>';
   html += '    <div style="display:flex;justify-content:space-between;margin-bottom:4px;">';
-  html += '      <span><strong>Department:</strong> ' + escapeHtml(data.departmentLabel) + '</span>';
+  html += '      <span><strong>Department:</strong> ' + escapeHtml(stripDivisionOrdinal(data.departmentLabel)) + '</span>';
   html += '      <span><strong>Threshold:</strong> <span class="thresh-badge ' + (isRedAlert ? 'thresh-stop' : 'thresh-reached') + '">' + escapeHtml(data.threshold) + '%</span></span>';
   html += '    </div>';
   html += '    <div style="display:flex;justify-content:space-between;">';
@@ -2404,7 +2693,7 @@ function renderAdminUserAssignments(response) {
   var html = '';
   for (var i = 0; i < list.length; i++) {
     var u = list[i];
-    var divLabel = u.divisionLabel || 'All Authorized Divisions';
+    var divLabel = stripDivisionOrdinal(u.divisionLabel) || 'All Authorized Divisions';
     var iconSvg = getDivisionSvgIcon(u.divisionKey);
     var isPlaceholder = u.isPlaceholder === true;
     var isSuperAdmin = (u.email === 'sudarsandiwaghar11@gmail.com');
@@ -4517,7 +4806,7 @@ function renderPurchaseBillsWorkspaceView(data) {
     html += '      </div>';
     html += '    </div>';
     html += '    <div class="bom-filter-grid">';
-    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Department</label><select id="pb-filter-dept" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Departments</option>' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (bf.department === d.key ? ' selected' : '') + '>' + escapeHtml(d.label) + '</option>'; }).join('') + '</select></div>';
+    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Department</label><select id="pb-filter-dept" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Departments</option>' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (bf.department === d.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(d.label)) + '</option>'; }).join('') + '</select></div>';
     html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Supplier</label><select id="pb-filter-sup" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Suppliers</option>' + uniqueSuppliers.map(function(s) { return '<option value="' + escapeHtml(s) + '"' + (bf.supplier === s ? ' selected' : '') + '>' + escapeHtml(s) + '</option>'; }).join('') + '</select></div>';
     html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">PO / PR Link</label><select id="pb-filter-popr" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All PO / PR States</option><option value="HAS_PO"' + (bf.poPrStatus === 'HAS_PO' ? ' selected' : '') + '>Has PO Ref</option><option value="NO_PO"' + (bf.poPrStatus === 'NO_PO' ? ' selected' : '') + '>No Formal PO</option><option value="HAS_PR"' + (bf.poPrStatus === 'HAS_PR' ? ' selected' : '') + '>Has PR Linked</option><option value="NO_PR"' + (bf.poPrStatus === 'NO_PR' ? ' selected' : '') + '>PR Not Linked</option></select></div>';
     html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Approval / Payment Status</label><select id="pb-filter-status" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Statuses</option><option value="UNPAID_ACTIVE"' + (bf.paymentStatus === 'UNPAID_ACTIVE' ? ' selected' : '') + '>Unpaid / Open Balance</option>' + ['Draft','Document Review','Pending Finance Approval','Returned for Correction','On Hold','Approved / Cleared','Unpaid','Partially Paid','Paid','Rejected','Reversed'].map(function(s) { return '<option value="' + s + '"' + (bf.paymentStatus === s ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div>';
@@ -4595,7 +4884,7 @@ function renderPurchaseBillsWorkspaceView(data) {
     html += '  <div class="filter-panel">';
     html += '    <div class="filter-row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;">';
     html += '      <div class="search-input-wrap" style="width:300px;max-width:100%;"><input type="text" id="pb-pr-search" placeholder="Search PR #, item, spec (e.g. IT, tee joint, hose)…" value="' + escapeHtml(pf.search) + '" onkeyup="onFinancePrFilterChange()"></div>';
-    html += '      <div style="display:flex;gap:8px;align-items:center;"><select id="pb-pr-dept" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onFinancePrFilterChange()"><option value="ALL">All Departments</option>' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (pf.department === d.key ? ' selected' : '') + '>' + escapeHtml(d.label) + '</option>'; }).join('') + '</select>';
+    html += '      <div style="display:flex;gap:8px;align-items:center;"><select id="pb-pr-dept" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onFinancePrFilterChange()"><option value="ALL">All Departments</option>' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (pf.department === d.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(d.label)) + '</option>'; }).join('') + '</select>';
     html += '      <select id="pb-pr-status" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onFinancePrFilterChange()"><option value="ALL">All Statuses</option>' + ['Draft','Submitted','Finance Review','Returned for Correction','Approved','Rejected','Ordered','Bill Received','Partially Paid','Paid','Cancelled'].map(function(s) { return '<option value="' + s + '"' + (pf.status === s ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div>';
     html += '    </div>';
     html += '  </div>';
@@ -4784,7 +5073,7 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:10px;">';
   html += '    <div class="form-group"><label>Bill Mode *</label><select id="pbf-mode" class="form-control" onchange="togglePurchaseBillModeFields()"><option value="PO_BACKED"' + (defMode === 'PO_BACKED' ? ' selected' : '') + '>PO-Backed Bill (Steel, Mould, Components)</option><option value="NON_PO"' + (defMode === 'NON_PO' ? ' selected' : '') + '>Non-PO Bill (Porter, Courier, Misc)</option></select></div>';
   html += '    <div class="form-group"><label>Category *</label><select id="pbf-cat" class="form-control" onchange="togglePurchaseBillModeFields()">' + ['STEEL_RAW_MATERIAL','MOULD_PURCHASE','COMPONENT_SERVICE','IT_EQUIPMENT','CONSUMABLES','PORTER_DELIVERY','COURIER_CHARGES','UTILITY_MISC','OTHER'].map(function(c) { return '<option value="' + c + '"' + (defCat === c ? ' selected' : '') + '>' + c + '</option>'; }).join('') + '</select></div>';
-  html += '    <div class="form-group"><label>Department *</label><select id="pbf-dept" class="form-control">' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (defDept === d.key ? ' selected' : '') + '>' + escapeHtml(d.label) + '</option>'; }).join('') + '</select></div>';
+  html += '    <div class="form-group"><label>Department *</label><select id="pbf-dept" class="form-control">' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (defDept === d.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(d.label)) + '</option>'; }).join('') + '</select></div>';
   html += '    <div class="form-group"><label>Supplier / Service Provider *</label><input id="pbf-supplier" list="pb-sup-datalist" class="form-control" required value="' + escapeHtml(defSupplier) + '"><datalist id="pb-sup-datalist">' + (cats.suppliers || []).map(function(s) { return '<option value="' + escapeHtml(s.supplierName) + '">'; }).join('') + '</datalist></div>';
   html += '    <div class="form-group"><label>Bill / Invoice Number *</label><input id="pbf-billno" class="form-control" required value="' + escapeHtml(existing ? existing.billNumber : '') + '"></div>';
   html += '    <div class="form-group"><label>Bill Date *</label><input id="pbf-billdate" type="date" class="form-control" required value="' + escapeHtml(existing ? existing.billDate : '') + '"></div>';
@@ -5238,7 +5527,7 @@ function openOcrFieldCorrectionModal(entityType, entityId, fieldKey, isDemo) {
   html += '<form onsubmit="event.preventDefault(); submitOcrFieldCorrection(\'' + escapeHtml(entityType) + '\', decodeURIComponent(\'' + encId + '\'), decodeURIComponent(\'' + encFk + '\'), ' + (isDemo ? 'true' : 'false') + ');">';
   if (fieldKey === 'department') {
     var depts = (PurchaseBillsState.data && PurchaseBillsState.data.catalogs && PurchaseBillsState.data.catalogs.departments) || [];
-    html += '  <div class="form-group"><label>Confirmed Plant Department *</label><select id="ocr-rev-val" class="form-control">' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '">' + escapeHtml(d.label) + '</option>'; }).join('') + '</select></div>';
+    html += '  <div class="form-group"><label>Confirmed Plant Department *</label><select id="ocr-rev-val" class="form-control">' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '">' + escapeHtml(stripDivisionOrdinal(d.label)) + '</option>'; }).join('') + '</select></div>';
   } else {
     html += '  <div class="form-group"><label>Confirmed / Corrected Value (Optional if noting variance)</label><input id="ocr-rev-val" class="form-control" placeholder="Enter confirmed value from scan"></div>';
   }
@@ -5401,7 +5690,7 @@ function renderDeptPrView(data) {
 
   var html = '<div class="view-header" style="margin-bottom:16px;">';
   html += '  <div>';
-  html += '    <div class="landing-badge" style="margin-bottom:8px;">' + (data.isFinance ? 'Finance &amp; Admin Scope' : ('Department Isolated · ' + escapeHtml(data.departmentLabel || data.department))) + '</div>';
+  html += '    <div class="landing-badge" style="margin-bottom:8px;">' + (data.isFinance ? 'Finance &amp; Admin Scope' : ('Department Isolated · ' + escapeHtml(stripDivisionOrdinal(data.departmentLabel) || data.department))) + '</div>';
   html += '    <h1 class="view-header-title" style="margin:0;font-size:22px;">Purchase Requests</h1>';
   html += '    <p class="view-header-desc" style="margin-top:4px;">Save Drafts, submit requests to Finance, revise Returned requests, and track status history. Confidential vendor rates &amp; other departments\' bills remain server-isolated.</p>';
   html += '  </div>';
@@ -5515,7 +5804,7 @@ function openPurchaseRequestFormModal(prId, fromDeptView) {
   html += '<form onsubmit="event.preventDefault(); submitPurchaseRequestForm(\'' + (fromDeptView ? '1' : '0') + '\', true);">';
   html += '  <input type="hidden" id="prf-prid" value="' + escapeHtml(defPrId) + '">';
   html += '  <div class="admin-form-grid" style="grid-template-columns:1fr 1fr;gap:10px;">';
-  html += '    <div class="form-group"><label>Department *</label><select id="prf-dept" class="form-control">' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (existing && existing.department === d.key ? ' selected' : '') + '>' + escapeHtml(d.label) + '</option>'; }).join('') + '</select></div>';
+  html += '    <div class="form-group"><label>Department *</label><select id="prf-dept" class="form-control">' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (existing && existing.department === d.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(d.label)) + '</option>'; }).join('') + '</select></div>';
   html += '    <div class="form-group"><label>Category *</label><select id="prf-cat" class="form-control">' + ['IT_EQUIPMENT','CONSUMABLES','STEEL_RAW_MATERIAL','MOULD_COMPONENT','TOOLING_SERVICE','PORTER_DELIVERY','COURIER_CHARGES','OTHER'].map(function(c) { return '<option value="' + c + '"' + (existing && existing.category === c ? ' selected' : '') + '>' + c + '</option>'; }).join('') + '</select></div>';
   html += '    <div class="form-group"><label>Item Name *</label><input id="prf-title" class="form-control" required value="' + escapeHtml(existing ? existing.itemTitle : '') + '" placeholder="e.g. Compact Office PC / Hydraulic Male Tee Joint"></div>';
   html += '    <div class="form-group"><label>Technical Specification</label><input id="prf-spec" class="form-control" value="' + escapeHtml(existing ? existing.specification : '') + '" placeholder="e.g. 16GB RAM i5 / 3/8 BSP High-Pressure Hose"></div>';
@@ -6083,7 +6372,7 @@ function renderFinanceApprovalsWorkspaceView(data) {
   html += '    <div class="bom-filter-grid">';
   html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Status</label><select id="fa-filter-status" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onFinanceApprovalFilterChange()"><option value="ALL">All Queue Statuses</option>' + statusOptions.map(function(s) { return '<option value="' + escapeHtml(s) + '"' + (f.status === s ? ' selected' : '') + '>' + escapeHtml(s) + '</option>'; }).join('') + '</select></div>';
   html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Supplier / Requester</label><select id="fa-filter-party" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onFinanceApprovalFilterChange()"><option value="ALL">All</option>' + partyOptions.map(function(p) { return '<option value="' + escapeHtml(p) + '"' + (f.party === p ? ' selected' : '') + '>' + escapeHtml(p) + '</option>'; }).join('') + '</select></div>';
-  html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Department</label><select id="fa-filter-dept" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onFinanceApprovalFilterChange()"><option value="ALL">All Departments</option>' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (f.department === d.key ? ' selected' : '') + '>' + escapeHtml(d.label) + '</option>'; }).join('') + '</select></div>';
+  html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Department</label><select id="fa-filter-dept" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onFinanceApprovalFilterChange()"><option value="ALL">All Departments</option>' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (f.department === d.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(d.label)) + '</option>'; }).join('') + '</select></div>';
   html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date From</label><input id="fa-filter-from" type="date" class="form-control" style="padding:6px 8px;font-size:12px;" value="' + escapeHtml(f.dateFrom) + '" onchange="onFinanceApprovalFilterChange()"></div>';
   html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date To</label><input id="fa-filter-to" type="date" class="form-control" style="padding:6px 8px;font-size:12px;" value="' + escapeHtml(f.dateTo) + '" onchange="onFinanceApprovalFilterChange()"></div>';
   html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">PO / PR Reference</label><input id="fa-filter-ref" class="form-control" style="padding:6px 8px;font-size:12px;" value="' + escapeHtml(f.poPrRef) + '" placeholder="PO- / PR-" onkeyup="onFinanceApprovalFilterChange()"></div>';
