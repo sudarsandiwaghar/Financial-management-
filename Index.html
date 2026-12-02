@@ -455,6 +455,13 @@
           <span class="sidebar-link-badge" id="badge-purchase-bills-count">FIN</span>
         </div>
 
+        <!-- Finance-Only Approval Queues Link -->
+        <div class="sidebar-link" id="nav-item-finance-approvals" style="display:none;" onclick="navigateToFinanceApprovalsView()">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>
+          <span class="sidebar-link-text">Finance Approvals</span>
+          <span class="sidebar-link-badge" id="badge-finance-approvals-count">0</span>
+        </div>
+
         <!-- Department-Scoped Purchase Requests Link -->
         <div class="sidebar-link" id="nav-item-dept-pr" style="display:none;" onclick="navigateToDeptPrView()">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 12l2 2 4-4"/></svg></span>
@@ -701,6 +708,18 @@
             <div class="view-loading-box">
               <div class="view-loading-spinner"></div>
               <span>Loading Finance Purchase Bills, POs, Non-PO cycles, and Purchase Requests…</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 3E-2: FINANCE APPROVAL QUEUES (PRs & PURCHASE BILLS)
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-finance-approvals" class="landing-view" style="display:none;">
+          <div id="finance-approvals-content">
+            <div class="view-loading-box">
+              <div class="view-loading-spinner"></div>
+              <span>Loading Finance review &amp; approval queues…</span>
             </div>
           </div>
         </section>

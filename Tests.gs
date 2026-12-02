@@ -818,18 +818,64 @@ function runAllAccessPolicyTests() {
   var porterDemo = demoSnap.bills.filter(function(b) { return b.billId === 'DEMO-BILL-07'; })[0];
   var courierDemo = demoSnap.bills.filter(function(b) { return b.billId === 'DEMO-BILL-06'; })[0];
   var rcmAndTermsOk = Boolean(porterDemo && porterDemo.totalAmount === 10453 && porterDemo.reverseChargeTaxAmount === 522.64 &&
-    porterDemo.paymentStatus === 'Pending Approval' && porterDemo.settlementStatus === 'UNSETTLED' &&
+    porterDemo.approvalStatus === 'Document Review' && porterDemo.paymentStatus === 'Unpaid' &&
+    porterDemo.settlementStatus === 'UNSETTLED' &&
     porterDemo.paymentTermLabel && porterDemo.paymentRunCadence === '15_DAY_PAYMENT_RUN' &&
     courierDemo && courierDemo.totalAmount === 127237.75 && courierDemo.cgstAmount === 9704.57 &&
     courierDemo.sgstAmount === 9704.57 && courierDemo.paymentMethod === 'CREDIT_TRANSFER' && courierDemo.paidAmount === 0);
-  record('Sample PDF Bundles: Porter RCM tax (522.64) kept separate from supplier payable (10453) & Courier/Porter remain unsettled',
+  record('Sample PDF Bundles: Porter RCM tax (522.64) kept separate from supplier payable (10453) & Courier/Porter remain Unpaid',
     rcmAndTermsOk, 'PorterPayable=' + (porterDemo && porterDemo.totalAmount) + ', RCM=' + (porterDemo && porterDemo.reverseChargeTaxAmount));
 
-  // 58. PR Workflow Partially Paid State Machine Support
-  var prStatusesOk = PURCHASE_CONSTANTS.PR_STATUSES.indexOf('Partially Paid') !== -1 &&
+  // 58. PR Workflow Return & Partially Paid State Machine Support
+  var prStatusesOk = PURCHASE_CONSTANTS.PR_STATUSES.indexOf('Returned for Correction') !== -1 &&
+    PURCHASE_CONSTANTS.PR_STATUSES.indexOf('Partially Paid') !== -1 &&
     PURCHASE_CONSTANTS.PR_STATUSES.indexOf('Paid') !== -1;
-  record('Purchase Request Workflow: PR status flow supports Bill Received -> Partially Paid -> Paid',
+  record('Purchase Request Workflow: PR status flow supports Returned for Correction -> Bill Received -> Partially Paid -> Paid',
     prStatusesOk, 'Statuses=' + PURCHASE_CONSTANTS.PR_STATUSES.join(' -> '));
+
+  // 59. Bill OCR Review vs Approval & Payment Separation + Blocker Guard
+  var blockedOcrBill = normalizeBillLifecycleFields_({
+    billId: 'BILL-TST-BLOCK', billMode: 'PO_BACKED', supplierName: 'Apex Steels Pvt Ltd',
+    billNumber: 'INV-BLK-1', billDate: '2026-12-01', department: 'PRODUCTION', poRef: 'PO-STL-10',
+    poApprovedAmount: 100000, totalAmount: 50000, paidAmount: 0, reviewStatus: 'OCR_REVIEW_REQUIRED',
+    uncertainFields: [{ fieldKey: 'billDate', reviewed: false }]
+  });
+  var ocrCheck = billHasUnresolvedReviewBlockers_(blockedOcrBill, { POSTL10: { poAmount: 100000, billedToDate: 50000 } });
+  var varBlockedBill = normalizeBillLifecycleFields_({
+    billId: 'BILL-TST-VAR', billMode: 'PO_BACKED', supplierName: 'Apex Steels Pvt Ltd',
+    billNumber: 'INV-VAR-1', billDate: '2026-12-01', department: 'PRODUCTION', poRef: 'PO-STL-10',
+    poApprovedAmount: 58824, totalAmount: 76676, paidAmount: 0, reviewStatus: 'PO_VARIANCE_REVIEW',
+    varianceApproved: false
+  });
+  var varCheck = billHasUnresolvedReviewBlockers_(varBlockedBill, { POSTL10: { poAmount: 58824, billedToDate: 76676 } });
+  var clearedSep = normalizeBillLifecycleFields_({
+    billId: 'BILL-TST-CLR', totalAmount: 20000, paidAmount: 0, approvalStatus: 'Approved / Cleared', recordState: 'LOCKED_APPROVED'
+  });
+  record('Bill Separation & Guards: Open OCR/PO variance blocked from approval and Cleared bills stay Unpaid until paid',
+    (blockedOcrBill.approvalStatus === 'Document Review' && ocrCheck.blocked === true && ocrCheck.code === 'OCR_REVIEW_BLOCKED') &&
+    (varCheck.blocked === true && varCheck.code === 'PO_VARIANCE_BLOCKED') &&
+    (clearedSep.approvalStatus === 'Approved / Cleared' && clearedSep.paymentStatus === 'Unpaid'),
+    'OCR=' + ocrCheck.code + ', Var=' + varCheck.code + ', ClearedPay=' + clearedSep.paymentStatus);
+
+  // 60. Demo Fixture Isolation Guard (Cannot Be Approved or Transitioned)
+  var demoApproveDenied = approveOrRejectPurchaseBillForUser(finUser, 'DEMO-BILL-01', 'APPROVE', 'Attempt');
+  var demoPrDenied = transitionPurchaseRequestForUser(finUser, { prId: 'DEMO-PR-492', targetStatus: 'Approved' });
+  record('Demo Fixture Isolation: DEMO-BILL-01 and DEMO-PR-492 rejected from live Finance approvals',
+    (demoApproveDenied && !demoApproveDenied.ok && demoApproveDenied.error.code === 'DEMO_ISOLATED') &&
+    (demoPrDenied && !demoPrDenied.ok && demoPrDenied.error.code === 'DEMO_ISOLATED'),
+    'DemoBill=' + (demoApproveDenied.error && demoApproveDenied.error.code) + ', DemoPr=' + (demoPrDenied.error && demoPrDenied.error.code));
+
+  // 61. Finance-Only Server Enforcement on New Approval / Migration Endpoints
+  var nonFinDecide = approveOrRejectPurchaseBillForUser(itUser, 'BILL-TST-1', 'HOLD', 'Test');
+  var nonFinDocRev = completePurchaseBillDocumentReviewForUser(itUser, 'BILL-TST-1', 'Test');
+  var nonFinVar = resolvePurchaseBillVarianceForUser(itUser, { billId: 'BILL-TST-1', varianceReason: 'Test' });
+  var nonFinMig = migratePurchaseWorkflowSchemaForUser(itUser);
+  record('Finance Approval RBAC: Non-Finance roles blocked on Approve/Hold/DocReview/Variance/Schema endpoints',
+    (!nonFinDecide.ok && nonFinDecide.error.code === 'FORBIDDEN') &&
+    (!nonFinDocRev.ok && nonFinDocRev.error.code === 'FORBIDDEN') &&
+    (!nonFinVar.ok && nonFinVar.error.code === 'FORBIDDEN') &&
+    (!nonFinMig.ok && nonFinMig.error.code === 'FORBIDDEN'),
+    'Hold=' + nonFinDecide.error.code + ', DocRev=' + nonFinDocRev.error.code + ', Var=' + nonFinVar.error.code + ', Mig=' + nonFinMig.error.code);
 
   var totalTests = results.length;
   var passedTests = results.filter(function(r) { return r.passed; }).length;

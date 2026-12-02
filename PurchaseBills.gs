@@ -37,7 +37,10 @@ var PURCHASE_BILL_HEADERS = [
   'Payment_Status', 'Record_State', 'Variance_Approved', 'Variance_Amount',
   'Variance_Reason', 'Variance_Approved_By', 'Supersedes_Bill_ID', 'Reversed_By_ID',
   'Attachment_File_ID', 'Attachment_URL', 'Attachment_Name', 'Notes',
-  'Created_By', 'Created_At', 'Approved_By', 'Approved_At', 'Updated_By', 'Updated_At'
+  'Created_By', 'Created_At', 'Approved_By', 'Approved_At', 'Updated_By', 'Updated_At',
+  'Approval_Status', 'Payment_Only_Status', 'Review_Status', 'Approval_Note',
+  'Rejection_Reason', 'Rejected_By', 'Rejected_At', 'Hold_Reason', 'Held_By', 'Held_At',
+  'Return_Note', 'Returned_By', 'Returned_At', 'Doc_Review_Completed_By', 'Doc_Review_Completed_At'
 ];
 
 var PURCHASE_REQUEST_HEADERS = [
@@ -48,7 +51,8 @@ var PURCHASE_REQUEST_HEADERS = [
   'PO_Supplier', 'Linked_Bill_IDs', 'Billed_Amount_Total', 'Paid_Amount_Total',
   'Attachment_File_ID', 'Attachment_URL', 'Attachment_Name', 'Finance_Reviewer',
   'Finance_Review_Notes', 'Rejection_Reason', 'Approved_By', 'Approved_At',
-  'Created_By', 'Created_At', 'Updated_By', 'Updated_At'
+  'Created_By', 'Created_At', 'Updated_By', 'Updated_At',
+  'Return_Note', 'Returned_By', 'Returned_At', 'Finance_Reviewed_At'
 ];
 
 var PURCHASE_PAYMENT_HEADERS = [
@@ -73,9 +77,23 @@ var PURCHASE_CONSTANTS = {
     'IT_EQUIPMENT', 'CONSUMABLES', 'STEEL_RAW_MATERIAL',
     'MOULD_COMPONENT', 'TOOLING_SERVICE', 'PORTER_DELIVERY', 'COURIER_CHARGES', 'OTHER'
   ],
-  BILL_STATUSES: ['Draft', 'Pending Approval', 'Approved', 'Partially Paid', 'Paid', 'Rejected', 'Reversed'],
-  PR_STATUSES: ['Draft', 'Submitted', 'Finance Review', 'Approved', 'Rejected', 'Ordered', 'Bill Received', 'Partially Paid', 'Paid', 'Cancelled'],
-  REVIEW_STATUSES: ['VERIFIED', 'OCR_REVIEW_REQUIRED', 'PO_VARIANCE_REVIEW', 'PR_LINK_CONFIRMATION_NEEDED', 'DEPARTMENT_CONFIRMATION_NEEDED', 'REVIEWED_CORRECTED'],
+  BILL_APPROVAL_STATUSES: [
+    'Draft', 'Document Review', 'Pending Finance Approval',
+    'Returned for Correction', 'On Hold', 'Approved / Cleared', 'Rejected', 'Reversed'
+  ],
+  BILL_PAYMENT_STATUSES: ['Unpaid', 'Partially Paid', 'Paid', 'Reversed'],
+  BILL_STATUSES: [
+    'Draft', 'Document Review', 'Pending Finance Approval',
+    'Returned for Correction', 'On Hold', 'Approved / Cleared', 'Rejected', 'Reversed'
+  ],
+  PR_STATUSES: [
+    'Draft', 'Submitted', 'Finance Review', 'Returned for Correction',
+    'Approved', 'Rejected', 'Ordered', 'Bill Received', 'Partially Paid', 'Paid', 'Cancelled'
+  ],
+  REVIEW_STATUSES: [
+    'VERIFIED', 'OCR_REVIEW_REQUIRED', 'PO_VARIANCE_REVIEW', 'PO_VARIANCE_APPROVED',
+    'PR_LINK_CONFIRMATION_NEEDED', 'DEPARTMENT_CONFIRMATION_NEEDED', 'REVIEWED_CORRECTED'
+  ],
   SETTLEMENT_STATUSES: ['UNSETTLED', 'PARTIALLY_SETTLED', 'SETTLED'],
   PAYMENT_METHODS: ['CREDIT_TRANSFER', 'NEFT_RTGS', 'UPI', 'CHEQUE', 'CASH', 'OTHER'],
   CURRENCIES: ['INR', 'USD', 'EUR', 'GBP', 'JPY', 'CHF'],
@@ -318,6 +336,152 @@ function mergeByImmutableId_(propList, sheetRows, idField, rowMapper) {
   return order.map(function(id) { return byId[id]; });
 }
 
+function normalizeBillPaymentOnlyStatus_(rawPaymentStatus, approvalStatus, paidAmt, totAmt, recordState) {
+  var paid = purchaseRound2_(Number(paidAmt) || 0);
+  var total = purchaseRound2_(Number(totAmt) || 0);
+  var rawPay = purchaseTrim_(rawPaymentStatus);
+  var app = purchaseTrim_(approvalStatus);
+  if (app === 'Reversed' || recordState === 'REVERSED' || rawPay === 'Reversed') {
+    return 'Reversed';
+  }
+  if (total > 0 && paid >= total - 0.01) {
+    return 'Paid';
+  }
+  if (paid > 0) {
+    return 'Partially Paid';
+  }
+  if (rawPay === 'Paid' && paid > 0) return 'Paid';
+  if (rawPay === 'Partially Paid' && paid > 0) return 'Partially Paid';
+  return 'Unpaid';
+}
+
+function normalizeBillApprovalStatus_(rawApprovalStatus, rawPaymentStatus, recordState, reviewStatus, uncertainFields) {
+  var explicit = purchaseTrim_(rawApprovalStatus);
+  if (PURCHASE_CONSTANTS.BILL_APPROVAL_STATUSES.indexOf(explicit) !== -1) {
+    return explicit;
+  }
+  var legacy = purchaseTrim_(rawPaymentStatus);
+  if (recordState === 'REVERSED' || legacy === 'Reversed') return 'Reversed';
+  if (recordState === 'REJECTED' || legacy === 'Rejected') return 'Rejected';
+  if (recordState === 'ON_HOLD' || legacy === 'On Hold') return 'On Hold';
+  if (legacy === 'Returned for Correction') return 'Returned for Correction';
+  if (legacy === 'Approved' || legacy === 'Approved / Cleared' || legacy === 'Partially Paid' || legacy === 'Paid' ||
+      recordState === 'LOCKED_APPROVED' || recordState === 'LOCKED_PAID') {
+    return 'Approved / Cleared';
+  }
+  if (legacy === 'Draft') return 'Draft';
+  if (legacy === 'Document Review') return 'Document Review';
+  var rv = purchaseTrim_(reviewStatus);
+  var hasOpenOcr = Array.isArray(uncertainFields) && uncertainFields.some(function(u) { return u && !u.reviewed; });
+  if (hasOpenOcr || rv === 'OCR_REVIEW_REQUIRED' || rv === 'PO_VARIANCE_REVIEW' ||
+      rv === 'PR_LINK_CONFIRMATION_NEEDED' || rv === 'DEPARTMENT_CONFIRMATION_NEEDED') {
+    return 'Document Review';
+  }
+  return 'Pending Finance Approval';
+}
+
+function normalizeBillLifecycleFields_(b) {
+  if (!b || typeof b !== 'object') return b;
+  var baseAmt = purchaseRound2_(Number(b.baseAmount) || 0);
+  var taxAmt = purchaseRound2_(Number(b.taxAmount) || 0);
+  var totAmt = purchaseRound2_(Number(b.totalAmount) || (baseAmt + taxAmt));
+  var paidAmt = purchaseRound2_(Number(b.paidAmount) || 0);
+  var recState = purchaseTrim_(b.recordState) || 'ACTIVE';
+  var approvalStatus = normalizeBillApprovalStatus_(b.approvalStatus, b.paymentStatus, recState, b.reviewStatus, b.uncertainFields);
+  var paymentStatus = normalizeBillPaymentOnlyStatus_(b.paymentOnlyStatus || b.paymentStatus, approvalStatus, paidAmt, totAmt, recState);
+
+  b.baseAmount = baseAmt;
+  b.taxAmount = taxAmt;
+  b.totalAmount = totAmt;
+  b.paidAmount = paidAmt;
+  b.balanceDue = Math.max(0, purchaseRound2_(totAmt - paidAmt));
+  b.approvalStatus = approvalStatus;
+  b.paymentOnlyStatus = paymentStatus;
+  b.paymentStatus = paymentStatus;
+  b.settlementStatus = paymentStatus === 'Paid' ? 'SETTLED' : (paidAmt > 0 ? 'PARTIALLY_SETTLED' : 'UNSETTLED');
+  b.reviewStatus = purchaseTrim_(b.reviewStatus) || 'VERIFIED';
+  b.approvalNote = purchaseTrim_(b.approvalNote);
+  b.rejectionReason = purchaseTrim_(b.rejectionReason);
+  b.holdReason = purchaseTrim_(b.holdReason);
+  b.heldBy = purchaseTrim_(b.heldBy);
+  b.heldAt = purchaseTrim_(b.heldAt);
+  b.returnNote = purchaseTrim_(b.returnNote);
+  b.returnedBy = purchaseTrim_(b.returnedBy);
+  b.returnedAt = purchaseTrim_(b.returnedAt);
+  b.rejectedBy = purchaseTrim_(b.rejectedBy);
+  b.rejectedAt = purchaseTrim_(b.rejectedAt);
+  b.docReviewCompletedBy = purchaseTrim_(b.docReviewCompletedBy);
+  b.docReviewCompletedAt = purchaseTrim_(b.docReviewCompletedAt);
+  return b;
+}
+
+function getEffectiveBillApprovalStatus_(b) {
+  if (!b) return 'Document Review';
+  return normalizeBillApprovalStatus_(b.approvalStatus, b.paymentStatus, b.recordState, b.reviewStatus, b.uncertainFields);
+}
+
+function getEffectiveBillPaymentStatus_(b) {
+  if (!b) return 'Unpaid';
+  var app = getEffectiveBillApprovalStatus_(b);
+  return normalizeBillPaymentOnlyStatus_(b.paymentOnlyStatus || b.paymentStatus, app, b.paidAmount, b.totalAmount, b.recordState);
+}
+
+function isBillActiveForTotals_(b) {
+  if (!b) return false;
+  var app = getEffectiveBillApprovalStatus_(b);
+  return b.recordState !== 'REVERSED' && app !== 'Rejected' && app !== 'Reversed' &&
+    b.paymentStatus !== 'Rejected' && b.paymentStatus !== 'Reversed';
+}
+
+function billHasUnresolvedReviewBlockers_(bill, poMap) {
+  if (!bill) return { blocked: true, code: 'NOT_FOUND', message: 'Purchase Bill was not found.' };
+  if (bill.isDemoRecord || String(bill.billId).indexOf('DEMO-') === 0) {
+    return { blocked: true, code: 'DEMO_ISOLATED', message: 'Demo Sample PDF fixtures are isolated and cannot be approved as live records.' };
+  }
+  if (!purchaseTrim_(bill.supplierName) || !purchaseTrim_(bill.billNumber) || !parsePurchaseDateIso_(bill.billDate) ||
+      !validatePurchaseDepartmentKey_(bill.department) || !(Number(bill.totalAmount) > 0)) {
+    return { blocked: true, code: 'INCOMPLETE_BILL', message: 'Incomplete bill: supplier, bill number, valid bill date, department, and positive total amount are required before approval.' };
+  }
+  if (bill.billMode === 'PO_BACKED') {
+    if (!purchaseTrim_(bill.poRef)) {
+      return { blocked: true, code: 'PO_REQUIRED', message: 'PO-backed bills require a linked PO reference before approval.' };
+    }
+    var poLiveAmt = Number(bill.poApprovedAmountLive || bill.poApprovedAmount) || 0;
+    if (poLiveAmt <= 0) {
+      return { blocked: true, code: 'PO_AMOUNT_REQUIRED', message: 'PO-backed bills require a valid approved PO amount before approval.' };
+    }
+    var billedToDate = (poMap && poMap[normalizePurchaseMatchKey_(bill.poRef)]) ? poMap[normalizePurchaseMatchKey_(bill.poRef)].billedToDate : Number(bill.poBilledToDate || bill.totalAmount);
+    var approvedVarTotal = (poMap && poMap[normalizePurchaseMatchKey_(bill.poRef)])
+      ? (Number(poMap[normalizePurchaseMatchKey_(bill.poRef)].approvedVarianceTotal) || 0)
+      : ((bill.varianceApproved && purchaseTrim_(bill.varianceReason)) ? (Number(bill.varianceAmount) || 0) : 0);
+    var allowedPoCeiling = purchaseRound2_(poLiveAmt + approvedVarTotal);
+    if (billedToDate > allowedPoCeiling + 0.01 && (!bill.varianceApproved || !purchaseTrim_(bill.varianceReason))) {
+      return { blocked: true, code: 'PO_VARIANCE_BLOCKED', message: 'PO variance exceeds approved PO ceiling (' + billedToDate + ' > ' + poLiveAmt + '). Resolve variance or explicitly approve variance with a documented reason first.' };
+    }
+  } else {
+    if (!purchaseTrim_(bill.nonPoReason)) {
+      return { blocked: true, code: 'REASON_REQUIRED', message: 'Non-PO bills require an explicit documented business reason before approval.' };
+    }
+    if (bill.category === 'PORTER_DELIVERY' && ((!bill.servicePeriodStart && !bill.servicePeriodEnd) || !bill.dueDate)) {
+      return { blocked: true, code: 'INCOMPLETE_BILL', message: 'Porter delivery bills require service period dates and a policy due date before approval.' };
+    }
+    if (bill.category === 'COURIER_CHARGES' && ((!bill.servicePeriodStart && !bill.servicePeriodEnd) || !(bill.creditDueDate || bill.dueDate) || !purchaseTrim_(bill.creditSettlementRef))) {
+      return { blocked: true, code: 'INCOMPLETE_BILL', message: 'Courier credit-transfer bills require service dates, settlement due date, and settlement reference before approval.' };
+    }
+  }
+  if (Array.isArray(bill.uncertainFields) && bill.uncertainFields.some(function(u) { return u && !u.reviewed; })) {
+    return { blocked: true, code: 'OCR_REVIEW_BLOCKED', message: 'Unresolved OCR / document uncertainty remains. Review all flagged fields before Finance approval.' };
+  }
+  var rv = purchaseTrim_(bill.reviewStatus);
+  if (rv === 'OCR_REVIEW_REQUIRED' || rv === 'DEPARTMENT_CONFIRMATION_NEEDED' || rv === 'PR_LINK_CONFIRMATION_NEEDED') {
+    return { blocked: true, code: 'DOC_REVIEW_BLOCKED', message: 'Document review status (' + rv + ') is not resolved. Complete OCR/document review before Finance approval.' };
+  }
+  if (rv === 'PO_VARIANCE_REVIEW' && (!bill.varianceApproved || !purchaseTrim_(bill.varianceReason))) {
+    return { blocked: true, code: 'PO_VARIANCE_BLOCKED', message: 'PO discrepancy (' + rv + ') requires Finance variance resolution or explicit variance approval with a reason before bill clearance.' };
+  }
+  return { blocked: false };
+}
+
 function loadAllPurchaseBills_() {
   var propList = getPurchaseJsonArrayProp_(PROP_KEYS.PURCHASE_BILLS_STORE);
   var wb = (typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null;
@@ -327,7 +491,7 @@ function loadAllPurchaseBills_() {
     var taxAmt = parseMouldNum(r.Tax_Amount);
     var totAmt = parseMouldNum(r.Total_Amount) || purchaseRound2_(baseAmt + taxAmt);
     var paidAmt = parseMouldNum(r.Paid_Amount);
-    return {
+    return normalizeBillLifecycleFields_({
       billId: purchaseTrim_(r.Bill_ID),
       billMode: purchaseTrim_(r.Bill_Mode) || 'PO_BACKED',
       category: purchaseTrim_(r.Category) || 'OTHER',
@@ -359,7 +523,10 @@ function loadAllPurchaseBills_() {
       totalAmount: totAmt,
       paidAmount: paidAmt,
       balanceDue: Math.max(0, purchaseRound2_(totAmt - paidAmt)),
-      paymentStatus: purchaseTrim_(r.Payment_Status) || 'Pending Approval',
+      approvalStatus: purchaseTrim_(r.Approval_Status),
+      paymentOnlyStatus: purchaseTrim_(r.Payment_Only_Status),
+      paymentStatus: purchaseTrim_(r.Payment_Status),
+      reviewStatus: purchaseTrim_(r.Review_Status) || 'VERIFIED',
       recordState: purchaseTrim_(r.Record_State) || 'ACTIVE',
       varianceApproved: String(r.Variance_Approved).toUpperCase() === 'TRUE' || r.Variance_Approved === true,
       varianceAmount: parseMouldNum(r.Variance_Amount),
@@ -371,14 +538,26 @@ function loadAllPurchaseBills_() {
       attachmentUrl: purchaseTrim_(r.Attachment_URL),
       attachmentName: purchaseTrim_(r.Attachment_Name),
       notes: purchaseTrim_(r.Notes),
+      approvalNote: purchaseTrim_(r.Approval_Note),
+      rejectionReason: purchaseTrim_(r.Rejection_Reason),
+      rejectedBy: purchaseTrim_(r.Rejected_By),
+      rejectedAt: purchaseTrim_(r.Rejected_At),
+      holdReason: purchaseTrim_(r.Hold_Reason),
+      heldBy: purchaseTrim_(r.Held_By),
+      heldAt: purchaseTrim_(r.Held_At),
+      returnNote: purchaseTrim_(r.Return_Note),
+      returnedBy: purchaseTrim_(r.Returned_By),
+      returnedAt: purchaseTrim_(r.Returned_At),
+      docReviewCompletedBy: purchaseTrim_(r.Doc_Review_Completed_By),
+      docReviewCompletedAt: purchaseTrim_(r.Doc_Review_Completed_At),
       createdBy: purchaseTrim_(r.Created_By),
       createdAt: purchaseTrim_(r.Created_At),
       approvedBy: purchaseTrim_(r.Approved_By),
       approvedAt: purchaseTrim_(r.Approved_At),
       updatedBy: purchaseTrim_(r.Updated_By),
       updatedAt: purchaseTrim_(r.Updated_At)
-    };
-  });
+    });
+  }).map(normalizeBillLifecycleFields_);
 }
 
 function loadAllPurchaseRequests_() {
@@ -420,7 +599,11 @@ function loadAllPurchaseRequests_() {
       attachmentUrl: purchaseTrim_(r.Attachment_URL),
       attachmentName: purchaseTrim_(r.Attachment_Name),
       financeReviewer: purchaseTrim_(r.Finance_Reviewer),
+      financeReviewedAt: purchaseTrim_(r.Finance_Reviewed_At),
       financeReviewNotes: purchaseTrim_(r.Finance_Review_Notes),
+      returnNote: purchaseTrim_(r.Return_Note),
+      returnedBy: purchaseTrim_(r.Returned_By),
+      returnedAt: purchaseTrim_(r.Returned_At),
       rejectionReason: purchaseTrim_(r.Rejection_Reason),
       approvedBy: purchaseTrim_(r.Approved_By),
       approvedAt: purchaseTrim_(r.Approved_At),
@@ -480,6 +663,39 @@ function loadAllPurchaseAuditLog_() {
   });
 }
 
+function ensureSheetHeadersIdempotent_(sh, expectedHeaders) {
+  if (!sh || !Array.isArray(expectedHeaders) || expectedHeaders.length === 0) return expectedHeaders || [];
+  var lastRow = sh.getLastRow();
+  var lastCol = sh.getLastColumn();
+  if (lastRow === 0 || lastCol === 0) {
+    sh.appendRow(expectedHeaders);
+    return expectedHeaders.slice();
+  }
+  var existing = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function(h) { return purchaseTrim_(h); });
+  var missing = [];
+  for (var i = 0; i < expectedHeaders.length; i++) {
+    if (existing.indexOf(expectedHeaders[i]) === -1) {
+      missing.push(expectedHeaders[i]);
+    }
+  }
+  if (missing.length > 0) {
+    var startCol = existing.length + 1;
+    sh.getRange(1, startCol, 1, missing.length).setValues([missing]);
+    existing = existing.concat(missing);
+  }
+  return existing;
+}
+
+function alignRowValuesToSheetHeaders_(sheetHeaders, canonicalHeaders, canonicalValues) {
+  var byHeader = {};
+  for (var i = 0; i < canonicalHeaders.length; i++) {
+    byHeader[canonicalHeaders[i]] = (i < canonicalValues.length) ? canonicalValues[i] : '';
+  }
+  return sheetHeaders.map(function(h) {
+    return byHeader.hasOwnProperty(h) ? byHeader[h] : '';
+  });
+}
+
 function upsertSheetRowById_(sheetName, headers, idColIdx, idValue, rowValues) {
   var wb = (typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null;
   if (!wb) return;
@@ -487,14 +703,17 @@ function upsertSheetRowById_(sheetName, headers, idColIdx, idValue, rowValues) {
     var sh = wb.getSheetByName(sheetName);
     if (!sh) {
       sh = wb.insertSheet(sheetName);
-      sh.appendRow(headers);
-    } else if (sh.getLastRow() === 0) {
-      sh.appendRow(headers);
     }
+    var actualHeaders = ensureSheetHeadersIdempotent_(sh, headers);
+    var alignedValues = alignRowValuesToSheetHeaders_(actualHeaders, headers, rowValues);
+    var idHeader = headers[idColIdx - 1];
+    var actualIdCol = actualHeaders.indexOf(idHeader);
+    var colToScan = actualIdCol !== -1 ? (actualIdCol + 1) : idColIdx;
+
     var lastRow = sh.getLastRow();
     var targetRow = -1;
     if (lastRow > 1) {
-      var ids = sh.getRange(2, idColIdx, lastRow - 1, 1).getValues();
+      var ids = sh.getRange(2, colToScan, lastRow - 1, 1).getValues();
       for (var i = 0; i < ids.length; i++) {
         if (purchaseTrim_(ids[i][0]) === purchaseTrim_(idValue)) {
           targetRow = i + 2;
@@ -503,30 +722,66 @@ function upsertSheetRowById_(sheetName, headers, idColIdx, idValue, rowValues) {
       }
     }
     if (targetRow !== -1) {
-      sh.getRange(targetRow, 1, 1, rowValues.length).setValues([rowValues]);
+      sh.getRange(targetRow, 1, 1, alignedValues.length).setValues([alignedValues]);
     } else {
-      sh.appendRow(rowValues);
+      sh.appendRow(alignedValues);
     }
   } catch (e) {
     Logger.log('PurchaseBills: Sheet write skipped for "' + sheetName + '" (' + e.message + '); saved in ScriptProperties.');
   }
 }
 
+function migratePurchaseWorkflowSchemaForUser(userProfile) {
+  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  if (authErr) return authErr;
+  var wb = (typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null;
+  if (!wb) return errorResponse('WORKBOOK_UNAVAILABLE', 'Mould/Finance workbook is unavailable.');
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var schemaSpec = [
+      { name: PURCHASE_SHEET_NAMES.BILLS, headers: PURCHASE_BILL_HEADERS },
+      { name: PURCHASE_SHEET_NAMES.REQUESTS, headers: PURCHASE_REQUEST_HEADERS },
+      { name: PURCHASE_SHEET_NAMES.PAYMENTS, headers: PURCHASE_PAYMENT_HEADERS },
+      { name: PURCHASE_SHEET_NAMES.AUDIT, headers: PURCHASE_AUDIT_HEADERS }
+    ];
+    var migrated = {};
+    for (var i = 0; i < schemaSpec.length; i++) {
+      var spec = schemaSpec[i];
+      var sh = wb.getSheetByName(spec.name);
+      if (!sh) sh = wb.insertSheet(spec.name);
+      var hdrs = ensureSheetHeadersIdempotent_(sh, spec.headers);
+      migrated[spec.name] = hdrs.length;
+    }
+    appendPurchaseAuditEvent_(userProfile, 'SCHEMA', 'PURCHASE_WORKFLOW', 'SCHEMA_MIGRATED', '', 'ACTIVE',
+      '', '', 'Verified idempotent purchase workflow sheet headers across 4 sheets.');
+    return { ok: true, data: migrated, message: 'Purchase workflow sheets and columns verified cleanly.' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function billToSheetRow_(b) {
+  var nb = normalizeBillLifecycleFields_(JSON.parse(JSON.stringify(b)));
   return [
-    b.billId, b.billMode, b.category, b.department, b.supplierId || '', b.supplierName,
-    b.poRef || '', b.poSourceType || '', b.poApprovedAmount || 0, b.prId || '',
-    b.projectId || '', b.jobNumber || '', b.mouldNo || '', b.bomStableKey || '',
-    b.billNumber, b.billDate, b.servicePeriodStart || '', b.servicePeriodEnd || '',
-    b.dueDate || '', b.porterCycleDaysApplied || 0, b.settlementMode || 'STANDARD',
-    b.creditSettlementRef || '', b.creditTransferBankRef || '', b.creditDueDate || '',
-    b.nonPoReason || '', b.currency || 'INR', b.baseAmount || 0, b.taxAmount || 0,
-    b.totalAmount || 0, b.paidAmount || 0, b.balanceDue || 0, b.paymentStatus,
-    b.recordState || 'ACTIVE', Boolean(b.varianceApproved), b.varianceAmount || 0,
-    b.varianceReason || '', b.varianceApprovedBy || '', b.supersedesBillId || '',
-    b.reversedById || '', b.attachmentFileId || '', b.attachmentUrl || '',
-    b.attachmentName || '', b.notes || '', b.createdBy || '', b.createdAt || '',
-    b.approvedBy || '', b.approvedAt || '', b.updatedBy || '', b.updatedAt || ''
+    nb.billId, nb.billMode, nb.category, nb.department, nb.supplierId || '', nb.supplierName,
+    nb.poRef || '', nb.poSourceType || '', nb.poApprovedAmount || 0, nb.prId || '',
+    nb.projectId || '', nb.jobNumber || '', nb.mouldNo || '', nb.bomStableKey || '',
+    nb.billNumber, nb.billDate, nb.servicePeriodStart || '', nb.servicePeriodEnd || '',
+    nb.dueDate || '', nb.porterCycleDaysApplied || 0, nb.settlementMode || 'STANDARD',
+    nb.creditSettlementRef || '', nb.creditTransferBankRef || '', nb.creditDueDate || '',
+    nb.nonPoReason || '', nb.currency || 'INR', nb.baseAmount || 0, nb.taxAmount || 0,
+    nb.totalAmount || 0, nb.paidAmount || 0, nb.balanceDue || 0, nb.paymentStatus,
+    nb.recordState || 'ACTIVE', Boolean(nb.varianceApproved), nb.varianceAmount || 0,
+    nb.varianceReason || '', nb.varianceApprovedBy || '', nb.supersedesBillId || '',
+    nb.reversedById || '', nb.attachmentFileId || '', nb.attachmentUrl || '',
+    nb.attachmentName || '', nb.notes || '', nb.createdBy || '', nb.createdAt || '',
+    nb.approvedBy || '', nb.approvedAt || '', nb.updatedBy || '', nb.updatedAt || '',
+    nb.approvalStatus, nb.paymentStatus, nb.reviewStatus || 'VERIFIED', nb.approvalNote || '',
+    nb.rejectionReason || '', nb.rejectedBy || '', nb.rejectedAt || '',
+    nb.holdReason || '', nb.heldBy || '', nb.heldAt || '',
+    nb.returnNote || '', nb.returnedBy || '', nb.returnedAt || '',
+    nb.docReviewCompletedBy || '', nb.docReviewCompletedAt || ''
   ];
 }
 
@@ -542,11 +797,13 @@ function requestToSheetRow_(pr) {
     pr.attachmentFileId || '', pr.attachmentUrl || '', pr.attachmentName || '',
     pr.financeReviewer || '', pr.financeReviewNotes || '', pr.rejectionReason || '',
     pr.approvedBy || '', pr.approvedAt || '', pr.createdBy || '', pr.createdAt || '',
-    pr.updatedBy || '', pr.updatedAt || ''
+    pr.updatedBy || '', pr.updatedAt || '',
+    pr.returnNote || '', pr.returnedBy || '', pr.returnedAt || '', pr.financeReviewedAt || ''
   ];
 }
 
 function persistPurchaseBill_(bill, allBills) {
+  normalizeBillLifecycleFields_(bill);
   var list = Array.isArray(allBills) ? allBills.slice() : loadAllPurchaseBills_();
   var idx = -1;
   for (var i = 0; i < list.length; i++) {
@@ -683,11 +940,15 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
   prs = Array.isArray(prs) ? prs : loadAllPurchaseRequests_();
 
   var billedByPoNorm = {};
+  var approvedVarByPoNorm = {};
   for (var bi = 0; bi < bills.length; bi++) {
     var b = bills[bi];
-    if (!b || !b.poRef || b.recordState === 'REVERSED' || b.paymentStatus === 'Rejected') continue;
+    if (!b || !b.poRef || !isBillActiveForTotals_(b)) continue;
     var pNorm = normalizePurchaseMatchKey_(b.poRef);
     billedByPoNorm[pNorm] = purchaseRound2_((billedByPoNorm[pNorm] || 0) + (Number(b.totalAmount) || 0));
+    if (b.varianceApproved && purchaseTrim_(b.varianceReason)) {
+      approvedVarByPoNorm[pNorm] = purchaseRound2_((approvedVarByPoNorm[pNorm] || 0) + Math.max(0, Number(b.varianceAmount) || 0));
+    }
   }
 
   var poMap = {};
@@ -698,6 +959,7 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     var norm = normalizePurchaseMatchKey_(ref);
     if (!poMap[norm]) {
       var billedToDate = billedByPoNorm[norm] || 0;
+      var approvedVar = approvedVarByPoNorm[norm] || 0;
       var poAmt = purchaseRound2_(Math.max(0, Number(rec.poAmount) || 0));
       poMap[norm] = {
         poRef: ref,
@@ -709,6 +971,7 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         mouldNo: purchaseTrim_(rec.mouldNo),
         poDate: parsePurchaseDateIso_(rec.poDate),
         poAmount: poAmt,
+        approvedVarianceTotal: approvedVar,
         description: purchaseTrim_(rec.description),
         billedToDate: billedToDate,
         remainingPoBalance: purchaseRound2_(poAmt - billedToDate)
@@ -893,15 +1156,12 @@ function validateExplicitRecordLinks_(payload, catalogs) {
 
 function enrichBillForView_(bill, poMap, policy, todayIso) {
   var clone = JSON.parse(JSON.stringify(bill));
-  var total = purchaseRound2_(Number(clone.totalAmount) || 0);
-  var paid = purchaseRound2_(Number(clone.paidAmount) || 0);
-  var balance = Math.max(0, purchaseRound2_(total - paid));
-  clone.totalAmount = total;
-  clone.paidAmount = paid;
-  clone.balanceDue = balance;
+  normalizeBillLifecycleFields_(clone);
+  var total = clone.totalAmount;
+  var paid = clone.paidAmount;
+  var balance = clone.balanceDue;
 
-  var activeUnpaid = balance > 0 && clone.recordState !== 'REVERSED' &&
-    clone.paymentStatus !== 'Rejected' && clone.paymentStatus !== 'Paid' && clone.paymentStatus !== 'Reversed';
+  var activeUnpaid = balance > 0 && isBillActiveForTotals_(clone) && clone.paymentStatus !== 'Paid';
 
   var dueRef = clone.creditDueDate || clone.dueDate || '';
   var daysUntil = dueRef ? diffDaysIso_(todayIso, dueRef) : null;
@@ -934,7 +1194,6 @@ function enrichBillForView_(bill, poMap, policy, todayIso) {
   clone.paymentMethod = purchaseTrim_(clone.paymentMethod) || (clone.settlementMode === 'CREDIT_TRANSFER' ? 'CREDIT_TRANSFER' : 'STANDARD');
   clone.paymentRunCadence = purchaseTrim_(clone.paymentRunCadence) || (clone.porterCycleDaysApplied ? (clone.porterCycleDaysApplied + '_DAY_PAYMENT_RUN') : '');
   clone.scheduledPaymentRunDate = parsePurchaseDateIso_(clone.scheduledPaymentRunDate);
-  clone.settlementStatus = clone.paymentStatus === 'Paid' ? 'SETTLED' : (paid > 0 ? 'PARTIALLY_SETTLED' : 'UNSETTLED');
   clone.prStatusNote = purchaseTrim_(clone.prStatusNote) || (clone.prId ? ('LINKED:' + clone.prId) : 'PR_NOT_LINKED_CONFIRMATION_NEEDED');
   clone.poStatusNote = purchaseTrim_(clone.poStatusNote);
   clone.reviewStatus = purchaseTrim_(clone.reviewStatus) || 'VERIFIED';
@@ -945,6 +1204,10 @@ function enrichBillForView_(bill, poMap, policy, todayIso) {
   clone.sourceFileName = purchaseTrim_(clone.sourceFileName);
   clone.sourcePageCount = Number(clone.sourcePageCount) || 0;
   clone.sourcePageRefs = purchaseTrim_(clone.sourcePageRefs);
+  clone.hasOpenOcrUncertainty = clone.uncertainFields.some(function(u) { return u && !u.reviewed; });
+  clone.approvalBlocker = clone.isDemoRecord
+    ? { blocked: true, code: 'DEMO_ISOLATED', message: 'Demo Sample PDF fixture is isolated and cannot be approved.' }
+    : billHasUnresolvedReviewBlockers_(clone, poMap);
 
   return clone;
 }
@@ -967,7 +1230,15 @@ function buildPurchaseDashboardSummary_(enrichedBills, enrichedPrs, payments, ca
     awaitingReviewCount: 0,
     paidTotalAmount: 0,
     prAwaitingApprovalCount: 0,
+    prAwaitingReviewCount: 0,
+    prReturnedCount: 0,
     prTotalEstimatedAmount: 0,
+    billsDocReviewCount: 0,
+    billsPendingApprovalCount: 0,
+    billsApprovedClearedCount: 0,
+    billsReturnedOrHoldCount: 0,
+    billsRejectedOrReversedCount: 0,
+    financeQueueTotalCount: 0,
     poCommittedTotalAmount: 0,
     bomApprovedEstimatedTotal: catalogs.bomApprovedEstimatedTotal || 0,
     byDepartment: {},
@@ -977,11 +1248,26 @@ function buildPurchaseDashboardSummary_(enrichedBills, enrichedPrs, payments, ca
 
   for (var i = 0; i < enrichedBills.length; i++) {
     var b = enrichedBills[i];
-    if (b.recordState === 'REVERSED' || b.paymentStatus === 'Rejected') continue;
+    var appStatus = getEffectiveBillApprovalStatus_(b);
+    if (appStatus === 'Rejected' || appStatus === 'Reversed' || b.recordState === 'REVERSED') {
+      sum.billsRejectedOrReversedCount++;
+      continue;
+    }
+    if (appStatus === 'Returned for Correction' || appStatus === 'On Hold') {
+      sum.billsReturnedOrHoldCount++;
+    } else if (appStatus === 'Document Review') {
+      sum.billsDocReviewCount++;
+    } else if (appStatus === 'Pending Finance Approval') {
+      sum.billsPendingApprovalCount++;
+    } else if (appStatus === 'Approved / Cleared') {
+      sum.billsApprovedClearedCount++;
+    }
+
     sum.totalBillsCount++;
     sum.totalBilledAmount = purchaseRound2_(sum.totalBilledAmount + b.totalAmount);
     sum.reverseChargeTaxTotal = purchaseRound2_(sum.reverseChargeTaxTotal + (Number(b.reverseChargeTaxAmount) || 0));
-    if (b.reviewStatus && b.reviewStatus !== 'VERIFIED' && b.reviewStatus !== 'REVIEWED_CORRECTED') {
+    if (appStatus === 'Document Review' ||
+        (b.reviewStatus && b.reviewStatus !== 'VERIFIED' && b.reviewStatus !== 'REVIEWED_CORRECTED' && b.reviewStatus !== 'PO_VARIANCE_APPROVED')) {
       sum.awaitingReviewCount++;
     } else if (Array.isArray(b.uncertainFields) && b.uncertainFields.some(function(u) { return !u.reviewed; })) {
       sum.awaitingReviewCount++;
@@ -1027,9 +1313,14 @@ function buildPurchaseDashboardSummary_(enrichedBills, enrichedPrs, payments, ca
     if (pr.status === 'Rejected' || pr.status === 'Cancelled') continue;
     if (pr.status === 'Submitted' || pr.status === 'Finance Review') {
       sum.prAwaitingApprovalCount++;
+      sum.prAwaitingReviewCount++;
+    } else if (pr.status === 'Returned for Correction') {
+      sum.prReturnedCount++;
     }
     sum.prTotalEstimatedAmount = purchaseRound2_(sum.prTotalEstimatedAmount + (Number(pr.estimatedTotal) || 0));
   }
+
+  sum.financeQueueTotalCount = sum.prAwaitingReviewCount + sum.billsDocReviewCount + sum.billsPendingApprovalCount;
 
   for (var poIdx = 0; poIdx < catalogs.poSources.length; poIdx++) {
     sum.poCommittedTotalAmount = purchaseRound2_(sum.poCommittedTotalAmount + (Number(catalogs.poSources[poIdx].poAmount) || 0));
@@ -1067,7 +1358,7 @@ function getPurchaseBillsWorkspaceData(userProfile) {
       bills: enrichedBills,
       requests: rawPrs,
       payments: payments,
-      auditLog: auditLog.slice(0, 150),
+      auditLog: auditLog.slice(0, 300),
       summary: summary,
       demoSamples: demoSamples,
       policy: policy,
@@ -1088,7 +1379,24 @@ function getPurchaseBillsWorkspaceData(userProfile) {
   };
 }
 
-function sanitizePrForDepartmentUser_(pr) {
+function sanitizePrForDepartmentUser_(pr, auditLog) {
+  var history = [];
+  if (Array.isArray(auditLog)) {
+    for (var i = 0; i < auditLog.length; i++) {
+      var ev = auditLog[i];
+      if (ev && ev.entityType === 'PR' && ev.entityId === pr.prId) {
+        history.push({
+          timestamp: ev.timestamp,
+          action: ev.action,
+          fromStatus: ev.fromStatus,
+          toStatus: ev.toStatus,
+          actorEmail: ev.actorEmail,
+          actorRole: ev.actorRole,
+          details: ev.details
+        });
+      }
+    }
+  }
   return {
     prId: pr.prId,
     department: pr.department,
@@ -1114,11 +1422,17 @@ function sanitizePrForDepartmentUser_(pr) {
     attachmentFileId: pr.attachmentFileId || '',
     attachmentUrl: pr.attachmentUrl || '',
     attachmentName: pr.attachmentName || '',
+    financeReviewNotes: pr.financeReviewNotes || '',
+    returnNote: pr.returnNote || '',
+    returnedBy: pr.returnedBy || '',
+    returnedAt: pr.returnedAt || '',
     rejectionReason: pr.rejectionReason || '',
+    approvedBy: pr.approvedBy || '',
     approvedAt: pr.approvedAt || '',
     createdBy: pr.createdBy || '',
     createdAt: pr.createdAt || '',
-    updatedAt: pr.updatedAt || ''
+    updatedAt: pr.updatedAt || '',
+    statusHistory: history
   };
 }
 
@@ -1128,6 +1442,7 @@ function getDepartmentPurchaseRequestsData(userProfile, requestedDept) {
 
   var isFinance = canAccessPurchaseFinance_(userProfile);
   var allPrs = loadAllPurchaseRequests_();
+  var auditLog = loadAllPurchaseAuditLog_();
 
   if (isFinance) {
     var deptFilter = validatePurchaseDepartmentKey_(requestedDept);
@@ -1139,6 +1454,7 @@ function getDepartmentPurchaseRequestsData(userProfile, requestedDept) {
         isFinance: true,
         department: deptFilter || 'ALL',
         requests: filteredFin,
+        auditLog: auditLog.filter(function(ev) { return ev && ev.entityType === 'PR'; }).slice(0, 150),
         catalogs: {
           projects: catsFin.projects,
           moulds: catsFin.moulds,
@@ -1160,7 +1476,7 @@ function getDepartmentPurchaseRequestsData(userProfile, requestedDept) {
 
   var ownPrs = allPrs
     .filter(function(pr) { return pr.department === userDept; })
-    .map(sanitizePrForDepartmentUser_);
+    .map(function(pr) { return sanitizePrForDepartmentUser_(pr, auditLog); });
 
   var projectsSafe = [];
   var mouldsSafe = [];
@@ -1204,7 +1520,7 @@ function checkDuplicateBill_(bills, excludeBillId, supplierName, billNumber, poR
   for (var i = 0; i < bills.length; i++) {
     var b = bills[i];
     if (!b || b.billId === excludeBillId) continue;
-    if (b.recordState === 'REVERSED' || b.paymentStatus === 'Rejected') continue;
+    if (!isBillActiveForTotals_(b)) continue;
     var bSup = normalizePurchaseMatchKey_(b.supplierName);
     var bNum = normalizePurchaseMatchKey_(b.billNumber);
     var bPo = normalizePurchaseMatchKey_(b.poRef);
@@ -1231,7 +1547,7 @@ function syncLinkedPrTotals_(prId, allBills, allPrs, actor) {
 
   var pr = JSON.parse(JSON.stringify(allPrs[prIdx]));
   var activeLinked = allBills.filter(function(b) {
-    return b.prId === prId && b.recordState !== 'REVERSED' && b.paymentStatus !== 'Rejected';
+    return b.prId === prId && isBillActiveForTotals_(b);
   });
 
   pr.linkedBillIds = activeLinked.map(function(b) { return b.billId; });
@@ -1243,7 +1559,7 @@ function syncLinkedPrTotals_(prId, allBills, allPrs, actor) {
     pr.status = 'Bill Received';
   }
   if (activeLinked.length > 0 && (pr.status === 'Bill Received' || pr.status === 'Partially Paid')) {
-    var allPaid = activeLinked.every(function(b) { return b.paymentStatus === 'Paid' && b.balanceDue <= 0; });
+    var allPaid = activeLinked.every(function(b) { return getEffectiveBillPaymentStatus_(b) === 'Paid' && b.balanceDue <= 0; });
     if (allPaid && pr.paidAmountTotal > 0) {
       pr.status = 'Paid';
     } else if (pr.paidAmountTotal > 0) {
@@ -1265,6 +1581,11 @@ function savePurchaseBillForUser(userProfile, payload) {
   if (authErr) return authErr;
 
   payload = payload || {};
+  var rawEditId = purchaseTrim_(payload.billId);
+  if (Boolean(payload.isDemoRecord) || (rawEditId && rawEditId.indexOf('DEMO-') === 0)) {
+    return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF fixtures cannot be posted or modified as live Purchase Bills.');
+  }
+
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
@@ -1273,7 +1594,7 @@ function savePurchaseBillForUser(userProfile, payload) {
     var catalogs = loadPurchaseReferenceCatalogs_(bills, prs);
     var policy = getPurchasePolicyConfig();
 
-    var editBillId = purchaseTrim_(payload.billId);
+    var editBillId = rawEditId;
     var existingBill = null;
     if (editBillId) {
       for (var ei = 0; ei < bills.length; ei++) {
@@ -1282,12 +1603,14 @@ function savePurchaseBillForUser(userProfile, payload) {
       if (!existingBill) {
         return errorResponse('NOT_FOUND', 'Purchase Bill "' + editBillId + '" was not found.');
       }
+      var existingApp = getEffectiveBillApprovalStatus_(existingBill);
+      var existingPay = getEffectiveBillPaymentStatus_(existingBill);
       if (existingBill.recordState === 'LOCKED_APPROVED' || existingBill.recordState === 'LOCKED_PAID' ||
-          existingBill.recordState === 'REVERSED' || existingBill.paymentStatus === 'Approved' ||
-          existingBill.paymentStatus === 'Partially Paid' || existingBill.paymentStatus === 'Paid' ||
-          existingBill.paymentStatus === 'Reversed') {
+          existingBill.recordState === 'REVERSED' || existingApp === 'Approved / Cleared' ||
+          existingApp === 'Reversed' || existingApp === 'Rejected' ||
+          existingPay === 'Partially Paid' || existingPay === 'Paid' || existingPay === 'Reversed') {
         return errorResponse('RECORD_LOCKED_CORRECTION_REQUIRED',
-          'Approved, Paid, or Reversed bills are protected from silent edits. Use the auditable Reversal / Correction workflow.');
+          'Approved, Paid, Rejected, or Reversed bills are protected from silent edits. Use the auditable Reversal / Correction workflow.');
       }
     }
 
@@ -1341,9 +1664,18 @@ function savePurchaseBillForUser(userProfile, payload) {
 
     var prId = purchaseTrim_(payload.prId);
     if (prId) {
-      var prFound = prs.some(function(r) { return r.prId === prId; });
-      if (!prFound) {
+      if (prId.indexOf('DEMO-') === 0) {
+        return errorResponse('DEMO_ISOLATED', 'Cannot link a live Purchase Bill to a Demo PR fixture.');
+      }
+      var prObj = null;
+      for (var pi = 0; pi < prs.length; pi++) {
+        if (prs[pi].prId === prId) { prObj = prs[pi]; break; }
+      }
+      if (!prObj) {
         return errorResponse('INVALID_PR_LINK', 'Purchase Request "' + prId + '" does not exist.');
+      }
+      if (prObj.status === 'Draft' || prObj.status === 'Rejected' || prObj.status === 'Cancelled') {
+        return errorResponse('INVALID_PR_LINK', 'Cannot link a Purchase Bill to PR "' + prId + '" while its status is "' + prObj.status + '".');
       }
     }
 
@@ -1356,6 +1688,8 @@ function savePurchaseBillForUser(userProfile, payload) {
     var varianceApproved = Boolean(payload.varianceApproved);
     var varianceAmount = 0;
     var varianceReason = purchaseTrim_(payload.varianceReason);
+    var holdForVarianceReview = Boolean(payload.holdForVarianceReview);
+    var hasUnapprovedOverPo = false;
 
     if (billMode === 'PO_BACKED') {
       if (!poRef) {
@@ -1392,7 +1726,7 @@ function savePurchaseBillForUser(userProfile, payload) {
       for (var bi = 0; bi < bills.length; bi++) {
         var bItem = bills[bi];
         if (!bItem || bItem.billId === editBillId) continue;
-        if (bItem.recordState === 'REVERSED' || bItem.paymentStatus === 'Rejected') continue;
+        if (!isBillActiveForTotals_(bItem)) continue;
         if (normalizePurchaseMatchKey_(bItem.poRef) === normalizePurchaseMatchKey_(poRef)) {
           existingBilled += (Number(bItem.totalAmount) || 0);
         }
@@ -1400,12 +1734,17 @@ function savePurchaseBillForUser(userProfile, payload) {
       existingBilled = purchaseRound2_(existingBilled);
       var newCumulative = purchaseRound2_(existingBilled + totalAmount);
       if (newCumulative > poApprovedAmount + 0.01) {
-        if (!varianceApproved || !varianceReason) {
-          return errorResponse('PO_VARIANCE_APPROVAL_REQUIRED',
-            'Billing ' + totalAmount + ' brings PO "' + poRef + '" cumulative billed to ' + newCumulative +
-            ', exceeding PO amount ' + poApprovedAmount + ' (existing billed: ' + existingBilled + '). Approve variance with a documented reason to proceed.');
-        }
         varianceAmount = purchaseRound2_(newCumulative - poApprovedAmount);
+        if (!varianceApproved || !varianceReason) {
+          if (holdForVarianceReview) {
+            hasUnapprovedOverPo = true;
+            varianceApproved = false;
+          } else {
+            return errorResponse('PO_VARIANCE_APPROVAL_REQUIRED',
+              'Billing ' + totalAmount + ' brings PO "' + poRef + '" cumulative billed to ' + newCumulative +
+              ', exceeding PO amount ' + poApprovedAmount + ' (existing billed: ' + existingBilled + '). Approve variance with a documented reason to proceed.');
+          }
+        }
       } else {
         varianceApproved = false;
       }
@@ -1455,9 +1794,40 @@ function savePurchaseBillForUser(userProfile, payload) {
       dueDate = billDate;
     }
 
-    var reqStatus = purchaseTrim_(payload.paymentStatus);
-    var initialStatus = (reqStatus === 'Draft') ? 'Draft' : 'Pending Approval';
+    var uncertainList = Array.isArray(payload.uncertainFields)
+      ? payload.uncertainFields
+      : (existingBill && Array.isArray(existingBill.uncertainFields) ? existingBill.uncertainFields : []);
+    var hasOpenOcr = uncertainList.some(function(u) { return u && !u.reviewed; });
+    var reqReviewStatus = purchaseTrim_(payload.reviewStatus);
+    if (!reqReviewStatus) {
+      if (hasUnapprovedOverPo) reqReviewStatus = 'PO_VARIANCE_REVIEW';
+      else if (hasOpenOcr) reqReviewStatus = 'OCR_REVIEW_REQUIRED';
+      else if (varianceApproved) reqReviewStatus = 'PO_VARIANCE_APPROVED';
+      else reqReviewStatus = (existingBill && existingBill.reviewStatus && existingBill.reviewStatus !== 'VERIFIED')
+        ? existingBill.reviewStatus
+        : 'VERIFIED';
+    }
+
+    var reqApproval = purchaseTrim_(payload.approvalStatus || payload.paymentStatus);
+    if (reqApproval === 'Approved' || reqApproval === 'Approved / Cleared' || reqApproval === 'Partially Paid' || reqApproval === 'Paid') {
+      return errorResponse('EXPLICIT_APPROVAL_REQUIRED', 'Bills cannot be saved directly as Approved or Paid. Save into Document Review or Pending Finance Approval first.');
+    }
+
+    var hasReviewBlocker = hasOpenOcr || hasUnapprovedOverPo ||
+      reqReviewStatus === 'OCR_REVIEW_REQUIRED' ||
+      reqReviewStatus === 'DEPARTMENT_CONFIRMATION_NEEDED' ||
+      reqReviewStatus === 'PR_LINK_CONFIRMATION_NEEDED' ||
+      (reqReviewStatus === 'PO_VARIANCE_REVIEW' && (!varianceApproved || !varianceReason));
+
+    var initialApprovalStatus = 'Pending Finance Approval';
+    if (reqApproval === 'Draft') {
+      initialApprovalStatus = 'Draft';
+    } else if (reqApproval === 'Document Review' || hasReviewBlocker) {
+      initialApprovalStatus = 'Document Review';
+    }
+
     var nowIso = purchaseNowIso_();
+    var prevApprovalStatus = existingBill ? getEffectiveBillApprovalStatus_(existingBill) : '';
 
     var record = {
       billId: existingBill ? existingBill.billId : purchaseGenId_('BILL'),
@@ -1496,7 +1866,9 @@ function savePurchaseBillForUser(userProfile, payload) {
       totalAmount: totalAmount,
       paidAmount: 0,
       balanceDue: totalAmount,
-      paymentStatus: initialStatus,
+      approvalStatus: initialApprovalStatus,
+      paymentOnlyStatus: 'Unpaid',
+      paymentStatus: 'Unpaid',
       settlementStatus: 'UNSETTLED',
       paymentTermLabel: purchaseTrim_(payload.paymentTermLabel),
       paymentMethod: purchaseTrim_(payload.paymentMethod) || (settlementMode === 'CREDIT_TRANSFER' ? 'CREDIT_TRANSFER' : 'STANDARD'),
@@ -1504,8 +1876,8 @@ function savePurchaseBillForUser(userProfile, payload) {
       scheduledPaymentRunDate: parsePurchaseDateIso_(payload.scheduledPaymentRunDate),
       prStatusNote: prId ? ('LINKED:' + prId) : (purchaseTrim_(payload.prStatusNote) || 'PR_NOT_LINKED_CONFIRMATION_NEEDED'),
       poStatusNote: purchaseTrim_(payload.poStatusNote),
-      reviewStatus: purchaseTrim_(payload.reviewStatus) || (varianceApproved ? 'PO_VARIANCE_REVIEW' : 'VERIFIED'),
-      uncertainFields: Array.isArray(payload.uncertainFields) ? payload.uncertainFields : (existingBill && Array.isArray(existingBill.uncertainFields) ? existingBill.uncertainFields : []),
+      reviewStatus: reqReviewStatus,
+      uncertainFields: uncertainList,
       lines: Array.isArray(payload.lines) ? payload.lines : (existingBill && Array.isArray(existingBill.lines) ? existingBill.lines : []),
       supportingDocs: Array.isArray(payload.supportingDocs) ? payload.supportingDocs : (existingBill && Array.isArray(existingBill.supportingDocs) ? existingBill.supportingDocs : []),
       sourceFileName: purchaseTrim_(payload.sourceFileName),
@@ -1523,6 +1895,18 @@ function savePurchaseBillForUser(userProfile, payload) {
       attachmentUrl: attRes.attachmentUrl,
       attachmentName: attRes.attachmentName,
       notes: purchaseTrim_(payload.notes),
+      approvalNote: '',
+      rejectionReason: '',
+      rejectedBy: '',
+      rejectedAt: '',
+      holdReason: '',
+      heldBy: '',
+      heldAt: '',
+      returnNote: (existingBill && existingBill.returnNote) || '',
+      returnedBy: (existingBill && existingBill.returnedBy) || '',
+      returnedAt: (existingBill && existingBill.returnedAt) || '',
+      docReviewCompletedBy: initialApprovalStatus === 'Pending Finance Approval' ? ((existingBill && existingBill.docReviewCompletedBy) || userProfile.email) : '',
+      docReviewCompletedAt: initialApprovalStatus === 'Pending Finance Approval' ? ((existingBill && existingBill.docReviewCompletedAt) || nowIso) : '',
       createdBy: existingBill ? existingBill.createdBy : userProfile.email,
       createdAt: existingBill ? existingBill.createdAt : nowIso,
       approvedBy: '',
@@ -1538,35 +1922,34 @@ function savePurchaseBillForUser(userProfile, payload) {
     }
 
     appendPurchaseAuditEvent_(userProfile, 'BILL', record.billId,
-      existingBill ? 'BILL_UPDATED' : 'BILL_CREATED',
-      existingBill ? existingBill.paymentStatus : '',
-      record.paymentStatus,
+      existingBill ? (prevApprovalStatus === 'Returned for Correction' ? 'BILL_CORRECTED_RESUBMITTED' : 'BILL_UPDATED') : 'BILL_CREATED',
+      prevApprovalStatus,
+      record.approvalStatus,
       record.totalAmount,
       [record.poRef, record.prId, record.projectId, record.mouldNo, record.bomStableKey].filter(Boolean).join(','),
-      (record.billMode + ' ' + record.category + ' bill #' + record.billNumber + (varianceApproved ? (' (PO variance approved: ' + varianceReason + ')') : '')));
+      (record.billMode + ' ' + record.category + ' bill #' + record.billNumber +
+        (varianceApproved ? (' (PO variance approved: ' + varianceReason + ')') : '') +
+        (hasReviewBlocker ? (' [In Document Review: ' + reqReviewStatus + ']') : '')));
 
     return {
       ok: true,
       data: record,
-      message: (existingBill ? 'Updated ' : 'Recorded ') + 'Purchase Bill ' + record.billId + ' (' + record.billNumber + ').'
+      message: (existingBill ? 'Updated ' : 'Recorded ') + 'Purchase Bill ' + record.billId + ' (' + record.billNumber + ' — ' + record.approvalStatus + ').'
     };
   } finally {
     lock.releaseLock();
   }
 }
 
-function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note) {
+function completePurchaseBillDocumentReviewForUser(userProfile, billId, note) {
   var authErr = enforcePurchaseFinanceAccess_(userProfile);
   if (authErr) return authErr;
 
   var cleanId = purchaseTrim_(billId);
-  var dec = purchaseTrim_(decision).toUpperCase();
   var cleanNote = purchaseTrim_(note);
-  if (!cleanId || (dec !== 'APPROVE' && dec !== 'REJECT')) {
-    return errorResponse('INVALID_INPUT', 'Valid Bill ID and decision (APPROVE or REJECT) are required.');
-  }
-  if (dec === 'REJECT' && !cleanNote) {
-    return errorResponse('REASON_REQUIRED', 'A rejection reason is required.');
+  if (!cleanId) return errorResponse('INVALID_INPUT', 'Bill ID is required.');
+  if (cleanId.indexOf('DEMO-') === 0) {
+    return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF fixtures cannot enter live Finance approval queues.');
   }
 
   var lock = LockService.getScriptLock();
@@ -1578,25 +1961,225 @@ function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note)
       if (bills[i].billId === cleanId) { target = bills[i]; break; }
     }
     if (!target) return errorResponse('NOT_FOUND', 'Purchase Bill "' + cleanId + '" was not found.');
-    if (target.paymentStatus !== 'Draft' && target.paymentStatus !== 'Pending Approval') {
-      return errorResponse('INVALID_TRANSITION', 'Only Draft or Pending Approval bills can be approved or rejected (current: ' + target.paymentStatus + ').');
+
+    var fromStatus = getEffectiveBillApprovalStatus_(target);
+    if (fromStatus !== 'Document Review' && fromStatus !== 'Returned for Correction' && fromStatus !== 'Draft') {
+      return errorResponse('INVALID_TRANSITION', 'Only Draft, Document Review, or Returned bills can complete document review (current: ' + fromStatus + ').');
     }
 
-    var fromStatus = target.paymentStatus;
+    var catalogs = loadPurchaseReferenceCatalogs_(bills, loadAllPurchaseRequests_());
+    var enrichedTarget = enrichBillForView_(target, catalogs.poMap, getPurchasePolicyConfig(), purchaseTodayIso_());
+    var blocker = billHasUnresolvedReviewBlockers_(enrichedTarget, catalogs.poMap);
+    if (blocker.blocked) {
+      return errorResponse(blocker.code, blocker.message);
+    }
+
+    var nowIso = purchaseNowIso_();
+    var updated = JSON.parse(JSON.stringify(target));
+    updated.approvalStatus = 'Pending Finance Approval';
+    updated.paymentOnlyStatus = getEffectiveBillPaymentStatus_(updated);
+    updated.paymentStatus = updated.paymentOnlyStatus;
+    updated.recordState = 'ACTIVE';
+    if (!updated.reviewStatus || updated.reviewStatus === 'OCR_REVIEW_REQUIRED') {
+      updated.reviewStatus = 'REVIEWED_CORRECTED';
+    }
+    updated.docReviewCompletedBy = userProfile.email;
+    updated.docReviewCompletedAt = nowIso;
+    if (cleanNote) updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[Doc Review Complete] ' + cleanNote;
+    updated.updatedBy = userProfile.email;
+    updated.updatedAt = nowIso;
+
+    persistPurchaseBill_(updated, bills);
+    appendPurchaseAuditEvent_(userProfile, 'BILL', updated.billId, 'BILL_DOC_REVIEW_COMPLETED',
+      fromStatus, 'Pending Finance Approval', updated.totalAmount, updated.poRef || '',
+      cleanNote || 'Document/OCR review completed; moved to Pending Finance Approval queue (not yet approved or paid).');
+
+    return {
+      ok: true,
+      data: updated,
+      message: 'Document review complete for ' + updated.billId + '. Moved to Pending Finance Approval queue.'
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function resolvePurchaseBillVarianceForUser(userProfile, payload) {
+  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  if (authErr) return authErr;
+
+  payload = payload || {};
+  var billId = purchaseTrim_(payload.billId);
+  var reason = purchaseTrim_(payload.varianceReason || payload.reason);
+  if (!billId || !reason) {
+    return errorResponse('REASON_REQUIRED', 'Bill ID and an explicit variance approval reason are required.');
+  }
+  if (billId.indexOf('DEMO-') === 0 || Boolean(payload.isDemoRecord)) {
+    return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF fixtures cannot approve live variances.');
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var bills = loadAllPurchaseBills_();
+    var target = null;
+    for (var i = 0; i < bills.length; i++) {
+      if (bills[i].billId === billId) { target = bills[i]; break; }
+    }
+    if (!target) return errorResponse('NOT_FOUND', 'Purchase Bill "' + billId + '" was not found.');
+
+    var appStatus = getEffectiveBillApprovalStatus_(target);
+    if (appStatus === 'Approved / Cleared' || appStatus === 'Rejected' || appStatus === 'Reversed') {
+      return errorResponse('RECORD_LOCKED', 'Cannot modify variance on an Approved, Rejected, or Reversed bill.');
+    }
+
+    var nowIso = purchaseNowIso_();
+    var updated = JSON.parse(JSON.stringify(target));
+    var prevRev = updated.reviewStatus || 'PO_VARIANCE_REVIEW';
+    updated.varianceApproved = true;
+    updated.varianceReason = reason;
+    updated.varianceApprovedBy = userProfile.email;
+    if (Array.isArray(updated.uncertainFields)) {
+      updated.uncertainFields = updated.uncertainFields.map(function(uf) {
+        if (uf && (uf.fieldKey === 'qty_mismatch' || uf.fieldKey === 'po_variance')) {
+          uf.reviewed = true;
+          uf.reviewedValue = 'Variance approved: ' + reason;
+          uf.note = reason;
+          uf.reviewedBy = userProfile.email;
+          uf.reviewedAt = nowIso;
+        }
+        return uf;
+      });
+    }
+    var hasOpenOcr = (updated.uncertainFields || []).some(function(u) { return u && !u.reviewed; });
+    updated.reviewStatus = hasOpenOcr ? 'OCR_REVIEW_REQUIRED' : 'PO_VARIANCE_APPROVED';
+    updated.updatedBy = userProfile.email;
+    updated.updatedAt = nowIso;
+
+    persistPurchaseBill_(updated, bills);
+    appendPurchaseAuditEvent_(userProfile, 'BILL', updated.billId, 'BILL_VARIANCE_APPROVED',
+      prevRev, updated.reviewStatus, updated.varianceAmount || updated.totalAmount, updated.poRef || '',
+      'Explicit PO variance approved with reason (clearance still requires Finance Approval): ' + reason);
+
+    return {
+      ok: true,
+      data: updated,
+      message: 'PO variance approved on ' + updated.billId + '. Next step: complete Document Review or Approve Bill in Finance queue.'
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note, extra) {
+  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  if (authErr) return authErr;
+
+  var cleanId = purchaseTrim_(billId);
+  var dec = purchaseTrim_(decision).toUpperCase();
+  var cleanNote = purchaseTrim_(note);
+  var allowedDecisions = ['APPROVE', 'REJECT', 'RETURN', 'HOLD', 'RESUME'];
+  if (!cleanId || allowedDecisions.indexOf(dec) === -1) {
+    return errorResponse('INVALID_INPUT', 'Valid Bill ID and decision (APPROVE, REJECT, RETURN, HOLD, or RESUME) are required.');
+  }
+  if (cleanId.indexOf('DEMO-') === 0) {
+    return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF fixtures are isolated and cannot be approved or modified as live records.');
+  }
+  if ((dec === 'REJECT' || dec === 'RETURN' || dec === 'HOLD') && !cleanNote) {
+    return errorResponse('REASON_REQUIRED', 'A documented reason / note is mandatory when performing "' + dec + '" on a Purchase Bill.');
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var bills = loadAllPurchaseBills_();
+    var target = null;
+    for (var i = 0; i < bills.length; i++) {
+      if (bills[i].billId === cleanId) { target = bills[i]; break; }
+    }
+    if (!target) return errorResponse('NOT_FOUND', 'Purchase Bill "' + cleanId + '" was not found.');
+
+    var fromStatus = getEffectiveBillApprovalStatus_(target);
     var updated = JSON.parse(JSON.stringify(target));
     var nowIso = purchaseNowIso_();
+    var auditAction = '';
 
     if (dec === 'APPROVE') {
-      updated.paymentStatus = 'Approved';
-      updated.recordState = 'LOCKED_APPROVED';
+      if (fromStatus !== 'Pending Finance Approval') {
+        return errorResponse('INVALID_TRANSITION',
+          'Only bills in "Pending Finance Approval" can be Approved / Cleared (current: ' + fromStatus + '). Complete document review or resume held/returned bills first.');
+      }
+      var prs = loadAllPurchaseRequests_();
+      var catalogs = loadPurchaseReferenceCatalogs_(bills, prs);
+      if (extra && extra.varianceApproved && purchaseTrim_(extra.varianceReason)) {
+        updated.varianceApproved = true;
+        updated.varianceReason = purchaseTrim_(extra.varianceReason);
+        updated.varianceApprovedBy = userProfile.email;
+      }
+      var enrichedCheck = enrichBillForView_(updated, catalogs.poMap, getPurchasePolicyConfig(), purchaseTodayIso_());
+      var blocker = billHasUnresolvedReviewBlockers_(enrichedCheck, catalogs.poMap);
+      if (blocker.blocked) {
+        return errorResponse(blocker.code, blocker.message);
+      }
+
+      updated.approvalStatus = 'Approved / Cleared';
+      updated.paymentOnlyStatus = getEffectiveBillPaymentStatus_(updated);
+      updated.paymentStatus = updated.paymentOnlyStatus;
+      updated.recordState = (Number(updated.paidAmount) || 0) > 0 ? 'LOCKED_PAID' : 'LOCKED_APPROVED';
       updated.approvedBy = userProfile.email;
       updated.approvedAt = nowIso;
-      if (cleanNote) updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[Approval] ' + cleanNote;
-    } else {
-      updated.paymentStatus = 'Rejected';
+      updated.approvalNote = cleanNote;
+      if (cleanNote) updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[Approved / Cleared] ' + cleanNote;
+      auditAction = 'BILL_APPROVED';
+    } else if (dec === 'REJECT') {
+      if (['Draft', 'Document Review', 'Pending Finance Approval', 'Returned for Correction', 'On Hold'].indexOf(fromStatus) === -1) {
+        return errorResponse('INVALID_TRANSITION', 'Cannot reject a bill in status "' + fromStatus + '". Use Reverse / Correct for cleared bills.');
+      }
+      if ((Number(updated.paidAmount) || 0) > 0) {
+        return errorResponse('INVALID_TRANSITION', 'Bills with recorded payments cannot be rejected; use Reversal instead.');
+      }
+      updated.approvalStatus = 'Rejected';
       updated.recordState = 'REJECTED';
+      updated.rejectionReason = cleanNote;
+      updated.rejectedBy = userProfile.email;
+      updated.rejectedAt = nowIso;
       updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[Rejected] ' + cleanNote;
+      auditAction = 'BILL_REJECTED';
+    } else if (dec === 'RETURN') {
+      if (['Document Review', 'Pending Finance Approval', 'On Hold'].indexOf(fromStatus) === -1) {
+        return errorResponse('INVALID_TRANSITION', 'Only Document Review, Pending Finance Approval, or On Hold bills can be returned for correction (current: ' + fromStatus + ').');
+      }
+      updated.approvalStatus = 'Returned for Correction';
+      updated.recordState = 'ACTIVE';
+      updated.returnNote = cleanNote;
+      updated.returnedBy = userProfile.email;
+      updated.returnedAt = nowIso;
+      updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[Returned] ' + cleanNote;
+      auditAction = 'BILL_RETURNED';
+    } else if (dec === 'HOLD') {
+      if (['Document Review', 'Pending Finance Approval', 'Returned for Correction'].indexOf(fromStatus) === -1) {
+        return errorResponse('INVALID_TRANSITION', 'Cannot place a bill On Hold from status "' + fromStatus + '".');
+      }
+      updated.approvalStatus = 'On Hold';
+      updated.recordState = 'ON_HOLD';
+      updated.holdReason = cleanNote;
+      updated.heldBy = userProfile.email;
+      updated.heldAt = nowIso;
+      updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[On Hold] ' + cleanNote;
+      auditAction = 'BILL_PLACED_ON_HOLD';
+    } else if (dec === 'RESUME') {
+      if (['On Hold', 'Returned for Correction', 'Draft'].indexOf(fromStatus) === -1) {
+        return errorResponse('INVALID_TRANSITION', 'Only Draft, On Hold, or Returned bills can be resumed into Finance queues (current: ' + fromStatus + ').');
+      }
+      var resCatalogs = loadPurchaseReferenceCatalogs_(bills, loadAllPurchaseRequests_());
+      var resEnriched = enrichBillForView_(updated, resCatalogs.poMap, getPurchasePolicyConfig(), purchaseTodayIso_());
+      var resBlocker = billHasUnresolvedReviewBlockers_(resEnriched, resCatalogs.poMap);
+      updated.approvalStatus = resBlocker.blocked ? 'Document Review' : 'Pending Finance Approval';
+      updated.recordState = 'ACTIVE';
+      if (cleanNote) updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[Resumed] ' + cleanNote;
+      auditAction = 'BILL_RESUMED';
     }
+
     updated.updatedBy = userProfile.email;
     updated.updatedAt = nowIso;
 
@@ -1606,12 +2189,15 @@ function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note)
       syncLinkedPrTotals_(updated.prId, updatedBills, loadAllPurchaseRequests_(), userProfile);
     }
 
-    appendPurchaseAuditEvent_(userProfile, 'BILL', updated.billId,
-      dec === 'APPROVE' ? 'BILL_APPROVED' : 'BILL_REJECTED',
-      fromStatus, updated.paymentStatus, updated.totalAmount, updated.poRef || '',
-      cleanNote || ('Bill ' + updated.paymentStatus));
+    appendPurchaseAuditEvent_(userProfile, 'BILL', updated.billId, auditAction,
+      fromStatus, updated.approvalStatus, updated.totalAmount, updated.poRef || '',
+      cleanNote || ('Bill moved from ' + fromStatus + ' to ' + updated.approvalStatus));
 
-    return { ok: true, data: updated, message: 'Bill ' + updated.billId + ' marked ' + updated.paymentStatus + '.' };
+    return {
+      ok: true,
+      data: updated,
+      message: 'Bill ' + updated.billId + ' updated: ' + updated.approvalStatus + ' (Payment: ' + updated.paymentStatus + ').'
+    };
   } finally {
     lock.releaseLock();
   }
@@ -1630,6 +2216,7 @@ function recordPurchaseBillPaymentForUser(userProfile, payload) {
   var notes = purchaseTrim_(payload.notes);
 
   if (!billId) return errorResponse('INVALID_INPUT', 'Bill ID is required.');
+  if (billId.indexOf('DEMO-') === 0) return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF fixtures cannot receive live payments.');
   if (!paymentDate) return errorResponse('INVALID_INPUT', 'Valid Payment Date (YYYY-MM-DD) is required.');
   if (!isFinite(amount) || amount <= 0) return errorResponse('INVALID_INPUT', 'Payment amount must be greater than zero.');
   if (PURCHASE_CONSTANTS.PAYMENT_METHODS.indexOf(method) === -1) {
@@ -1649,8 +2236,14 @@ function recordPurchaseBillPaymentForUser(userProfile, payload) {
       if (bills[i].billId === billId) { target = bills[i]; break; }
     }
     if (!target) return errorResponse('NOT_FOUND', 'Purchase Bill "' + billId + '" not found.');
-    if (target.paymentStatus !== 'Approved' && target.paymentStatus !== 'Partially Paid') {
-      return errorResponse('BILL_NOT_APPROVED', 'Only Approved or Partially Paid bills can receive payments (current status: ' + target.paymentStatus + ').');
+
+    var appStatus = getEffectiveBillApprovalStatus_(target);
+    var payStatus = getEffectiveBillPaymentStatus_(target);
+    if (appStatus !== 'Approved / Cleared' || target.recordState === 'REVERSED') {
+      return errorResponse('BILL_NOT_APPROVED', 'Only Approved / Cleared bills can receive payments (current approval status: ' + appStatus + ').');
+    }
+    if (payStatus === 'Paid') {
+      return errorResponse('ALREADY_PAID', 'Bill "' + billId + '" is already fully Paid.');
     }
 
     var currentBalance = Math.max(0, purchaseRound2_(target.totalAmount - (Number(target.paidAmount) || 0)));
@@ -1661,8 +2254,8 @@ function recordPurchaseBillPaymentForUser(userProfile, payload) {
 
     var newPaid = purchaseRound2_((Number(target.paidAmount) || 0) + amount);
     var newBalance = Math.max(0, purchaseRound2_(target.totalAmount - newPaid));
-    var fromStatus = target.paymentStatus;
-    var toStatus = newBalance <= 0 ? 'Paid' : 'Partially Paid';
+    var fromPayStatus = payStatus;
+    var toPayStatus = newBalance <= 0.005 ? 'Paid' : 'Partially Paid';
 
     var payRecord = {
       paymentId: purchaseGenId_('PAY'),
@@ -1674,7 +2267,7 @@ function recordPurchaseBillPaymentForUser(userProfile, payload) {
       currency: target.currency || 'INR',
       paymentMethod: method,
       paymentReference: ref,
-      settlementType: target.category === 'COURIER_CHARGES' ? 'CREDIT_TRANSFER_SETTLEMENT' : (newBalance <= 0 ? 'FULL' : 'PARTIAL'),
+      settlementType: target.category === 'COURIER_CHARGES' ? 'CREDIT_TRANSFER_SETTLEMENT' : (toPayStatus === 'Paid' ? 'FULL' : 'PARTIAL'),
       attachmentFileId: attRes.attachmentFileId,
       attachmentUrl: attRes.attachmentUrl,
       attachmentName: attRes.attachmentName,
@@ -1686,10 +2279,12 @@ function recordPurchaseBillPaymentForUser(userProfile, payload) {
     persistPurchasePayment_(payRecord);
 
     var updatedBill = JSON.parse(JSON.stringify(target));
+    updatedBill.approvalStatus = 'Approved / Cleared';
     updatedBill.paidAmount = newPaid;
     updatedBill.balanceDue = newBalance;
-    updatedBill.paymentStatus = toStatus;
-    updatedBill.settlementStatus = newBalance <= 0 ? 'SETTLED' : 'PARTIALLY_SETTLED';
+    updatedBill.paymentOnlyStatus = toPayStatus;
+    updatedBill.paymentStatus = toPayStatus;
+    updatedBill.settlementStatus = toPayStatus === 'Paid' ? 'SETTLED' : 'PARTIALLY_SETTLED';
     updatedBill.recordState = 'LOCKED_PAID';
     if (method === 'CREDIT_TRANSFER' || updatedBill.category === 'COURIER_CHARGES') {
       updatedBill.creditTransferBankRef = ref;
@@ -1703,13 +2298,13 @@ function recordPurchaseBillPaymentForUser(userProfile, payload) {
     }
 
     appendPurchaseAuditEvent_(userProfile, 'PAYMENT', payRecord.paymentId, 'PAYMENT_RECORDED',
-      fromStatus, toStatus, amount, updatedBill.billId + (updatedBill.poRef ? (',' + updatedBill.poRef) : ''),
+      fromPayStatus, toPayStatus, amount, updatedBill.billId + (updatedBill.poRef ? (',' + updatedBill.poRef) : ''),
       'Paid ' + amount + ' via ' + method + ' (Ref: ' + ref + ')');
 
     return {
       ok: true,
       data: { payment: payRecord, bill: updatedBill },
-      message: 'Payment ' + payRecord.paymentId + ' recorded (' + toStatus + ').'
+      message: 'Payment ' + payRecord.paymentId + ' recorded (' + toPayStatus + ').'
     };
   } finally {
     lock.releaseLock();
@@ -1726,6 +2321,9 @@ function reverseOrCorrectPurchaseBillForUser(userProfile, payload) {
   if (!billId || !reason) {
     return errorResponse('INVALID_INPUT', 'Bill ID and an explicit correction/reversal reason are required.');
   }
+  if (billId.indexOf('DEMO-') === 0) {
+    return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF fixtures cannot be reversed in the live ledger.');
+  }
 
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
@@ -1736,13 +2334,15 @@ function reverseOrCorrectPurchaseBillForUser(userProfile, payload) {
       if (bills[i].billId === billId) { target = bills[i]; break; }
     }
     if (!target) return errorResponse('NOT_FOUND', 'Purchase Bill "' + billId + '" not found.');
-    if (target.recordState === 'REVERSED' || target.paymentStatus === 'Reversed') {
+    if (target.recordState === 'REVERSED' || getEffectiveBillApprovalStatus_(target) === 'Reversed') {
       return errorResponse('ALREADY_REVERSED', 'Bill "' + billId + '" is already reversed.');
     }
 
     var revBill = JSON.parse(JSON.stringify(target));
-    var fromStatus = revBill.paymentStatus;
+    var fromStatus = getEffectiveBillApprovalStatus_(revBill);
     var nowIso = purchaseNowIso_();
+    revBill.approvalStatus = 'Reversed';
+    revBill.paymentOnlyStatus = 'Reversed';
     revBill.paymentStatus = 'Reversed';
     revBill.recordState = 'REVERSED';
     revBill.notes = (revBill.notes ? (revBill.notes + ' | ') : '') + '[Reversed] ' + reason;
@@ -1775,7 +2375,6 @@ function reverseOrCorrectPurchaseBillForUser(userProfile, payload) {
     if (payload.replacement && typeof payload.replacement === 'object') {
       var repPayload = JSON.parse(JSON.stringify(payload.replacement));
       repPayload.billNumber = purchaseTrim_(repPayload.billNumber) || (target.billNumber + '-CORR');
-      // Persist reversal first so duplicate check won't conflict with reversed bill
       persistPurchaseBill_(revBill, bills);
       var saveRep = savePurchaseBillForUser(userProfile, repPayload);
       if (!saveRep.ok) {
@@ -1816,6 +2415,11 @@ function savePurchaseRequestForUser(userProfile, payload) {
   if (authErr) return authErr;
 
   payload = payload || {};
+  var rawEditPrId = purchaseTrim_(payload.prId);
+  if (Boolean(payload.isDemoRecord) || (rawEditPrId && rawEditPrId.indexOf('DEMO-') === 0)) {
+    return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF PR fixtures cannot be posted or modified as live Purchase Requests.');
+  }
+
   var isFinance = canAccessPurchaseFinance_(userProfile);
   var requestedDept = validatePurchaseDepartmentKey_(payload.department || userProfile.division);
   if (!requestedDept) {
@@ -1859,7 +2463,7 @@ function savePurchaseRequestForUser(userProfile, payload) {
     var linkErr = validateExplicitRecordLinks_(payload, catalogs);
     if (linkErr) return linkErr;
 
-    var editPrId = purchaseTrim_(payload.prId);
+    var editPrId = rawEditPrId;
     var existing = null;
     if (editPrId) {
       for (var i = 0; i < prs.length; i++) {
@@ -1869,12 +2473,13 @@ function savePurchaseRequestForUser(userProfile, payload) {
       if (!isFinance && existing.department !== requestedDept) {
         return errorResponse('FORBIDDEN', 'You cannot modify another department\'s Purchase Request.');
       }
-      if (existing.status !== 'Draft' && existing.status !== 'Submitted') {
-        return errorResponse('RECORD_LOCKED', 'Approved, Ordered, Rejected, or Settled Purchase Requests cannot be silently edited.');
+      if (existing.status !== 'Draft' && existing.status !== 'Submitted' && existing.status !== 'Returned for Correction') {
+        return errorResponse('RECORD_LOCKED', 'Approved, Ordered, Rejected, Cancelled, or Settled Purchase Requests cannot be silently edited.');
       }
     }
 
     var submitNow = Boolean(payload.submitNow);
+    var prevStatus = existing ? existing.status : '';
     var newStatus = submitNow ? 'Submitted' : (existing ? existing.status : 'Draft');
     var nowIso = purchaseNowIso_();
     var estTotal = purchaseRound2_(qty * estUnit);
@@ -1911,7 +2516,11 @@ function savePurchaseRequestForUser(userProfile, payload) {
       attachmentUrl: attRes.attachmentUrl,
       attachmentName: attRes.attachmentName,
       financeReviewer: existing ? existing.financeReviewer : '',
+      financeReviewedAt: existing ? existing.financeReviewedAt : '',
       financeReviewNotes: existing ? existing.financeReviewNotes : '',
+      returnNote: (submitNow && prevStatus === 'Returned for Correction') ? '' : (existing ? existing.returnNote : ''),
+      returnedBy: existing ? existing.returnedBy : '',
+      returnedAt: existing ? existing.returnedAt : '',
       rejectionReason: existing ? existing.rejectionReason : '',
       approvedBy: existing ? existing.approvedBy : '',
       approvedAt: existing ? existing.approvedAt : '',
@@ -1921,16 +2530,20 @@ function savePurchaseRequestForUser(userProfile, payload) {
       updatedAt: nowIso
     };
 
+    var auditAction = existing
+      ? ((prevStatus === 'Returned for Correction' && newStatus === 'Submitted') ? 'PR_RESUBMITTED' : (submitNow && prevStatus === 'Draft' ? 'PR_SUBMITTED' : 'PR_UPDATED'))
+      : (submitNow ? 'PR_CREATED_SUBMITTED' : 'PR_DRAFT_SAVED');
+
     persistPurchaseRequest_(prRecord, prs);
-    appendPurchaseAuditEvent_(userProfile, 'PR', prRecord.prId,
-      existing ? 'PR_UPDATED' : (submitNow ? 'PR_CREATED_SUBMITTED' : 'PR_DRAFT_SAVED'),
-      existing ? existing.status : '', prRecord.status,
+    appendPurchaseAuditEvent_(userProfile, 'PR', prRecord.prId, auditAction,
+      prevStatus, prRecord.status,
       prRecord.estimatedTotal, [prRecord.department, prRecord.projectId, prRecord.mouldNo].filter(Boolean).join(','),
       prRecord.itemTitle + ' (Qty ' + prRecord.quantity + ' ' + prRecord.uom + ')');
 
+    var freshAudit = loadAllPurchaseAuditLog_();
     return {
       ok: true,
-      data: isFinance ? prRecord : sanitizePrForDepartmentUser_(prRecord),
+      data: isFinance ? prRecord : sanitizePrForDepartmentUser_(prRecord, freshAudit),
       message: 'Purchase Request ' + prRecord.prId + ' saved (' + prRecord.status + ').'
     };
   } finally {
@@ -1947,6 +2560,9 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
   var targetStatus = purchaseTrim_(payload.targetStatus);
   if (!prId || PURCHASE_CONSTANTS.PR_STATUSES.indexOf(targetStatus) === -1) {
     return errorResponse('INVALID_INPUT', 'Valid Purchase Request ID and target status are required.');
+  }
+  if (prId.indexOf('DEMO-') === 0 || Boolean(payload.isDemoRecord)) {
+    return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF PR fixtures are isolated and cannot be transitioned or approved.');
   }
 
   var isFinance = canAccessPurchaseFinance_(userProfile);
@@ -1970,8 +2586,9 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
     // Segregation of duties & strict allowed transitions
     var allowedMap = {
       'Draft': ['Submitted', 'Cancelled'],
-      'Submitted': ['Finance Review', 'Approved', 'Rejected', 'Cancelled'],
-      'Finance Review': ['Approved', 'Rejected'],
+      'Submitted': ['Finance Review', 'Approved', 'Returned for Correction', 'Rejected', 'Cancelled'],
+      'Finance Review': ['Approved', 'Returned for Correction', 'Rejected'],
+      'Returned for Correction': ['Submitted', 'Cancelled'],
       'Approved': ['Ordered'],
       'Ordered': ['Bill Received'],
       'Bill Received': ['Partially Paid', 'Paid'],
@@ -1993,20 +2610,41 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
     var updated = JSON.parse(JSON.stringify(target));
     var nowIso = purchaseNowIso_();
     var note = purchaseTrim_(payload.note);
+    var auditAction = 'PR_STATUS_CHANGED';
 
-    if (targetStatus === 'Finance Review') {
+    if (targetStatus === 'Submitted') {
+      auditAction = (currentStatus === 'Returned for Correction') ? 'PR_RESUBMITTED' : 'PR_SUBMITTED';
+    } else if (targetStatus === 'Finance Review') {
       updated.financeReviewer = userProfile.email;
+      updated.financeReviewedAt = nowIso;
       if (note) updated.financeReviewNotes = note;
+      auditAction = 'PR_SENT_TO_FINANCE_REVIEW';
+    } else if (targetStatus === 'Returned for Correction') {
+      var retNote = purchaseTrim_(payload.returnNote || note);
+      if (!retNote) {
+        return errorResponse('REASON_REQUIRED', 'A mandatory correction note is required when returning a Purchase Request.');
+      }
+      updated.returnNote = retNote;
+      updated.returnedBy = userProfile.email;
+      updated.returnedAt = nowIso;
+      updated.financeReviewNotes = retNote;
+      auditAction = 'PR_RETURNED';
     } else if (targetStatus === 'Approved') {
+      if (!validatePurchaseDepartmentKey_(updated.department) || !purchaseTrim_(updated.itemTitle) ||
+          !(Number(updated.quantity) > 0) || !purchaseTrim_(updated.reason) || !parsePurchaseDateIso_(updated.neededByDate)) {
+        return errorResponse('INCOMPLETE_PR', 'Incomplete Purchase Request: department, item title, positive quantity, justification, and needed-by date are required before approval.');
+      }
       updated.approvedBy = userProfile.email;
       updated.approvedAt = nowIso;
       if (note) updated.financeReviewNotes = note;
+      auditAction = 'PR_APPROVED';
     } else if (targetStatus === 'Rejected') {
       var rejReason = purchaseTrim_(payload.rejectionReason || note);
       if (!rejReason) {
         return errorResponse('REASON_REQUIRED', 'A rejection reason is required when rejecting a Purchase Request.');
       }
       updated.rejectionReason = rejReason;
+      auditAction = 'PR_REJECTED';
     } else if (targetStatus === 'Ordered') {
       var poRef = purchaseTrim_(payload.linkedPoRef);
       var poDate = parsePurchaseDateIso_(payload.poDate) || purchaseTodayIso_();
@@ -2022,12 +2660,12 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
       updated.poCommittedAmount = poCommitted;
       updated.poDate = poDate;
       updated.poSupplier = poSup;
+      auditAction = 'PR_ORDERED_PO_LINKED';
     } else if (targetStatus === 'Bill Received') {
       var billIdLink = purchaseTrim_(payload.billId);
       var bills = loadAllPurchaseBills_();
       var linked = bills.filter(function(b) {
-        return (b.prId === prId || (billIdLink && b.billId === billIdLink)) &&
-          b.recordState !== 'REVERSED' && b.paymentStatus !== 'Rejected';
+        return (b.prId === prId || (billIdLink && b.billId === billIdLink)) && isBillActiveForTotals_(b);
       });
       if (linked.length === 0) {
         return errorResponse('BILL_REQUIRED', 'Link an active Purchase Bill before transitioning PR to "Bill Received".');
@@ -2042,13 +2680,14 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
         }
       }
       var refreshedBills = loadAllPurchaseBills_().filter(function(b) {
-        return b.prId === prId && b.recordState !== 'REVERSED' && b.paymentStatus !== 'Rejected';
+        return b.prId === prId && isBillActiveForTotals_(b);
       });
       updated.linkedBillIds = refreshedBills.map(function(b) { return b.billId; });
       updated.billedAmountTotal = purchaseRound2_(refreshedBills.reduce(function(a, b) { return a + (Number(b.totalAmount) || 0); }, 0));
+      auditAction = 'PR_BILL_LINKED';
     } else if (targetStatus === 'Partially Paid') {
       var partialBills = loadAllPurchaseBills_().filter(function(b) {
-        return b.prId === prId && b.recordState !== 'REVERSED' && b.paymentStatus !== 'Rejected';
+        return b.prId === prId && isBillActiveForTotals_(b);
       });
       var partialPaidSum = purchaseRound2_(partialBills.reduce(function(a, b) { return a + (Number(b.paidAmount) || 0); }, 0));
       if (partialBills.length === 0 || partialPaidSum <= 0) {
@@ -2057,12 +2696,14 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
       updated.paidAmountTotal = partialPaidSum;
     } else if (targetStatus === 'Paid') {
       var payBills = loadAllPurchaseBills_().filter(function(b) {
-        return b.prId === prId && b.recordState !== 'REVERSED' && b.paymentStatus !== 'Rejected';
+        return b.prId === prId && isBillActiveForTotals_(b);
       });
-      if (payBills.length === 0 || !payBills.every(function(b) { return b.paymentStatus === 'Paid' && b.balanceDue <= 0; })) {
+      if (payBills.length === 0 || !payBills.every(function(b) { return getEffectiveBillPaymentStatus_(b) === 'Paid' && b.balanceDue <= 0; })) {
         return errorResponse('PAYMENT_REQUIRED', 'PR cannot be marked Paid until all linked active Purchase Bills are fully paid.');
       }
       updated.paidAmountTotal = purchaseRound2_(payBills.reduce(function(a, b) { return a + (Number(b.paidAmount) || 0); }, 0));
+    } else if (targetStatus === 'Cancelled') {
+      auditAction = 'PR_CANCELLED';
     }
 
     updated.status = targetStatus;
@@ -2070,13 +2711,15 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
     updated.updatedAt = nowIso;
     persistPurchaseRequest_(updated, prs);
 
-    appendPurchaseAuditEvent_(userProfile, 'PR', updated.prId, 'PR_STATUS_CHANGED',
+    appendPurchaseAuditEvent_(userProfile, 'PR', updated.prId, auditAction,
       currentStatus, targetStatus, updated.poCommittedAmount || updated.estimatedTotal,
-      updated.linkedPoRef || '', note || updated.rejectionReason || ('Transition to ' + targetStatus));
+      updated.linkedPoRef || updated.linkedBillIds.join(','),
+      note || updated.returnNote || updated.rejectionReason || ('Transition to ' + targetStatus));
 
+    var freshAudit = loadAllPurchaseAuditLog_();
     return {
       ok: true,
-      data: isFinance ? updated : sanitizePrForDepartmentUser_(updated),
+      data: isFinance ? updated : sanitizePrForDepartmentUser_(updated, freshAudit),
       message: 'Purchase Request ' + updated.prId + ' moved to "' + targetStatus + '".'
     };
   } finally {
@@ -2320,6 +2963,11 @@ function correctPurchaseBillOcrFieldForUser(userProfile, payload) {
     if (!target) {
       return errorResponse('NOT_FOUND', 'Purchase Bill "' + entityId + '" not found.');
     }
+    var appStatus = getEffectiveBillApprovalStatus_(target);
+    if (appStatus === 'Approved / Cleared' || appStatus === 'Rejected' || appStatus === 'Reversed' ||
+        target.recordState === 'LOCKED_APPROVED' || target.recordState === 'LOCKED_PAID' || target.recordState === 'REVERSED') {
+      return errorResponse('RECORD_LOCKED', 'Approved, Rejected, or Reversed bills cannot be OCR-edited directly; use Reversal / Correction.');
+    }
 
     var updated = JSON.parse(JSON.stringify(target));
     var prevReview = updated.reviewStatus || 'OCR_REVIEW_REQUIRED';
@@ -2349,10 +2997,25 @@ function correctPurchaseBillOcrFieldForUser(userProfile, payload) {
       });
     }
     if (confirmedDept) updated.department = confirmedDept;
+    if (fieldKey === 'billDate' && correctedVal) {
+      var parsedDt = parsePurchaseDateIso_(correctedVal);
+      if (parsedDt) updated.billDate = parsedDt;
+    } else if (fieldKey === 'dueDate' && correctedVal) {
+      var parsedDue = parsePurchaseDateIso_(correctedVal);
+      if (parsedDue) updated.dueDate = parsedDue;
+    } else if (fieldKey === 'billNumber' && correctedVal) {
+      updated.billNumber = correctedVal;
+    } else if (fieldKey === 'supplierName' && correctedVal) {
+      updated.supplierName = correctedVal;
+    }
 
     var hasOpen = updated.uncertainFields.some(function(u) { return !u.reviewed; });
-    if (!(prevReview === 'PO_VARIANCE_REVIEW' && keepVarianceFlag)) {
-      updated.reviewStatus = hasOpen ? prevReview : 'REVIEWED_CORRECTED';
+    if (!(prevReview === 'PO_VARIANCE_REVIEW' && keepVarianceFlag && !updated.varianceApproved)) {
+      updated.reviewStatus = hasOpen ? prevReview : (updated.varianceApproved ? 'PO_VARIANCE_APPROVED' : 'REVIEWED_CORRECTED');
+    }
+    // IMPORTANT: OCR correction NEVER auto-approves or marks a bill Paid!
+    if (appStatus !== 'Pending Finance Approval' && appStatus !== 'On Hold') {
+      updated.approvalStatus = appStatus;
     }
     updated.updatedBy = userProfile.email;
     updated.updatedAt = nowIso;
@@ -2360,13 +3023,13 @@ function correctPurchaseBillOcrFieldForUser(userProfile, payload) {
     persistPurchaseBill_(updated, bills);
     appendPurchaseAuditEvent_(userProfile, 'BILL', updated.billId, 'OCR_FIELD_REVIEWED',
       prevReview, updated.reviewStatus, updated.totalAmount, fieldKey,
-      'Field "' + fieldKey + '" reviewed (' + (confirmedDept || correctedVal || 'confirmed') + '): ' + reviewNote);
+      'Field "' + fieldKey + '" reviewed (' + (confirmedDept || correctedVal || 'confirmed') + '; approval status remains ' + updated.approvalStatus + '): ' + reviewNote);
 
     return {
       ok: true,
       isDemoRecord: false,
       data: updated,
-      message: 'Saved OCR review & audit log for ' + updated.billId + '.'
+      message: 'Saved OCR review for ' + updated.billId + ' (bill remains ' + updated.approvalStatus + ' until Finance approval).'
     };
   } finally {
     lock.releaseLock();

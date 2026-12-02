@@ -873,6 +873,47 @@ function api_approveOrRejectPurchaseBill(billId, decision, note, sessionToken) {
   }
 }
 
+function api_decidePurchaseBill(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    var p = payload || {};
+    return approveOrRejectPurchaseBillForUser(user, p.billId, p.decision, p.note, p);
+  } catch (e) {
+    Logger.log('API: api_decidePurchaseBill error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to process Finance decision on Purchase Bill.');
+  }
+}
+
+function api_completePurchaseBillDocumentReview(billId, note, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return completePurchaseBillDocumentReviewForUser(user, billId, note);
+  } catch (e) {
+    Logger.log('API: api_completePurchaseBillDocumentReview error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to complete document review.');
+  }
+}
+
+function api_resolvePurchaseBillVariance(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return resolvePurchaseBillVarianceForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_resolvePurchaseBillVariance error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to record PO variance resolution.');
+  }
+}
+
+function api_migratePurchaseWorkflowSchema(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return migratePurchaseWorkflowSchemaForUser(user);
+  } catch (e) {
+    Logger.log('API: api_migratePurchaseWorkflowSchema error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to verify purchase workflow schema.');
+  }
+}
+
 function api_recordPurchaseBillPayment(payload, sessionToken) {
   try {
     var user = resolveCurrentUser(sessionToken);
