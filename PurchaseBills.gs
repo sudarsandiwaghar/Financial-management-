@@ -1369,7 +1369,6 @@ function getPurchaseBillsWorkspaceData(userProfile) {
         moulds: catalogs.moulds,
         bomItems: catalogs.bomItems,
         legacyInvoicesCount: catalogs.legacyInvoices.length,
-        legacyInvoices: catalogs.legacyInvoices,
         departments: Object.keys(DIVISIONS).map(function(k) {
           return { key: k, label: DIVISIONS[k].label, code: DIVISIONS[k].code };
         })
@@ -1969,7 +1968,11 @@ function completePurchaseBillDocumentReviewForUser(userProfile, billId, note) {
 
     var catalogs = loadPurchaseReferenceCatalogs_(bills, loadAllPurchaseRequests_());
     var enrichedTarget = enrichBillForView_(target, catalogs.poMap, getPurchasePolicyConfig(), purchaseTodayIso_());
-    var blocker = billHasUnresolvedReviewBlockers_(enrichedTarget, catalogs.poMap);
+    var checkTarget = JSON.parse(JSON.stringify(enrichedTarget));
+    if (checkTarget.reviewStatus === 'OCR_REVIEW_REQUIRED' && !checkTarget.hasOpenOcrUncertainty) {
+      checkTarget.reviewStatus = checkTarget.varianceApproved ? 'PO_VARIANCE_APPROVED' : 'REVIEWED_CORRECTED';
+    }
+    var blocker = billHasUnresolvedReviewBlockers_(checkTarget, catalogs.poMap);
     if (blocker.blocked) {
       return errorResponse(blocker.code, blocker.message);
     }
@@ -1981,7 +1984,7 @@ function completePurchaseBillDocumentReviewForUser(userProfile, billId, note) {
     updated.paymentStatus = updated.paymentOnlyStatus;
     updated.recordState = 'ACTIVE';
     if (!updated.reviewStatus || updated.reviewStatus === 'OCR_REVIEW_REQUIRED') {
-      updated.reviewStatus = 'REVIEWED_CORRECTED';
+      updated.reviewStatus = updated.varianceApproved ? 'PO_VARIANCE_APPROVED' : 'REVIEWED_CORRECTED';
     }
     updated.docReviewCompletedBy = userProfile.email;
     updated.docReviewCompletedAt = nowIso;

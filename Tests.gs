@@ -877,6 +877,29 @@ function runAllAccessPolicyTests() {
     (!nonFinMig.ok && nonFinMig.error.code === 'FORBIDDEN'),
     'Hold=' + nonFinDecide.error.code + ', DocRev=' + nonFinDocRev.error.code + ', Var=' + nonFinVar.error.code + ', Mig=' + nonFinMig.error.code);
 
+  // 62. UI-Created Document Review Bill Advancement vs Open OCR Field Blocker
+  var uiSavedDocBill = savePurchaseBillForUser(finUser, {
+    billMode: 'NON_PO', category: 'CONSUMABLES', department: 'PRODUCTION', supplierName: 'Delta Fasteners',
+    billNumber: 'DF-DOC-100', billDate: '2026-12-02', nonPoReason: 'Urgent fastener batch', baseAmount: 4200,
+    approvalStatus: 'Document Review', reviewStatus: 'OCR_REVIEW_REQUIRED', uncertainFields: []
+  });
+  var blockedDirectDocApprove = approveOrRejectPurchaseBillForUser(finUser, uiSavedDocBill.data.billId, 'APPROVE', 'Skip doc review');
+  var completedUiDocRev = completePurchaseBillDocumentReviewForUser(finUser, uiSavedDocBill.data.billId, 'Verified scan in detail modal');
+  var stillBlockedOcrBill = savePurchaseBillForUser(finUser, {
+    billMode: 'NON_PO', category: 'CONSUMABLES', department: 'PRODUCTION', supplierName: 'Delta Fasteners',
+    billNumber: 'DF-DOC-101', billDate: '2026-12-02', nonPoReason: 'Urgent fastener batch', baseAmount: 4300,
+    approvalStatus: 'Document Review', reviewStatus: 'OCR_REVIEW_REQUIRED',
+    uncertainFields: [{ fieldKey: 'billDate', fieldLabel: 'Bill Date', extractedValue: '2026-12-02', reviewed: false }]
+  });
+  var blockedDocAdv = completePurchaseBillDocumentReviewForUser(finUser, stillBlockedOcrBill.data.billId, 'Attempt skip');
+  record('Document Review Queue Transition: UI Document Review bill advances to Pending Finance Approval while unreviewed OCR field remains blocked',
+    Boolean(uiSavedDocBill.ok && uiSavedDocBill.data.approvalStatus === 'Document Review' &&
+      blockedDirectDocApprove && !blockedDirectDocApprove.ok && blockedDirectDocApprove.error.code === 'INVALID_TRANSITION' &&
+      completedUiDocRev && completedUiDocRev.ok && completedUiDocRev.data.approvalStatus === 'Pending Finance Approval' &&
+      completedUiDocRev.data.reviewStatus === 'REVIEWED_CORRECTED' && completedUiDocRev.data.paymentStatus === 'Unpaid' &&
+      blockedDocAdv && !blockedDocAdv.ok && blockedDocAdv.error.code === 'OCR_REVIEW_BLOCKED'),
+    'AdvStatus=' + (completedUiDocRev.data && completedUiDocRev.data.approvalStatus) + ', OpenOcrErr=' + (blockedDocAdv.error && blockedDocAdv.error.code));
+
   var totalTests = results.length;
   var passedTests = results.filter(function(r) { return r.passed; }).length;
   var failedTests = totalTests - passedTests;
