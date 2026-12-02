@@ -431,10 +431,10 @@ function togglePasswordVisibility() {
   if (!pInput) return;
   if (pInput.type === 'password') {
     pInput.type = 'text';
-    if (toggleLabel) toggleLabel.textContent = 'Hide Password';
+    if (toggleLabel) toggleLabel.textContent = 'Hide';
   } else {
     pInput.type = 'password';
-    if (toggleLabel) toggleLabel.textContent = 'Show Password';
+    if (toggleLabel) toggleLabel.textContent = 'Show';
   }
 }
 
@@ -1086,7 +1086,7 @@ function renderDivisionLandingView(data) {
   // Optional Division Scope & Context Note
   var mouldCtx = DIVISION_MOULD_CONTEXT[data.divisionKey];
   if (mouldCtx) {
-    html += '<div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin-bottom:24px;font-size:13px;color:var(--slate);line-height:1.5;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">';
+    html += '<div style="background:var(--surface-subtle);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin-bottom:24px;font-size:13px;color:var(--slate);line-height:1.5;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">';
     html += '  <div><strong style="color:var(--navy);">' + escapeHtml(mouldCtx.focusTitle) + ':</strong> ' + escapeHtml(mouldCtx.desc) + '</div>';
     if (data.divisionKey === 'FINANCE' || data.divisionKey === 'SUPPLY_CHAIN' || data.divisionKey === 'PRODUCTION' || data.divisionKey === 'RND' || data.divisionKey === 'IT' || data.divisionKey === 'MAINTENANCE' || data.divisionKey === 'LOGISTICS') {
       html += '  <div style="display:flex;gap:8px;flex-wrap:wrap;">';
@@ -1177,7 +1177,7 @@ function loadFinanceUtilizationAlerts(divisionKey, divisionLabel) {
   var isCompleted = false;
   var safetyTimer = setTimeout(function() {
     if (!isCompleted && container && !AppState.financeAlertsCache[divKey]) {
-      container.innerHTML = '<div style="padding:14px 18px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;font-size:13px;color:var(--slate);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">' +
+      container.innerHTML = '<div style="padding:14px 18px;background:var(--surface-subtle);border:1px solid var(--line);border-radius:10px;font-size:13px;color:var(--slate);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">' +
         '<div><strong>Alert Status:</strong> Taking longer than expected to sync live sheet data.</div>' +
         '<button class="button button-secondary button-sm" onclick="loadFinanceUtilizationAlerts(\'' + escapeHtml(divKey) + '\', \'' + escapeHtml(divLabel) + '\')">Retry</button>' +
       '</div>';
@@ -1683,7 +1683,7 @@ function renderSmsPreviewModal(data) {
   var html = '<div style="background:#fff;border-radius:12px;max-width:520px;width:100%;padding:24px;box-shadow:0 20px 25px -5px rgba(0,0,0,0.1), 0 10px 10px -5px rgba(0,0,0,0.04);">';
 
   // Header
-  html += '  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;border-bottom:1px solid #e2e8f0;padding-bottom:12px;">';
+  html += '  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;border-bottom:1px solid var(--line);padding-bottom:12px;">';
   html += '    <h3 style="margin:0;font-size:16px;color:var(--navy);display:flex;align-items:center;gap:8px;">';
   html += '      <svg viewBox="0 0 24 24" fill="none" stroke="var(--navy)" stroke-width="2" style="width:18px;height:18px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
   html += '      In-App Alert Notification Preview';
@@ -1692,7 +1692,7 @@ function renderSmsPreviewModal(data) {
   html += '  </div>';
 
   // Meta row
-  html += '  <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px;margin-bottom:16px;font-size:12.5px;color:#334155;">';
+  html += '  <div style="background:var(--surface-subtle);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:16px;font-size:12.5px;color:var(--slate);">';
   html += '    <div style="display:flex;justify-content:space-between;margin-bottom:4px;">';
   html += '      <span><strong>Order:</strong> ' + escapeHtml(data.orderRef) + '</span>';
   html += '      <span><strong>Period:</strong> ' + escapeHtml(data.budgetPeriod) + '</span>';
@@ -1911,7 +1911,7 @@ function renderSheetTable(sheetName, data) {
   var rows = data.rows || [];
   if (rows.length === 0) {
     html += '<tr><td colspan="' + (headers.length || 1) + '" style="text-align:center;padding:56px 20px;">';
-    html += '  <div style="margin:0 auto 12px;width:40px;height:40px;border-radius:50%;background:#f1f5f9;display:grid;place-items:center;color:var(--slate);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:20px;height:20px;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></div>';
+    html += '  <div style="margin:0 auto 12px;width:40px;height:40px;border-radius:50%;background:var(--surface-muted);display:grid;place-items:center;color:var(--slate);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:20px;height:20px;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></div>';
     html += '  <h3 style="font-size:16px;color:var(--navy);margin:0 0 6px;">No Matching Records Found</h3>';
     if (isFiltered) {
       html += '  <p style="font-size:13px;color:var(--muted);margin:0 0 16px;">No rows in <code>' + escapeHtml(sheetName) + '</code> match your active filters.</p>';
@@ -3014,7 +3014,7 @@ function renderProjectDetailPage(p) {
   html += '    <strong style="color:var(--navy);font-size:14px;">Budget Utilization &amp; Threshold Status (' + pct.toFixed(2) + '%)</strong>';
   html += '    <span style="font-size:12px;color:var(--slate);">Next threshold: ' + (p.hardStopActive ? '95% Hard Stop Active' : (p.nextThreshold ? (p.nextThreshold + '%') : '95% Hard Stop')) + '</span>';
   html += '  </div>';
-  html += '  <div style="height:10px;background:#e2e8f0;border-radius:99px;overflow:hidden;margin-bottom:12px;"><div style="height:100%;width:' + Math.min(100, pct) + '%;background:' + fillColor + ';border-radius:99px;"></div></div>';
+  html += '  <div style="height:10px;background:var(--line);border-radius:99px;overflow:hidden;margin-bottom:12px;"><div style="height:100%;width:' + Math.min(100, pct) + '%;background:' + fillColor + ';border-radius:99px;"></div></div>';
   html += '  <div class="thresh-badge-list">';
   var allThresh = [20, 40, 60, 80, 90, 92, 94];
   for (var t = 0; t < allThresh.length; t++) {
@@ -3029,11 +3029,11 @@ function renderProjectDetailPage(p) {
 
   // Category Breakdown Strip (Purchase / Job Work / ECN / Revision / Mould Tags)
   html += '<div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(150px, 1fr));gap:10px;margin-bottom:20px;">';
-  html += '  <div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:10px 14px;"><div style="font-size:11px;color:var(--slate);font-weight:700;">PURCHASE POs</div><strong style="color:var(--navy);font-size:15px;">' + formatInr(p.purchasePoCost) + '</strong></div>';
-  html += '  <div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:10px 14px;"><div style="font-size:11px;color:var(--slate);font-weight:700;">JOB WORK POs</div><strong style="color:var(--navy);font-size:15px;">' + formatInr(p.jobWorkPoCost) + '</strong></div>';
-  html += '  <div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:10px 14px;"><div style="font-size:11px;color:var(--slate);font-weight:700;">ECN POs</div><strong style="color:var(--navy);font-size:15px;">' + formatInr(p.ecnPoCost) + '</strong></div>';
-  html += '  <div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:10px 14px;"><div style="font-size:11px;color:var(--slate);font-weight:700;">REVISIONS POs</div><strong style="color:var(--navy);font-size:15px;">' + formatInr(p.revisionPoCost) + '</strong></div>';
-  html += '  <div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:10px 14px;"><div style="font-size:11px;color:var(--slate);font-weight:700;">GENERAL POs</div><strong style="color:var(--navy);font-size:15px;">' + formatInr(p.generalPoCost) + '</strong></div>';
+  html += '  <div style="background:var(--surface-subtle);border:1px solid var(--line);border-radius:10px;padding:10px 14px;"><div style="font-size:11px;color:var(--slate);font-weight:700;">PURCHASE POs</div><strong style="color:var(--navy);font-size:15px;">' + formatInr(p.purchasePoCost) + '</strong></div>';
+  html += '  <div style="background:var(--surface-subtle);border:1px solid var(--line);border-radius:10px;padding:10px 14px;"><div style="font-size:11px;color:var(--slate);font-weight:700;">JOB WORK POs</div><strong style="color:var(--navy);font-size:15px;">' + formatInr(p.jobWorkPoCost) + '</strong></div>';
+  html += '  <div style="background:var(--surface-subtle);border:1px solid var(--line);border-radius:10px;padding:10px 14px;"><div style="font-size:11px;color:var(--slate);font-weight:700;">ECN POs</div><strong style="color:var(--navy);font-size:15px;">' + formatInr(p.ecnPoCost) + '</strong></div>';
+  html += '  <div style="background:var(--surface-subtle);border:1px solid var(--line);border-radius:10px;padding:10px 14px;"><div style="font-size:11px;color:var(--slate);font-weight:700;">REVISIONS POs</div><strong style="color:var(--navy);font-size:15px;">' + formatInr(p.revisionPoCost) + '</strong></div>';
+  html += '  <div style="background:var(--surface-subtle);border:1px solid var(--line);border-radius:10px;padding:10px 14px;"><div style="font-size:11px;color:var(--slate);font-weight:700;">GENERAL POs</div><strong style="color:var(--navy);font-size:15px;">' + formatInr(p.generalPoCost) + '</strong></div>';
   html += '</div>';
 
   // Optional Mould / Sub-Component Rollup (only if entries tagged a Mould #)
@@ -3043,7 +3043,7 @@ function renderProjectDetailPage(p) {
     html += '  <div style="display:flex;gap:10px;flex-wrap:wrap;">';
     for (var mr = 0; mr < p.mouldRollups.length; mr++) {
       var mItem = p.mouldRollups[mr];
-      html += '    <div style="background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:12px;">';
+      html += '    <div style="background:var(--surface-subtle);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:12px;">';
       html += '      <strong>' + escapeHtml(mItem.mouldNo) + '</strong> · PO: ' + formatInr(mItem.poCost) + ' · Actual: ' + formatInr(mItem.actualCost) + ' (' + mItem.entryCount + ' entries)';
       html += '    </div>';
     }
@@ -3132,7 +3132,7 @@ function openCreateEditProjectModal(projectId) {
   html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">Edit Project: ' + escapeHtml(existing.projectId) + '</h3>';
   html += '  <button onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   html += '</div>';
-  html += '<p style="font-size:12.5px;color:var(--slate);background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:14px;">' + (hasPoLink ? ('Budget was automatically extracted from PO <code>' + escapeHtml(existing.sourcePoRef) + '</code>. Update project name, status, or notes below.') : 'Update project details synced with <code>Projects_Master</code>.') + '</p>';
+  html += '<p style="font-size:12.5px;color:var(--slate);background:var(--surface-subtle);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:14px;">' + (hasPoLink ? ('Budget was automatically extracted from PO <code>' + escapeHtml(existing.sourcePoRef) + '</code>. Update project name, status, or notes below.') : 'Update project details synced with <code>Projects_Master</code>.') + '</p>';
   html += '<div id="proj-modal-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
   html += '<form onsubmit="event.preventDefault(); submitCreateEditProject();">';
   html += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:12px;">';
@@ -3143,7 +3143,7 @@ function openCreateEditProjectModal(projectId) {
   html += '    <div class="form-group"><label>Status</label><select id="proj-status" class="form-control"><option value="Active"' + (existing.status === 'Active' ? ' selected' : '') + '>Active</option><option value="Closed"' + (existing.status === 'Closed' ? ' selected' : '') + '>Closed</option></select></div>';
   html += '    <div class="form-group"><label>Notes</label><input id="proj-notes" class="form-control" value="' + escapeHtml(existing.notes || '') + '" placeholder="Optional program notes"></div>';
   html += '  </div>';
-  html += '  <div id="proj-op-preview" style="margin-top:12px;padding:10px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;font-size:12.5px;color:var(--navy);"></div>';
+  html += '  <div id="proj-op-preview" style="margin-top:12px;padding:10px 12px;background:var(--surface-low);border:1px solid var(--primary-border);border-radius:8px;font-size:12.5px;color:var(--navy);"></div>';
   html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">';
   html += '    <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Cancel</button>';
   html += '    <button type="submit" id="btn-save-project" class="button button-primary button-sm">Save Project Changes</button>';
@@ -3303,7 +3303,7 @@ function openExtractProjectFromPoModal() {
       html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">Extract Project Budget from Purchase Order</h3>';
       html += '  <button onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
       html += '</div>';
-      html += '<p style="font-size:12.5px;color:var(--slate);background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:14px;">Select a PO from your PO category below. The project\'s <strong>Full Budget</strong> is extracted automatically from the PO (no manual budget entry needed) and the <strong>40% Operational Budget</strong> is applied for threshold &amp; 95% stop tracking.</p>';
+      html += '<p style="font-size:12.5px;color:var(--slate);background:var(--surface-subtle);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:14px;">Select a PO from your PO category below. The project\'s <strong>Full Budget</strong> is extracted automatically from the PO (no manual budget entry needed) and the <strong>40% Operational Budget</strong> is applied for threshold &amp; 95% stop tracking.</p>';
 
       if (sources.length === 0) {
         html += '<div class="alerts-empty-state"><div class="alerts-empty-title">No PO Sources Found</div><div class="alerts-empty-desc">Add PO entries in <code>Customer_POs</code>, <code>SMCR_1_Sales Orders</code>, or <code>SCPS_3_Purchase Orders</code> in Google Sheets.</div></div>';
@@ -3323,7 +3323,7 @@ function openExtractProjectFromPoModal() {
       }
       html += '    </select>';
       html += '  </div>';
-      html += '  <div id="extract-po-preview" style="margin-bottom:12px;padding:12px 14px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;font-size:12.5px;color:var(--navy);"></div>';
+      html += '  <div id="extract-po-preview" style="margin-bottom:12px;padding:12px 14px;background:var(--surface-low);border:1px solid var(--primary-border);border-radius:8px;font-size:12.5px;color:var(--navy);"></div>';
       html += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:12px;">';
       html += '    <div class="form-group"><label>Project ID (optional override)</label><input id="extract-proj-id" class="form-control" placeholder="Auto e.g. PRJ-001"></div>';
       html += '    <div class="form-group"><label>Project Name (defaults to PO item/product)</label><input id="extract-proj-name" class="form-control"></div>';
@@ -3442,7 +3442,7 @@ function openCreateManualAlertModal(preselectedProjectId) {
   html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">Create Manual Dashboard Alert</h3>';
   html += '  <button onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   html += '</div>';
-  html += '<p style="font-size:12.5px;color:var(--slate);background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:14px;">Post a dashboard alert on a project. Non-Finance users will see only the approved operational budget (never the full project budget).</p>';
+  html += '<p style="font-size:12.5px;color:var(--slate);background:var(--surface-subtle);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:14px;">Post a dashboard alert on a project. Non-Finance users will see only the approved operational budget (never the full project budget).</p>';
   html += '<div id="manual-alert-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
   html += '<form onsubmit="event.preventDefault(); submitManualProjectAlert();">';
   html += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:12px;">';
@@ -3922,7 +3922,7 @@ function renderBomProjectComparisonHtml(cmp, hdr) {
     html += '    <div class="division-kpi-card" style="padding:10px 12px;border-left:3px solid var(--accent-blue);"><div class="division-kpi-label">BOM Estimated Cost (Separate)</div><div class="division-kpi-value" style="font-size:16px;color:var(--accent-blue);">' + formatInr(cmp.bomEstimatedCostTotal || 0) + '</div><div class="division-kpi-sub">' + pr.bomEstimatedVsOperationalBudgetPct + '% vs 40% Cap · ' + pr.bomEstimatedVsFullBudgetPct + '% vs Full</div></div>';
     html += '  </div>';
   } else {
-    html += '  <div style="background:#f8fafc;border:1px dashed #cbd5e1;border-radius:8px;padding:10px 12px;font-size:12px;color:var(--slate);margin-bottom:8px;">';
+    html += '  <div style="background:var(--surface-subtle);border:1px dashed var(--line-strong);border-radius:8px;padding:10px 12px;font-size:12px;color:var(--slate);margin-bottom:8px;">';
     if (cmp.mappingConfiguredButProjectMissing) {
       html += 'Configured Project ID <code>' + escapeHtml(curProjectId) + '</code> was not found in active Projects_Master / Customer_POs.';
     } else if (avail.length === 0) {
@@ -4036,7 +4036,7 @@ function openBomItemEditModal(stableKey) {
   html += '    <div><div class="bom-readonly-label">Condition / Remarks</div>' + escapeHtml([row.condition, row.remarks].filter(Boolean).join(' · ') || '—') + '</div>';
   html += '  </div>';
   if (row.originalOcrText) {
-    html += '  <div style="margin-top:8px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:11px;color:var(--slate);"><span class="bom-readonly-label">Original OCR Text:</span> <code>' + escapeHtml(row.originalOcrText) + '</code></div>';
+    html += '  <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line);font-size:11px;color:var(--slate);"><span class="bom-readonly-label">Original OCR Text:</span> <code>' + escapeHtml(row.originalOcrText) + '</code></div>';
   }
   html += '</div>';
 
@@ -4054,7 +4054,7 @@ function openBomItemEditModal(stableKey) {
   html += '    <div class="form-group"><label>Approved Date (YYYY-MM-DD)</label><input id="bom-edit-approved-date" type="date" class="form-control" value="' + escapeHtml(row.approvedDate || '') + '"></div>';
   html += '  </div>';
   html += '  <div class="form-group" style="margin-top:10px;"><label>Finance Notes</label><input id="bom-edit-notes" class="form-control" value="' + escapeHtml(row.financeNotes || '') + '" placeholder="Optional costing basis or quote notes"></div>';
-  html += '  <div id="bom-edit-formula-preview" style="margin-top:10px;padding:10px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;font-size:12.5px;color:var(--navy);"></div>';
+  html += '  <div id="bom-edit-formula-preview" style="margin-top:10px;padding:10px 12px;background:var(--surface-low);border:1px solid var(--primary-border);border-radius:8px;font-size:12.5px;color:var(--navy);"></div>';
   html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">';
   html += '    <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Cancel</button>';
   html += '    <button type="submit" id="btn-save-bom-cost" class="button button-primary button-sm">Save Costing to Workbook</button>';
@@ -4110,7 +4110,7 @@ function openAddBomValidationOptionModal() {
   html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">Add Approved Validation List Option</h3>';
   html += '  <button onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   html += '</div>';
-  html += '<p style="font-size:12.5px;color:var(--slate);background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px;">Adds a Finance-approved option to <code>Validation Lists</code> without duplicate entries or promoting unverified OCR strings.</p>';
+  html += '<p style="font-size:12.5px;color:var(--slate);background:var(--surface-subtle);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px;">Adds a Finance-approved option to <code>Validation Lists</code> without duplicate entries or promoting unverified OCR strings.</p>';
   html += '<div id="bom-val-add-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
   html += '<form onsubmit="event.preventDefault(); submitAddBomValidationOption();">';
   html += '  <div class="form-group"><label>Approved Category *</label><select id="bom-val-category" class="form-control">';
@@ -4466,14 +4466,14 @@ function renderPurchaseBillsWorkspaceView(data) {
   html += '    <div class="division-kpi-value" style="font-size:20px;color:' + ((sum.overdueCount || 0) > 0 ? '#b91c1c' : 'var(--success)') + ';">' + formatInr(sum.overdueAmount || 0) + '</div>';
   html += '    <div class="division-kpi-sub">' + (sum.overdueCount || 0) + ' overdue bills</div>';
   html += '  </div>';
-  html += '  <div class="division-kpi-card" style="border-top:3px solid #ea580c;">';
+  html += '  <div class="division-kpi-card" style="border-top:3px solid var(--secondary-accent);">';
   html += '    <div class="division-kpi-label">Awaiting Review</div>';
-  html += '    <div class="division-kpi-value" style="font-size:20px;color:#c2410c;">' + (sum.awaitingReviewCount || 0) + ' <span style="font-size:12px;color:var(--slate);">live</span> / ' + (demoSum.awaitingReviewCount || 0) + ' <span style="font-size:12px;color:var(--slate);">demo</span></div>';
+  html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--secondary);">' + (sum.awaitingReviewCount || 0) + ' <span style="font-size:12px;color:var(--slate);">live</span> / ' + (demoSum.awaitingReviewCount || 0) + ' <span style="font-size:12px;color:var(--slate);">demo</span></div>';
   html += '    <div class="division-kpi-sub">' + (sum.billsPendingApprovalCount || 0) + ' ready in Approval Queue</div>';
   html += '  </div>';
-  html += '  <div class="division-kpi-card" style="border-top:3px solid #7c3aed;">';
+  html += '  <div class="division-kpi-card" style="border-top:3px solid var(--primary-container);">';
   html += '    <div class="division-kpi-label">PRs Awaiting Approval</div>';
-  html += '    <div class="division-kpi-value" style="font-size:20px;color:#6d28d9;">' + (sum.prAwaitingApprovalCount || 0) + '</div>';
+  html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--primary-container);">' + (sum.prAwaitingApprovalCount || 0) + '</div>';
   html += '    <div class="division-kpi-sub">Submitted / Finance Review</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="border-top:3px solid var(--accent-blue);">';
@@ -6031,29 +6031,29 @@ function renderFinanceApprovalsWorkspaceView(data) {
 
   // Clickable 5-Queue KPI Strip
   html += '<div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(175px, 1fr));gap:12px;margin-bottom:14px;">';
-  html += '  <div class="division-kpi-card" style="cursor:pointer;border-top:3px solid #7c3aed;' + (qKey === 'pr-review' ? 'box-shadow:0 0 0 2px rgba(124,58,237,0.28);' : '') + '" onclick="setFinanceApprovalsQueue(\'pr-review\')">';
+  html += '  <div class="division-kpi-card" style="cursor:pointer;border-top:3px solid var(--primary);' + (qKey === 'pr-review' ? 'box-shadow:0 0 0 2px rgba(12,97,34,0.28);' : '') + '" onclick="setFinanceApprovalsQueue(\'pr-review\')">';
   html += '    <div class="division-kpi-label">PRs Awaiting Finance Review</div>';
-  html += '    <div class="division-kpi-value" style="font-size:20px;color:#6d28d9;">' + prAwaitingCount + '</div>';
+  html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--primary);">' + prAwaitingCount + '</div>';
   html += '    <div class="division-kpi-sub">Submitted &amp; Finance Review</div>';
   html += '  </div>';
-  html += '  <div class="division-kpi-card" style="cursor:pointer;border-top:3px solid #d97706;' + (qKey === 'bill-doc-review' ? 'box-shadow:0 0 0 2px rgba(217,119,6,0.28);' : '') + '" onclick="setFinanceApprovalsQueue(\'bill-doc-review\')">';
+  html += '  <div class="division-kpi-card" style="cursor:pointer;border-top:3px solid var(--secondary-accent);' + (qKey === 'bill-doc-review' ? 'box-shadow:0 0 0 2px rgba(243,139,33,0.32);' : '') + '" onclick="setFinanceApprovalsQueue(\'bill-doc-review\')">';
   html += '    <div class="division-kpi-label">Bills Awaiting Document Review</div>';
-  html += '    <div class="division-kpi-value" style="font-size:20px;color:#b45309;">' + docReviewCount + '</div>';
+  html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--secondary);">' + docReviewCount + '</div>';
   html += '    <div class="division-kpi-sub">OCR &amp; variance verification</div>';
   html += '  </div>';
-  html += '  <div class="division-kpi-card" style="cursor:pointer;border-top:3px solid var(--accent-blue);' + (qKey === 'bill-approval' ? 'box-shadow:0 0 0 2px rgba(37,99,235,0.28);' : '') + '" onclick="setFinanceApprovalsQueue(\'bill-approval\')">';
+  html += '  <div class="division-kpi-card" style="cursor:pointer;border-top:3px solid var(--primary-container);' + (qKey === 'bill-approval' ? 'box-shadow:0 0 0 2px rgba(45,122,56,0.28);' : '') + '" onclick="setFinanceApprovalsQueue(\'bill-approval\')">';
   html += '    <div class="division-kpi-label">Bills Pending Finance Approval</div>';
-  html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--accent-blue);">' + readyBillsCount + '</div>';
+  html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--primary-container);">' + readyBillsCount + '</div>';
   html += '    <div class="division-kpi-sub">Ready for Approve / Hold / Return</div>';
   html += '  </div>';
-  html += '  <div class="division-kpi-card" style="cursor:pointer;border-top:3px solid var(--success);' + (qKey === 'approved-bills' ? 'box-shadow:0 0 0 2px rgba(22,163,74,0.28);' : '') + '" onclick="setFinanceApprovalsQueue(\'approved-bills\')">';
+  html += '  <div class="division-kpi-card" style="cursor:pointer;border-top:3px solid var(--success);' + (qKey === 'approved-bills' ? 'box-shadow:0 0 0 2px rgba(30,94,40,0.28);' : '') + '" onclick="setFinanceApprovalsQueue(\'approved-bills\')">';
   html += '    <div class="division-kpi-label">Approved / Cleared Bills</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--success);">' + approvedBillsQueue.length + '</div>';
   html += '    <div class="division-kpi-sub">Payment tracked separately</div>';
   html += '  </div>';
-  html += '  <div class="division-kpi-card" style="cursor:pointer;border-top:3px solid #dc2626;' + (qKey === 'exceptions' ? 'box-shadow:0 0 0 2px rgba(220,38,38,0.28);' : '') + '" onclick="setFinanceApprovalsQueue(\'exceptions\')">';
+  html += '  <div class="division-kpi-card" style="cursor:pointer;border-top:3px solid var(--crimson);' + (qKey === 'exceptions' ? 'box-shadow:0 0 0 2px rgba(186,26,26,0.28);' : '') + '" onclick="setFinanceApprovalsQueue(\'exceptions\')">';
   html += '    <div class="division-kpi-label">Rejected / Returned / Hold</div>';
-  html += '    <div class="division-kpi-value" style="font-size:20px;color:#b91c1c;">' + exceptionItems.length + '</div>';
+  html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--crimson);">' + exceptionItems.length + '</div>';
   html += '    <div class="division-kpi-sub">Live exceptions requiring follow-up</div>';
   html += '  </div>';
   html += '</div>';
