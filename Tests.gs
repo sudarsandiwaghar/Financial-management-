@@ -272,11 +272,113 @@ function runAllAccessPolicyTests() {
   var smsText = formatUtilizationAlertSms(testOrder, 80);
   var smsValid = (smsText.indexOf('PO-TEST-01') !== -1) &&
     (smsText.indexOf('FY2026-27') !== -1) &&
-    (smsText.indexOf('84%') !== -1) &&
+    (smsText.indexOf('84.0%') !== -1) &&
     (smsText.indexOf('80%') !== -1) &&
     (smsText.indexOf('Production') !== -1);
   record('Finance Alerts: SMS format includes department, orderRef, period, approved, utilized, threshold, and remaining',
     smsValid, smsText);
+
+  // 24b. Consistent 1-Decimal Rounding & Full-Precision Threshold Comparison (49.27% -> 49.3%, 576.92% -> 576.9%)
+  var m49 = calculateUtilizationMetrics(1000000, 492700);
+  var ord49 = {
+    orderRef: 'PO-PCT-49',
+    department: 'PRODUCTION',
+    departmentLabel: '1. Production',
+    budgetPeriod: 'FY2026-27',
+    approvedAmount: m49.approvedAmount,
+    utilizedAmount: m49.utilizedAmount,
+    remainingAmount: m49.remainingAmount,
+    utilizationPct: m49.utilizationPct
+  };
+  var msg49 = formatInAppAlertMessage(ord49, 40);
+
+  var m576 = calculateUtilizationMetrics(1000000, 5769200);
+  var ord576 = {
+    orderRef: 'PO-PCT-576',
+    department: 'SUPPLY_CHAIN',
+    departmentLabel: '4. Supply Chain',
+    budgetPeriod: 'FY2026-27',
+    approvedAmount: m576.approvedAmount,
+    utilizedAmount: m576.utilizedAmount,
+    remainingAmount: m576.remainingAmount,
+    utilizationPct: m576.utilizationPct
+  };
+  var msg576 = formatInAppAlertMessage(ord576, 95);
+  var norm576 = normalizeInAppAlertEvents([
+    {
+      id: 'ALT-OB-20',
+      orderRef: 'PO-PCT-576',
+      department: 'SUPPLY_CHAIN',
+      departmentLabel: '4. Supply Chain',
+      budgetPeriod: 'FY2026-27',
+      approvedAmount: 1000000,
+      utilizedAmount: 5769200,
+      remainingAmount: 0,
+      utilizationPct: 576.92,
+      threshold: 20,
+      message: 'Dept: 4. Supply Chain | Order: PO-PCT-576 | Utilized: Rs.57,69,200 (576.92%) | Threshold: 20%',
+      financialStop: false
+    },
+    {
+      id: 'ALT-OB-95',
+      orderRef: 'PO-PCT-576',
+      department: 'SUPPLY_CHAIN',
+      departmentLabel: '4. Supply Chain',
+      budgetPeriod: 'FY2026-27',
+      approvedAmount: 1000000,
+      utilizedAmount: 5769200,
+      remainingAmount: 0,
+      utilizationPct: 576.92,
+      threshold: 95,
+      message: 'Dept: 4. Supply Chain | Order: PO-PCT-576 | Utilized: Rs.57,69,200 (576.92%) | Threshold: 95%',
+      financialStop: true
+    }
+  ], [ord576]);
+
+  var mBoundary = calculateUtilizationMetrics(1000000, 949600); // 94.96% -> display 95.0%, threshold must remain below 95%
+  var fmtConsistencyPassed = (m49.utilizationPctDisplay === '49.3') &&
+    (msg49.indexOf('(49.3%)') !== -1) &&
+    (m49.overBudget === false) &&
+    (m576.utilizationPctDisplay === '576.9') &&
+    (msg576.indexOf('(576.9%)') !== -1) &&
+    (m576.overBudget === true) &&
+    (norm576.length === 2) &&
+    norm576.every(function(ev) {
+      return ev.utilizationPctDisplay === '576.9' &&
+        ev.message.indexOf('(576.9%)') !== -1 &&
+        ev.overBudget === true &&
+        ev.orderOverBudget === true;
+    }) &&
+    (mBoundary.utilizationPctDisplay === '95.0') &&
+    (mBoundary.financialStop === false);
+  record('Finance Alerts: Consistent 1-decimal display (49.3%, 576.9%), stale message sync, over-budget tagging, and full-precision threshold checks',
+    fmtConsistencyPassed, '49=>' + m49.utilizationPctDisplay + ', 576=>' + m576.utilizationPctDisplay + ', 94.96 stop=>' + mBoundary.financialStop);
+
+  // 24c. Invalid / Zero Approved Amounts Never Produce NaN or Infinity
+  var badInputs = [0, -100, NaN, null, undefined, 'invalid'];
+  var allBadSafe = badInputs.every(function(badVal) {
+    var calcBad = calculateUtilizationMetrics(badVal, 50000);
+    var msgBad = formatInAppAlertMessage({
+      orderRef: 'PO-BAD-1',
+      department: 'FINANCE',
+      departmentLabel: 'Finance',
+      budgetPeriod: 'FY2026-27',
+      approvedAmount: badVal,
+      utilizedAmount: 50000,
+      remainingAmount: 0,
+      utilizationPct: NaN
+    }, 20);
+    return isFinite(calcBad.utilizationPct) &&
+      calcBad.utilizationPct === 0 &&
+      calcBad.utilizationPctDisplay === '0.0' &&
+      calcBad.overBudget === false &&
+      calcBad.financialStop === false &&
+      msgBad.indexOf('NaN') === -1 &&
+      msgBad.indexOf('Infinity') === -1 &&
+      msgBad.indexOf('(0.0%)') !== -1;
+  });
+  record('Finance Alerts: Zero and invalid approved amounts never produce NaN or Infinity',
+    allBadSafe, 'Checked 6 invalid/zero denominators');
 
   // 25. Finance Alert Endpoint Access Boundary Isolation
   var prodHeadProfile = { authenticated: true, email: 'prod@plant.com', role: 'DEPARTMENT_HEAD', accessibleDivisions: ['PRODUCTION'] };
@@ -617,6 +719,41 @@ function runAllAccessPolicyTests() {
   saveProjectAlertHistory(prevHistStore);
   saveProjectInAppAlerts(prevAlertsStore);
   saveDeletedProjectIdsStore(prevDelIdsStore);
+
+  // 49. Finance-Only BOM & Costing Authorization Boundary
+  var nonFinBomBlocked = true;
+  ['PRODUCTION', 'QAQC', 'SUPPLY_CHAIN', 'RND'].forEach(function(dk) {
+    var u = { authenticated: true, email: dk.toLowerCase() + '@plant.com', role: 'DEPARTMENT_HEAD', division: dk, accessibleDivisions: [dk] };
+    var err = enforceDivisionAccess(u, 'FINANCE');
+    if (!err || !err.error || err.error.code !== 'FORBIDDEN') nonFinBomBlocked = false;
+  });
+  var finBomAllowed = (enforceDivisionAccess(finUser, 'FINANCE') === null) && (enforceDivisionAccess(ceoUser, 'FINANCE') === null);
+  record('BOM Costing Security: Only Finance, CEO, and Board roles pass FINANCE access boundary',
+    nonFinBomBlocked && finBomAllowed, 'NonFinBlocked=' + nonFinBomBlocked + ', FinAllowed=' + finBomAllowed);
+
+  // 50. BOM Row Costing Rule Equivalence (Workbook Formula Rules)
+  var rHeading = evaluateBomRowCostingByWorkbookRules_({ rowType: 'SECTION_HEADING', description: 'MOULD BASE' });
+  var rReview = evaluateBomRowCostingByWorkbookRules_({ rowType: 'BOM_ITEM', itemNo: '01', quantity: 2, ocrStatus: 'REVIEW_REQUIRED', unitRate: 500, pricingUom: 'PER_PC' });
+  var rUncosted = evaluateBomRowCostingByWorkbookRules_({ rowType: 'BOM_ITEM', itemNo: '02', quantity: 2, ocrStatus: 'VERIFIED', unitRate: '', pricingUom: 'PER_PC' });
+  var rIncomp = evaluateBomRowCostingByWorkbookRules_({ rowType: 'BOM_ITEM', itemNo: '03', quantity: 2, ocrStatus: 'VERIFIED', unitRate: 500, pricingUom: 'PER_KG', conversionFactor: '' });
+  var rCostedKg = evaluateBomRowCostingByWorkbookRules_({ rowType: 'BOM_ITEM', itemNo: '04', quantity: 2, ocrStatus: 'VERIFIED', unitRate: 500, pricingUom: 'PER_KG', conversionFactor: 3.5 });
+  var rCostedPc = evaluateBomRowCostingByWorkbookRules_({ rowType: 'BOM_ITEM', itemNo: '05', quantity: 4, ocrStatus: 'VERIFIED', unitRate: 250, pricingUom: 'PER_PC' });
+  var bomFormulaOk = (rHeading.costingStatus === 'SECTION_HEADING') &&
+    (rReview.costingStatus === 'REVIEW_REQUIRED' && rReview.extendedCost === null) &&
+    (rUncosted.costingStatus === 'UNCOSTED') &&
+    (rIncomp.costingStatus === 'INCOMPATIBLE_UOM') &&
+    (rCostedKg.costingStatus === 'COSTED' && rCostedKg.extendedCost === 3500) &&
+    (rCostedPc.costingStatus === 'COSTED' && rCostedPc.extendedCost === 1000);
+  record('BOM Costing Rules: Workbook costing status & extended cost formulas match exactly across all states',
+    bomFormulaOk, 'KgExt=' + rCostedKg.extendedCost + ', PcExt=' + rCostedPc.extendedCost + ', Rev=' + rReview.costingStatus);
+
+  // 51. BOM Explicit Job <-> Project Mapping & Non-Double-Counting Check
+  var cmpUnmapped = buildBomProjectComparisonReadOnly_('3236', { estimatedBomCostApproved: 100000, estimatedBomCostUnapproved: 25000 }, {});
+  var cmpOk = (cmpUnmapped.mapped === false) &&
+    (cmpUnmapped.bomEstimatedCostTotal === 125000) &&
+    (cmpUnmapped.governanceNote.indexOf('NOT added') !== -1);
+  record('BOM Project Link: Unmapped job never guesses project and keeps BOM estimates separate from commitments/alerts',
+    cmpOk, 'Mapped=' + cmpUnmapped.mapped + ', EstTotal=' + cmpUnmapped.bomEstimatedCostTotal);
 
   var totalTests = results.length;
   var passedTests = results.filter(function(r) { return r.passed; }).length;

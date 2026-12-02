@@ -441,6 +441,13 @@
           <span class="sidebar-link-badge" id="badge-mould-count">0</span>
         </div>
 
+        <!-- Finance-Only BOM & Costing Link -->
+        <div class="sidebar-link" id="nav-item-bom-costing" style="display:none;" onclick="navigateToBomCostingView()">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h6"/></svg></span>
+          <span class="sidebar-link-text">BOM &amp; Costing</span>
+          <span class="sidebar-link-badge" id="badge-bom-count">FIN</span>
+        </div>
+
         <!-- Single Divisions Group -->
         <div class="sidebar-group-title">Divisions</div>
         <div id="sidebar-divisions-list">
@@ -656,6 +663,18 @@
             <div class="view-loading-box">
               <div class="view-loading-spinner"></div>
               <span>Loading dedicated project budget &amp; cost ledger…</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 3D: FINANCE-ONLY BOM & COSTING CONTROL WORKSPACE
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-bom-costing" class="landing-view" style="display:none;">
+          <div id="bom-costing-content">
+            <div class="view-loading-box">
+              <div class="view-loading-spinner"></div>
+              <span>Loading BOM workbook items, validation lists, and costing metrics…</span>
             </div>
           </div>
         </section>

@@ -350,6 +350,7 @@ function api_getFinanceUtilizationAlerts(sessionToken, divisionKey) {
         });
       }
 
+      var ordUtilPct = resolveUtilizationPct_(order);
       processedOrders.push({
         orderRef: order.orderRef,
         department: order.department,
@@ -358,7 +359,9 @@ function api_getFinanceUtilizationAlerts(sessionToken, divisionKey) {
         approvedAmount: order.approvedAmount,
         utilizedAmount: order.utilizedAmount,
         remainingAmount: order.remainingAmount,
-        utilizationPct: order.utilizationPct,
+        utilizationPct: ordUtilPct,
+        utilizationPctDisplay: formatUtilizationPctDisplay(ordUtilPct),
+        overBudget: ordUtilPct >= 100 || order.overBudget === true,
         financialStop: order.financialStop,
         thresholdsReached: crossed,
         thresholdStatuses: thresholdStatuses,
@@ -366,10 +369,11 @@ function api_getFinanceUtilizationAlerts(sessionToken, divisionKey) {
       });
     }
 
-    // Filter in-app alerts for target division
-    var divisionAlerts = allInAppEvents;
+    // Filter and normalize in-app alerts for target division
+    var normalizedAllAlerts = normalizeInAppAlertEvents(allInAppEvents, allOrders);
+    var divisionAlerts = normalizedAllAlerts;
     if (targetDept && targetDept !== 'ALL') {
-      divisionAlerts = allInAppEvents.filter(function(a) {
+      divisionAlerts = normalizedAllAlerts.filter(function(a) {
         return a.department === targetDept;
       });
     }
@@ -443,7 +447,8 @@ function api_getDivisionAlerts(sessionToken, divisionKey) {
       }
     }
 
-    var allEvents = getInAppAlertEvents();
+    var allOrders = getFinanceOrderUtilizationRecords();
+    var allEvents = normalizeInAppAlertEvents(getInAppAlertEvents(), allOrders);
     var filtered = allEvents;
     if (targetDept) {
       filtered = allEvents.filter(function(a) {
@@ -783,6 +788,46 @@ function api_deleteProject(projectId, sessionToken) {
   } catch (e) {
     Logger.log('API: api_deleteProject error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Failed to delete project: ' + e.message);
+  }
+}
+
+// ─── Finance-Only BOM & Costing Endpoints ──────────────────────────────────
+
+function api_getBomCostingData(sessionToken) {
+  try {
+    return getBomCostingWorkspaceData({ sessionToken: sessionToken });
+  } catch (e) {
+    Logger.log('API: api_getBomCostingData error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load BOM & Costing workspace.');
+  }
+}
+
+function api_saveBomItemCosting(payload, sessionToken) {
+  try {
+    return saveBomItemCostingFields(payload || {}, { sessionToken: sessionToken });
+  } catch (e) {
+    Logger.log('API: api_saveBomItemCosting error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save BOM item costing.');
+  }
+}
+
+function api_addBomValidationOption(payload, sessionToken) {
+  try {
+    var p = payload || {};
+    return addApprovedBomValidationOption(p.category, p.value, { sessionToken: sessionToken });
+  } catch (e) {
+    Logger.log('API: api_addBomValidationOption error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to add validation list option.');
+  }
+}
+
+function api_saveBomJobProjectMapping(payload, sessionToken) {
+  try {
+    var p = payload || {};
+    return saveExplicitBomJobProjectMapping(p.jobNumber, p.projectId, p.note, { sessionToken: sessionToken });
+  } catch (e) {
+    Logger.log('API: api_saveBomJobProjectMapping error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save BOM project mapping.');
   }
 }
 

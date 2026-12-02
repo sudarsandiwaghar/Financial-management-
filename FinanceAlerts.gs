@@ -12,29 +12,84 @@
 // ─── 1. Utilization Metric Calculations ─────────────────────────────────────
 
 /**
+ * Safely computes raw full-precision utilization percentage:
+ *   utilizedAmount / approvedAmount * 100
+ * Returns 0 for zero, negative, or non-finite approved amounts (never NaN or Infinity).
+ *
+ * @param {number} approvedAmount - Denominator (approved order amount)
+ * @param {number} utilizedAmount - Numerator (amount utilized / spent)
+ * @returns {number} Full-precision finite percentage
+ */
+function computeRawUtilizationPct_(approvedAmount, utilizedAmount) {
+  var rawApproved = Number(approvedAmount);
+  var rawUtilized = Number(utilizedAmount);
+  if (!isFinite(rawApproved) || rawApproved <= 0 || !isFinite(rawUtilized) || rawUtilized <= 0) {
+    return 0;
+  }
+  var pct = (rawUtilized / rawApproved) * 100;
+  return (isFinite(pct) && pct >= 0) ? pct : 0;
+}
+
+/**
+ * Formats a utilization percentage consistently to one decimal place for display.
+ * Threshold comparisons must keep full floating-point precision; round only for display.
+ *
+ * @param {number} pct - Raw utilization percentage
+ * @returns {string} Formatted string with one decimal place (e.g., "49.3", "576.9", "0.0")
+ */
+function formatUtilizationPctDisplay(pct) {
+  var n = Number(pct);
+  if (!isFinite(n) || n < 0) return '0.0';
+  return n.toFixed(1);
+}
+
+/**
+ * Resolves the authoritative raw utilization percentage for an order or alert object.
+ * Uses utilizedAmount / approvedAmount * 100 when valid positive approvedAmount exists,
+ * safely falling back to stored numeric utilizationPct when needed.
+ */
+function resolveUtilizationPct_(record) {
+  if (!record || typeof record !== 'object') return 0;
+  var rawApproved = Number(record.approvedAmount);
+  if (isFinite(rawApproved) && rawApproved > 0) {
+    return computeRawUtilizationPct_(record.approvedAmount, record.utilizedAmount);
+  }
+  if (record.approvedAmount === 0 || (record.approvedAmount !== undefined && record.approvedAmount !== null && !isFinite(rawApproved))) {
+    return 0;
+  }
+  var stored = Number(record.utilizationPct);
+  return (isFinite(stored) && stored >= 0) ? stored : 0;
+}
+
+/**
  * Calculates utilization metrics for a given order amount and spend.
  * Formula: utilization percentage = amount utilized ÷ approved order amount × 100
+ * Keeps full precision for threshold comparisons; rounds only for display.
  *
  * @param {number} approvedAmount - Denominator (approved order amount)
  * @param {number} utilizedAmount - Numerator (amount utilized / spent)
  * @returns {Object} Metric summary with crossed thresholds and financial stop status
  */
 function calculateUtilizationMetrics(approvedAmount, utilizedAmount) {
-  var approved = Math.max(0, Number(approvedAmount) || 0);
-  var utilized = Math.max(0, Number(utilizedAmount) || 0);
+  var parsedApproved = Number(approvedAmount);
+  var parsedUtilized = Number(utilizedAmount);
+  var approved = (isFinite(parsedApproved) && parsedApproved > 0) ? parsedApproved : 0;
+  var utilized = (isFinite(parsedUtilized) && parsedUtilized > 0) ? parsedUtilized : 0;
   var remaining = Math.max(0, approved - utilized);
-  var percentage = approved > 0 ? Number(((utilized / approved) * 100).toFixed(2)) : 0;
+  var rawPercentage = computeRawUtilizationPct_(approved, utilized);
 
   var crossedThresholds = UTILIZATION_ALERT_THRESHOLDS.filter(function(t) {
-    return percentage >= t;
+    return rawPercentage >= t;
   });
 
   return {
     approvedAmount: approved,
     utilizedAmount: utilized,
     remainingAmount: remaining,
-    utilizationPct: percentage,
-    financialStop: percentage >= FINANCIAL_STOP_THRESHOLD,
+    utilizationPct: rawPercentage,
+    utilizationPctDisplay: formatUtilizationPctDisplay(rawPercentage),
+    overBudget: approved > 0 && rawPercentage >= 100,
+    financialStop: rawPercentage >= FINANCIAL_STOP_THRESHOLD,
     crossedThresholds: crossedThresholds,
     highestThreshold: crossedThresholds.length > 0 ? crossedThresholds[crossedThresholds.length - 1] : null
   };
@@ -148,6 +203,8 @@ function getFinanceOrderUtilizationRecords() {
                 utilizedAmount: m.utilizedAmount,
                 remainingAmount: m.remainingAmount,
                 utilizationPct: m.utilizationPct,
+                utilizationPctDisplay: m.utilizationPctDisplay,
+                overBudget: m.overBudget,
                 financialStop: m.financialStop,
                 crossedThresholds: m.crossedThresholds,
                 highestThreshold: m.highestThreshold,
@@ -224,6 +281,8 @@ function getSampleFinanceOrderUtilizationRecords() {
       utilizedAmount: calc.utilizedAmount,
       remainingAmount: calc.remainingAmount,
       utilizationPct: calc.utilizationPct,
+      utilizationPctDisplay: calc.utilizationPctDisplay,
+      overBudget: calc.overBudget,
       financialStop: calc.financialStop,
       crossedThresholds: calc.crossedThresholds,
       highestThreshold: calc.highestThreshold,
@@ -245,16 +304,108 @@ function getSampleFinanceOrderUtilizationRecords() {
 function formatInAppAlertMessage(order, threshold) {
   var deptLabel = order.departmentLabel || order.department;
   var stopTag = threshold >= FINANCIAL_STOP_THRESHOLD ? ' [95% FINANCIAL STOP TRIGGERED]' : '';
+  var approved = (isFinite(Number(order.approvedAmount)) && Number(order.approvedAmount) > 0) ? Number(order.approvedAmount) : 0;
+  var utilized = (isFinite(Number(order.utilizedAmount)) && Number(order.utilizedAmount) > 0) ? Number(order.utilizedAmount) : 0;
+  var remaining = (isFinite(Number(order.remainingAmount)) && Number(order.remainingAmount) >= 0) ? Number(order.remainingAmount) : Math.max(0, approved - utilized);
+  var pctDisplay = formatUtilizationPctDisplay(resolveUtilizationPct_(order));
 
   return '[AUTO-MOULD ALERT] [In-App Alert Simulation] Dept: ' + deptLabel +
     ' | Order: ' + order.orderRef +
     ' | Period: ' + order.budgetPeriod +
-    ' | Approved: Rs.' + order.approvedAmount.toLocaleString('en-IN') +
-    ' | Utilized: Rs.' + order.utilizedAmount.toLocaleString('en-IN') +
-    ' (' + order.utilizationPct + '%)' +
+    ' | Approved: Rs.' + approved.toLocaleString('en-IN') +
+    ' | Utilized: Rs.' + utilized.toLocaleString('en-IN') +
+    ' (' + pctDisplay + '%)' +
     ' | Threshold: ' + threshold + '%' +
-    ' | Remaining: Rs.' + order.remainingAmount.toLocaleString('en-IN') +
+    ' | Remaining: Rs.' + remaining.toLocaleString('en-IN') +
     stopTag;
+}
+
+/**
+ * Normalizes stored or live in-app alert objects so notification text, card percentage,
+ * and order-level over-budget state (>= 100%) are guaranteed consistent across all views.
+ * Does not alter alert message meaning, amounts, thresholds, recipients, or deduplication.
+ *
+ * @param {Array<Object>} alerts - Raw in-app alert events
+ * @param {Array<Object>} [orders] - Current order utilization records
+ * @returns {Array<Object>} Normalized alert event objects
+ */
+function normalizeInAppAlertEvents(alerts, orders) {
+  if (!Array.isArray(alerts)) return [];
+
+  var orderByFullKey = {};
+  var orderByRef = {};
+  if (Array.isArray(orders)) {
+    for (var oi = 0; oi < orders.length; oi++) {
+      var ord = orders[oi];
+      if (!ord) continue;
+      var fullKey = String(ord.department || '') + ':' + String(ord.orderRef || '') + ':' + String(ord.budgetPeriod || '');
+      orderByFullKey[fullKey] = ord;
+      if (ord.orderRef) orderByRef[String(ord.orderRef)] = ord;
+    }
+  }
+
+  // Also track over-budget status across alert list in case orders array is omitted
+  var alertOrderOverBudgetMap = {};
+  for (var scan = 0; scan < alerts.length; scan++) {
+    var sa = alerts[scan];
+    if (!sa) continue;
+    var scanPct = resolveUtilizationPct_(sa);
+    var scanRefKey = String(sa.department || '') + ':' + String(sa.orderRef || '') + ':' + String(sa.budgetPeriod || '');
+    if (scanPct >= 100 || Number(sa.orderUtilizationPct) >= 100 || sa.overBudget === true || sa.orderOverBudget === true) {
+      alertOrderOverBudgetMap[scanRefKey] = true;
+      if (sa.orderRef) alertOrderOverBudgetMap['REF:' + String(sa.orderRef)] = true;
+    }
+  }
+
+  return alerts.map(function(rawAlert) {
+    if (!rawAlert || typeof rawAlert !== 'object') return rawAlert;
+    var fullKey = String(rawAlert.department || '') + ':' + String(rawAlert.orderRef || '') + ':' + String(rawAlert.budgetPeriod || '');
+    var matchedOrder = orderByFullKey[fullKey] || (rawAlert.orderRef ? orderByRef[String(rawAlert.orderRef)] : null);
+
+    var approved = (isFinite(Number(rawAlert.approvedAmount)) && Number(rawAlert.approvedAmount) > 0) ? Number(rawAlert.approvedAmount) : 0;
+    var utilized = (isFinite(Number(rawAlert.utilizedAmount)) && Number(rawAlert.utilizedAmount) > 0) ? Number(rawAlert.utilizedAmount) : 0;
+    var eventPct = resolveUtilizationPct_(rawAlert);
+    var eventPctDisplay = formatUtilizationPctDisplay(eventPct);
+
+    var orderPct = matchedOrder ? resolveUtilizationPct_(matchedOrder) : eventPct;
+    var isOverBudget = (orderPct >= 100) || (eventPct >= 100) ||
+      Boolean(alertOrderOverBudgetMap[fullKey]) ||
+      Boolean(rawAlert.orderRef && alertOrderOverBudgetMap['REF:' + String(rawAlert.orderRef)]);
+
+    // Synchronize the embedded percentage inside existing/persisted alert message strings
+    // without changing the wording or recorded snapshot amounts.
+    var msgText = String(rawAlert.message || '');
+    if (msgText) {
+      var syncedMsg = msgText.replace(
+        /(Utilized:\s*(?:Rs\.?|₹)[^\s|(]+\s*\()([+-]?(?:\d+(?:\.\d+)?|NaN|Infinity))(%\))/,
+        '$1' + eventPctDisplay + '$3'
+      );
+      msgText = syncedMsg;
+    } else {
+      msgText = formatInAppAlertMessage(rawAlert, rawAlert.threshold);
+    }
+
+    return {
+      id: rawAlert.id,
+      orderRef: rawAlert.orderRef,
+      department: rawAlert.department,
+      departmentLabel: rawAlert.departmentLabel,
+      budgetPeriod: rawAlert.budgetPeriod,
+      approvedAmount: rawAlert.approvedAmount !== undefined ? approved : rawAlert.approvedAmount,
+      utilizedAmount: rawAlert.utilizedAmount !== undefined ? utilized : rawAlert.utilizedAmount,
+      remainingAmount: rawAlert.remainingAmount !== undefined ? Math.max(0, approved > 0 ? approved - utilized : Number(rawAlert.remainingAmount) || 0) : rawAlert.remainingAmount,
+      utilizationPct: eventPct,
+      utilizationPctDisplay: eventPctDisplay,
+      orderUtilizationPct: orderPct,
+      orderUtilizationPctDisplay: formatUtilizationPctDisplay(orderPct),
+      overBudget: isOverBudget,
+      orderOverBudget: isOverBudget,
+      threshold: rawAlert.threshold,
+      message: msgText,
+      timestamp: rawAlert.timestamp,
+      financialStop: Boolean(rawAlert.financialStop || Number(rawAlert.threshold) >= FINANCIAL_STOP_THRESHOLD)
+    };
+  });
 }
 
 // Backward-compatible alias for unit test suite
@@ -333,6 +484,8 @@ function checkAndProcessUtilizationAlerts(options) {
           sentRecord[dedupKey] = nowIso;
 
           // Record structured in-app alert event
+          var orderUtilPct = resolveUtilizationPct_(order);
+          var isOrderOverBudget = orderUtilPct >= 100 || order.overBudget === true;
           inAppEvents.push({
             id: 'ALT-' + (inAppEvents.length + 1),
             orderRef: order.orderRef,
@@ -342,7 +495,10 @@ function checkAndProcessUtilizationAlerts(options) {
             approvedAmount: order.approvedAmount,
             utilizedAmount: order.utilizedAmount,
             remainingAmount: order.remainingAmount,
-            utilizationPct: order.utilizationPct,
+            utilizationPct: orderUtilPct,
+            utilizationPctDisplay: formatUtilizationPctDisplay(orderUtilPct),
+            overBudget: isOrderOverBudget,
+            orderOverBudget: isOrderOverBudget,
             threshold: threshold,
             message: alertText,
             timestamp: nowIso,
@@ -368,7 +524,9 @@ function checkAndProcessUtilizationAlerts(options) {
         approvedAmount: order.approvedAmount,
         utilizedAmount: order.utilizedAmount,
         remainingAmount: order.remainingAmount,
-        utilizationPct: order.utilizationPct,
+        utilizationPct: resolveUtilizationPct_(order),
+        utilizationPctDisplay: formatUtilizationPctDisplay(resolveUtilizationPct_(order)),
+        overBudget: resolveUtilizationPct_(order) >= 100 || order.overBudget === true,
         financialStop: order.financialStop,
         thresholdsReached: crossed,
         thresholdStatuses: thresholdStatuses,
@@ -380,6 +538,8 @@ function checkAndProcessUtilizationAlerts(options) {
     saveSentUtilizationAlertsRecord(sentRecord);
     saveInAppAlertEvents(inAppEvents);
 
+    var normalizedAlerts = normalizeInAppAlertEvents(inAppEvents, processedOrders);
+
     return {
       ok: true,
       data: {
@@ -389,7 +549,7 @@ function checkAndProcessUtilizationAlerts(options) {
         totalNewlyTriggered: totalNewlyTriggered,
         totalSimulated: totalSimulated,
         orders: processedOrders,
-        inAppAlerts: inAppEvents,
+        inAppAlerts: normalizedAlerts,
         financialStopOrdersCount: processedOrders.filter(function(o) { return o.financialStop; }).length,
         timestamp: new Date().toISOString()
       }
@@ -427,6 +587,7 @@ function getOrderInAppAlertPreview(orderRef, threshold) {
     var o = orders[i];
     if (o.orderRef === orderRef) {
       var text = formatInAppAlertMessage(o, threshold);
+      var utilPct = resolveUtilizationPct_(o);
       return {
         ok: true,
         data: {
@@ -434,7 +595,9 @@ function getOrderInAppAlertPreview(orderRef, threshold) {
           department: o.department,
           departmentLabel: o.departmentLabel,
           budgetPeriod: o.budgetPeriod,
-          utilizationPct: o.utilizationPct,
+          utilizationPct: utilPct,
+          utilizationPctDisplay: formatUtilizationPctDisplay(utilPct),
+          overBudget: utilPct >= 100 || o.overBudget === true,
           threshold: threshold,
           messageText: text,
           timestamp: new Date().toISOString()
@@ -478,7 +641,7 @@ function enforceFinancialActionAllowed(orderRef, department) {
           error: {
             code: 'FINANCIAL_STOP_ACTIVE',
             message: 'FINANCIAL STOP ACTIVE: Order ' + o.orderRef +
-              ' (' + o.departmentLabel + ') has reached ' + o.utilizationPct +
+              ' (' + o.departmentLabel + ') has reached ' + formatUtilizationPctDisplay(resolveUtilizationPct_(o)) +
               '% utilization (>=95%). Further financial actions within this website are halted.'
           }
         };

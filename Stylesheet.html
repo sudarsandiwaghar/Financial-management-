@@ -2447,6 +2447,9 @@
   .util-table tr.row-stopped {
     background: #fff5f5;
   }
+  .util-table tr.row-over-budget {
+    background: #fef2f2;
+  }
   .util-progress-wrap {
     width: 110px;
     background: #e2e8f0;
@@ -2484,6 +2487,23 @@
     color: #b91c1c;
     border: 1px solid #fca5a5;
     animation: pulseStop 2s infinite;
+  }
+  .thresh-over-budget {
+    background: #fee2e2;
+    color: #991b1b;
+    border: 1px solid #f87171;
+  }
+  .over-budget-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    background: #fee2e2;
+    color: #b91c1c;
+    border: 1px solid #fca5a5;
   }
   .thresh-unreached {
     background: #f1f5f9;
@@ -2560,8 +2580,14 @@
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.05);
   }
   .in-app-alert-card.alert-stop-border {
+    border-color: #fca5a5;
     border-left: 4px solid #dc2626;
     background: #fffafa;
+  }
+  .in-app-alert-card.alert-over-budget {
+    border: 1px solid #f87171;
+    border-left: 5px solid #dc2626;
+    background: #fef2f2;
   }
   .in-app-alert-card.alert-warning-border {
     border-left: 4px solid #f97316;
@@ -2605,10 +2631,15 @@
     font-family: var(--font-mono);
     word-break: break-word;
   }
-  .in-app-alert-card.alert-stop-border .in-app-alert-msg {
+  .in-app-alert-card.alert-stop-border .in-app-alert-msg,
+  .in-app-alert-card.alert-over-budget .in-app-alert-msg {
     background: #fef2f2;
-    border-color: #fee2e2;
+    border-color: #fecaca;
     color: #991b1b;
+  }
+  .in-app-alert-card.alert-over-budget .in-app-alert-msg {
+    background: #fee2e2;
+    border-color: #fca5a5;
   }
   .in-app-alert-metrics {
     display: flex;
@@ -2620,6 +2651,10 @@
   }
   .in-app-alert-metric-item strong {
     color: var(--navy);
+  }
+  .in-app-alert-metric-item strong.over-budget-metric {
+    color: #b91c1c;
+    font-weight: 800;
   }
   .alerts-empty-state {
     padding: 32px 24px;
@@ -2651,6 +2686,82 @@
     max-width: 520px;
     margin: 0 auto;
     line-height: 1.5;
+  }
+
+  /* ─── Finance-Only BOM & Costing Workspace ──────────────────────── */
+  .bom-review-banner {
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    border-left: 5px solid #d97706;
+    border-radius: 10px;
+    padding: 14px 18px;
+    margin-bottom: 18px;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .bom-filter-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin-top: 10px;
+  }
+  .bom-row-heading td {
+    background: #eef2ff;
+    color: var(--navy);
+    font-weight: 800;
+    font-size: 12px;
+    letter-spacing: 0.03em;
+  }
+  .bom-row-review {
+    background: #fffbeb;
+  }
+  .bom-row-review:hover {
+    background: #fef3c7 !important;
+  }
+  .bom-status-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    white-space: nowrap;
+  }
+  .bom-pill-verified { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
+  .bom-pill-review   { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; }
+  .bom-pill-costed   { background: #dbeafe; color: #1d4ed8; border: 1px solid #bfdbfe; }
+  .bom-pill-uncosted { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+  .bom-pill-neutral  { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+  .bom-readonly-box {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 12px 14px;
+    margin-bottom: 16px;
+  }
+  .bom-readonly-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 10px;
+    font-size: 12px;
+  }
+  .bom-readonly-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--slate);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    margin-bottom: 2px;
+  }
+  .bom-project-link-card {
+    background: #ffffff;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 16px 18px;
+    margin-bottom: 18px;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.03);
   }
 </style>
 

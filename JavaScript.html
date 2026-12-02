@@ -593,6 +593,12 @@ function onProfileLoaded(response) {
     if (adminItem) adminItem.style.display = 'none';
   }
 
+  // Finance-only BOM & Costing navigation visibility (server enforces FINANCE access strictly as well)
+  var bomNavItem = document.getElementById('nav-item-bom-costing');
+  if (bomNavItem) {
+    bomNavItem.style.display = canUserAccessFinanceBom() ? 'flex' : 'none';
+  }
+
   // Render Left Sidebar Navigation (Filtered strictly by user's authorized divisions)
   renderSidebarNav(AppState.user.accessibleDivisions || []);
 
@@ -649,6 +655,10 @@ function signOutToLanding() {
   AppState.user = null;
   AppState.overviewData = null;
   AppState.sessionToken = null;
+  BomCostState.data = null;
+  BomCostState.rowByKey = {};
+  var bomNav = document.getElementById('nav-item-bom-costing');
+  if (bomNav) bomNav.style.display = 'none';
   try {
     sessionStorage.removeItem('automould_session_token');
   } catch (e) {}
@@ -1049,7 +1059,12 @@ function renderDivisionLandingView(data) {
     html += '<div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin-bottom:24px;font-size:13px;color:var(--slate);line-height:1.5;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">';
     html += '  <div><strong style="color:var(--navy);">' + escapeHtml(mouldCtx.focusTitle) + ':</strong> ' + escapeHtml(mouldCtx.desc) + '</div>';
     if (data.divisionKey === 'FINANCE' || data.divisionKey === 'SUPPLY_CHAIN' || data.divisionKey === 'PRODUCTION' || data.divisionKey === 'RND') {
-      html += '  <button class="button button-primary button-sm" onclick="navigateToMouldCostingView()" style="white-space:nowrap;">Open Mould Cost Control →</button>';
+      html += '  <div style="display:flex;gap:8px;flex-wrap:wrap;">';
+      if (data.divisionKey === 'FINANCE' && canUserAccessFinanceBom()) {
+        html += '    <button class="button button-primary button-sm" onclick="navigateToBomCostingView()" style="white-space:nowrap;">Open BOM &amp; Costing →</button>';
+      }
+      html += '    <button class="button button-secondary button-sm" onclick="navigateToMouldCostingView()" style="white-space:nowrap;">Open Mould Cost Control →</button>';
+      html += '  </div>';
     }
     html += '</div>';
   }
@@ -1151,6 +1166,48 @@ function loadFinanceUtilizationAlerts(divisionKey, divisionLabel) {
     .api_getFinanceUtilizationAlerts(AppState.sessionToken, divKey);
 }
 
+function resolveAlertUtilizationPct(record, fallbackOrdersMap) {
+  if (!record || typeof record !== 'object') return 0;
+  var hasApproved = record.approvedAmount !== undefined && record.approvedAmount !== null && record.approvedAmount !== '';
+  if (hasApproved) {
+    var appr = Number(record.approvedAmount);
+    var util = Number(record.utilizedAmount);
+    if (!isFinite(appr) || appr <= 0 || !isFinite(util) || util <= 0) {
+      return 0;
+    }
+    var formulaPct = (util / appr) * 100;
+    if (!isFinite(formulaPct) || formulaPct < 0) return 0;
+    var backendPct = Number(record.utilizationPct);
+    if (isFinite(backendPct) && backendPct >= 0 && Math.abs(backendPct - formulaPct) <= 0.05) {
+      return backendPct;
+    }
+    return formulaPct;
+  }
+  var pct = Number(record.utilizationPct);
+  if (isFinite(pct) && pct >= 0) return pct;
+  if (fallbackOrdersMap && record.orderRef) {
+    var ordKey = String(record.department || '') + ':' + String(record.orderRef || '') + ':' + String(record.budgetPeriod || '');
+    var ord = fallbackOrdersMap[ordKey] || fallbackOrdersMap['REF:' + String(record.orderRef)];
+    if (ord) return resolveAlertUtilizationPct(ord, null);
+  }
+  return 0;
+}
+
+function formatUtilizationPercentText(pct) {
+  var n = Number(pct);
+  if (!isFinite(n) || n < 0) return '0.0';
+  return n.toFixed(1);
+}
+
+function syncAlertMessagePercentDisplay(msgText, pctDisplay) {
+  var text = String(msgText || '');
+  if (!text) return '';
+  return text.replace(
+    /(Utilized:\s*(?:Rs\.?|₹)[^\s|(]+\s*\()([+-]?(?:\d+(?:\.\d+)?|NaN|Infinity))(%\))/,
+    '$1' + pctDisplay + '$3'
+  );
+}
+
 function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
   var container = document.getElementById('finance-alerts-container');
   if (!container || !data) return;
@@ -1248,28 +1305,35 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
 
       for (var i = 0; i < orders.length; i++) {
         var o = orders[i];
-        var isStop = o.financialStop;
-        var pct = o.utilizationPct;
+        var pct = resolveAlertUtilizationPct(o);
+        var pctDisplay = formatUtilizationPercentText(pct);
+        var isOverBudget = (o.overBudget === true) || pct >= 100;
+        var isStop = (o.financialStop === true) || pct >= 95;
 
         var fillColor = '#10b981';
-        if (pct >= 95) fillColor = '#dc2626';
+        if (isOverBudget || isStop || pct >= 95) fillColor = '#dc2626';
         else if (pct >= 80) fillColor = '#f97316';
         else if (pct >= 60) fillColor = '#eab308';
 
-        html += '<tr class="' + (isStop ? 'row-stopped' : '') + '">';
+        var barWidth = Math.max(0, Math.min(100, pct)).toFixed(1);
+        var approvedVal = (isFinite(Number(o.approvedAmount)) && Number(o.approvedAmount) > 0) ? Number(o.approvedAmount) : 0;
+        var utilizedVal = (isFinite(Number(o.utilizedAmount)) && Number(o.utilizedAmount) > 0) ? Number(o.utilizedAmount) : 0;
+        var remainingVal = (isFinite(Number(o.remainingAmount)) && Number(o.remainingAmount) >= 0) ? Number(o.remainingAmount) : Math.max(0, approvedVal - utilizedVal);
+
+        html += '<tr class="' + (isOverBudget ? 'row-stopped row-over-budget' : (isStop ? 'row-stopped' : '')) + '">';
         html += '  <td>';
         html += '    <strong style="color:var(--navy);">' + escapeHtml(o.orderRef) + '</strong><br>';
         html += '    <span style="font-size:11.5px;color:var(--slate);">' + escapeHtml(o.departmentLabel) + '</span>';
         html += '  </td>';
         html += '  <td><code>' + escapeHtml(o.budgetPeriod) + '</code></td>';
-        html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:600;">₹' + Number(o.approvedAmount).toLocaleString('en-IN') + '</td>';
-        html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:600;color:' + (isStop ? '#b91c1c' : 'inherit') + ';">₹' + Number(o.utilizedAmount).toLocaleString('en-IN') + '</td>';
-        html += '  <td style="text-align:right;font-family:var(--font-mono);color:var(--slate);">₹' + Number(o.remainingAmount).toLocaleString('en-IN') + '</td>';
+        html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:600;">₹' + approvedVal.toLocaleString('en-IN') + '</td>';
+        html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:600;color:' + ((isOverBudget || isStop) ? '#b91c1c' : 'inherit') + ';">₹' + utilizedVal.toLocaleString('en-IN') + '</td>';
+        html += '  <td style="text-align:right;font-family:var(--font-mono);color:var(--slate);">₹' + remainingVal.toLocaleString('en-IN') + '</td>';
 
         html += '  <td>';
         html += '    <div style="display:flex;align-items:center;">';
-        html += '      <div class="util-progress-wrap"><div class="util-progress-fill" style="width:' + Math.min(100, pct) + '%;background:' + fillColor + ';"></div></div>';
-        html += '      <strong style="font-family:var(--font-mono);font-size:12px;color:' + (isStop ? '#b91c1c' : 'var(--navy)') + ';">' + pct.toFixed(1) + '%</strong>';
+        html += '      <div class="util-progress-wrap"><div class="util-progress-fill" style="width:' + barWidth + '%;background:' + fillColor + ';"></div></div>';
+        html += '      <strong style="font-family:var(--font-mono);font-size:12px;color:' + ((isOverBudget || isStop) ? '#b91c1c' : 'var(--navy)') + ';">' + pctDisplay + '%</strong>';
         html += '    </div>';
         html += '  </td>';
 
@@ -1344,7 +1408,7 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
       html += '  <div class="alerts-empty-desc">Click "Run Alert Simulation" above to evaluate active purchase orders and generate in-app alerts across divisions.</div>';
       html += '</div>';
     } else {
-      html += renderInAppAlertCardsHtml(inAppAlerts);
+      html += renderInAppAlertCardsHtml(inAppAlerts, orders);
     }
     html += '</div>';
 
@@ -1357,7 +1421,7 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
       html += '  <div class="alerts-empty-desc">All purchase orders for this division are within approved limits. In-app alerts will appear here when an order reaches 20%, 40%, 60%, 80%, 90%, or 95% budget utilization.</div>';
       html += '</div>';
     } else {
-      html += renderInAppAlertCardsHtml(inAppAlerts);
+      html += renderInAppAlertCardsHtml(inAppAlerts, orders);
     }
   }
 
@@ -1367,29 +1431,88 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
 
 /**
  * Renders structured cards for in-app alert events.
+ * Uses consistent 1-decimal utilization formatting across alert text and metrics,
+ * and shows every card in red over-budget state when the order is >= 100% utilized.
  */
-function renderInAppAlertCardsHtml(alerts) {
+function renderInAppAlertCardsHtml(alerts, orders) {
+  alerts = Array.isArray(alerts) ? alerts : [];
+  var ordersMap = {};
+  var overBudgetOrders = {};
+
+  if (Array.isArray(orders)) {
+    for (var oi = 0; oi < orders.length; oi++) {
+      var ord = orders[oi];
+      if (!ord) continue;
+      var okFull = String(ord.department || '') + ':' + String(ord.orderRef || '') + ':' + String(ord.budgetPeriod || '');
+      ordersMap[okFull] = ord;
+      if (ord.orderRef) ordersMap['REF:' + String(ord.orderRef)] = ord;
+      var oPct = resolveAlertUtilizationPct(ord, null);
+      if (ord.overBudget === true || oPct >= 100) {
+        overBudgetOrders[okFull] = true;
+        if (ord.orderRef) overBudgetOrders['REF:' + String(ord.orderRef)] = true;
+      }
+    }
+  }
+
+  // Also detect over-budget status across the alert list itself so every card
+  // for an >=100% order stays red even when rendered without an orders summary array
+  for (var si = 0; si < alerts.length; si++) {
+    var sa = alerts[si];
+    if (!sa) continue;
+    var sFull = String(sa.department || '') + ':' + String(sa.orderRef || '') + ':' + String(sa.budgetPeriod || '');
+    var sPct = resolveAlertUtilizationPct(sa, ordersMap);
+    var sOrderPct = Number(sa.orderUtilizationPct);
+    if (sa.overBudget === true || sa.orderOverBudget === true || sPct >= 100 || (isFinite(sOrderPct) && sOrderPct >= 100)) {
+      overBudgetOrders[sFull] = true;
+      if (sa.orderRef) overBudgetOrders['REF:' + String(sa.orderRef)] = true;
+    }
+  }
+
   var html = '<div class="in-app-alerts-container">';
   for (var i = 0; i < alerts.length; i++) {
     var a = alerts[i];
-    var isStop = a.threshold >= 95 || a.financialStop;
-    var borderClass = isStop ? 'alert-stop-border' : (a.threshold >= 80 ? 'alert-warning-border' : 'alert-notice-border');
-    var badgeClass = isStop ? 'thresh-stop' : 'thresh-reached';
+    if (!a) continue;
+    var fullKey = String(a.department || '') + ':' + String(a.orderRef || '') + ':' + String(a.budgetPeriod || '');
+    var utilPct = resolveAlertUtilizationPct(a, ordersMap);
+    var pctDisplay = formatUtilizationPercentText(utilPct);
+    var isStop = Number(a.threshold) >= 95 || a.financialStop === true;
+    var isOverBudget = Boolean(
+      a.overBudget === true ||
+      a.orderOverBudget === true ||
+      overBudgetOrders[fullKey] ||
+      (a.orderRef && overBudgetOrders['REF:' + String(a.orderRef)]) ||
+      utilPct >= 100
+    );
+
+    var borderClass = isOverBudget
+      ? 'alert-over-budget alert-stop-border'
+      : (isStop ? 'alert-stop-border' : (Number(a.threshold) >= 80 ? 'alert-warning-border' : 'alert-notice-border'));
+    var badgeClass = (isOverBudget || isStop)
+      ? ('thresh-stop' + (isOverBudget ? ' thresh-over-budget' : ''))
+      : 'thresh-reached';
 
     var formattedTime = a.timestamp;
     try {
       var d = new Date(a.timestamp);
-      formattedTime = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) + ', ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+      if (!isNaN(d.getTime())) {
+        formattedTime = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) + ', ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+      }
     } catch (e) {}
+
+    var cardMessage = syncAlertMessagePercentDisplay(a.message, pctDisplay);
+    var valueTextClass = (isOverBudget || isStop) ? 'over-budget-metric' : '';
 
     html += '<div class="in-app-alert-card ' + borderClass + '">';
     html += '  <div class="in-app-alert-header">';
     html += '    <div class="in-app-alert-left">';
-    html += '      <span class="thresh-badge ' + badgeClass + '" style="font-size:11px;padding:3px 8px;">' + a.threshold + '% THRESHOLD</span>';
-    html += '      <strong style="color:var(--navy);font-size:13.5px;">' + escapeHtml(a.orderRef) + '</strong>';
+    html += '      <span class="thresh-badge ' + badgeClass + '" style="font-size:11px;padding:3px 8px;">' + escapeHtml(a.threshold) + '% THRESHOLD</span>';
+    html += '      <strong style="color:' + (isOverBudget ? '#991b1b' : 'var(--navy)') + ';font-size:13.5px;">' + escapeHtml(a.orderRef) + '</strong>';
     html += '      <code style="font-size:11.5px;color:var(--slate);">' + escapeHtml(a.budgetPeriod) + '</code>';
     if (a.departmentLabel) {
       html += '      <span style="font-size:11.5px;color:var(--slate);">(' + escapeHtml(a.departmentLabel) + ')</span>';
+    }
+    if (isOverBudget) {
+      html += '      <span class="over-budget-badge">OVER BUDGET</span>';
     }
     if (isStop) {
       html += '      <span class="stop-badge stop-active" style="font-size:10.5px;padding:2px 6px;">95% FINANCIAL STOP ACTIVE</span>';
@@ -1402,22 +1525,23 @@ function renderInAppAlertCardsHtml(alerts) {
     html += '  </div>';
 
     html += '  <div class="in-app-alert-body">';
-    html += '    <div class="in-app-alert-msg">' + escapeHtml(a.message) + '</div>';
+    html += '    <div class="in-app-alert-msg">' + escapeHtml(cardMessage) + '</div>';
     html += '  </div>';
 
     html += '  <div class="in-app-alert-metrics">';
-    if (a.approvedAmount) {
-      html += '    <div class="in-app-alert-metric-item">Approved: <strong>₹' + Number(a.approvedAmount).toLocaleString('en-IN') + '</strong></div>';
+    if (a.approvedAmount !== undefined && a.approvedAmount !== null) {
+      var apprNum = (isFinite(Number(a.approvedAmount)) && Number(a.approvedAmount) > 0) ? Number(a.approvedAmount) : 0;
+      html += '    <div class="in-app-alert-metric-item">Approved: <strong>₹' + apprNum.toLocaleString('en-IN') + '</strong></div>';
     }
-    if (a.utilizedAmount) {
-      html += '    <div class="in-app-alert-metric-item">Utilized: <strong style="color:' + (isStop ? '#b91c1c' : 'inherit') + ';">₹' + Number(a.utilizedAmount).toLocaleString('en-IN') + '</strong></div>';
+    if (a.utilizedAmount !== undefined && a.utilizedAmount !== null) {
+      var utilNum = (isFinite(Number(a.utilizedAmount)) && Number(a.utilizedAmount) > 0) ? Number(a.utilizedAmount) : 0;
+      html += '    <div class="in-app-alert-metric-item">Utilized: <strong class="' + valueTextClass + '">₹' + utilNum.toLocaleString('en-IN') + '</strong></div>';
     }
-    if (a.remainingAmount !== undefined) {
-      html += '    <div class="in-app-alert-metric-item">Remaining: <strong>₹' + Number(a.remainingAmount).toLocaleString('en-IN') + '</strong></div>';
+    if (a.remainingAmount !== undefined && a.remainingAmount !== null) {
+      var remNum = (isFinite(Number(a.remainingAmount)) && Number(a.remainingAmount) >= 0) ? Number(a.remainingAmount) : 0;
+      html += '    <div class="in-app-alert-metric-item">Remaining: <strong>₹' + remNum.toLocaleString('en-IN') + '</strong></div>';
     }
-    if (a.utilizationPct !== undefined) {
-      html += '    <div class="in-app-alert-metric-item">Utilization: <strong>' + Number(a.utilizationPct).toFixed(1) + '%</strong></div>';
-    }
+    html += '    <div class="in-app-alert-metric-item">Utilization: <strong class="' + valueTextClass + '">' + pctDisplay + '%</strong></div>';
     html += '  </div>';
     html += '</div>';
   }
@@ -1512,7 +1636,13 @@ function renderSmsPreviewModal(data) {
     document.body.appendChild(modalWrap);
   }
 
-  var isStop = (data.threshold >= 95);
+  var utilPct = resolveAlertUtilizationPct(data);
+  var pctDisplay = formatUtilizationPercentText(utilPct);
+  var isOverBudget = (data.overBudget === true) || utilPct >= 100;
+  var isStop = (Number(data.threshold) >= 95);
+  var isRedAlert = isOverBudget || isStop;
+  var previewMessage = syncAlertMessagePercentDisplay(data.messageText, pctDisplay);
+
   var html = '<div style="background:#fff;border-radius:12px;max-width:520px;width:100%;padding:24px;box-shadow:0 20px 25px -5px rgba(0,0,0,0.1), 0 10px 10px -5px rgba(0,0,0,0.04);">';
 
   // Header
@@ -1530,19 +1660,25 @@ function renderSmsPreviewModal(data) {
   html += '      <span><strong>Order:</strong> ' + escapeHtml(data.orderRef) + '</span>';
   html += '      <span><strong>Period:</strong> ' + escapeHtml(data.budgetPeriod) + '</span>';
   html += '    </div>';
-  html += '    <div style="display:flex;justify-content:space-between;">';
+  html += '    <div style="display:flex;justify-content:space-between;margin-bottom:4px;">';
   html += '      <span><strong>Department:</strong> ' + escapeHtml(data.departmentLabel) + '</span>';
-  html += '      <span><strong>Threshold:</strong> <span class="thresh-badge ' + (isStop ? 'thresh-stop' : 'thresh-reached') + '">' + data.threshold + '%</span></span>';
+  html += '      <span><strong>Threshold:</strong> <span class="thresh-badge ' + (isRedAlert ? 'thresh-stop' : 'thresh-reached') + '">' + escapeHtml(data.threshold) + '%</span></span>';
+  html += '    </div>';
+  html += '    <div style="display:flex;justify-content:space-between;">';
+  html += '      <span><strong>Utilization:</strong> <strong style="color:' + (isRedAlert ? '#b91c1c' : 'var(--navy)') + ';">' + pctDisplay + '%</strong></span>';
+  if (isOverBudget) {
+    html += '      <span class="over-budget-badge">OVER BUDGET</span>';
+  }
   html += '    </div>';
   html += '  </div>';
 
   // In-App Notification Message Box
-  html += '  <div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:10px;padding:14px;margin-bottom:16px;position:relative;">';
-  html += '    <div style="font-size:11px;font-weight:700;color:#0369a1;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:6px;display:flex;align-items:center;gap:6px;">';
+  html += '  <div style="background:' + (isRedAlert ? '#fef2f2' : '#f0f9ff') + ';border:1px solid ' + (isRedAlert ? '#fecaca' : '#bae6fd') + ';border-radius:10px;padding:14px;margin-bottom:16px;position:relative;">';
+  html += '    <div style="font-size:11px;font-weight:700;color:' + (isRedAlert ? '#b91c1c' : '#0369a1') + ';text-transform:uppercase;letter-spacing:0.04em;margin-bottom:6px;display:flex;align-items:center;gap:6px;">';
   html += '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
   html += '      In-App Alert Message';
   html += '    </div>';
-  html += '    <p style="margin:0;font-size:12.5px;color:#0c4a6e;line-height:1.5;font-family:monospace;white-space:pre-wrap;word-break:break-word;">' + escapeHtml(data.messageText) + '</p>';
+  html += '    <p style="margin:0;font-size:12.5px;color:' + (isRedAlert ? '#991b1b' : '#0c4a6e') + ';line-height:1.5;font-family:monospace;white-space:pre-wrap;word-break:break-word;">' + escapeHtml(previewMessage) + '</p>';
   html += '  </div>';
 
   // Footer Actions
@@ -2114,6 +2250,7 @@ function hideAllViews() {
   var vSheet = document.getElementById('view-sheet');
   var vMouldCost = document.getElementById('view-mould-costing');
   var vProjectDetail = document.getElementById('view-project-detail');
+  var vBomCost = document.getElementById('view-bom-costing');
   var vAudit = document.getElementById('view-audit');
   var vHealth = document.getElementById('view-health');
   var vAdmin = document.getElementById('view-admin-users');
@@ -2123,6 +2260,7 @@ function hideAllViews() {
   if (vSheet) vSheet.style.display = 'none';
   if (vMouldCost) vMouldCost.style.display = 'none';
   if (vProjectDetail) vProjectDetail.style.display = 'none';
+  if (vBomCost) vBomCost.style.display = 'none';
   if (vAudit) vAudit.style.display = 'none';
   if (vHealth) vHealth.style.display = 'none';
   if (vAdmin) vAdmin.style.display = 'none';
@@ -2139,6 +2277,8 @@ function refreshCurrentView() {
     loadMouldCostDashboard();
   } else if (AppState.currentView === 'project-detail') {
     loadProjectDetailPage(AppState.currentProjectId);
+  } else if (AppState.currentView === 'bom-costing') {
+    loadBomCostingView();
   } else if (AppState.currentView === 'audit') {
     executeAuditTestSuite();
   } else if (AppState.currentView === 'health') {
@@ -3398,6 +3538,654 @@ function submitDeleteProject(projectId) {
       if (errBox) { errBox.textContent = 'Error: ' + err.message; errBox.style.display = 'block'; }
     })
     .api_deleteProject(projectId, AppState.sessionToken);
+}
+
+// ─── Finance-Only BOM & Costing Controller & UI ─────────────────────────────
+
+var BomCostState = {
+  data: null,
+  rowByKey: {},
+  filters: {
+    search: '',
+    job: 'ALL',
+    section: 'ALL',
+    page: 'ALL',
+    material: 'ALL',
+    costingStatus: 'ALL',
+    approvalStatus: 'ALL',
+    ocrStatus: 'ALL',
+    includeHeadings: false
+  }
+};
+
+function canUserAccessFinanceBom() {
+  var u = AppState && AppState.user;
+  if (!u || !u.authenticated) return false;
+  if (u.role === 'BOARD' || u.role === 'CEO' || u.division === 'FINANCE') return true;
+  var divs = u.accessibleDivisions || [];
+  for (var i = 0; i < divs.length; i++) {
+    var dk = (typeof divs[i] === 'object' && divs[i] !== null) ? divs[i].key : String(divs[i]);
+    if (dk === 'FINANCE') return true;
+  }
+  return false;
+}
+
+function navigateToBomCostingView() {
+  if (!canUserAccessFinanceBom()) {
+    showToast('Finance authorization is strictly required for BOM & Costing.', 'error');
+    navigateToOverview();
+    return;
+  }
+
+  AppState.currentView = 'bom-costing';
+  AppState.currentDivisionKey = 'FINANCE';
+  AppState.currentSheetName = null;
+
+  closeMobileSidebar();
+  setActiveSidebarItem('nav-item-bom-costing');
+  updateTopbarBreadcrumb('Finance / BOM & Costing');
+
+  hideAllViews();
+  var viewEl = document.getElementById('view-bom-costing');
+  if (viewEl) viewEl.style.display = 'block';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  loadBomCostingView();
+}
+
+function loadBomCostingView() {
+  var container = document.getElementById('bom-costing-content');
+  if (!container) return;
+
+  if (!canUserAccessFinanceBom()) {
+    container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Access Denied</div><div class="empty-state-desc">BOM &amp; Costing is strictly restricted to Finance-authorized roles.</div></div>';
+    return;
+  }
+
+  container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading BOM workbook rows, validation lists, and project budget comparison…</span></div>';
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok) {
+        var msg = (res && res.error) ? res.error.message : 'Unable to load BOM & Costing workspace.';
+        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Unable to Load BOM &amp; Costing</div><div class="empty-state-desc">' + escapeHtml(msg) + '</div><button class="button button-secondary" onclick="loadBomCostingView()">Retry</button></div>';
+        return;
+      }
+      BomCostState.data = res.data;
+      BomCostState.rowByKey = {};
+      var allRows = res.data.rows || [];
+      for (var i = 0; i < allRows.length; i++) {
+        if (allRows[i] && allRows[i].stableKey) {
+          BomCostState.rowByKey[allRows[i].stableKey] = allRows[i];
+        }
+      }
+      var badge = document.getElementById('badge-bom-count');
+      if (badge && res.data.summary) {
+        badge.textContent = res.data.summary.totalBomItems || 0;
+      }
+      renderBomCostingView(res.data);
+    })
+    .withFailureHandler(function(err) {
+      container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Backend Error</div><div class="empty-state-desc">' + escapeHtml(err.message || 'Connection error') + '</div><button class="button button-secondary" onclick="loadBomCostingView()">Retry</button></div>';
+    })
+    .api_getBomCostingData(AppState.sessionToken);
+}
+
+function applyBomClientFilters(rows, filters) {
+  rows = Array.isArray(rows) ? rows : [];
+  filters = filters || BomCostState.filters;
+  var q = String(filters.search || '').toLowerCase().trim();
+  var out = [];
+
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r) continue;
+    if (r.rowType === 'SECTION_HEADING') {
+      if (!filters.includeHeadings) continue;
+      if (filters.section !== 'ALL' && r.bomSection !== filters.section) continue;
+      if (filters.page !== 'ALL' && String(r.sourcePage) !== String(filters.page)) continue;
+      out.push(r);
+      continue;
+    }
+
+    if (filters.job !== 'ALL' && String(r.jobNumber || '') !== String(filters.job)) continue;
+    if (filters.section !== 'ALL' && String(r.bomSection || '') !== String(filters.section)) continue;
+    if (filters.page !== 'ALL' && String(r.sourcePage || '') !== String(filters.page)) continue;
+    if (filters.material !== 'ALL' && String(r.material || '') !== String(filters.material)) continue;
+    if (filters.costingStatus !== 'ALL' && String(r.costingStatus || '') !== String(filters.costingStatus)) continue;
+    if (filters.approvalStatus !== 'ALL' && String(r.approvalStatus || '') !== String(filters.approvalStatus)) continue;
+    if (filters.ocrStatus !== 'ALL' && String(r.ocrStatus || '') !== String(filters.ocrStatus)) continue;
+
+    if (q) {
+      var hay = [
+        r.stableKey, r.itemNo, r.description, r.finishedSize, r.material,
+        r.condition, r.remarks, r.bomSection, r.supplierRef, r.financeNotes, r.jobNumber
+      ].join(' ').toLowerCase();
+      if (hay.indexOf(q) === -1) continue;
+    }
+
+    out.push(r);
+  }
+  return out;
+}
+
+function formatBomPageReviewBreakdownText(byPage) {
+  if (!byPage || typeof byPage !== 'object') return 'None';
+  var keys = Object.keys(byPage).sort(function(a, b) { return Number(a) - Number(b); });
+  if (keys.length === 0) return 'None';
+  return keys.map(function(k) { return 'P' + k + ': ' + byPage[k]; }).join(' · ');
+}
+
+function buildBomSelectOptionsHtml(list, selectedVal, emptyLabel) {
+  var html = '<option value="">' + escapeHtml(emptyLabel || '-- Select --') + '</option>';
+  var seen = {};
+  for (var i = 0; i < (list || []).length; i++) {
+    var val = String(list[i] || '');
+    if (!val || seen[val]) continue;
+    seen[val] = true;
+    html += '<option value="' + escapeHtml(val) + '"' + (val === selectedVal ? ' selected' : '') + '>' + escapeHtml(val) + '</option>';
+  }
+  if (selectedVal && !seen[selectedVal]) {
+    html += '<option value="' + escapeHtml(selectedVal) + '" selected>' + escapeHtml(selectedVal) + ' (Custom/Legacy)</option>';
+  }
+  return html;
+}
+
+function renderBomCostingView(data) {
+  var container = document.getElementById('bom-costing-content');
+  if (!container || !data) return;
+
+  var wb = data.workbook || {};
+  var hdr = data.headerMeta || {};
+  var sum = data.summary || {};
+  var fo = data.filterOptions || {};
+  var cmp = data.projectComparison || {};
+  var f = BomCostState.filters;
+  var filteredRows = applyBomClientFilters(data.rows || [], f);
+  var filteredItemCount = filteredRows.filter(function(r) { return r.rowType !== 'SECTION_HEADING'; }).length;
+
+  var html = '';
+
+  // Header & Workbook Actions
+  html += '<div class="view-header" style="margin-bottom:18px;">';
+  html += '  <div>';
+  html += '    <div class="landing-badge" style="margin-bottom:8px;">Finance-Only · Live BOM Costing &amp; Control Workbook</div>';
+  html += '    <h1 class="view-header-title" style="margin:0;font-size:22px;">BOM &amp; Costing Control</h1>';
+  html += '    <p class="view-header-desc" style="margin-top:4px;">';
+  html += '      Product: <strong>' + escapeHtml(hdr.projectName || 'OCR_HEADER_UNVERIFIED') + '</strong>';
+  html += '      · Part No.: <code>' + escapeHtml(hdr.partNumber || '—') + '</code>';
+  html += '      · Job No.: <code>' + escapeHtml(hdr.jobNumber || '—') + '</code>';
+  if (data.lastImport && data.lastImport.runId) {
+    html += '      · Last Import: <code>' + escapeHtml(data.lastImport.runId) + '</code> (' + escapeHtml(data.lastImport.status || '') + ')';
+  }
+  if (wb.hasBackupSheet) {
+    html += '      · Backup: <code>' + escapeHtml(wb.backupSheetName) + '</code>';
+  }
+  html += '    </p>';
+  html += '  </div>';
+  html += '  <div class="view-header-actions" style="display:flex;gap:8px;flex-wrap:wrap;">';
+  if (wb.spreadsheetUrl) {
+    html += '    <a href="' + escapeHtml(wb.spreadsheetUrl) + '" target="_blank" rel="noopener noreferrer" class="button button-secondary button-sm">Open Source Workbook ↗</a>';
+  }
+  html += '    <button class="button button-primary button-sm" onclick="openAddBomValidationOptionModal()">+ Add Approved List Option</button>';
+  html += '    <button class="button button-secondary button-sm" onclick="loadBomCostingView()">Refresh BOM</button>';
+  html += '  </div>';
+  html += '</div>';
+
+  // Summary KPI Grid
+  html += '<div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:14px;margin-bottom:18px;">';
+  html += '  <div class="division-kpi-card" style="border-top:3px solid var(--navy);">';
+  html += '    <div class="division-kpi-label">BOM Item Count</div>';
+  html += '    <div class="division-kpi-value" style="font-size:22px;">' + (sum.totalBomItems || 0) + '</div>';
+  html += '    <div class="division-kpi-sub">Excluding ' + (sum.sectionHeadingsCount || 0) + ' section headings</div>';
+  html += '  </div>';
+  html += '  <div class="division-kpi-card" style="border-top:3px solid var(--accent-blue);">';
+  html += '    <div class="division-kpi-label">Estimated BOM Cost</div>';
+  html += '    <div class="division-kpi-value" style="font-size:22px;">' + formatInr(sum.estimatedBomCostTotal || 0) + '</div>';
+  html += '    <div class="division-kpi-sub">Approved: ' + formatInr(sum.estimatedBomCostApproved || 0) + ' · Unapproved: ' + formatInr(sum.estimatedBomCostUnapproved || 0) + '</div>';
+  html += '  </div>';
+  html += '  <div class="division-kpi-card" style="border-top:3px solid var(--success);">';
+  html += '    <div class="division-kpi-label">Costed / Uncosted Items</div>';
+  html += '    <div class="division-kpi-value" style="font-size:22px;">' + (sum.costedItemsCount || 0) + ' <span style="font-size:13px;color:var(--slate);">costed</span> / <span style="color:#b45309;">' + (sum.uncostedItemsCount || 0) + '</span> <span style="font-size:13px;color:var(--slate);">uncosted</span></div>';
+  html += '    <div class="division-kpi-sub">Missing rate: ' + (sum.uncostedMissingRateCount || 0) + ' · UOM: ' + (sum.uomIssueCount || 0) + ' · Qty: ' + (sum.invalidQtyCount || 0) + '</div>';
+  html += '  </div>';
+  html += '  <div class="division-kpi-card" style="border-top:3px solid #dc2626;">';
+  html += '    <div class="division-kpi-label">Rows Requiring OCR Review</div>';
+  html += '    <div class="division-kpi-value" style="font-size:22px;color:' + ((sum.reviewRequiredItemsCount || 0) > 0 ? '#b91c1c' : 'var(--success)') + ';">' + (sum.reviewRequiredItemsCount || 0) + '</div>';
+  html += '    <div class="division-kpi-sub">Blank Finished Size: ' + (sum.reviewBlankFinishedSizeCount || 0) + ' · Populated Size Review: ' + (sum.reviewPopulatedFinishedSizeCount || 0) + '</div>';
+  html += '  </div>';
+  html += '</div>';
+
+  // Prominent OCR Review Warning Banner
+  if ((sum.reviewRequiredItemsCount || 0) > 0) {
+    html += '<div class="bom-review-banner">';
+    html += '  <svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" style="width:22px;height:22px;flex-shrink:0;margin-top:2px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 1 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+    html += '  <div style="flex:1;">';
+    html += '    <div style="font-weight:750;font-size:13.5px;color:#92400e;margin-bottom:4px;">OCR Review Required (' + sum.reviewRequiredItemsCount + ' live rows in BOM Items)</div>';
+    html += '    <div style="font-size:12.5px;color:#78350f;line-height:1.5;">';
+    html += '      These rows contain uncertain OCR fields, blanked/ambiguous Finished Sizes (' + (sum.reviewBlankFinishedSizeCount || 0) + ' blank size, ' + (sum.reviewPopulatedFinishedSizeCount || 0) + ' other flagged fields), or interleaved columns. Workbook costing formulas hold their Costing Status at <code>REVIEW_REQUIRED</code> until verified against the source PDF. Do not treat flagged OCR values as verified or promote them into approved Validation Lists.';
+    html += '      <br><strong>Page breakdown (live workbook):</strong> ' + escapeHtml(formatBomPageReviewBreakdownText(sum.reviewCountsByPage));
+    if (data.lastImport && data.lastImport.rowsRequiringReview !== undefined && data.lastImport.rowsRequiringReview !== '') {
+      html += ' · <strong>Last Import Log review count:</strong> ' + escapeHtml(data.lastImport.rowsRequiringReview);
+    }
+    html += '    </div>';
+    html += '  </div>';
+    html += '  <button class="button button-secondary button-sm" onclick="filterBomReviewOnly()" style="white-space:nowrap;">Show Review Rows</button>';
+    html += '</div>';
+  }
+
+  // Explicit Job <-> Project Mapping & Informational Budget Comparison
+  html += renderBomProjectComparisonHtml(cmp, hdr);
+
+  // Filter Bar & BOM Items Table
+  html += '<div class="table-card">';
+  html += '  <div class="filter-panel">';
+  html += '    <div class="filter-row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;">';
+  html += '      <div class="search-input-wrap" style="width:320px;max-width:100%;">';
+  html += '        <svg viewBox="0 0 24 24" fill="none" stroke="var(--slate)" stroke-width="2" style="width:14px;height:14px;flex-shrink:0;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
+  html += '        <input type="text" id="bom-search-input" placeholder="Search item no., description, size, material, supplier…" value="' + escapeHtml(f.search) + '" onkeyup="onBomFilterChanged()">';
+  html += '      </div>';
+  html += '      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">';
+  html += '        <label style="font-size:12px;color:var(--slate);display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="bom-filter-headings"' + (f.includeHeadings ? ' checked' : '') + ' onchange="onBomFilterChanged()"> Show Section Headings</label>';
+  html += '        <button class="button button-secondary button-sm" onclick="resetBomFilters()">Reset Filters</button>';
+  html += '        <span style="font-size:12px;color:var(--slate);">Showing <strong>' + filteredItemCount + '</strong> of <strong>' + (sum.totalBomItems || 0) + '</strong> items</span>';
+  html += '      </div>';
+  html += '    </div>';
+
+  html += '    <div class="bom-filter-grid">';
+  html += renderBomFilterSelectHtml('bom-filter-job', 'Project / Job', fo.jobs || [], f.job);
+  html += renderBomFilterSelectHtml('bom-filter-section', 'BOM Section', fo.sections || [], f.section);
+  html += renderBomFilterSelectHtml('bom-filter-page', 'Source Page', fo.pages || [], f.page);
+  html += renderBomFilterSelectHtml('bom-filter-material', 'Material', fo.materials || [], f.material);
+  html += renderBomFilterSelectHtml('bom-filter-costing', 'Costing Status', fo.costingStatuses || [], f.costingStatus);
+  html += renderBomFilterSelectHtml('bom-filter-approval', 'Approval Status', fo.approvalStatuses || [], f.approvalStatus);
+  html += renderBomFilterSelectHtml('bom-filter-ocr', 'OCR Review Status', fo.ocrStatuses || [], f.ocrStatus);
+  html += '    </div>';
+  html += '  </div>';
+
+  if (filteredRows.length === 0) {
+    html += '  <div style="padding:40px 24px;text-align:center;">';
+    html += '    <h3 style="margin:0 0 6px;color:var(--navy);font-size:16px;">No Matching BOM Rows</h3>';
+    html += '    <p style="margin:0 0 14px;font-size:13px;color:var(--slate);">No BOM items matched your current search or filter criteria.</p>';
+    html += '    <button class="button button-secondary button-sm" onclick="resetBomFilters()">Clear All Filters</button>';
+    html += '  </div>';
+  } else {
+    html += '  <div class="util-table-wrap">';
+    html += '    <table class="util-table">';
+    html += '      <thead><tr>';
+    html += '        <th>Item No.</th>';
+    html += '        <th>Page / Section</th>';
+    html += '        <th>Description</th>';
+    html += '        <th style="text-align:right;">Qty</th>';
+    html += '        <th>Finished Size</th>';
+    html += '        <th>Material</th>';
+    html += '        <th>Condition</th>';
+    html += '        <th>Remarks</th>';
+    html += '        <th style="text-align:right;">Finance Rate</th>';
+    html += '        <th>UOM</th>';
+    html += '        <th style="text-align:right;">Extended Cost</th>';
+    html += '        <th>Costing Status</th>';
+    html += '        <th>Approval</th>';
+    html += '        <th>OCR Review</th>';
+    html += '        <th style="text-align:right;">Action</th>';
+    html += '      </tr></thead><tbody>';
+
+    for (var i = 0; i < filteredRows.length; i++) {
+      var row = filteredRows[i];
+      if (row.rowType === 'SECTION_HEADING') {
+        html += '<tr class="bom-row-heading"><td colspan="15">SECTION: ' + escapeHtml(row.description || row.bomSection) + ' (Page ' + escapeHtml(row.sourcePage || '—') + ')</td></tr>';
+        continue;
+      }
+
+      var isReview = row.needsOcrReview;
+      var ocrPillClass = isReview ? 'bom-pill-review' : 'bom-pill-verified';
+      var costPillClass = row.costingStatus === 'COSTED'
+        ? 'bom-pill-costed'
+        : (row.costingStatus === 'REVIEW_REQUIRED' || row.costingStatus === 'INVALID_QTY' || row.costingStatus === 'INCOMPATIBLE_UOM' ? 'bom-pill-review' : 'bom-pill-uncosted');
+      var appPillClass = row.approvalStatus === 'Approved' ? 'bom-pill-verified' : (row.approvalStatus === 'Rejected' ? 'bom-pill-review' : 'bom-pill-neutral');
+      var encodedKey = encodeURIComponent(row.stableKey);
+
+      html += '<tr class="' + (isReview ? 'bom-row-review' : '') + '">';
+      html += '  <td><strong>' + escapeHtml(row.itemNo || '—') + '</strong></td>';
+      html += '  <td><span class="bom-status-pill bom-pill-neutral">P' + escapeHtml(row.sourcePage || '?') + '</span><br><span style="font-size:11px;color:var(--slate);">' + escapeHtml(row.bomSection || '') + '</span></td>';
+      html += '  <td style="min-width:170px;">' + (row.description ? escapeHtml(row.description) : '<span style="color:#b91c1c;font-style:italic;">Missing/Interleaved (Review OCR)</span>') + '</td>';
+      html += '  <td style="text-align:right;font-family:var(--font-mono);">' + escapeHtml(row.quantity !== '' && row.quantity !== null && row.quantity !== undefined ? row.quantity : '—') + '</td>';
+      html += '  <td style="font-family:var(--font-mono);font-size:11.5px;">' + (row.finishedSize ? escapeHtml(row.finishedSize) : (isReview ? '<span style="color:#b45309;font-size:11px;">Blank (Review)</span>' : '—')) + '</td>';
+      html += '  <td>' + escapeHtml(row.material || '—') + '</td>';
+      html += '  <td style="font-size:11.5px;">' + escapeHtml(row.condition || '—') + '</td>';
+      html += '  <td style="font-size:11.5px;">' + escapeHtml(row.remarks || '—') + '</td>';
+      html += '  <td style="text-align:right;font-family:var(--font-mono);">' + (row.unitRate !== null && row.unitRate !== undefined ? (escapeHtml(row.currency || 'INR') + ' ' + Number(row.unitRate).toLocaleString('en-IN')) : '<span style="color:var(--slate);">—</span>') + '</td>';
+      html += '  <td style="font-size:11.5px;">' + escapeHtml(row.pricingUom || '—') + '</td>';
+      html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + (row.extendedCost !== null && row.extendedCost !== undefined ? formatInr(row.extendedCost) : '—') + '</td>';
+      html += '  <td><span class="bom-status-pill ' + costPillClass + '">' + escapeHtml(row.costingStatus || 'UNCOSTED') + '</span></td>';
+      html += '  <td><span class="bom-status-pill ' + appPillClass + '">' + escapeHtml(row.approvalStatus || 'Pending') + '</span></td>';
+      html += '  <td><span class="bom-status-pill ' + ocrPillClass + '">' + escapeHtml(row.ocrStatus || '—') + '</span></td>';
+      html += '  <td style="text-align:right;white-space:nowrap;"><button class="button button-secondary button-sm" style="padding:4px 10px;font-size:11px;" onclick="openBomItemEditModal(decodeURIComponent(\'' + encodedKey + '\'))">Cost / Details</button></td>';
+      html += '</tr>';
+    }
+    html += '      </tbody></table>';
+    html += '  </div>';
+  }
+  html += '</div>';
+
+  container.innerHTML = html;
+}
+
+function renderBomFilterSelectHtml(id, label, values, selected) {
+  var html = '<div><label for="' + id + '" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">' + escapeHtml(label) + '</label>';
+  html += '<select id="' + id + '" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onBomFilterChanged()">';
+  html += '<option value="ALL">All ' + escapeHtml(label) + '</option>';
+  for (var i = 0; i < values.length; i++) {
+    var v = String(values[i]);
+    html += '<option value="' + escapeHtml(v) + '"' + (v === String(selected) ? ' selected' : '') + '>' + escapeHtml(v) + '</option>';
+  }
+  html += '</select></div>';
+  return html;
+}
+
+function renderBomProjectComparisonHtml(cmp, hdr) {
+  cmp = cmp || {};
+  var jobNo = cmp.jobNumber || (hdr && hdr.jobNumber) || '';
+  var avail = cmp.availableProjects || [];
+  var curProjectId = (cmp.mapping && cmp.mapping.projectId) ? cmp.mapping.projectId : '';
+
+  var html = '<div class="bom-project-link-card">';
+  html += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:12px;">';
+  html += '    <div>';
+  html += '      <h3 style="margin:0;font-size:15px;font-weight:750;color:var(--navy);">Project Budget Comparison (Explicit Job ↔ Project ID Mapping)</h3>';
+  html += '      <p style="margin:2px 0 0;font-size:12px;color:var(--slate);">Job Number: <code>' + escapeHtml(jobNo || 'Unassigned') + '</code> · Strictly explicit mapping (no guessing). BOM estimates remain informational and separate from PO Commitments &amp; Actual Spend.</p>';
+  html += '    </div>';
+  html += '    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">';
+  html += '      <select id="bom-project-map-select" class="form-control" style="width:240px;font-size:12px;padding:6px 8px;">';
+  html += '        <option value="">-- Unlinked (No Project Mapping) --</option>';
+  for (var i = 0; i < avail.length; i++) {
+    var p = avail[i];
+    html += '        <option value="' + escapeHtml(p.projectId) + '"' + (p.projectId === curProjectId ? ' selected' : '') + '>' + escapeHtml(p.projectId + ' — ' + p.projectName) + '</option>';
+  }
+  html += '      </select>';
+  html += '      <button id="btn-save-bom-proj-map" class="button button-secondary button-sm" onclick="saveBomJobProjectLink()">Save Project Link</button>';
+  html += '    </div>';
+  html += '  </div>';
+
+  if (cmp.mapped && cmp.project) {
+    var pr = cmp.project;
+    html += '  <div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(175px, 1fr));gap:10px;margin-bottom:10px;">';
+    html += '    <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Linked Project Full Budget</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.fullBudget) + '</div><div class="division-kpi-sub">' + escapeHtml(pr.projectId + ' · ' + pr.customer) + '</div></div>';
+    html += '    <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Operational Budget (40%)</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.operationalBudget) + '</div><div class="division-kpi-sub">PO Alert &amp; 95% Stop Basis</div></div>';
+    html += '    <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Committed PO Cost</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.committedPoCost) + '</div><div class="division-kpi-sub">' + Number(pr.poUtilizationPct || 0).toFixed(1) + '% of Operational Budget</div></div>';
+    html += '    <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Project Actual Spend</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.actualSpend) + '</div><div class="division-kpi-sub">Tracked separately from PO &amp; BOM</div></div>';
+    html += '    <div class="division-kpi-card" style="padding:10px 12px;border-left:3px solid var(--accent-blue);"><div class="division-kpi-label">BOM Estimated Cost (Separate)</div><div class="division-kpi-value" style="font-size:16px;color:var(--accent-blue);">' + formatInr(cmp.bomEstimatedCostTotal || 0) + '</div><div class="division-kpi-sub">' + pr.bomEstimatedVsOperationalBudgetPct + '% vs 40% Cap · ' + pr.bomEstimatedVsFullBudgetPct + '% vs Full</div></div>';
+    html += '  </div>';
+  } else {
+    html += '  <div style="background:#f8fafc;border:1px dashed #cbd5e1;border-radius:8px;padding:10px 12px;font-size:12px;color:var(--slate);margin-bottom:8px;">';
+    if (cmp.mappingConfiguredButProjectMissing) {
+      html += 'Configured Project ID <code>' + escapeHtml(curProjectId) + '</code> was not found in active Projects_Master / Customer_POs.';
+    } else if (avail.length === 0) {
+      html += 'No real projects exist in <code>Projects_Master</code> / <code>Customer_POs</code> yet. Extract a project from a PO under Project Cost Control first, then map Job <code>' + escapeHtml(jobNo || '—') + '</code> explicitly.';
+    } else {
+      html += 'No explicit Project ID mapping is configured yet for Job <code>' + escapeHtml(jobNo || '—') + '</code>. Select a project above to compare BOM estimated cost against its approved/operational budget.';
+    }
+    html += '  </div>';
+  }
+
+  html += '  <div style="font-size:11.5px;color:var(--slate);line-height:1.45;"><strong>Governance Note:</strong> ' + escapeHtml(cmp.openAlertBasisDecision || '') + '</div>';
+  html += '</div>';
+  return html;
+}
+
+function onBomFilterChanged() {
+  var g = function(id) { var el = document.getElementById(id); return el ? el.value : null; };
+  var hCb = document.getElementById('bom-filter-headings');
+  BomCostState.filters.search = g('bom-search-input') || '';
+  BomCostState.filters.job = g('bom-filter-job') || 'ALL';
+  BomCostState.filters.section = g('bom-filter-section') || 'ALL';
+  BomCostState.filters.page = g('bom-filter-page') || 'ALL';
+  BomCostState.filters.material = g('bom-filter-material') || 'ALL';
+  BomCostState.filters.costingStatus = g('bom-filter-costing') || 'ALL';
+  BomCostState.filters.approvalStatus = g('bom-filter-approval') || 'ALL';
+  BomCostState.filters.ocrStatus = g('bom-filter-ocr') || 'ALL';
+  BomCostState.filters.includeHeadings = Boolean(hCb && hCb.checked);
+  if (BomCostState.data) {
+    var focusEl = document.activeElement && document.activeElement.id === 'bom-search-input';
+    renderBomCostingView(BomCostState.data);
+    if (focusEl) {
+      var si = document.getElementById('bom-search-input');
+      if (si) { si.focus(); si.setSelectionRange(si.value.length, si.value.length); }
+    }
+  }
+}
+
+function filterBomReviewOnly() {
+  BomCostState.filters.ocrStatus = 'REVIEW_REQUIRED';
+  if (BomCostState.data) renderBomCostingView(BomCostState.data);
+}
+
+function resetBomFilters() {
+  BomCostState.filters = {
+    search: '', job: 'ALL', section: 'ALL', page: 'ALL', material: 'ALL',
+    costingStatus: 'ALL', approvalStatus: 'ALL', ocrStatus: 'ALL', includeHeadings: false
+  };
+  if (BomCostState.data) renderBomCostingView(BomCostState.data);
+}
+
+function previewBomRowCostingStatusUi(row, unitRateVal, uomVal, convVal) {
+  if (!row) return { costingStatus: '', extendedCost: null };
+  if (row.ocrStatus === 'REVIEW_REQUIRED' || row.ocrStatus === 'UNCERTAIN_HEADER') {
+    return { costingStatus: 'REVIEW_REQUIRED', extendedCost: null };
+  }
+  var q = Number(row.quantity);
+  if (!isFinite(q) || q <= 0) return { costingStatus: 'INVALID_QTY', extendedCost: null };
+  var r = unitRateVal !== '' && unitRateVal !== null ? Number(unitRateVal) : NaN;
+  if (!isFinite(r) || r <= 0) return { costingStatus: 'UNCOSTED', extendedCost: null };
+  var uom = String(uomVal || '').trim();
+  if (!uom) return { costingStatus: 'MISSING_UOM', extendedCost: null };
+  var conv = convVal !== '' && convVal !== null ? Number(convVal) : NaN;
+  var compatibleCount = ['PER_UNIT','PER_PC','PER_PCS','PER_EA','EACH','NOS','NO','UNIT','PC','PCS'].indexOf(uom) !== -1;
+  if (!compatibleCount && !(isFinite(conv) && conv > 0)) {
+    return { costingStatus: 'INCOMPATIBLE_UOM', extendedCost: null };
+  }
+  var factor = (isFinite(conv) && conv > 0) ? conv : 1;
+  return { costingStatus: 'COSTED', extendedCost: Math.round((q * r * factor) * 100) / 100 };
+}
+
+function updateBomEditModalCostPreview(stableKey) {
+  var row = BomCostState.rowByKey[stableKey];
+  var el = document.getElementById('bom-edit-formula-preview');
+  if (!row || !el) return;
+  var rateEl = document.getElementById('bom-edit-rate');
+  var uomEl = document.getElementById('bom-edit-uom');
+  var convEl = document.getElementById('bom-edit-conv');
+  var prev = previewBomRowCostingStatusUi(row, rateEl ? rateEl.value : '', uomEl ? uomEl.value : '', convEl ? convEl.value : '');
+  el.innerHTML = '<strong>Workbook Formula Preview:</strong> Costing Status = <code>' + escapeHtml(prev.costingStatus) + '</code> · Extended Cost = <strong>' + (prev.extendedCost !== null ? formatInr(prev.extendedCost) : '—') + '</strong>';
+}
+
+function openBomItemEditModal(stableKey) {
+  var row = BomCostState.rowByKey[stableKey];
+  if (!row || !BomCostState.data) return;
+  var dd = (BomCostState.data && BomCostState.data.dropdowns) || {};
+  var encodedKey = encodeURIComponent(stableKey);
+
+  var html = '';
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px;">';
+  html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">BOM Item Detail &amp; Finance Costing — Item ' + escapeHtml(row.itemNo || 'N/A') + '</h3>';
+  html += '  <button onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  html += '</div>';
+
+  if (row.needsOcrReview) {
+    html += '<div class="bom-review-banner" style="padding:10px 12px;margin-bottom:12px;">';
+    html += '  <div style="font-size:12px;color:#92400e;"><strong>OCR Review Warning (' + escapeHtml(row.ocrStatus) + '):</strong> This row is flagged for OCR review against the source PDF. Workbook formulas will keep Costing Status at <code>REVIEW_REQUIRED</code> until OCR status is verified in the workbook.</div>';
+    html += '</div>';
+  }
+
+  // Read-only PDF-extracted source fields
+  html += '<div class="bom-readonly-box">';
+  html += '  <div style="font-size:11.5px;font-weight:750;color:var(--navy);margin-bottom:8px;">PDF-Extracted Source Data (Read-Only)</div>';
+  html += '  <div class="bom-readonly-grid">';
+  html += '    <div><div class="bom-readonly-label">Stable Key</div><code>' + escapeHtml(row.stableKey) + '</code></div>';
+  html += '    <div><div class="bom-readonly-label">Page / Section</div>P' + escapeHtml(row.sourcePage || '?') + ' · ' + escapeHtml(row.bomSection || '') + '</div>';
+  html += '    <div><div class="bom-readonly-label">Item No.</div>' + escapeHtml(row.itemNo || '—') + '</div>';
+  html += '    <div><div class="bom-readonly-label">Description</div>' + escapeHtml(row.description || '—') + '</div>';
+  html += '    <div><div class="bom-readonly-label">Quantity</div>' + escapeHtml(row.quantity !== '' && row.quantity !== null ? row.quantity : '—') + '</div>';
+  html += '    <div><div class="bom-readonly-label">Finished Size (As Printed)</div>' + escapeHtml(row.finishedSize || 'Blank') + '</div>';
+  html += '    <div><div class="bom-readonly-label">Material</div>' + escapeHtml(row.material || '—') + '</div>';
+  html += '    <div><div class="bom-readonly-label">Condition / Remarks</div>' + escapeHtml([row.condition, row.remarks].filter(Boolean).join(' · ') || '—') + '</div>';
+  html += '  </div>';
+  if (row.originalOcrText) {
+    html += '  <div style="margin-top:8px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:11px;color:var(--slate);"><span class="bom-readonly-label">Original OCR Text:</span> <code>' + escapeHtml(row.originalOcrText) + '</code></div>';
+  }
+  html += '</div>';
+
+  // Editable Finance fields
+  html += '<div id="bom-edit-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
+  html += '<form onsubmit="event.preventDefault(); submitBomItemCostingEdit(decodeURIComponent(\'' + encodedKey + '\'));">';
+  html += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:12px;">';
+  html += '    <div class="form-group"><label>Finance Unit Rate</label><input id="bom-edit-rate" type="number" step="0.01" min="0" class="form-control" value="' + (row.unitRate !== null && row.unitRate !== undefined ? escapeHtml(row.unitRate) : '') + '" oninput="updateBomEditModalCostPreview(decodeURIComponent(\'' + encodedKey + '\'))"></div>';
+  html += '    <div class="form-group"><label>Currency</label><select id="bom-edit-currency" class="form-control">' + buildBomSelectOptionsHtml(dd.currencies || [], row.currency || 'INR', '-- Currency --') + '</select></div>';
+  html += '    <div class="form-group"><label>Pricing Basis / UOM</label><select id="bom-edit-uom" class="form-control" onchange="updateBomEditModalCostPreview(decodeURIComponent(\'' + encodedKey + '\'))">' + buildBomSelectOptionsHtml(dd.pricingUoms || [], row.pricingUom || '', '-- Select UOM --') + '</select></div>';
+  html += '    <div class="form-group"><label>Conversion Factor (UOM per Qty)</label><input id="bom-edit-conv" type="number" step="0.0001" min="0.0001" class="form-control" value="' + (row.conversionFactor !== null && row.conversionFactor !== undefined ? escapeHtml(row.conversionFactor) : '') + '" placeholder="Required for PER_KG / PER_MM / etc." oninput="updateBomEditModalCostPreview(decodeURIComponent(\'' + encodedKey + '\'))"></div>';
+  html += '    <div class="form-group"><label>Supplier or Quote Reference</label><input id="bom-edit-supplier" class="form-control" value="' + escapeHtml(row.supplierRef || '') + '" placeholder="Supplier / RFQ / Quote #"></div>';
+  html += '    <div class="form-group"><label>Approval Status</label><select id="bom-edit-approval" class="form-control">' + buildBomSelectOptionsHtml(dd.approvalStatuses || [], row.approvalStatus || 'Pending', '-- Status --') + '</select></div>';
+  html += '    <div class="form-group"><label>Approved By</label><input id="bom-edit-approved-by" class="form-control" value="' + escapeHtml(row.approvedBy || '') + '" placeholder="Finance approver email/name"></div>';
+  html += '    <div class="form-group"><label>Approved Date (YYYY-MM-DD)</label><input id="bom-edit-approved-date" type="date" class="form-control" value="' + escapeHtml(row.approvedDate || '') + '"></div>';
+  html += '  </div>';
+  html += '  <div class="form-group" style="margin-top:10px;"><label>Finance Notes</label><input id="bom-edit-notes" class="form-control" value="' + escapeHtml(row.financeNotes || '') + '" placeholder="Optional costing basis or quote notes"></div>';
+  html += '  <div id="bom-edit-formula-preview" style="margin-top:10px;padding:10px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;font-size:12.5px;color:var(--navy);"></div>';
+  html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">';
+  html += '    <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Cancel</button>';
+  html += '    <button type="submit" id="btn-save-bom-cost" class="button button-primary button-sm">Save Costing to Workbook</button>';
+  html += '  </div>';
+  html += '</form>';
+
+  openMouldModalShell(html, '780px');
+  updateBomEditModalCostPreview(stableKey);
+}
+
+function submitBomItemCostingEdit(stableKey) {
+  var btn = document.getElementById('btn-save-bom-cost');
+  var errBox = document.getElementById('bom-edit-err');
+  if (errBox) errBox.style.display = 'none';
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+
+  var payload = {
+    stableKey: stableKey,
+    unitRate: document.getElementById('bom-edit-rate').value,
+    currency: document.getElementById('bom-edit-currency').value,
+    pricingUom: document.getElementById('bom-edit-uom').value,
+    conversionFactor: document.getElementById('bom-edit-conv').value,
+    supplierRef: document.getElementById('bom-edit-supplier').value,
+    approvalStatus: document.getElementById('bom-edit-approval').value,
+    approvedBy: document.getElementById('bom-edit-approved-by').value,
+    approvedDate: document.getElementById('bom-edit-approved-date').value,
+    financeNotes: document.getElementById('bom-edit-notes').value
+  };
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save Costing to Workbook'; }
+      if (!res || !res.ok) {
+        var msg = (res && res.error) ? res.error.message : 'Unable to save costing changes.';
+        if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; }
+        showToast(msg, 'error');
+        return;
+      }
+      closeMouldModal();
+      showToast(res.message || 'Saved BOM item costing.', 'success');
+      loadBomCostingView();
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save Costing to Workbook'; }
+      if (errBox) { errBox.textContent = 'Error: ' + err.message; errBox.style.display = 'block'; }
+    })
+    .api_saveBomItemCosting(payload, AppState.sessionToken);
+}
+
+function openAddBomValidationOptionModal() {
+  var html = '';
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px;">';
+  html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">Add Approved Validation List Option</h3>';
+  html += '  <button onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  html += '</div>';
+  html += '<p style="font-size:12.5px;color:var(--slate);background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px;">Adds a Finance-approved option to <code>Validation Lists</code> without duplicate entries or promoting unverified OCR strings.</p>';
+  html += '<div id="bom-val-add-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
+  html += '<form onsubmit="event.preventDefault(); submitAddBomValidationOption();">';
+  html += '  <div class="form-group"><label>Approved Category *</label><select id="bom-val-category" class="form-control">';
+  html += '    <option value="CURRENCIES">Currencies</option>';
+  html += '    <option value="PRICING_UOMS">Pricing Bases / UOMs</option>';
+  html += '    <option value="APPROVAL_STATUSES">Approval Statuses</option>';
+  html += '    <option value="MATERIALS">Materials (Finance-Confirmed)</option>';
+  html += '    <option value="CONDITIONS">Conditions (Finance-Confirmed)</option>';
+  html += '    <option value="REMARKS">Remarks (Finance-Confirmed)</option>';
+  html += '    <option value="FINISHED_SIZE_OPTIONS">Finished Size Options</option>';
+  html += '  </select></div>';
+  html += '  <div class="form-group" style="margin-top:10px;"><label>New Approved Value *</label><input id="bom-val-value" class="form-control" required placeholder="e.g., PER_KG, CHF, NAK80"></div>';
+  html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">';
+  html += '    <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Cancel</button>';
+  html += '    <button type="submit" id="btn-save-bom-val" class="button button-primary button-sm">Add Approved Option</button>';
+  html += '  </div>';
+  html += '</form>';
+  openMouldModalShell(html, '520px');
+}
+
+function submitAddBomValidationOption() {
+  var btn = document.getElementById('btn-save-bom-val');
+  var errBox = document.getElementById('bom-val-add-err');
+  if (errBox) errBox.style.display = 'none';
+  if (btn) { btn.disabled = true; btn.textContent = 'Adding…'; }
+
+  var payload = {
+    category: document.getElementById('bom-val-category').value,
+    value: document.getElementById('bom-val-value').value
+  };
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Add Approved Option'; }
+      if (!res || !res.ok) {
+        var msg = (res && res.error) ? res.error.message : 'Unable to add option.';
+        if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; }
+        showToast(msg, 'error');
+        return;
+      }
+      closeMouldModal();
+      showToast(res.message || 'Approved option added.', 'success');
+      loadBomCostingView();
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Add Approved Option'; }
+      if (errBox) { errBox.textContent = 'Error: ' + err.message; errBox.style.display = 'block'; }
+    })
+    .api_addBomValidationOption(payload, AppState.sessionToken);
+}
+
+function saveBomJobProjectLink() {
+  if (!BomCostState.data) return;
+  var sel = document.getElementById('bom-project-map-select');
+  var btn = document.getElementById('btn-save-bom-proj-map');
+  var jobNo = (BomCostState.data.headerMeta && BomCostState.data.headerMeta.jobNumber) || '';
+  if (!jobNo) {
+    showToast('BOM Job Number is not available for mapping.', 'error');
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save Project Link'; }
+      if (!res || !res.ok) {
+        showToast((res && res.error) ? res.error.message : 'Failed to save mapping.', 'error');
+        return;
+      }
+      showToast(res.message || 'Project mapping saved.', 'success');
+      loadBomCostingView();
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save Project Link'; }
+      showToast('Error saving project mapping: ' + err.message, 'error');
+    })
+    .api_saveBomJobProjectMapping({
+      jobNumber: jobNo,
+      projectId: sel ? sel.value : ''
+    }, AppState.sessionToken);
 }
 
 
