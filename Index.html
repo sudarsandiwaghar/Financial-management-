@@ -469,42 +469,36 @@
         <div class="sidebar-link active" id="nav-item-overview" onclick="navigateToOverview()">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg></span>
           <span class="sidebar-link-text">Overview</span>
-          <span class="sidebar-link-badge" id="badge-overview-count">11</span>
         </div>
 
         <!-- Project & Cost Control Link -->
         <div class="sidebar-link" id="nav-item-mould-costing" onclick="navigateToMouldCostingView()">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="M12 12v9M12 12l8-4.5M12 12L4 7.5"/></svg></span>
           <span class="sidebar-link-text">Project Cost Control</span>
-          <span class="sidebar-link-badge" id="badge-mould-count">0</span>
         </div>
 
         <!-- Finance-Only BOM & Costing Link -->
         <div class="sidebar-link" id="nav-item-bom-costing" style="display:none;" onclick="navigateToBomCostingView()">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h6"/></svg></span>
           <span class="sidebar-link-text">BOM &amp; Costing</span>
-          <span class="sidebar-link-badge" id="badge-bom-count">FIN</span>
         </div>
 
         <!-- Finance-Only Purchase Bills & PR Link -->
         <div class="sidebar-link" id="nav-item-purchase-bills" style="display:none;" onclick="navigateToPurchaseBillsView()">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M14 2H6a2 2 0 0 0-2 2v16l3-2 3 2 3-2 3 2 2-1.3V8z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg></span>
           <span class="sidebar-link-text">Purchase Bills</span>
-          <span class="sidebar-link-badge" id="badge-purchase-bills-count">FIN</span>
         </div>
 
         <!-- Finance-Only Approval Queues Link -->
         <div class="sidebar-link" id="nav-item-finance-approvals" style="display:none;" onclick="navigateToFinanceApprovalsView()">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>
           <span class="sidebar-link-text">Finance Approvals</span>
-          <span class="sidebar-link-badge" id="badge-finance-approvals-count">0</span>
         </div>
 
         <!-- Department-Scoped Purchase Requests Link -->
         <div class="sidebar-link" id="nav-item-dept-pr" style="display:none;" onclick="navigateToDeptPrView()">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 12l2 2 4-4"/></svg></span>
           <span class="sidebar-link-text">Purchase Requests</span>
-          <span class="sidebar-link-badge" id="badge-dept-pr-count">PR</span>
         </div>
 
         <!-- Single Divisions Group -->
@@ -710,10 +704,6 @@
               </div>
 
               <div class="overview-divisions-controls">
-                <div class="search-input-wrap" style="width:220px;background:var(--white);">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="var(--slate)" stroke-width="2" style="width:14px;height:14px;flex-shrink:0;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                  <input type="text" id="overview-division-search" placeholder="Search divisions…" onkeyup="filterOverviewDivisions()">
-                </div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;" id="overview-category-pills">
                   <button type="button" class="filter-pill-tab active" onclick="setOverviewCategoryFilter('ALL', this)">All</button>
                   <button type="button" class="filter-pill-tab" onclick="setOverviewCategoryFilter('MACHINING', this)">Machining</button>

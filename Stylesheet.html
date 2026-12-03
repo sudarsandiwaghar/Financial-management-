@@ -531,9 +531,10 @@
     padding: 18px 20px;
     box-shadow: var(--shadow-sm);
     display: flex;
-    align-items: center;
+    flex-direction: column;
+    align-items: flex-start;
     justify-content: space-between;
-    gap: 14px;
+    gap: 10px;
     transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease;
   }
   .overview-pct-card:hover {
@@ -551,10 +552,10 @@
   .overview-pct-value {
     font-family: var(--font-heading);
     font-variant-numeric: tabular-nums;
-    font-size: 26px;
+    font-size: 30px;
     font-weight: 800;
     color: var(--navy);
-    line-height: 1;
+    line-height: 1.05;
     white-space: nowrap;
   }
 
@@ -3144,6 +3145,11 @@
     gap: 8px;
     flex-wrap: wrap;
   }
+  .in-app-alert-context {
+    font-size: 12.5px;
+    color: var(--slate);
+    font-weight: 500;
+  }
   .in-app-alert-time {
     font-size: 11.5px;
     color: var(--slate);
@@ -3405,15 +3411,16 @@
     border-radius: 12px;
     padding: 12px 16px;
     margin-bottom: 24px;
+    max-width: 100%;
     transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
                 background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
                 box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
                 transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .division-focus-card:hover,
-  .division-focus-card:focus-within,
+  .division-focus-card:not(.is-dismissed):hover,
+  .division-focus-card:not(.is-dismissed):focus-within,
   .division-focus-card.is-expanded {
-    background: var(--surface);
+    background: var(--white);
     border-color: var(--primary-border);
     box-shadow: var(--shadow-sm);
     transform: translateY(-1px);
@@ -3454,15 +3461,15 @@
     flex-shrink: 0;
     transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
   }
-  .division-focus-card:hover .division-focus-dot,
-  .division-focus-card:focus-within .division-focus-dot,
+  .division-focus-card:not(.is-dismissed):hover .division-focus-dot,
+  .division-focus-card:not(.is-dismissed):focus-within .division-focus-dot,
   .division-focus-card.is-expanded .division-focus-dot {
     transform: scale(1.2);
   }
   .division-focus-title {
     color: var(--navy);
     font-weight: 700;
-    word-break: break-word;
+    overflow-wrap: break-word;
   }
   .division-focus-chevron {
     width: 16px;
@@ -3471,51 +3478,85 @@
     flex-shrink: 0;
     transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms ease;
   }
-  .division-focus-card:hover .division-focus-chevron,
-  .division-focus-card:focus-within .division-focus-chevron,
+  .division-focus-card:not(.is-dismissed):hover .division-focus-chevron,
+  .division-focus-card:not(.is-dismissed):focus-within .division-focus-chevron,
   .division-focus-card.is-expanded .division-focus-chevron {
     color: var(--primary);
     transform: rotate(180deg);
   }
-  .division-focus-actions-wrap {
+  .division-focus-panel-wrap {
     display: grid;
     grid-template-rows: 0fr;
     opacity: 0;
-    transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1),
-                opacity 160ms ease,
-                margin-top 200ms cubic-bezier(0.22, 1, 0.36, 1);
     margin-top: 0;
+    transition: grid-template-rows 210ms cubic-bezier(0.22, 1, 0.36, 1),
+                opacity 170ms ease,
+                margin-top 210ms cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .division-focus-card:hover .division-focus-actions-wrap,
-  .division-focus-card:focus-within .division-focus-actions-wrap,
-  .division-focus-card.is-expanded .division-focus-actions-wrap {
+  .division-focus-card:not(.is-dismissed):hover .division-focus-panel-wrap,
+  .division-focus-card:not(.is-dismissed):focus-within .division-focus-panel-wrap,
+  .division-focus-card.is-expanded .division-focus-panel-wrap {
     grid-template-rows: 1fr;
     opacity: 1;
     margin-top: 10px;
   }
-  .division-focus-actions-inner {
+  .division-focus-panel-inner {
     overflow: hidden;
+    min-width: 0;
+  }
+  .division-focus-panel-content {
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+  .division-focus-desc {
+    margin: 0;
+    font-size: 13px;
+    color: var(--slate);
+    line-height: 1.55;
+    overflow-wrap: break-word;
+    word-break: normal;
+  }
+  .division-focus-desc-lead {
+    color: var(--navy);
+    font-weight: 700;
   }
   .division-focus-actions {
     display: flex;
     gap: 8px;
     flex-wrap: wrap;
-    padding-top: 10px;
-    border-top: 1px solid var(--line);
+    align-items: center;
+  }
+  .division-focus-btn {
+    border-radius: 999px;
+    white-space: nowrap;
   }
 
   @media (hover: none) and (pointer: coarse) {
-    .division-focus-card:not(.is-expanded):hover .division-focus-actions-wrap {
+    .division-focus-card:not(.is-expanded):hover .division-focus-panel-wrap {
       grid-template-rows: 0fr;
       opacity: 0;
       margin-top: 0;
+    }
+    .division-focus-card:not(.is-expanded):hover {
+      background: var(--surface-subtle);
+      border-color: var(--line);
+      box-shadow: none;
+      transform: none;
+    }
+    .division-focus-card:not(.is-expanded):hover .division-focus-chevron {
+      color: var(--slate);
+      transform: none;
     }
   }
   @media (prefers-reduced-motion: reduce) {
     .division-focus-card,
     .division-focus-dot,
     .division-focus-chevron,
-    .division-focus-actions-wrap {
+    .division-focus-panel-wrap {
       transition: none !important;
       transform: none !important;
     }
@@ -3525,7 +3566,8 @@
     .pb-sep-item:last-child { border-bottom: none; padding-bottom: 0; }
     .bom-filter-grid { grid-template-columns: 1fr 1fr; }
     .division-focus-card { padding: 12px 14px; }
-    .division-focus-actions .button { width: 100%; justify-content: center; }
+    .division-focus-desc { font-size: 12.5px; line-height: 1.5; }
+    .division-focus-btn { width: 100%; justify-content: center; white-space: normal; text-align: center; }
   }
   @media (max-width: 480px) {
     .bom-filter-grid { grid-template-columns: 1fr; }
