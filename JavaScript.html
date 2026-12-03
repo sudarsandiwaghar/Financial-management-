@@ -1829,7 +1829,7 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
       html += '        <th style="text-align:right;">Approved (₹)</th>';
       html += '        <th style="text-align:right;">Utilized (₹)</th>';
       html += '        <th style="text-align:right;">Remaining (₹)</th>';
-      html += '        <th>Utilization %</th>';
+      html += '        <th style="text-align:right;">Utilization %</th>';
       html += '        <th>In-App Alert Status</th>';
       html += '        <th>Financial Stop</th>';
       html += '        <th>Alert Text</th>';
@@ -1844,12 +1844,6 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
         var isOverBudget = (o.overBudget === true) || pct >= 100;
         var isStop = (o.financialStop === true) || pct >= 95;
 
-        var fillColor = '#10b981';
-        if (isOverBudget || isStop || pct >= 95) fillColor = '#dc2626';
-        else if (pct >= 80) fillColor = '#f97316';
-        else if (pct >= 60) fillColor = '#eab308';
-
-        var barWidth = Math.max(0, Math.min(100, pct)).toFixed(1);
         var approvedVal = (isFinite(Number(o.approvedAmount)) && Number(o.approvedAmount) > 0) ? Number(o.approvedAmount) : 0;
         var utilizedVal = (isFinite(Number(o.utilizedAmount)) && Number(o.utilizedAmount) > 0) ? Number(o.utilizedAmount) : 0;
         var remainingVal = (isFinite(Number(o.remainingAmount)) && Number(o.remainingAmount) >= 0) ? Number(o.remainingAmount) : Math.max(0, approvedVal - utilizedVal);
@@ -1864,11 +1858,8 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
         html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:600;color:' + ((isOverBudget || isStop) ? '#b91c1c' : 'inherit') + ';">₹' + utilizedVal.toLocaleString('en-IN') + '</td>';
         html += '  <td style="text-align:right;font-family:var(--font-mono);color:var(--slate);">₹' + remainingVal.toLocaleString('en-IN') + '</td>';
 
-        html += '  <td>';
-        html += '    <div style="display:flex;align-items:center;">';
-        html += '      <div class="util-progress-wrap"><div class="util-progress-fill" style="width:' + barWidth + '%;background:' + fillColor + ';"></div></div>';
-        html += '      <strong style="font-family:var(--font-mono);font-size:12px;color:' + ((isOverBudget || isStop) ? '#b91c1c' : 'var(--navy)') + ';">' + pctDisplay + '%</strong>';
-        html += '    </div>';
+        html += '  <td style="text-align:right;font-family:var(--font-mono);white-space:nowrap;">';
+        html += '    <strong style="font-size:12.5px;color:' + ((isOverBudget || isStop) ? '#b91c1c' : 'var(--navy)') + ';">' + pctDisplay + '%</strong>';
         html += '  </td>';
 
         html += '  <td>';
