@@ -1004,4 +1004,34 @@ function api_resetPurchaseDemoOverrides(sessionToken) {
   }
 }
 
+function api_attachPurchaseBillCertificate(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return attachPurchaseBillCertificateForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_attachPurchaseBillCertificate error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to attach certificate PDF.');
+  }
+}
+
+function api_previewPurchaseBillImport(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return previewPurchaseBillImportForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_previewPurchaseBillImport error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to preview uploaded file.');
+  }
+}
+
+function api_confirmPurchaseBillImport(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return confirmPurchaseBillImportForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_confirmPurchaseBillImport error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to confirm Purchase Bills import.');
+  }
+}
+
 

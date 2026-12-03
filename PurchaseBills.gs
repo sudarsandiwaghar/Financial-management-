@@ -40,7 +40,11 @@ var PURCHASE_BILL_HEADERS = [
   'Created_By', 'Created_At', 'Approved_By', 'Approved_At', 'Updated_By', 'Updated_At',
   'Approval_Status', 'Payment_Only_Status', 'Review_Status', 'Approval_Note',
   'Rejection_Reason', 'Rejected_By', 'Rejected_At', 'Hold_Reason', 'Held_By', 'Held_At',
-  'Return_Note', 'Returned_By', 'Returned_At', 'Doc_Review_Completed_By', 'Doc_Review_Completed_At'
+  'Return_Note', 'Returned_By', 'Returned_At', 'Doc_Review_Completed_By', 'Doc_Review_Completed_At',
+  'Customer_Name', 'Supplier_GST_Number', 'GST_Certificate_File_ID', 'GST_Certificate_URL',
+  'GST_Certificate_Name', 'MSME_Certificate_File_ID', 'MSME_Certificate_URL',
+  'MSME_Certificate_Name', 'Web_Link', 'Purchase_Date', 'Finance_Date',
+  'Credit_Period_Days', 'Supplier_Bill_Status', 'Due_Date_Source'
 ];
 
 var PURCHASE_REQUEST_HEADERS = [
@@ -95,6 +99,8 @@ var PURCHASE_CONSTANTS = {
     'PR_LINK_CONFIRMATION_NEEDED', 'DEPARTMENT_CONFIRMATION_NEEDED', 'REVIEWED_CORRECTED'
   ],
   SETTLEMENT_STATUSES: ['UNSETTLED', 'PARTIALLY_SETTLED', 'SETTLED'],
+  SUPPLIER_BILL_STATUSES: ['Open', 'Partially Paid', 'Closed'],
+  COMMON_CREDIT_PERIODS: [15, 30, 45, 60, 90, 120],
   PAYMENT_METHODS: ['CREDIT_TRANSFER', 'NEFT_RTGS', 'UPI', 'CHEQUE', 'CASH', 'OTHER'],
   CURRENCIES: ['INR', 'USD', 'EUR', 'GBP', 'JPY', 'CHF'],
   DEFAULT_POLICY: {
@@ -244,6 +250,85 @@ function validateAttachmentInput_(payload) {
     attachmentUrl: fileUrl,
     attachmentName: fileName || (fileId ? ('Drive File ' + fileId.substring(0, 8)) : '')
   };
+}
+
+function validateWebLinkUrl_(rawUrl) {
+  var u = purchaseTrim_(rawUrl);
+  if (!u) return { ok: true, webLink: '' };
+  if (u.length > 1000 || /[\s"'<>]/.test(u)) {
+    return { ok: false, error: errorResponse('INVALID_WEB_LINK', 'Web Link must be a single valid HTTPS or HTTP URL without spaces.') };
+  }
+  var lower = u.toLowerCase();
+  if (lower.indexOf('https://') !== 0 && lower.indexOf('http://') !== 0) {
+    return { ok: false, error: errorResponse('INVALID_WEB_LINK', 'Web Link must start with https:// or http://.') };
+  }
+  return { ok: true, webLink: u };
+}
+
+function parsePurchaseCreditPeriodDays_(rawDays, termLabel, porterDays) {
+  if (rawDays !== undefined && rawDays !== null && String(rawDays).trim() !== '') {
+    var n = parseInt(String(rawDays).replace(/[^0-9-]/g, ''), 10);
+    if (isFinite(n) && n >= 0 && n <= 3650) return n;
+  }
+  var lbl = purchaseTrim_(termLabel);
+  if (lbl) {
+    var m = /(\d{1,3})\s*(?:days?|d\b)/i.exec(lbl);
+    if (m) {
+      var parsed = parseInt(m[1], 10);
+      if (isFinite(parsed) && parsed > 0 && parsed <= 3650) return parsed;
+    }
+  }
+  var pDays = parseInt(porterDays, 10);
+  return (isFinite(pDays) && pDays > 0 && pDays <= 3650) ? pDays : 0;
+}
+
+function computeSupplierBillStatus_(bill) {
+  if (!bill) return 'Open';
+  var appSt = getEffectiveBillApprovalStatus_(bill);
+  var paySt = getEffectiveBillPaymentStatus_(bill);
+  var paid = purchaseRound2_(Number(bill.paidAmount) || 0);
+  var total = purchaseRound2_(Number(bill.totalAmount) || 0);
+  var bal = Math.max(0, purchaseRound2_(total - paid));
+  if (appSt === 'Reversed' || bill.recordState === 'REVERSED' || paySt === 'Reversed') {
+    return 'Closed';
+  }
+  if (paySt === 'Paid' && bal <= 0.005 && (total <= 0 || paid >= total - 0.01)) {
+    return 'Closed';
+  }
+  if (paySt === 'Partially Paid' || (paid > 0 && bal > 0.005)) {
+    return 'Partially Paid';
+  }
+  return 'Open';
+}
+
+function computeBillCreditDueDate_(bill, policy) {
+  bill = bill || {};
+  policy = policy || PURCHASE_CONSTANTS.DEFAULT_POLICY;
+  var explicitCreditDue = parsePurchaseDateIso_(bill.creditDueDate);
+  if (explicitCreditDue) {
+    return { dueDate: explicitCreditDue, source: 'EXPLICIT' };
+  }
+  var storedDue = parsePurchaseDateIso_(bill.dueDate);
+  var storedSource = purchaseTrim_(bill.dueDateSource);
+  if (storedDue && storedSource !== 'FINANCE_RECEIPT_CREDIT' && storedSource !== 'PORTER_POLICY') {
+    return { dueDate: storedDue, source: storedSource || 'EXPLICIT' };
+  }
+  if (bill.category === 'PORTER_DELIVERY') {
+    var svcAnchor = parsePurchaseDateIso_(bill.servicePeriodEnd) || parsePurchaseDateIso_(bill.servicePeriodStart);
+    var pDays = parseInt(bill.porterCycleDaysApplied || policy.porterCycleDays || 15, 10);
+    if (svcAnchor && isFinite(pDays) && pDays > 0) {
+      return { dueDate: addDaysIso_(svcAnchor, pDays), source: 'PORTER_POLICY' };
+    }
+  }
+  var finDate = parsePurchaseDateIso_(bill.financeDate);
+  var credDays = parsePurchaseCreditPeriodDays_(bill.creditPeriodDays, bill.paymentTermLabel, bill.porterCycleDaysApplied);
+  if (finDate && credDays > 0) {
+    return { dueDate: addDaysIso_(finDate, credDays), source: 'FINANCE_RECEIPT_CREDIT' };
+  }
+  if (storedDue && (storedSource !== 'FINANCE_RECEIPT_CREDIT' || !credDays)) {
+    return { dueDate: storedDue, source: storedSource || 'EXPLICIT' };
+  }
+  return { dueDate: '', source: 'NONE' };
 }
 
 // ─── 2. Persistence Layer (Script Properties + Lazy Writable Sheet Sync) ────
@@ -412,6 +497,20 @@ function normalizeBillLifecycleFields_(b) {
   b.rejectedAt = purchaseTrim_(b.rejectedAt);
   b.docReviewCompletedBy = purchaseTrim_(b.docReviewCompletedBy);
   b.docReviewCompletedAt = purchaseTrim_(b.docReviewCompletedAt);
+  b.customerName = purchaseTrim_(b.customerName);
+  b.supplierGstNumber = purchaseTrim_(b.supplierGstNumber).toUpperCase();
+  b.gstCertificateFileId = purchaseTrim_(b.gstCertificateFileId);
+  b.gstCertificateUrl = purchaseTrim_(b.gstCertificateUrl);
+  b.gstCertificateName = purchaseTrim_(b.gstCertificateName);
+  b.msmeCertificateFileId = purchaseTrim_(b.msmeCertificateFileId);
+  b.msmeCertificateUrl = purchaseTrim_(b.msmeCertificateUrl);
+  b.msmeCertificateName = purchaseTrim_(b.msmeCertificateName);
+  b.webLink = purchaseTrim_(b.webLink || b.attachmentUrl);
+  b.purchaseDate = parsePurchaseDateIso_(b.purchaseDate);
+  b.financeDate = parsePurchaseDateIso_(b.financeDate);
+  b.creditPeriodDays = parsePurchaseCreditPeriodDays_(b.creditPeriodDays, b.paymentTermLabel, b.porterCycleDaysApplied);
+  b.dueDateSource = purchaseTrim_(b.dueDateSource);
+  b.supplierBillStatus = computeSupplierBillStatus_(b);
   return b;
 }
 
@@ -438,9 +537,10 @@ function billHasUnresolvedReviewBlockers_(bill, poMap) {
   if (bill.isDemoRecord || String(bill.billId).indexOf('DEMO-') === 0) {
     return { blocked: true, code: 'DEMO_ISOLATED', message: 'Demo Sample PDF fixtures are isolated and cannot be approved as live records.' };
   }
-  if (!purchaseTrim_(bill.supplierName) || !purchaseTrim_(bill.billNumber) || !parsePurchaseDateIso_(bill.billDate) ||
+  if (!purchaseTrim_(bill.supplierName) || !purchaseTrim_(bill.billNumber) ||
+      !parsePurchaseDateIso_(bill.purchaseDate || bill.financeDate || bill.billDate) ||
       !validatePurchaseDepartmentKey_(bill.department) || !(Number(bill.totalAmount) > 0)) {
-    return { blocked: true, code: 'INCOMPLETE_BILL', message: 'Incomplete bill: supplier, bill number, valid bill date, department, and positive total amount are required before approval.' };
+    return { blocked: true, code: 'INCOMPLETE_BILL', message: 'Incomplete bill: supplier, bill number, valid bill/purchase/finance date, department, and positive total amount are required before approval.' };
   }
   if (bill.billMode === 'PO_BACKED') {
     if (!purchaseTrim_(bill.poRef)) {
@@ -550,6 +650,19 @@ function loadAllPurchaseBills_() {
       returnedAt: purchaseTrim_(r.Returned_At),
       docReviewCompletedBy: purchaseTrim_(r.Doc_Review_Completed_By),
       docReviewCompletedAt: purchaseTrim_(r.Doc_Review_Completed_At),
+      customerName: purchaseTrim_(r.Customer_Name),
+      supplierGstNumber: purchaseTrim_(r.Supplier_GST_Number).toUpperCase(),
+      gstCertificateFileId: purchaseTrim_(r.GST_Certificate_File_ID),
+      gstCertificateUrl: purchaseTrim_(r.GST_Certificate_URL),
+      gstCertificateName: purchaseTrim_(r.GST_Certificate_Name),
+      msmeCertificateFileId: purchaseTrim_(r.MSME_Certificate_File_ID),
+      msmeCertificateUrl: purchaseTrim_(r.MSME_Certificate_URL),
+      msmeCertificateName: purchaseTrim_(r.MSME_Certificate_Name),
+      webLink: purchaseTrim_(r.Web_Link || r.Attachment_URL),
+      purchaseDate: parsePurchaseDateIso_(r.Purchase_Date),
+      financeDate: parsePurchaseDateIso_(r.Finance_Date),
+      creditPeriodDays: parsePurchaseCreditPeriodDays_(r.Credit_Period_Days, '', r.Porter_Cycle_Days_Applied),
+      dueDateSource: purchaseTrim_(r.Due_Date_Source),
       createdBy: purchaseTrim_(r.Created_By),
       createdAt: purchaseTrim_(r.Created_At),
       approvedBy: purchaseTrim_(r.Approved_By),
@@ -781,7 +894,13 @@ function billToSheetRow_(b) {
     nb.rejectionReason || '', nb.rejectedBy || '', nb.rejectedAt || '',
     nb.holdReason || '', nb.heldBy || '', nb.heldAt || '',
     nb.returnNote || '', nb.returnedBy || '', nb.returnedAt || '',
-    nb.docReviewCompletedBy || '', nb.docReviewCompletedAt || ''
+    nb.docReviewCompletedBy || '', nb.docReviewCompletedAt || '',
+    nb.customerName || '', nb.supplierGstNumber || '',
+    nb.gstCertificateFileId || '', nb.gstCertificateUrl || '', nb.gstCertificateName || '',
+    nb.msmeCertificateFileId || '', nb.msmeCertificateUrl || '', nb.msmeCertificateName || '',
+    nb.webLink || '', nb.purchaseDate || '', nb.financeDate || '',
+    nb.creditPeriodDays || 0, nb.supplierBillStatus || computeSupplierBillStatus_(nb),
+    nb.dueDateSource || ''
   ];
 }
 
@@ -1076,7 +1195,10 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         if (sName) {
           suppliers.push({
             supplierId: purchaseTrim_(sr.Supplier_ID || ('SUP-' + (si + 1))),
-            supplierName: sName
+            supplierName: sName,
+            gstNumber: purchaseTrim_(sr.GSTIN || sr.GST_No || sr.GST_Number || sr.Supplier_GST_Number).toUpperCase(),
+            gstCertificateUrl: purchaseTrim_(sr.GST_Certificate_URL),
+            msmeCertificateUrl: purchaseTrim_(sr.MSME_Certificate_URL)
           });
         }
       }
@@ -1097,7 +1219,7 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
   try {
     if (typeof loadAllRawProjects === 'function') {
       projects = (loadAllRawProjects() || []).map(function(p) {
-        return { projectId: String(p.projectId), projectName: String(p.projectName || p.projectId) };
+        return { projectId: String(p.projectId), projectName: String(p.projectName || p.projectId), customer: String(p.customer || '') };
       });
     }
   } catch (eProj) {}
@@ -1112,12 +1234,24 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     }
   } catch (eMld) {}
 
+  var customerSet = {};
+  var customers = [];
+  var addCust = function(c) {
+    var s = purchaseTrim_(c);
+    if (s && !customerSet[s.toLowerCase()]) { customerSet[s.toLowerCase()] = true; customers.push(s); }
+  };
+  projects.forEach(function(p) { addCust(p.customer); });
+  moulds.forEach(function(m) { addCust(m.customer); });
+  bills.forEach(function(b) { if (b) addCust(b.customerName); });
+  customers.sort();
+
   var bomInfo = loadBomReferenceItemsSafe_();
 
   return {
     poMap: poMap,
     poSources: poList,
     suppliers: suppliers,
+    customers: customers,
     legacyInvoices: legacyInvoices,
     projects: projects,
     moulds: moulds,
@@ -1162,6 +1296,13 @@ function enrichBillForView_(bill, poMap, policy, todayIso) {
   var balance = clone.balanceDue;
 
   var activeUnpaid = balance > 0 && isBillActiveForTotals_(clone) && clone.paymentStatus !== 'Paid';
+
+  var computedDue = computeBillCreditDueDate_(clone, policy);
+  if (computedDue.dueDate) {
+    clone.dueDate = computedDue.dueDate;
+    clone.dueDateSource = computedDue.source;
+  }
+  clone.supplierBillStatus = computeSupplierBillStatus_(clone);
 
   var dueRef = clone.creditDueDate || clone.dueDate || '';
   var daysUntil = dueRef ? diffDaysIso_(todayIso, dueRef) : null;
@@ -1365,6 +1506,7 @@ function getPurchaseBillsWorkspaceData(userProfile) {
       catalogs: {
         poSources: catalogs.poSources,
         suppliers: catalogs.suppliers,
+        customers: catalogs.customers,
         projects: catalogs.projects,
         moulds: catalogs.moulds,
         bomItems: catalogs.bomItems,
@@ -1638,10 +1780,16 @@ function savePurchaseBillForUser(userProfile, payload) {
       return errorResponse('INVALID_INPUT', 'Supplier bill / invoice number is required.');
     }
 
-    var billDate = parsePurchaseDateIso_(payload.billDate);
+    var purchaseDate = parsePurchaseDateIso_(payload.purchaseDate);
+    var financeDate = parsePurchaseDateIso_(payload.financeDate);
+    var billDate = parsePurchaseDateIso_(payload.billDate) || purchaseDate || financeDate;
     if (!billDate) {
-      return errorResponse('INVALID_INPUT', 'Valid Bill Date (YYYY-MM-DD) is required.');
+      return errorResponse('INVALID_INPUT', 'At least one valid Bill Date (Purchase Date or Finance Date in YYYY-MM-DD) is required.');
     }
+
+    var customerName = purchaseTrim_(payload.customerName);
+    var supplierGstNumber = purchaseTrim_(payload.supplierGstNumber).toUpperCase();
+    var creditPeriodDays = parsePurchaseCreditPeriodDays_(payload.creditPeriodDays, payload.paymentTermLabel, 0);
 
     var currency = purchaseTrim_(payload.currency).toUpperCase() || policy.defaultCurrency || 'INR';
     if (PURCHASE_CONSTANTS.CURRENCIES.indexOf(currency) === -1) {
@@ -1680,6 +1828,21 @@ function savePurchaseBillForUser(userProfile, payload) {
 
     var attRes = validateAttachmentInput_(payload);
     if (!attRes.ok) return attRes.error;
+    var gstCertRes = validateAttachmentInput_({
+      attachmentFileId: payload.gstCertificateFileId,
+      attachmentUrl: payload.gstCertificateUrl,
+      attachmentName: payload.gstCertificateName
+    });
+    if (!gstCertRes.ok) return gstCertRes.error;
+    var msmeCertRes = validateAttachmentInput_({
+      attachmentFileId: payload.msmeCertificateFileId,
+      attachmentUrl: payload.msmeCertificateUrl,
+      attachmentName: payload.msmeCertificateName
+    });
+    if (!msmeCertRes.ok) return msmeCertRes.error;
+    var webLinkRes = validateWebLinkUrl_(payload.webLink);
+    if (!webLinkRes.ok) return webLinkRes.error;
+    var resolvedWebLink = webLinkRes.webLink || attRes.attachmentUrl || '';
 
     var poRef = purchaseTrim_(payload.poRef);
     var poSourceType = '';
@@ -1749,11 +1912,12 @@ function savePurchaseBillForUser(userProfile, payload) {
       }
     }
 
-    // Non-PO validation & payment cycle logic (Porter 15-day / Courier Credit Transfer)
+    // Non-PO validation & payment cycle logic (Porter 15-day / Courier Credit Transfer / Received-date Credit Terms)
     var serviceStart = parsePurchaseDateIso_(payload.servicePeriodStart);
     var serviceEnd = parsePurchaseDateIso_(payload.servicePeriodEnd);
     var dueDate = parsePurchaseDateIso_(payload.dueDate);
     var creditDueDate = parsePurchaseDateIso_(payload.creditDueDate);
+    var dueDateSource = dueDate ? (purchaseTrim_(payload.dueDateSource) || 'EXPLICIT') : 'NONE';
     var nonPoReason = purchaseTrim_(payload.nonPoReason);
     var creditSettlementRef = purchaseTrim_(payload.creditSettlementRef);
     var settlementMode = 'STANDARD';
@@ -1767,30 +1931,35 @@ function savePurchaseBillForUser(userProfile, payload) {
         if (!serviceStart && !serviceEnd) {
           return errorResponse('SERVICE_DATES_REQUIRED', 'Porter delivery bills require service date(s) or billing period.');
         }
-        var cycleAnchor = serviceEnd || serviceStart || billDate;
+        var cycleAnchor = serviceEnd || serviceStart;
         porterCycleDaysApplied = policy.porterCycleDays;
+        creditPeriodDays = creditPeriodDays || porterCycleDaysApplied;
         settlementMode = porterCycleDaysApplied + '_DAY_CYCLE';
-        if (!dueDate) {
+        if (!dueDate && cycleAnchor) {
           dueDate = addDaysIso_(cycleAnchor, porterCycleDaysApplied);
+          dueDateSource = 'PORTER_POLICY';
         }
       } else if (category === 'COURIER_CHARGES') {
         if (!serviceStart && !serviceEnd) {
           return errorResponse('SERVICE_DATES_REQUIRED', 'Courier bills require the service / billing period start or end date.');
         }
         settlementMode = 'CREDIT_TRANSFER';
-        creditDueDate = creditDueDate || dueDate;
+        creditDueDate = creditDueDate || dueDate || ((creditPeriodDays > 0 && financeDate) ? addDaysIso_(financeDate, creditPeriodDays) : '');
         if (!creditDueDate) {
-          return errorResponse('DUE_DATE_REQUIRED', 'Courier credit-transfer bills require an explicit Credit / Settlement Due Date.');
+          return errorResponse('DUE_DATE_REQUIRED', 'Courier credit-transfer bills require an explicit Credit / Settlement Due Date (or Finance Date with Credit Terms).');
         }
         if (!creditSettlementRef) {
           return errorResponse('SETTLEMENT_REF_REQUIRED', 'Courier bills require a credit-transfer settlement or consignment batch reference.');
         }
         dueDate = creditDueDate;
-      } else if (!dueDate) {
-        dueDate = billDate;
+        dueDateSource = 'EXPLICIT';
+      } else if (!dueDate && creditPeriodDays > 0 && financeDate) {
+        dueDate = addDaysIso_(financeDate, creditPeriodDays);
+        dueDateSource = 'FINANCE_RECEIPT_CREDIT';
       }
-    } else if (!dueDate) {
-      dueDate = billDate;
+    } else if (!dueDate && creditPeriodDays > 0 && financeDate) {
+      dueDate = addDaysIso_(financeDate, creditPeriodDays);
+      dueDateSource = 'FINANCE_RECEIPT_CREDIT';
     }
 
     var uncertainList = Array.isArray(payload.uncertainFields)
@@ -1844,10 +2013,23 @@ function savePurchaseBillForUser(userProfile, payload) {
       mouldNo: purchaseTrim_(payload.mouldNo),
       bomStableKey: purchaseTrim_(payload.bomStableKey),
       billNumber: billNumber,
+      customerName: customerName,
+      supplierGstNumber: supplierGstNumber,
+      gstCertificateFileId: gstCertRes.attachmentFileId,
+      gstCertificateUrl: gstCertRes.attachmentUrl,
+      gstCertificateName: gstCertRes.attachmentName,
+      msmeCertificateFileId: msmeCertRes.attachmentFileId,
+      msmeCertificateUrl: msmeCertRes.attachmentUrl,
+      msmeCertificateName: msmeCertRes.attachmentName,
+      webLink: resolvedWebLink,
+      purchaseDate: purchaseDate,
+      financeDate: financeDate,
       billDate: billDate,
       servicePeriodStart: serviceStart,
       servicePeriodEnd: serviceEnd,
       dueDate: dueDate,
+      dueDateSource: dueDateSource,
+      creditPeriodDays: creditPeriodDays,
       porterCycleDaysApplied: porterCycleDaysApplied,
       settlementMode: settlementMode,
       creditSettlementRef: creditSettlementRef,
@@ -1868,8 +2050,9 @@ function savePurchaseBillForUser(userProfile, payload) {
       approvalStatus: initialApprovalStatus,
       paymentOnlyStatus: 'Unpaid',
       paymentStatus: 'Unpaid',
+      supplierBillStatus: 'Open',
       settlementStatus: 'UNSETTLED',
-      paymentTermLabel: purchaseTrim_(payload.paymentTermLabel),
+      paymentTermLabel: purchaseTrim_(payload.paymentTermLabel) || (creditPeriodDays > 0 ? (creditPeriodDays + ' days') : ''),
       paymentMethod: purchaseTrim_(payload.paymentMethod) || (settlementMode === 'CREDIT_TRANSFER' ? 'CREDIT_TRANSFER' : 'STANDARD'),
       paymentRunCadence: purchaseTrim_(payload.paymentRunCadence) || (porterCycleDaysApplied ? (porterCycleDaysApplied + '_DAY_PAYMENT_RUN') : ''),
       scheduledPaymentRunDate: parsePurchaseDateIso_(payload.scheduledPaymentRunDate),
@@ -2831,21 +3014,25 @@ function buildPurchaseBillsCsvForUser(userProfile) {
   };
 
   var lines = [[
-    'Bill_ID', 'Mode', 'Category', 'Department', 'Supplier', 'Bill_Number', 'Bill_Date',
-    'Due_Date', 'PO_Ref', 'PR_ID', 'Project_ID', 'Mould_No', 'BOM_Stable_Key',
+    'Bill_Number', 'Customer_Name', 'Mode', 'Category', 'Department', 'Supplier_Name',
+    'Supplier_GST_Number', 'GST_Certificate_URL', 'MSME_Certificate_URL', 'Web_Link',
+    'PO_Ref', 'PR_ID', 'Purchase_Date', 'Finance_Date', 'Due_Date',
     'Currency', 'Base_Amount', 'Tax_Amount', 'Total_Amount', 'Paid_Amount', 'Balance_Due',
-    'Payment_Status', 'Settlement_Mode', 'Settlement_Ref', 'Variance_Approved', 'Attachment_URL'
+    'Approval_Status', 'Payment_Status', 'Supplier_Bill_Status', 'Credit_Period_Days',
+    'Review_Status', 'Settlement_Mode', 'Settlement_Ref', 'Variance_Approved'
   ].map(esc).join(',')];
 
   var bills = res.data.bills || [];
   for (var i = 0; i < bills.length; i++) {
     var b = bills[i];
     lines.push([
-      b.billId, b.billMode, b.category, b.department, b.supplierName, b.billNumber,
-      b.billDate, b.dueDate, b.poRef, b.prId, b.projectId, b.mouldNo, b.bomStableKey,
+      b.billNumber, b.customerName || '', b.billMode, b.category, b.department, b.supplierName,
+      b.supplierGstNumber || '', b.gstCertificateUrl || '', b.msmeCertificateUrl || '', b.webLink || b.attachmentUrl || '',
+      b.poRef, b.prId, b.purchaseDate || '', b.financeDate || '', b.creditDueDate || b.dueDate || '',
       b.currency, b.baseAmount, b.taxAmount, b.totalAmount, b.paidAmount, b.balanceDue,
-      b.paymentStatus, b.settlementMode, b.creditTransferBankRef || b.creditSettlementRef || '',
-      b.varianceApproved ? 'YES' : 'NO', b.attachmentUrl || ''
+      b.approvalStatus, b.paymentStatus, b.supplierBillStatus || 'Open', b.creditPeriodDays || '',
+      b.reviewStatus || 'VERIFIED', b.settlementMode, b.creditTransferBankRef || b.creditSettlementRef || '',
+      b.varianceApproved ? 'YES' : 'NO'
     ].map(esc).join(','));
   }
 
@@ -3047,5 +3234,910 @@ function resetPurchaseDemoOverridesForUser(userProfile) {
   return {
     ok: true,
     message: 'Reset all Demo Sample PDF review overlays to pristine sample state.'
+  };
+}
+
+// ─── 10. Excel / CSV / PDF Upload, 14-Attribute Mapping & Confirmed Import ──
+
+var PURCHASE_IMPORT_ALLOWED_TARGETS = [
+  'billNumber', 'customerName', 'billMode', 'category', 'department',
+  'supplierName', 'supplierGstNumber', 'gstCertificateUrl',
+  'msmeCertificateUrl', 'webLink', 'poRef', 'prId', 'nonPoReason', 'poApprovedAmount',
+  'purchaseDate', 'financeDate', 'dueDate',
+  'baseAmount', 'taxAmount', 'totalAmount', 'currency',
+  'approvalStatus', 'creditPeriodDays', 'reviewStatus'
+];
+
+function attachPurchaseBillCertificateForUser(userProfile, payload) {
+  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  if (authErr) return authErr;
+
+  payload = payload || {};
+  var billId = purchaseTrim_(payload.billId);
+  var certKind = purchaseTrim_(payload.certKind || payload.kind).toUpperCase();
+  if (!billId || (certKind !== 'GST' && certKind !== 'MSME')) {
+    return errorResponse('INVALID_INPUT', 'Valid Bill ID and certificate type (GST or MSME) are required.');
+  }
+  if (billId.indexOf('DEMO-') === 0 || Boolean(payload.isDemoRecord)) {
+    return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF fixtures cannot be modified.');
+  }
+
+  var attRes = validateAttachmentInput_(payload);
+  if (!attRes.ok) return attRes.error;
+  if (!attRes.attachmentUrl && !attRes.attachmentFileId) {
+    return errorResponse('INVALID_ATTACHMENT', 'A verified Google Drive PDF attachment or URL is required.');
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var bills = loadAllPurchaseBills_();
+    var target = null;
+    for (var i = 0; i < bills.length; i++) {
+      if (bills[i].billId === billId) { target = bills[i]; break; }
+    }
+    if (!target) return errorResponse('NOT_FOUND', 'Purchase Bill "' + billId + '" not found.');
+    var appSt = getEffectiveBillApprovalStatus_(target);
+    var paySt = getEffectiveBillPaymentStatus_(target);
+    if (target.recordState === 'LOCKED_APPROVED' || target.recordState === 'LOCKED_PAID' ||
+        target.recordState === 'REVERSED' || appSt === 'Approved / Cleared' ||
+        appSt === 'Rejected' || appSt === 'Reversed' || paySt === 'Paid' || paySt === 'Partially Paid') {
+      return errorResponse('RECORD_LOCKED_CORRECTION_REQUIRED', 'Locked/Approved/Paid bills cannot be silently modified. Use Reversal / Correction.');
+    }
+
+    var updated = JSON.parse(JSON.stringify(target));
+    var nowIso = purchaseNowIso_();
+    if (certKind === 'GST') {
+      updated.gstCertificateFileId = attRes.attachmentFileId;
+      updated.gstCertificateUrl = attRes.attachmentUrl;
+      updated.gstCertificateName = attRes.attachmentName;
+      if (purchaseTrim_(payload.supplierGstNumber)) {
+        updated.supplierGstNumber = purchaseTrim_(payload.supplierGstNumber).toUpperCase();
+      }
+    } else {
+      updated.msmeCertificateFileId = attRes.attachmentFileId;
+      updated.msmeCertificateUrl = attRes.attachmentUrl;
+      updated.msmeCertificateName = attRes.attachmentName;
+    }
+    updated.updatedBy = userProfile.email;
+    updated.updatedAt = nowIso;
+
+    persistPurchaseBill_(updated, bills);
+    appendPurchaseAuditEvent_(userProfile, 'BILL', updated.billId, 'BILL_CERTIFICATE_ATTACHED',
+      appSt, appSt, updated.totalAmount, certKind,
+      'Attached ' + certKind + ' Certificate PDF (' + (attRes.attachmentName || attRes.attachmentUrl) + ').');
+
+    return {
+      ok: true,
+      data: updated,
+      message: 'Attached ' + certKind + ' Certificate PDF to bill ' + updated.billNumber + '.'
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function parseCsvToMatrix_(csvText) {
+  var text = String(csvText || '').replace(/^\uFEFF/, '');
+  var rows = [];
+  var row = [];
+  var field = '';
+  var inQuotes = false;
+  for (var i = 0; i < text.length; i++) {
+    var ch = text.charAt(i);
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < text.length && text.charAt(i + 1) === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && i + 1 < text.length && text.charAt(i + 1) === '\n') i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  if (field !== '' || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows.filter(function(r) {
+    return r.some(function(c) { return purchaseTrim_(c) !== ''; });
+  });
+}
+
+function excelColLettersToIndex_(colRef) {
+  var idx = 0;
+  for (var i = 0; i < colRef.length; i++) {
+    var code = colRef.charCodeAt(i);
+    if (code >= 65 && code <= 90) {
+      idx = idx * 26 + (code - 64);
+    }
+  }
+  return Math.max(0, idx - 1);
+}
+
+function excelSerialToIso_(serialNum) {
+  var n = Number(serialNum);
+  if (!isFinite(n) || n < 1) return '';
+  var ms = Date.UTC(1899, 11, 30) + Math.round(n) * 86400000;
+  var dt = new Date(ms);
+  return isNaN(dt.getTime()) ? '' : dt.toISOString().split('T')[0];
+}
+
+function collectXmlElementText_(el) {
+  if (!el) return '';
+  var name = el.getName ? el.getName() : '';
+  if (name === 't') return el.getText() || '';
+  var out = '';
+  var children = el.getChildren ? el.getChildren() : [];
+  for (var i = 0; i < children.length; i++) {
+    out += collectXmlElementText_(children[i]);
+  }
+  return out;
+}
+
+function parseXlsxBlobToMatrix_(blob) {
+  if (typeof Utilities === 'undefined' || typeof Utilities.unzip !== 'function' || typeof XmlService === 'undefined') {
+    throw new Error('Excel (.xlsx) unzip/XML parser is unavailable in this runtime.');
+  }
+  var entries = Utilities.unzip(blob);
+  var byName = {};
+  for (var i = 0; i < entries.length; i++) {
+    byName[entries[i].getName()] = entries[i];
+  }
+
+  var sharedStrings = [];
+  if (byName['xl/sharedStrings.xml']) {
+    var ssDoc = XmlService.parse(byName['xl/sharedStrings.xml'].getDataAsString('UTF-8'));
+    var ssChildren = ssDoc.getRootElement().getChildren();
+    for (var sIdx = 0; sIdx < ssChildren.length; sIdx++) {
+      sharedStrings.push(collectXmlElementText_(ssChildren[sIdx]));
+    }
+  }
+
+  var dateStyleSet = {};
+  var builtinDateIds = { 14:1, 15:1, 16:1, 17:1, 18:1, 19:1, 20:1, 21:1, 22:1, 27:1, 28:1, 29:1, 30:1, 36:1, 45:1, 46:1, 47:1, 50:1, 57:1 };
+  if (byName['xl/styles.xml']) {
+    try {
+      var stDoc = XmlService.parse(byName['xl/styles.xml'].getDataAsString('UTF-8'));
+      var stRoot = stDoc.getRootElement();
+      var customDateFmts = {};
+      var stChildren = stRoot.getChildren();
+      var cellXfsEl = null;
+      for (var sc = 0; sc < stChildren.length; sc++) {
+        var chName = stChildren[sc].getName();
+        if (chName === 'numFmts') {
+          var nfKids = stChildren[sc].getChildren();
+          for (var nk = 0; nk < nfKids.length; nk++) {
+            var nfIdAttr = nfKids[nk].getAttribute('numFmtId');
+            var fmtAttr = nfKids[nk].getAttribute('formatCode');
+            var fmtCode = fmtAttr ? fmtAttr.getValue() : '';
+            if (nfIdAttr && /(yy|dd|mm)/i.test(fmtCode) && !/\[h\]/i.test(fmtCode)) {
+              customDateFmts[nfIdAttr.getValue()] = true;
+            }
+          }
+        } else if (chName === 'cellXfs') {
+          cellXfsEl = stChildren[sc];
+        }
+      }
+      if (cellXfsEl) {
+        var xfs = cellXfsEl.getChildren();
+        for (var xi = 0; xi < xfs.length; xi++) {
+          var nfAttr = xfs[xi].getAttribute('numFmtId');
+          var nfId = nfAttr ? nfAttr.getValue() : '';
+          if (nfId && (builtinDateIds[nfId] || customDateFmts[nfId])) {
+            dateStyleSet[String(xi)] = true;
+          }
+        }
+      }
+    } catch (eStyle) {}
+  }
+
+  var sheetEntry = byName['xl/worksheets/sheet1.xml'];
+  if (!sheetEntry) {
+    var keys = Object.keys(byName).sort();
+    for (var k = 0; k < keys.length; k++) {
+      if (keys[k].indexOf('xl/worksheets/sheet') === 0 && keys[k].slice(-4) === '.xml') {
+        sheetEntry = byName[keys[k]];
+        break;
+      }
+    }
+  }
+  if (!sheetEntry) throw new Error('No worksheet found inside .xlsx workbook.');
+
+  var wsDoc = XmlService.parse(sheetEntry.getDataAsString('UTF-8'));
+  var wsRoot = wsDoc.getRootElement();
+  var sheetData = null;
+  var wsChildren = wsRoot.getChildren();
+  for (var wc = 0; wc < wsChildren.length; wc++) {
+    if (wsChildren[wc].getName() === 'sheetData') { sheetData = wsChildren[wc]; break; }
+  }
+  if (!sheetData) return [];
+
+  var matrix = [];
+  var rowEls = sheetData.getChildren();
+  for (var ri = 0; ri < rowEls.length; ri++) {
+    var rowOut = [];
+    var cEls = rowEls[ri].getChildren();
+    for (var ci = 0; ci < cEls.length; ci++) {
+      var cEl = cEls[ci];
+      var refAttr = cEl.getAttribute('r');
+      var colIdx = rowOut.length;
+      if (refAttr) {
+        var mRef = /^([A-Z]+)\d+$/i.exec(refAttr.getValue());
+        if (mRef) colIdx = excelColLettersToIndex_(mRef[1].toUpperCase());
+      }
+      while (rowOut.length <= colIdx) rowOut.push('');
+
+      var tAttr = cEl.getAttribute('t');
+      var cellType = tAttr ? tAttr.getValue() : '';
+      var sAttr = cEl.getAttribute('s');
+      var styleIdx = sAttr ? sAttr.getValue() : '';
+
+      var val = '';
+      var cKids = cEl.getChildren();
+      var vText = '';
+      var isText = '';
+      for (var ck = 0; ck < cKids.length; ck++) {
+        if (cKids[ck].getName() === 'v') vText = cKids[ck].getText() || '';
+        else if (cKids[ck].getName() === 'is') isText = collectXmlElementText_(cKids[ck]);
+      }
+      if (cellType === 's') {
+        var sPos = parseInt(vText, 10);
+        val = (isFinite(sPos) && sharedStrings[sPos] !== undefined) ? sharedStrings[sPos] : '';
+      } else if (cellType === 'inlineStr' || cellType === 'str') {
+        val = isText || vText;
+      } else if (cellType === 'b') {
+        val = vText === '1' ? 'TRUE' : 'FALSE';
+      } else if (vText !== '' && styleIdx && dateStyleSet[styleIdx] && /^\d+(\.\d+)?$/.test(vText)) {
+        val = excelSerialToIso_(vText) || vText;
+      } else {
+        val = vText;
+      }
+      rowOut[colIdx] = val;
+    }
+    if (rowOut.some(function(cell) { return purchaseTrim_(cell) !== ''; })) {
+      matrix.push(rowOut);
+    }
+  }
+  return matrix;
+}
+
+function suggestPurchaseImportMapping_(headers) {
+  var mapping = {};
+  for (var i = 0; i < headers.length; i++) {
+    var h = purchaseTrim_(headers[i]);
+    if (!h) { mapping[i] = ''; continue; }
+    var norm = h.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    var target = '';
+    if (/^(bill no|bill number|invoice no|invoice number|inv no|inv number|bill id no)$/.test(norm) || (norm.indexOf('bill') !== -1 && norm.indexOf('number') !== -1)) {
+      target = 'billNumber';
+    } else if (/^(customer|customer name|buyer|buyer name|client|client name)$/.test(norm)) {
+      target = 'customerName';
+    } else if (/^(mode|bill mode|purchase mode)$/.test(norm)) {
+      target = 'billMode';
+    } else if (/^(category|bill category|expense category)$/.test(norm)) {
+      target = 'category';
+    } else if (/^(department|dept|division)$/.test(norm)) {
+      target = 'department';
+    } else if (/^(supplier|supplier name|vendor|vendor name|service provider)$/.test(norm)) {
+      target = 'supplierName';
+    } else if (/^(supplier gst|supplier gst number|gst|gstin|gst no|gst number)$/.test(norm)) {
+      target = 'supplierGstNumber';
+    } else if (/^(gst cert|gst certificate|gst certificate url|gst pdf|gst certificate pdf)$/.test(norm)) {
+      target = 'gstCertificateUrl';
+    } else if (/^(msme|msme cert|msme certificate|msme certificate url|msme pdf|udyam)$/.test(norm)) {
+      target = 'msmeCertificateUrl';
+    } else if (/^(web link|weblink|url|link|document url|attachment url|invoice url)$/.test(norm)) {
+      target = 'webLink';
+    } else if (/^(po|po ref|po no|po number|purchase order)$/.test(norm)) {
+      target = 'poRef';
+    } else if (/^(pr|pr id|pr no|pr number|purchase request)$/.test(norm)) {
+      target = 'prId';
+    } else if (/^(non po reason|reason|purpose|remarks)$/.test(norm)) {
+      target = 'nonPoReason';
+    } else if (/^(po amount|po approved amount|po value)$/.test(norm)) {
+      target = 'poApprovedAmount';
+    } else if (/^(purchase date|receiving date|received date|goods receipt date|grn date|bill date|invoice date)$/.test(norm)) {
+      target = 'purchaseDate';
+    } else if (/^(finance date|finance receipt date|desk date|finance received date|doc receipt date)$/.test(norm)) {
+      target = 'financeDate';
+    } else if (/^(due date|payment due date|credit due date)$/.test(norm)) {
+      target = 'dueDate';
+    } else if (/^(base amount|taxable|taxable value|taxable amount|subtotal|sub total)$/.test(norm)) {
+      target = 'baseAmount';
+    } else if (/^(tax|tax amount|gst amount)$/.test(norm)) {
+      target = 'taxAmount';
+    } else if (/^(total|total amount|grand total|bill total|invoice total|amount)$/.test(norm)) {
+      target = 'totalAmount';
+    } else if (/^(currency|curr)$/.test(norm)) {
+      target = 'currency';
+    } else if (/^(approval|approval status|workflow status)$/.test(norm)) {
+      target = 'approvalStatus';
+    } else if (/^(credit period|credit days|credit period days|credit terms|payment terms|terms)$/.test(norm)) {
+      target = 'creditPeriodDays';
+    } else if (/^(review status|ocr status|verification status)$/.test(norm)) {
+      target = 'reviewStatus';
+    }
+    mapping[i] = target;
+  }
+  return mapping;
+}
+
+function normalizeImportedBillPayload_(rawObj, catalogs, policy) {
+  var out = {};
+  for (var k in rawObj) {
+    if (rawObj.hasOwnProperty(k)) out[k] = rawObj[k];
+  }
+  out.billNumber = purchaseTrim_(out.billNumber);
+  out.customerName = purchaseTrim_(out.customerName);
+  out.supplierName = purchaseTrim_(out.supplierName);
+  out.supplierGstNumber = purchaseTrim_(out.supplierGstNumber).toUpperCase();
+  out.poRef = purchaseTrim_(out.poRef);
+  out.prId = purchaseTrim_(out.prId);
+  out.nonPoReason = purchaseTrim_(out.nonPoReason);
+
+  var rawMode = purchaseTrim_(out.billMode).toUpperCase().replace(/[^A-Z]+/g, '_');
+  if (rawMode === 'PO' || rawMode === 'PO_BACKED') out.billMode = 'PO_BACKED';
+  else if (rawMode === 'NON_PO' || rawMode === 'NONPO') out.billMode = 'NON_PO';
+  else out.billMode = out.poRef ? 'PO_BACKED' : 'NON_PO';
+
+  var rawCat = purchaseTrim_(out.category).toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+  if (PURCHASE_CONSTANTS.BILL_CATEGORIES.indexOf(rawCat) !== -1) {
+    out.category = rawCat;
+  } else {
+    out.category = out.billMode === 'NON_PO' ? 'OTHER' : 'STEEL_RAW_MATERIAL';
+  }
+
+  var deptKey = validatePurchaseDepartmentKey_(out.department);
+  out.department = deptKey;
+
+  out.purchaseDate = parsePurchaseDateIso_(out.purchaseDate);
+  out.financeDate = parsePurchaseDateIso_(out.financeDate);
+  out.dueDate = parsePurchaseDateIso_(out.dueDate);
+  out.creditPeriodDays = parsePurchaseCreditPeriodDays_(out.creditPeriodDays, out.creditPeriodDays, 0);
+
+  if (!out.dueDate && out.creditPeriodDays > 0 && out.financeDate) {
+    out.dueDate = addDaysIso_(out.financeDate, out.creditPeriodDays);
+    out.dueDateSource = 'FINANCE_RECEIPT_CREDIT';
+  }
+
+  var numClean = function(v) {
+    if (v === '' || v === null || v === undefined) return NaN;
+    return Number(String(v).replace(/[,\sINR₹]+/gi, ''));
+  };
+  var baseAmt = numClean(out.baseAmount);
+  var taxAmt = numClean(out.taxAmount);
+  var totAmt = numClean(out.totalAmount);
+  if ((!isFinite(baseAmt) || baseAmt <= 0) && isFinite(totAmt) && totAmt > 0) {
+    var cleanTax = isFinite(taxAmt) && taxAmt >= 0 ? taxAmt : 0;
+    baseAmt = purchaseRound2_(Math.max(0, totAmt - cleanTax));
+    taxAmt = purchaseRound2_(cleanTax);
+  }
+  out.baseAmount = isFinite(baseAmt) ? purchaseRound2_(baseAmt) : 0;
+  out.taxAmount = (isFinite(taxAmt) && taxAmt >= 0) ? purchaseRound2_(taxAmt) : 0;
+  out.totalAmount = purchaseRound2_(out.baseAmount + out.taxAmount);
+  out.currency = PURCHASE_CONSTANTS.CURRENCIES.indexOf(purchaseTrim_(out.currency).toUpperCase()) !== -1
+    ? purchaseTrim_(out.currency).toUpperCase() : (policy.defaultCurrency || 'INR');
+
+  if (out.poRef && catalogs && catalogs.poMap) {
+    var poMatch = catalogs.poMap[normalizePurchaseMatchKey_(out.poRef)];
+    if (poMatch && !(Number(out.poApprovedAmount) > 0)) {
+      out.poApprovedAmount = poMatch.poAmount;
+    }
+  }
+  out.poApprovedAmount = Number(out.poApprovedAmount) || 0;
+
+  var rawApp = purchaseTrim_(out.approvalStatus);
+  if (rawApp === 'Draft' || rawApp === 'Document Review' || rawApp === 'Pending Finance Approval') {
+    out.approvalStatus = rawApp;
+  } else {
+    out.approvalStatus = 'Document Review';
+  }
+  var rawRev = purchaseTrim_(out.reviewStatus);
+  out.reviewStatus = PURCHASE_CONSTANTS.REVIEW_STATUSES.indexOf(rawRev) !== -1 ? rawRev : 'VERIFIED';
+
+  out.supplierBillStatus = 'Open';
+  return out;
+}
+
+function validateImportRowForPreview_(mapped, bills, batchKeys, catalogs) {
+  var errors = [];
+  var warnings = [];
+  if (!mapped.billNumber) errors.push('Bill Number is required.');
+  if (!mapped.supplierName) errors.push('Supplier Name is required.');
+  if (!mapped.department) errors.push('Valid Department is required.');
+  if (!(mapped.baseAmount > 0)) errors.push('Positive Base / Total Amount is required.');
+  if (!mapped.purchaseDate && !mapped.financeDate) {
+    errors.push('At least one valid Purchase Date or Finance Date is required.');
+  }
+  if (mapped.billMode === 'PO_BACKED') {
+    if (!mapped.poRef) errors.push('PO Ref is required for PO-backed bills.');
+    else if (!(mapped.poApprovedAmount > 0) && !(catalogs && catalogs.poMap && catalogs.poMap[normalizePurchaseMatchKey_(mapped.poRef)])) {
+      errors.push('PO Approved Amount (> 0) is required when PO Ref is not in existing PO ledgers.');
+    }
+  } else if (!mapped.nonPoReason) {
+    errors.push('Non-PO Reason is required for Non-PO bills.');
+  }
+  if (mapped.gstCertificateUrl) {
+    var gRes = validateAttachmentInput_({ attachmentUrl: mapped.gstCertificateUrl });
+    if (!gRes.ok) errors.push('GST Certificate Link: ' + gRes.error.error.message);
+  }
+  if (mapped.msmeCertificateUrl) {
+    var mRes = validateAttachmentInput_({ attachmentUrl: mapped.msmeCertificateUrl });
+    if (!mRes.ok) errors.push('MSME Certificate Link: ' + mRes.error.error.message);
+  }
+  if (mapped.webLink) {
+    var wRes = validateWebLinkUrl_(mapped.webLink);
+    if (!wRes.ok) errors.push('Web Link: ' + wRes.error.error.message);
+  }
+  if (mapped.supplierGstNumber && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(mapped.supplierGstNumber)) {
+    warnings.push('Supplier GST Number format differs from standard 15-char GSTIN.');
+  }
+  if (mapped.creditPeriodDays > 0 && !mapped.financeDate && !mapped.dueDate) {
+    warnings.push('Credit period set without Finance Date — Due Date not guessed.');
+  }
+
+  var dupExisting = checkDuplicateBill_(bills, '', mapped.supplierName, mapped.billNumber, mapped.poRef);
+  var batchKey = normalizePurchaseMatchKey_(mapped.supplierName) + '|' + normalizePurchaseMatchKey_(mapped.billNumber);
+  var isBatchDup = Boolean(mapped.supplierName && mapped.billNumber && batchKeys[batchKey]);
+  if (mapped.supplierName && mapped.billNumber) batchKeys[batchKey] = true;
+
+  var status = 'READY';
+  var duplicateOf = '';
+  if (errors.length > 0) {
+    status = 'FAILED';
+  } else if (dupExisting || isBatchDup) {
+    status = 'DUPLICATE';
+    duplicateOf = dupExisting ? (dupExisting.billNumber + ' (' + dupExisting.supplierName + ')') : 'Earlier row in same upload';
+  }
+  return {
+    status: status,
+    errors: errors,
+    warnings: warnings,
+    duplicateOf: duplicateOf
+  };
+}
+
+function extractPurchasePdfTextViaDriveOcr_(pdfFileId) {
+  if (!pdfFileId || typeof Drive === 'undefined' || !Drive || !Drive.Files || typeof DocumentApp === 'undefined') {
+    return { ok: false, text: '', reason: 'Drive OCR service is unavailable in this environment.' };
+  }
+  var tempDocId = '';
+  try {
+    var tempTitle = '__TEMP_PB_OCR_' + purchaseGenId_('TMP');
+    var created = null;
+    if (typeof Drive.Files.insert === 'function') {
+      created = Drive.Files.copy({ title: tempTitle, mimeType: 'application/vnd.google-apps.document' }, pdfFileId, { ocr: true, ocrLanguage: 'en', supportsAllDrives: true });
+    } else {
+      created = Drive.Files.copy({ name: tempTitle, mimeType: 'application/vnd.google-apps.document' }, pdfFileId, { ocrLanguage: 'en', supportsAllDrives: true });
+    }
+    tempDocId = created && created.id ? created.id : '';
+    if (!tempDocId) return { ok: false, text: '', reason: 'Drive OCR did not create temporary Google Doc.' };
+    var doc = DocumentApp.openById(tempDocId);
+    var fullText = doc && doc.getBody ? doc.getBody().getText() : '';
+    return { ok: true, text: String(fullText || ''), reason: '' };
+  } catch (e) {
+    return { ok: false, text: '', reason: e.message || 'Drive OCR extraction error.' };
+  } finally {
+    if (tempDocId) {
+      try {
+        if (typeof Drive.Files.remove === 'function') Drive.Files.remove(tempDocId);
+        else if (typeof Drive.Files.delete === 'function') Drive.Files.delete(tempDocId);
+      } catch (eDel) {}
+    }
+  }
+}
+
+function parsePurchasePdfToReviewPayload_(ocrText, fileName, attachmentMeta, pdfRole, existingBills) {
+  var text = String(ocrText || '');
+  var upper = text.toUpperCase();
+  var roleReq = purchaseTrim_(pdfRole).toUpperCase() || 'AUTO';
+  var detectedRole = roleReq;
+  if (roleReq === 'AUTO' || !roleReq) {
+    if (/UDYAM[\s:-]*[A-Z]{2}|MSME\s*CERTIFICATE|UDYAM\s*REGISTRATION/i.test(text) || /msme|udyam/i.test(fileName || '')) {
+      detectedRole = 'MSME_CERT';
+    } else if (/FORM\s*GST\s*REG|GST\s*REGISTRATION\s*CERTIFICATE/i.test(text) || /gst[\s_-]*cert/i.test(fileName || '')) {
+      detectedRole = 'GST_CERT';
+    } else {
+      detectedRole = 'BILL';
+    }
+  }
+
+  var gstMatches = text.match(/\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/g) || [];
+  var uniqueGsts = [];
+  gstMatches.forEach(function(g) { if (uniqueGsts.indexOf(g) === -1) uniqueGsts.push(g); });
+  var udyamMatch = /\b(UDYAM-[A-Z]{2}-\d{2}-\d{7})\b/i.exec(text);
+
+  var invMatch = /(?:Invoice|Bill|Tax\s*Invoice)\s*(?:No\.?|Number|#)\s*[:\-]?\s*([A-Z0-9\/\-]{2,40})/i.exec(text);
+  var poMatch = /(?:PO|Purchase\s*Order)\s*(?:No\.?|Ref\.?|#)?\s*[:\-]?\s*([A-Z0-9\/\-]{3,40})/i.exec(text);
+  var prMatch = /\b(PR[-#]?\s*[A-Z0-9\-]{2,30})\b/i.exec(text);
+  var supMatch = /(?:Supplier|Vendor|From|Legal\s*Name|Trade\s*Name|Name\s*of\s*Enterprise)\s*[:\-]\s*([^\r\n]{3,90})/i.exec(text);
+  var custMatch = /(?:Customer|Bill\s*To|Buyer|Consignee)\s*[:\-]\s*([^\r\n]{3,90})/i.exec(text);
+  var dateMatches = text.match(/\b(\d{4}-\d{2}-\d{2}|\d{2}[.\/-]\d{2}[.\/-]\d{4})\b/g) || [];
+  var termMatch = /(\d{1,3})\s*(?:days?|d\b)\s*(?:credit|from|net|terms)?/i.exec(text);
+  var totMatch = /(?:Grand\s*Total|Total\s*Amount|Invoice\s*Total|Net\s*Payable)\s*[:\-]?\s*(?:Rs\.?|INR|₹)?\s*([0-9,]+\.\d{1,2}|[0-9,]+)/i.exec(text);
+  var taxMatch = /(?:Total\s*GST|GST\s*Amount|Tax\s*Amount)\s*[:\-]?\s*(?:Rs\.?|INR|₹)?\s*([0-9,]+\.\d{1,2}|[0-9,]+)/i.exec(text);
+  var baseMatch = /(?:Taxable\s*(?:Value|Amount)|Sub\s*Total|Base\s*Amount)\s*[:\-]?\s*(?:Rs\.?|INR|₹)?\s*([0-9,]+\.\d{1,2}|[0-9,]+)/i.exec(text);
+
+  var cleanNum = function(m) {
+    if (!m || !m[1]) return '';
+    var n = Number(String(m[1]).replace(/,/g, ''));
+    return isFinite(n) ? purchaseRound2_(n) : '';
+  };
+
+  var firstIso = dateMatches.length ? parsePurchaseDateIso_(dateMatches[0]) : '';
+  var totalVal = cleanNum(totMatch);
+  var taxVal = cleanNum(taxMatch);
+  var baseVal = cleanNum(baseMatch);
+  if (!baseVal && totalVal) {
+    baseVal = purchaseRound2_(Math.max(0, Number(totalVal) - (Number(taxVal) || 0)));
+  }
+
+  var candidate = {
+    billNumber: invMatch ? purchaseTrim_(invMatch[1]) : '',
+    customerName: custMatch ? purchaseTrim_(custMatch[1]) : '',
+    billMode: poMatch ? 'PO_BACKED' : 'NON_PO',
+    category: poMatch ? 'STEEL_RAW_MATERIAL' : 'OTHER',
+    department: '',
+    supplierName: supMatch ? purchaseTrim_(supMatch[1]) : '',
+    supplierGstNumber: uniqueGsts.length ? uniqueGsts[0] : '',
+    gstCertificateFileId: detectedRole === 'GST_CERT' ? (attachmentMeta.attachmentFileId || '') : '',
+    gstCertificateUrl: detectedRole === 'GST_CERT' ? (attachmentMeta.attachmentUrl || '') : '',
+    gstCertificateName: detectedRole === 'GST_CERT' ? (attachmentMeta.attachmentName || fileName) : '',
+    msmeCertificateFileId: detectedRole === 'MSME_CERT' ? (attachmentMeta.attachmentFileId || '') : '',
+    msmeCertificateUrl: detectedRole === 'MSME_CERT' ? (attachmentMeta.attachmentUrl || '') : '',
+    msmeCertificateName: detectedRole === 'MSME_CERT' ? (attachmentMeta.attachmentName || fileName) : '',
+    webLink: detectedRole === 'BILL' ? (attachmentMeta.attachmentUrl || '') : '',
+    attachmentFileId: attachmentMeta.attachmentFileId || '',
+    attachmentUrl: attachmentMeta.attachmentUrl || '',
+    attachmentName: attachmentMeta.attachmentName || fileName,
+    poRef: poMatch ? purchaseTrim_(poMatch[1]) : '',
+    prId: prMatch ? purchaseTrim_(prMatch[1]).replace(/\s+/g, '') : '',
+    nonPoReason: (!poMatch && fileName) ? ('PDF Upload: ' + fileName) : '',
+    purchaseDate: firstIso,
+    financeDate: '',
+    dueDate: '',
+    baseAmount: baseVal || '',
+    taxAmount: taxVal || 0,
+    totalAmount: totalVal || '',
+    currency: 'INR',
+    approvalStatus: 'Document Review',
+    creditPeriodDays: termMatch ? parseInt(termMatch[1], 10) : '',
+    supplierBillStatus: 'Open',
+    reviewStatus: 'OCR_REVIEW_REQUIRED',
+    msmeRegHint: udyamMatch ? udyamMatch[1].toUpperCase() : '',
+    sourceFileName: fileName || ''
+  };
+
+  var uncertainFields = [];
+  if (detectedRole === 'GST_CERT') {
+    uncertainFields.push({
+      fieldKey: 'supplierGstNumber',
+      fieldLabel: 'Extracted GST Number',
+      extractedValue: candidate.supplierGstNumber || 'Not detected in PDF text',
+      note: 'Verify GSTIN against uploaded GST Certificate PDF before saving to Attribute 6.',
+      reviewed: false
+    });
+    if (uniqueGsts.length > 1) {
+      uncertainFields.push({
+        fieldKey: 'multiple_gstins',
+        fieldLabel: 'Multiple GSTINs Found',
+        extractedValue: uniqueGsts.join(', '),
+        note: 'Select the supplier GSTIN manually.',
+        reviewed: false
+      });
+    }
+  } else if (detectedRole === 'MSME_CERT') {
+    uncertainFields.push({
+      fieldKey: 'msmeCertificateUrl',
+      fieldLabel: 'MSME / Udyam Certificate',
+      extractedValue: candidate.msmeRegHint || 'Uploaded MSME PDF',
+      note: 'Verify MSME enterprise name and attach to Attribute 7.',
+      reviewed: false
+    });
+  } else {
+    uncertainFields.push({
+      fieldKey: 'ocr_verification',
+      fieldLabel: 'PDF OCR Extracted Bill Fields',
+      extractedValue: [candidate.billNumber || 'Bill#?', candidate.supplierName || 'Supplier?', candidate.totalAmount || 'Amount?'].join(' | '),
+      note: 'OCR extraction is unverified. Human confirmation is required before saving; saved bill stays in Document Review.',
+      reviewed: false
+    });
+    if (!candidate.purchaseDate) {
+      uncertainFields.push({
+        fieldKey: 'purchaseDate',
+        fieldLabel: 'Purchase Date / Finance Date',
+        extractedValue: 'Not detected reliably',
+        note: 'Confirm Purchase Date (goods receiving point) and Finance Date (Finance desk) before saving.',
+        reviewed: false
+      });
+    } else {
+      uncertainFields.push({
+        fieldKey: 'financeDate',
+        fieldLabel: 'Dates Verification (Purchase vs Finance Date)',
+        extractedValue: 'Detected date: ' + candidate.purchaseDate,
+        note: 'Confirm Purchase Date and Finance Date separately; due date is not guessed.',
+        reviewed: false
+      });
+    }
+    if (uniqueGsts.length > 1) {
+      uncertainFields.push({
+        fieldKey: 'supplierGstNumber',
+        fieldLabel: 'Multiple GSTINs Detected',
+        extractedValue: uniqueGsts.join(', '),
+        note: 'Confirm which GSTIN belongs to the supplier (vs customer/KTPL).',
+        reviewed: false
+      });
+    }
+  }
+
+  var dupMatch = (candidate.supplierName && candidate.billNumber && Array.isArray(existingBills))
+    ? checkDuplicateBill_(existingBills, '', candidate.supplierName, candidate.billNumber, candidate.poRef)
+    : null;
+
+  return {
+    detectedRole: detectedRole,
+    candidate: candidate,
+    uncertainFields: uncertainFields,
+    duplicateBillId: dupMatch ? dupMatch.billId : '',
+    duplicateWarning: dupMatch ? ('Potential duplicate of existing bill ' + dupMatch.billNumber + ' (' + dupMatch.supplierName + ').') : '',
+    requiresHumanConfirmation: true,
+    ocrVerifiedAutomatically: false
+  };
+}
+
+function previewPurchaseBillImportForUser(userProfile, payload) {
+  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  if (authErr) return authErr;
+
+  payload = payload || {};
+  var fileName = purchaseTrim_(payload.fileName);
+  var mimeType = purchaseTrim_(payload.mimeType).toLowerCase();
+  var fileKind = purchaseTrim_(payload.fileKind).toUpperCase();
+  if (!fileKind) {
+    if (/\.pdf$/i.test(fileName) || mimeType === 'application/pdf') fileKind = 'PDF';
+    else if (/\.csv$/i.test(fileName) || mimeType === 'text/csv') fileKind = 'CSV';
+    else if (/\.xlsx$/i.test(fileName) || mimeType.indexOf('spreadsheetml') !== -1) fileKind = 'XLSX';
+  }
+
+  var bills = loadAllPurchaseBills_();
+  var prs = loadAllPurchaseRequests_();
+  var catalogs = loadPurchaseReferenceCatalogs_(bills, prs);
+  var policy = getPurchasePolicyConfig();
+
+  if (fileKind === 'PDF') {
+    var attachmentMeta = {
+      attachmentFileId: purchaseTrim_(payload.attachmentFileId),
+      attachmentUrl: purchaseTrim_(payload.attachmentUrl),
+      attachmentName: fileName || 'uploaded.pdf'
+    };
+    var ocrText = payload.ocrText !== undefined ? String(payload.ocrText) : '';
+    var ocrNote = '';
+
+    if (payload.base64Data && !attachmentMeta.attachmentFileId && typeof DriveApp !== 'undefined') {
+      var upRes = uploadPurchaseAttachmentForUser(userProfile, {
+        scope: 'BILL',
+        fileName: fileName || 'document.pdf',
+        mimeType: 'application/pdf',
+        base64Data: payload.base64Data
+      });
+      if (!upRes.ok) return upRes;
+      attachmentMeta = upRes.data;
+    }
+
+    if (!ocrText && attachmentMeta.attachmentFileId) {
+      var ocrOut = extractPurchasePdfTextViaDriveOcr_(attachmentMeta.attachmentFileId);
+      if (ocrOut.ok) ocrText = ocrOut.text;
+      else ocrNote = ocrOut.reason;
+    }
+
+    var parsedPdf = parsePurchasePdfToReviewPayload_(ocrText, fileName, attachmentMeta, payload.pdfRole || 'AUTO', bills);
+    if (ocrNote) {
+      parsedPdf.uncertainFields.unshift({
+        fieldKey: 'ocr_engine',
+        fieldLabel: 'OCR Extraction Notice',
+        extractedValue: 'Manual review required',
+        note: ocrNote,
+        reviewed: false
+      });
+    }
+    return {
+      ok: true,
+      data: {
+        fileKind: 'PDF',
+        fileName: fileName,
+        pdfPreview: parsedPdf,
+        editableBills: bills.filter(function(b) {
+          var appSt = getEffectiveBillApprovalStatus_(b);
+          var paySt = getEffectiveBillPaymentStatus_(b);
+          return b.recordState !== 'LOCKED_APPROVED' && b.recordState !== 'LOCKED_PAID' &&
+            b.recordState !== 'REVERSED' && appSt !== 'Approved / Cleared' &&
+            appSt !== 'Rejected' && appSt !== 'Reversed' && paySt !== 'Paid';
+        }).map(function(b) { return { billId: b.billId, billNumber: b.billNumber, supplierName: b.supplierName }; })
+      }
+    };
+  }
+
+  if (fileKind !== 'CSV' && fileKind !== 'XLSX') {
+    return errorResponse('INVALID_INPUT', 'Unsupported upload type. Please upload an Excel (.xlsx), CSV (.csv), or PDF (.pdf) file.');
+  }
+
+  var matrix = Array.isArray(payload.matrix) ? payload.matrix : null;
+  if (!matrix) {
+    if (payload.csvText) {
+      matrix = parseCsvToMatrix_(payload.csvText);
+    } else if (payload.base64Data) {
+      var bytes = Utilities.base64Decode(String(payload.base64Data));
+      if (bytes.length > 5 * 1024 * 1024) {
+        return errorResponse('FILE_TOO_LARGE', 'Uploaded file exceeds 5 MB limit.');
+      }
+      var blob = Utilities.newBlob(bytes, mimeType || (fileKind === 'CSV' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), fileName || ('upload.' + fileKind.toLowerCase()));
+      matrix = (fileKind === 'CSV') ? parseCsvToMatrix_(blob.getDataAsString('UTF-8')) : parseXlsxBlobToMatrix_(blob);
+    }
+  }
+
+  if (!matrix || matrix.length < 2) {
+    return errorResponse('EMPTY_IMPORT', 'Uploaded file must contain a header row and at least one data row.');
+  }
+
+  var headers = matrix[0].map(function(h) { return purchaseTrim_(h); });
+  var suggestedMapping = suggestPurchaseImportMapping_(headers);
+  var activeMapping = {};
+  var customMap = payload.columnMapping || null;
+  for (var colI = 0; colI < headers.length; colI++) {
+    var reqTarget = customMap && customMap.hasOwnProperty(colI) ? purchaseTrim_(customMap[colI]) : suggestedMapping[colI];
+    activeMapping[colI] = PURCHASE_IMPORT_ALLOWED_TARGETS.indexOf(reqTarget) !== -1 ? reqTarget : '';
+  }
+
+  var dataRows = matrix.slice(1, 251);
+  var batchKeys = {};
+  var previewRows = [];
+  var counts = { totalRows: dataRows.length, readyCount: 0, duplicateCount: 0, failedCount: 0 };
+
+  for (var rIdx = 0; rIdx < dataRows.length; rIdx++) {
+    var rowArr = dataRows[rIdx];
+    var mappedRaw = {};
+    for (var cIdx = 0; cIdx < headers.length; cIdx++) {
+      var targetField = activeMapping[cIdx];
+      if (!targetField) continue;
+      if (rowArr[cIdx] !== undefined && rowArr[cIdx] !== '') {
+        mappedRaw[targetField] = rowArr[cIdx];
+      }
+    }
+    var normalized = normalizeImportedBillPayload_(mappedRaw, catalogs, policy);
+    var check = validateImportRowForPreview_(normalized, bills, batchKeys, catalogs);
+    if (check.status === 'READY') counts.readyCount++;
+    else if (check.status === 'DUPLICATE') counts.duplicateCount++;
+    else counts.failedCount++;
+
+    previewRows.push({
+      rowNumber: rIdx + 2,
+      include: check.status === 'READY',
+      status: check.status,
+      errors: check.errors,
+      warnings: check.warnings,
+      duplicateOf: check.duplicateOf,
+      mappedRecord: normalized
+    });
+  }
+
+  return {
+    ok: true,
+    data: {
+      fileKind: fileKind,
+      fileName: fileName,
+      headers: headers,
+      matrix: matrix.slice(0, 251),
+      columnMapping: activeMapping,
+      suggestedMapping: suggestedMapping,
+      allowedTargets: PURCHASE_IMPORT_ALLOWED_TARGETS,
+      previewRows: previewRows,
+      counts: counts,
+      truncatedNotice: matrix.length > 251 ? ('Preview capped at first 250 data rows out of ' + (matrix.length - 1) + '.') : ''
+    }
+  };
+}
+
+function confirmPurchaseBillImportForUser(userProfile, payload) {
+  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  if (authErr) return authErr;
+
+  payload = payload || {};
+  if (payload.confirmImport !== true) {
+    return errorResponse('CONFIRMATION_REQUIRED', 'Human preview confirmation is required before importing Purchase Bills.');
+  }
+
+  var rows = Array.isArray(payload.rows) ? payload.rows : [];
+  if (rows.length === 0) {
+    return errorResponse('INVALID_INPUT', 'No preview rows were submitted for import.');
+  }
+
+  var sourceFileName = purchaseTrim_(payload.sourceFileName) || 'Purchase Import';
+  var importedCount = 0;
+  var duplicateCount = 0;
+  var skippedCount = 0;
+  var failedCount = 0;
+  var results = [];
+  var importedBills = [];
+
+  for (var i = 0; i < rows.length; i++) {
+    var entry = rows[i] || {};
+    var rowNum = entry.rowNumber || (i + 1);
+    if (entry.include === false) {
+      skippedCount++;
+      results.push({ rowNumber: rowNum, status: 'SKIPPED', message: 'Skipped by user.' });
+      continue;
+    }
+
+    var rec = entry.data || entry.mappedRecord || entry;
+    var billPayload = JSON.parse(JSON.stringify(rec));
+    if (Boolean(payload.fromPdfOcr) || Boolean(billPayload.fromPdfOcr)) {
+      // Never treat OCR-extracted values as verified automatically
+      billPayload.approvalStatus = 'Document Review';
+      billPayload.reviewStatus = 'OCR_REVIEW_REQUIRED';
+      if (!Array.isArray(billPayload.uncertainFields) || billPayload.uncertainFields.length === 0) {
+        billPayload.uncertainFields = [{
+          fieldKey: 'pdf_ocr_unverified',
+          fieldLabel: 'PDF OCR Extracted Bill',
+          extractedValue: [billPayload.billNumber || '', billPayload.supplierName || '', billPayload.totalAmount || ''].filter(Boolean).join(' | '),
+          note: 'Imported from PDF OCR — requires Finance document verification before approval.',
+          reviewed: false
+        }];
+      } else {
+        billPayload.uncertainFields = billPayload.uncertainFields.map(function(u) {
+          u.reviewed = false;
+          return u;
+        });
+      }
+    }
+    if (!billPayload.sourceFileName) billPayload.sourceFileName = sourceFileName;
+
+    var saveRes = savePurchaseBillForUser(userProfile, billPayload);
+    if (saveRes.ok) {
+      importedCount++;
+      importedBills.push(saveRes.data);
+      results.push({ rowNumber: rowNum, status: 'IMPORTED', billId: saveRes.data.billId, billNumber: saveRes.data.billNumber });
+    } else if (saveRes.error && saveRes.error.code === 'DUPLICATE_BILL') {
+      duplicateCount++;
+      results.push({ rowNumber: rowNum, status: 'DUPLICATE', message: saveRes.error.message });
+    } else {
+      failedCount++;
+      results.push({ rowNumber: rowNum, status: 'FAILED', message: (saveRes.error ? saveRes.error.message : 'Validation failed.') });
+    }
+  }
+
+  appendPurchaseAuditEvent_(userProfile, 'IMPORT', 'PURCHASE_BILLS', 'BILL_IMPORT_BATCH',
+    'PREVIEWED', 'COMPLETED', String(importedCount), sourceFileName,
+    'Import summary (' + sourceFileName + '): imported=' + importedCount + ', duplicate=' + duplicateCount +
+    ', skipped=' + skippedCount + ', failed=' + failedCount);
+
+  return {
+    ok: true,
+    data: {
+      importedCount: importedCount,
+      duplicateCount: duplicateCount,
+      skippedCount: skippedCount,
+      failedCount: failedCount,
+      totalRows: rows.length,
+      importedBills: importedBills,
+      results: results
+    },
+    message: 'Import finished: ' + importedCount + ' imported, ' + duplicateCount + ' duplicate, ' + skippedCount + ' skipped, ' + failedCount + ' failed.'
   };
 }
