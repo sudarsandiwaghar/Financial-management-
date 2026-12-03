@@ -52,7 +52,7 @@ var PURCHASE_REQUEST_HEADERS = [
   'Attachment_File_ID', 'Attachment_URL', 'Attachment_Name', 'Finance_Reviewer',
   'Finance_Review_Notes', 'Rejection_Reason', 'Approved_By', 'Approved_At',
   'Created_By', 'Created_At', 'Updated_By', 'Updated_At',
-  'Return_Note', 'Returned_By', 'Returned_At', 'Finance_Reviewed_At'
+  'Return_Note', 'Returned_By', 'Returned_At', 'Finance_Reviewed_At', 'Items_JSON'
 ];
 
 var PURCHASE_PAYMENT_HEADERS = [
@@ -568,6 +568,23 @@ function loadAllPurchaseRequests_() {
     var qty = parseMouldNum(r.Quantity);
     var estUnit = parseMouldNum(r.Estimated_Unit_Price);
     var linkedRaw = purchaseTrim_(r.Linked_Bill_IDs);
+    var parsedItems = [];
+    if (r.Items_JSON) {
+      try {
+        var tmpItems = JSON.parse(String(r.Items_JSON));
+        if (Array.isArray(tmpItems)) parsedItems = tmpItems;
+      } catch (eItems) {}
+    }
+    if (parsedItems.length === 0 && purchaseTrim_(r.Item_Title)) {
+      parsedItems = [{
+        itemName: purchaseTrim_(r.Item_Title),
+        specification: purchaseTrim_(r.Specification),
+        uom: purchaseTrim_(r.UOM) || 'Nos',
+        quantity: qty,
+        rate: estUnit,
+        amount: parseMouldNum(r.Estimated_Total) || purchaseRound2_(qty * estUnit)
+      }];
+    }
     return {
       prId: purchaseTrim_(r.PR_ID),
       department: validatePurchaseDepartmentKey_(r.Department) || 'PRODUCTION',
@@ -580,6 +597,9 @@ function loadAllPurchaseRequests_() {
       uom: purchaseTrim_(r.UOM) || 'Nos',
       estimatedUnitPrice: estUnit,
       estimatedTotal: parseMouldNum(r.Estimated_Total) || purchaseRound2_(qty * estUnit),
+      items: parsedItems,
+      itemCount: parsedItems.length,
+      totalQuantity: qty,
       currency: purchaseTrim_(r.Currency) || 'INR',
       reason: purchaseTrim_(r.Reason),
       neededByDate: parsePurchaseDateIso_(r.Needed_By_Date),
@@ -798,7 +818,8 @@ function requestToSheetRow_(pr) {
     pr.financeReviewer || '', pr.financeReviewNotes || '', pr.rejectionReason || '',
     pr.approvedBy || '', pr.approvedAt || '', pr.createdBy || '', pr.createdAt || '',
     pr.updatedBy || '', pr.updatedAt || '',
-    pr.returnNote || '', pr.returnedBy || '', pr.returnedAt || '', pr.financeReviewedAt || ''
+    pr.returnNote || '', pr.returnedBy || '', pr.returnedAt || '', pr.financeReviewedAt || '',
+    JSON.stringify(Array.isArray(pr.items) ? pr.items : [])
   ];
 }
 
@@ -1408,6 +1429,9 @@ function sanitizePrForDepartmentUser_(pr, auditLog) {
     uom: pr.uom,
     estimatedUnitPrice: pr.estimatedUnitPrice,
     estimatedTotal: pr.estimatedTotal,
+    items: Array.isArray(pr.items) ? pr.items : [],
+    itemCount: Array.isArray(pr.items) ? pr.items.length : (pr.itemTitle ? 1 : 0),
+    totalQuantity: pr.totalQuantity !== undefined ? pr.totalQuantity : pr.quantity,
     currency: pr.currency,
     reason: pr.reason,
     neededByDate: pr.neededByDate,
@@ -2436,24 +2460,81 @@ function savePurchaseRequestForUser(userProfile, payload) {
     }
   }
 
-  var itemTitle = purchaseTrim_(payload.itemTitle);
-  var specification = purchaseTrim_(payload.specification);
+  var normalizedItems = [];
+  if (Array.isArray(payload.items) && payload.items.length > 0) {
+    for (var ii = 0; ii < payload.items.length; ii++) {
+      var rawIt = payload.items[ii] || {};
+      var itName = purchaseTrim_(rawIt.itemName || rawIt.itemTitle);
+      var itSpec = purchaseTrim_(rawIt.specification);
+      var itUom = purchaseTrim_(rawIt.uom) || 'Nos';
+      var rawItQty = Number(rawIt.quantity);
+      var itRate = (rawIt.rate !== undefined && rawIt.rate !== '') ? purchaseRound2_(Number(rawIt.rate)) : 0;
+      if (!itName) return errorResponse('INVALID_INPUT', 'Item row ' + (ii + 1) + ': Item name is required.');
+      if (!isFinite(rawItQty) || Math.floor(rawItQty) !== rawItQty || rawItQty < 1) {
+        return errorResponse('INVALID_INPUT', 'Item row ' + (ii + 1) + ': Quantity must be a whole number of at least 1.');
+      }
+      var itQty = Math.round(rawItQty);
+      if (!isFinite(itRate) || itRate < 0) return errorResponse('INVALID_INPUT', 'Item row ' + (ii + 1) + ': Unit Price cannot be negative.');
+      var itAmt = purchaseRound2_(itQty * itRate);
+      normalizedItems.push({
+        itemName: itName,
+        specification: itSpec,
+        uom: itUom,
+        quantity: itQty,
+        rate: itRate,
+        amount: itAmt
+      });
+    }
+  } else {
+    var singleTitle = purchaseTrim_(payload.itemTitle);
+    var singleSpec = purchaseTrim_(payload.specification);
+    var rawSingleQty = Number(payload.quantity);
+    var singleUnit = payload.estimatedUnitPrice !== undefined && payload.estimatedUnitPrice !== ''
+      ? purchaseRound2_(Number(payload.estimatedUnitPrice))
+      : 0;
+    if (!singleTitle) return errorResponse('INVALID_INPUT', 'At least one complete item row is required.');
+    if (!isFinite(rawSingleQty) || Math.floor(rawSingleQty) !== rawSingleQty || rawSingleQty < 1) {
+      return errorResponse('INVALID_INPUT', 'Requested quantity must be a whole number of at least 1.');
+    }
+    var singleQty = Math.round(rawSingleQty);
+    if (!isFinite(singleUnit) || singleUnit < 0) return errorResponse('INVALID_INPUT', 'Estimated unit price cannot be negative.');
+    normalizedItems.push({
+      itemName: singleTitle,
+      specification: singleSpec,
+      uom: purchaseTrim_(payload.uom) || 'Nos',
+      quantity: singleQty,
+      rate: singleUnit,
+      amount: purchaseRound2_(singleQty * singleUnit)
+    });
+  }
+
+  var qty = 0;
+  var estTotal = 0;
+  for (var ni = 0; ni < normalizedItems.length; ni++) {
+    qty = Math.round(qty + normalizedItems[ni].quantity);
+    estTotal = purchaseRound2_(estTotal + normalizedItems[ni].amount);
+  }
+  var itemTitle = normalizedItems.length === 1
+    ? normalizedItems[0].itemName
+    : (normalizedItems[0].itemName + ' (+' + (normalizedItems.length - 1) + ' more)');
+  var specification = normalizedItems.map(function(it) {
+    return it.itemName + (it.specification ? (' [' + it.specification + ']') : '') + ' × ' + it.quantity + ' ' + it.uom;
+  }).join('; ');
+  var uomSummary = normalizedItems.length === 1 ? normalizedItems[0].uom : 'Mixed';
+  var estUnit = normalizedItems.length === 1 ? normalizedItems[0].rate : (qty > 0 ? purchaseRound2_(estTotal / qty) : 0);
   var reason = purchaseTrim_(payload.reason);
-  var qty = purchaseRound2_(Number(payload.quantity));
-  var estUnit = payload.estimatedUnitPrice !== undefined && payload.estimatedUnitPrice !== ''
-    ? purchaseRound2_(Number(payload.estimatedUnitPrice))
-    : 0;
   var neededByDate = parsePurchaseDateIso_(payload.neededByDate);
   var category = purchaseTrim_(payload.category).toUpperCase() || 'OTHER';
 
-  if (!itemTitle) return errorResponse('INVALID_INPUT', 'Item title / short description is required.');
   if (PURCHASE_CONSTANTS.PR_CATEGORIES.indexOf(category) === -1) {
     return errorResponse('INVALID_INPUT', 'Unsupported Purchase Request category "' + category + '".');
   }
-  if (!isFinite(qty) || qty <= 0) return errorResponse('INVALID_INPUT', 'Requested quantity must be greater than zero.');
-  if (!isFinite(estUnit) || estUnit < 0) return errorResponse('INVALID_INPUT', 'Estimated unit price cannot be negative.');
   if (!reason) return errorResponse('INVALID_INPUT', 'Business justification / reason is required.');
-  if (!neededByDate) return errorResponse('INVALID_INPUT', 'Valid Needed-By Date (YYYY-MM-DD) is required.');
+  if (!neededByDate) return errorResponse('INVALID_INPUT', 'Valid Need By Date (YYYY-MM-DD) is required.');
+  var todayIso = purchaseTodayIso_();
+  if (neededByDate < todayIso) {
+    return errorResponse('INVALID_INPUT', 'Need By Date cannot be in the past. Please select today (' + todayIso + ') or a future date.');
+  }
 
   var attRes = validateAttachmentInput_(payload);
   if (!attRes.ok) return attRes.error;
@@ -2485,7 +2566,6 @@ function savePurchaseRequestForUser(userProfile, payload) {
     var prevStatus = existing ? existing.status : '';
     var newStatus = submitNow ? 'Submitted' : (existing ? existing.status : 'Draft');
     var nowIso = purchaseNowIso_();
-    var estTotal = purchaseRound2_(qty * estUnit);
 
     var prRecord = {
       prId: existing ? existing.prId : purchaseGenId_('PR'),
@@ -2496,9 +2576,12 @@ function savePurchaseRequestForUser(userProfile, payload) {
       itemTitle: itemTitle,
       specification: specification,
       quantity: qty,
-      uom: purchaseTrim_(payload.uom) || 'Nos',
+      uom: uomSummary,
       estimatedUnitPrice: estUnit,
       estimatedTotal: estTotal,
+      items: normalizedItems,
+      itemCount: normalizedItems.length,
+      totalQuantity: qty,
       currency: PURCHASE_CONSTANTS.CURRENCIES.indexOf(purchaseTrim_(payload.currency).toUpperCase()) !== -1
         ? purchaseTrim_(payload.currency).toUpperCase() : 'INR',
       reason: reason,
@@ -2635,7 +2718,7 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
     } else if (targetStatus === 'Approved') {
       if (!validatePurchaseDepartmentKey_(updated.department) || !purchaseTrim_(updated.itemTitle) ||
           !(Number(updated.quantity) > 0) || !purchaseTrim_(updated.reason) || !parsePurchaseDateIso_(updated.neededByDate)) {
-        return errorResponse('INCOMPLETE_PR', 'Incomplete Purchase Request: department, item title, positive quantity, justification, and needed-by date are required before approval.');
+        return errorResponse('INCOMPLETE_PR', 'Incomplete Purchase Request: department, item title, positive quantity, justification, and need by date are required before approval.');
       }
       updated.approvedBy = userProfile.email;
       updated.approvedAt = nowIso;
@@ -2724,6 +2807,78 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
       ok: true,
       data: isFinance ? updated : sanitizePrForDepartmentUser_(updated, freshAudit),
       message: 'Purchase Request ' + updated.prId + ' moved to "' + targetStatus + '".'
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function deletePurchaseRequestForUser(userProfile, prId) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
+
+  var cleanId = purchaseTrim_(prId);
+  if (!cleanId) return errorResponse('INVALID_INPUT', 'Purchase Request ID is required.');
+  if (cleanId.indexOf('DEMO-') === 0) {
+    return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF PR fixtures cannot be deleted.');
+  }
+
+  var isFinance = canAccessPurchaseFinance_(userProfile);
+  var userDept = validatePurchaseDepartmentKey_(userProfile.division);
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var prs = loadAllPurchaseRequests_();
+    var target = null;
+    for (var i = 0; i < prs.length; i++) {
+      if (prs[i].prId === cleanId) { target = prs[i]; break; }
+    }
+    if (!target) return errorResponse('NOT_FOUND', 'Purchase Request "' + cleanId + '" was not found.');
+
+    if (!isFinance) {
+      if (!userDept || target.department !== userDept) {
+        return errorResponse('FORBIDDEN', 'You can only delete Draft Purchase Requests for your own department.');
+      }
+    }
+    if (target.status !== 'Draft') {
+      return errorResponse('INVALID_STATUS', 'Only Draft Purchase Requests can be deleted.');
+    }
+    if (target.linkedPoRef || (Array.isArray(target.linkedBillIds) && target.linkedBillIds.length > 0)) {
+      return errorResponse('RECORD_LOCKED', 'Purchase Requests linked to a PO or bill cannot be deleted.');
+    }
+
+    var remaining = prs.filter(function(r) { return r && r.prId !== cleanId; });
+    savePurchaseJsonProp_(PROP_KEYS.PURCHASE_REQUESTS_STORE, remaining);
+
+    var wb = (typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null;
+    if (wb) {
+      try {
+        var sh = wb.getSheetByName(PURCHASE_SHEET_NAMES.REQUESTS);
+        if (sh && sh.getLastRow() > 1) {
+          var actualHeaders = ensureSheetHeadersIdempotent_(sh, PURCHASE_REQUEST_HEADERS);
+          var idCol = actualHeaders.indexOf(PURCHASE_REQUEST_HEADERS[0]);
+          var colToScan = idCol !== -1 ? (idCol + 1) : 1;
+          var ids = sh.getRange(2, colToScan, sh.getLastRow() - 1, 1).getValues();
+          for (var r = ids.length - 1; r >= 0; r--) {
+            if (purchaseTrim_(ids[r][0]) === cleanId) {
+              sh.deleteRow(r + 2);
+            }
+          }
+        }
+      } catch (eSheet) {
+        Logger.log('PurchaseBills: Sheet row delete skipped for PR "' + cleanId + '" (' + eSheet.message + '); removed from ScriptProperties.');
+      }
+    }
+
+    appendPurchaseAuditEvent_(userProfile, 'PR', cleanId, 'PR_DELETED',
+      'Draft', 'Deleted', target.estimatedTotal || 0, '',
+      'Deleted Draft Purchase Request (' + (target.itemTitle || cleanId) + ')');
+
+    return {
+      ok: true,
+      data: { prId: cleanId },
+      message: 'Draft Purchase Request ' + cleanId + ' deleted.'
     };
   } finally {
     lock.releaseLock();

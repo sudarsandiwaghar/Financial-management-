@@ -954,6 +954,16 @@ function api_transitionPurchaseRequest(payload, sessionToken) {
   }
 }
 
+function api_deletePurchaseRequest(prId, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return deletePurchaseRequestForUser(user, prId);
+  } catch (e) {
+    Logger.log('API: api_deletePurchaseRequest error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to delete Purchase Request.');
+  }
+}
+
 function api_updatePurchasePolicy(payload, sessionToken) {
   try {
     var user = resolveCurrentUser(sessionToken);

@@ -4539,6 +4539,7 @@ function openMouldModalShell(innerHtml, maxWidth) {
 }
 
 function closeMouldModal() {
+  if (typeof closePrItemDropdown === 'function') closePrItemDropdown();
   var modal = document.getElementById('mould-cost-modal');
   if (modal) modal.style.display = 'none';
 }
@@ -6014,8 +6015,9 @@ function renderPurchaseBillsWorkspaceView(data) {
         html += '<tr>';
         html += '  <td><code>' + escapeHtml(r.prId) + '</code><br><span style="font-size:10.5px;color:var(--slate);">Need: ' + escapeHtml(r.neededByDate) + '</span></td>';
         html += '  <td><strong>' + escapeHtml(r.department) + '</strong><br><span style="font-size:11px;color:var(--slate);">' + escapeHtml(r.requesterEmail) + '</span></td>';
-        html += '  <td><strong>' + escapeHtml(r.itemTitle) + '</strong><br><span style="font-size:11px;color:var(--slate);">' + escapeHtml(r.specification || r.reason) + '</span></td>';
-        html += '  <td>' + escapeHtml(r.quantity) + ' ' + escapeHtml(r.uom || 'Nos') + '</td>';
+        var finItemBadge = (Array.isArray(r.items) && r.items.length > 1) ? (' <span class="pr-uom-badge">' + r.items.length + ' items</span>') : '';
+        html += '  <td><strong>' + escapeHtml(r.itemTitle) + '</strong>' + finItemBadge + '<br><span style="font-size:11px;color:var(--slate);">' + escapeHtml(r.specification || r.reason) + '</span></td>';
+        html += '  <td>' + escapeHtml(Math.round(Number(r.quantity || 0)).toLocaleString('en-IN', { maximumFractionDigits: 0 })) + ' ' + escapeHtml(r.uom || 'Nos') + '</td>';
         html += '  <td style="text-align:right;font-family:var(--font-mono);">' + formatInr(r.estimatedTotal || 0) + '</td>';
         html += '  <td style="font-size:11px;">' + (r.linkedPoRef ? ('PO: <code>' + escapeHtml(r.linkedPoRef) + '</code> (' + formatInr(r.poCommittedAmount || 0) + ')') : 'No PO yet') + ((r.linkedBillIds && r.linkedBillIds.length) ? ('<br>Bills: ' + escapeHtml(r.linkedBillIds.join(', ')) + ' (' + formatInr(r.billedAmountTotal || 0) + ')') : '') + '</td>';
         html += '  <td><span class="bom-status-pill ' + getPrStatusPillClass(r.status) + '">' + escapeHtml(r.status) + '</span>' + (r.returnNote ? ('<br><span style="font-size:10.5px;color:#9a3412;">' + escapeHtml(r.returnNote) + '</span>') : '') + '</td>';
@@ -7196,6 +7198,7 @@ function loadDeptPrView() {
 function renderDeptPrView(data) {
   var container = document.getElementById('dept-pr-content');
   if (!container || !data) return;
+  closePrActionMenu();
   var prs = applyPurchasePrFilters(data.requests || [], DeptPrState.filters);
 
   var html = '<div class="view-header" style="margin-bottom:16px;">';
@@ -7214,28 +7217,34 @@ function renderDeptPrView(data) {
   if (prs.length === 0) {
     html += '<div style="padding:36px;text-align:center;color:var(--slate);font-size:13px;">No Purchase Requests found for your department yet. Click <strong>+ New Purchase Request</strong> to save a Draft or submit one.</div>';
   } else {
-    html += '  <div class="util-table-wrap"><table class="util-table"><thead><tr><th>PR ID</th><th>Category / Item</th><th>Qty</th><th style="text-align:right;">Estimated Cost</th><th>Needed By</th><th>Status &amp; Finance Note</th><th style="text-align:right;">Actions</th></tr></thead><tbody>';
+    html += '  <div class="util-table-wrap"><table class="util-table"><thead><tr><th>PR ID</th><th>Category / Item</th><th>Qty</th><th style="text-align:right;">Estimated Cost</th><th>Need By Date</th><th>Status &amp; Finance Note</th><th style="text-align:right;width:116px;white-space:nowrap;">Actions</th></tr></thead><tbody>';
     prs.forEach(function(r) {
       var encPr = encodeURIComponent(r.prId);
-      var canEdit = (r.status === 'Draft' || r.status === 'Returned for Correction');
+      var hasDeptPermission = Boolean(data.isFinance || (data.department && r.department === data.department));
+      var canManageDraft = Boolean(r.status === 'Draft' && hasDeptPermission && !r.isDemoRecord && String(r.prId || '').indexOf('DEMO-') !== 0);
       html += '<tr>';
       html += '  <td><code>' + escapeHtml(r.prId) + '</code></td>';
-      html += '  <td><strong>' + escapeHtml(r.itemTitle) + '</strong><br><span style="font-size:11px;color:var(--slate);">' + escapeHtml(r.category + ' · ' + (r.specification || r.reason)) + '</span></td>';
-      html += '  <td>' + escapeHtml(r.quantity) + ' ' + escapeHtml(r.uom || 'Nos') + '</td>';
+      var deptItemBadge = (Array.isArray(r.items) && r.items.length > 1) ? (' <span class="pr-uom-badge">' + r.items.length + ' items</span>') : '';
+      html += '  <td><strong>' + escapeHtml(r.itemTitle) + '</strong>' + deptItemBadge + '<br><span style="font-size:11px;color:var(--slate);">' + escapeHtml(r.category + ' · ' + (r.specification || r.reason)) + '</span></td>';
+      html += '  <td>' + escapeHtml(Math.round(Number(r.quantity || 0)).toLocaleString('en-IN', { maximumFractionDigits: 0 })) + ' ' + escapeHtml(r.uom || 'Nos') + '</td>';
       html += '  <td style="text-align:right;font-family:var(--font-mono);">' + formatInr(r.estimatedTotal || 0) + '</td>';
       html += '  <td>' + escapeHtml(r.neededByDate) + '</td>';
       html += '  <td><span class="bom-status-pill ' + getPrStatusPillClass(r.status) + '">' + escapeHtml(r.status) + '</span>' +
         (r.returnNote ? ('<br><span style="font-size:11px;color:#9a3412;">Returned: ' + escapeHtml(r.returnNote) + '</span>') : '') +
         (r.rejectionReason ? ('<br><span style="font-size:11px;color:#b91c1c;">Rejected: ' + escapeHtml(r.rejectionReason) + '</span>') : '') +
         (r.approvedAt ? ('<br><span style="font-size:10.5px;color:#166534;">Approved ' + escapeHtml(String(r.approvedAt).split('T')[0]) + '</span>') : '') + '</td>';
-      html += '  <td style="text-align:right;white-space:nowrap;">';
-      if (canEdit) {
-        html += '<button class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;" onclick="openPurchaseRequestFormModal(decodeURIComponent(\'' + encPr + '\'), true)">Edit</button> ';
-        html += '<button class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" onclick="submitDeptPrQuickSubmit(decodeURIComponent(\'' + encPr + '\'))">' + (r.status === 'Returned for Correction' ? 'Resubmit' : 'Submit') + '</button> ';
+      html += '  <td style="text-align:right;white-space:nowrap;width:116px;">';
+      html += '    <div class="pr-actions-cell">';
+      html += '      <button type="button" class="button button-secondary button-sm pr-history-btn" onclick="openDeptPrDetailModal(decodeURIComponent(\'' + encPr + '\'))">History</button>';
+      if (canManageDraft) {
+        html += '      <button type="button" class="button button-secondary button-sm pr-more-btn" aria-label="More actions for ' + escapeHtml(r.prId) + '" aria-haspopup="true" aria-expanded="false" onclick="togglePrActionMenu(event, decodeURIComponent(\'' + encPr + '\'), this)">';
+        html += '        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="8" cy="3" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="8" cy="13" r="1.4"/></svg>';
+        html += '      </button>';
+      } else {
+        html += '      <span class="pr-more-spacer" aria-hidden="true"></span>';
       }
-      html += '<button class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;" onclick="openDeptPrDetailModal(decodeURIComponent(\'' + encPr + '\'))">History</button>';
-      if (r.attachmentUrl) html += ' <a href="' + escapeHtml(r.attachmentUrl) + '" target="_blank" rel="noopener noreferrer" class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;">File ↗</a>';
-      html += '</td></tr>';
+      html += '    </div>';
+      html += '  </td></tr>';
     });
     html += '  </tbody></table></div>';
   }
@@ -7243,21 +7252,192 @@ function renderDeptPrView(data) {
   container.innerHTML = html;
 }
 
+var activePrActionTrigger = null;
+var prActionMenuListenersBound = false;
+
+function ensurePrActionMenuListeners() {
+  if (prActionMenuListenersBound) return;
+  prActionMenuListenersBound = true;
+  document.addEventListener('click', function(ev) {
+    var menu = document.getElementById('pr-overflow-menu');
+    if (!menu || !menu.classList.contains('is-open')) return;
+    if (menu.contains(ev.target)) return;
+    if (ev.target && ev.target.closest && ev.target.closest('.pr-more-btn')) return;
+    closePrActionMenu();
+  });
+  document.addEventListener('keydown', function(ev) {
+    if (ev.key === 'Escape') closePrActionMenu();
+  });
+  window.addEventListener('resize', closePrActionMenu);
+  window.addEventListener('scroll', closePrActionMenu, true);
+}
+
+function closePrActionMenu() {
+  var menu = document.getElementById('pr-overflow-menu');
+  if (menu) {
+    menu.classList.remove('is-open');
+    menu.innerHTML = '';
+  }
+  if (activePrActionTrigger) {
+    activePrActionTrigger.setAttribute('aria-expanded', 'false');
+    activePrActionTrigger = null;
+  }
+}
+
+function canManageDraftPr(pr) {
+  if (!pr || pr.status !== 'Draft' || pr.isDemoRecord || String(pr.prId || '').indexOf('DEMO-') === 0) return false;
+  var d = DeptPrState.data;
+  return Boolean(d && (d.isFinance || (d.department && pr.department === d.department)));
+}
+
+function togglePrActionMenu(ev, prId, btnEl) {
+  if (ev) ev.stopPropagation();
+  ensurePrActionMenuListeners();
+  var menu = document.getElementById('pr-overflow-menu');
+  if (!menu) {
+    menu = document.createElement('div');
+    menu.id = 'pr-overflow-menu';
+    menu.className = 'pr-overflow-menu';
+    menu.setAttribute('role', 'menu');
+    document.body.appendChild(menu);
+  }
+  if (activePrActionTrigger === btnEl && menu.classList.contains('is-open')) {
+    closePrActionMenu();
+    return;
+  }
+  closePrActionMenu();
+  var pr = DeptPrState.prById[prId];
+  if (!canManageDraftPr(pr)) return;
+
+  var enc = encodeURIComponent(pr.prId);
+  var editIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+  var delIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
+
+  menu.innerHTML =
+    '<button type="button" class="pr-overflow-item" role="menuitem" onclick="closePrActionMenu(); openPurchaseRequestFormModal(decodeURIComponent(\'' + enc + '\'), true)">' + editIcon + '<span>Edit</span></button>' +
+    '<button type="button" class="pr-overflow-item is-danger" role="menuitem" onclick="closePrActionMenu(); openDeletePrConfirmModal(decodeURIComponent(\'' + enc + '\'))">' + delIcon + '<span>Delete</span></button>';
+
+  menu.classList.add('is-open');
+  activePrActionTrigger = btnEl;
+  if (btnEl) {
+    btnEl.setAttribute('aria-expanded', 'true');
+    var rect = btnEl.getBoundingClientRect();
+    var menuW = menu.offsetWidth || 148;
+    var menuH = menu.offsetHeight || 78;
+    var leftPos = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.right - menuW));
+    var topPos = (rect.bottom + 4 + menuH > window.innerHeight - 8) ? Math.max(8, rect.top - menuH - 4) : (rect.bottom + 4);
+    menu.style.left = leftPos + 'px';
+    menu.style.top = topPos + 'px';
+  }
+}
+
+function openDeletePrConfirmModal(prId) {
+  var pr = DeptPrState.prById[prId];
+  if (!canManageDraftPr(pr)) {
+    showToast('Only authorized Draft Purchase Requests can be deleted.', 'error');
+    return;
+  }
+  var enc = encodeURIComponent(pr.prId);
+  var html = '';
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:16px;">';
+  html += '  <h3 style="margin:0;font-size:17px;color:#b91c1c;">Delete Draft Purchase Request: ' + escapeHtml(pr.prId) + '</h3>';
+  html += '  <button type="button" onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  html += '</div>';
+  html += '<p style="font-size:13.5px;color:var(--navy);margin:0 0 10px;">Are you sure you want to delete <strong>' + escapeHtml(pr.prId) + ' — ' + escapeHtml(pr.itemTitle || 'Draft Request') + '</strong> (Estimated Total: ' + formatInr(pr.estimatedTotal || 0) + ')?</p>';
+  html += '<p style="font-size:12.5px;color:var(--slate);background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:16px;">This permanently removes this Draft Purchase Request. This action cannot be undone.</p>';
+  html += '<div id="del-pr-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
+  html += '<div style="display:flex;justify-content:flex-end;gap:8px;">';
+  html += '  <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Cancel</button>';
+  html += '  <button type="button" id="btn-confirm-del-pr" class="button button-primary button-sm" style="background:#dc2626;border-color:#dc2626;" onclick="submitDeletePurchaseRequest(decodeURIComponent(\'' + enc + '\'))">Yes, Delete Request</button>';
+  html += '</div>';
+  openMouldModalShell(html, '500px');
+}
+
+function submitDeletePurchaseRequest(prId) {
+  var btn = document.getElementById('btn-confirm-del-pr');
+  var errBox = document.getElementById('del-pr-err');
+  if (errBox) errBox.style.display = 'none';
+  if (btn) { btn.disabled = true; btn.textContent = 'Deleting…'; }
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Yes, Delete Request'; }
+      if (!res || !res.ok) {
+        var msg = (res && res.error) ? res.error.message : 'Failed to delete Purchase Request.';
+        if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; }
+        showToast(msg, 'error');
+        return;
+      }
+      closeMouldModal();
+      showToast(res.message || 'Draft Purchase Request deleted.', 'success');
+      loadDeptPrView();
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Yes, Delete Request'; }
+      if (errBox) { errBox.textContent = 'Error: ' + err.message; errBox.style.display = 'block'; }
+    })
+    .api_deletePurchaseRequest(prId, AppState.sessionToken);
+}
+
+function renderPrItemsBreakdownHtml(pr) {
+  var items = (pr && Array.isArray(pr.items) && pr.items.length > 0) ? pr.items : (pr && pr.itemTitle ? [{
+    itemName: pr.itemTitle,
+    specification: pr.specification || '',
+    uom: pr.uom || 'Nos',
+    quantity: Number(pr.quantity || 0),
+    rate: Number(pr.estimatedUnitPrice || 0),
+    amount: Number(pr.estimatedTotal || 0)
+  }] : []);
+  if (items.length === 0) return '';
+  var totalQty = 0;
+  var grandTotal = 0;
+  var html = '<div class="pr-bill-card" style="margin-bottom:12px;">';
+  html += '  <div class="pr-bill-head"><span class="pr-bill-title">Itemized Purchase Request (' + items.length + ' ' + (items.length === 1 ? 'line' : 'lines') + ')</span></div>';
+  html += '  <div class="pr-bill-table-wrap"><table class="pr-bill-table"><thead><tr><th>#</th><th>Item &amp; Specification</th><th>UOM</th><th style="text-align:right;">Qty</th><th style="text-align:right;">Unit Price (₹)</th><th style="text-align:right;">Amount (₹)</th></tr></thead><tbody>';
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i];
+    var q = Number(it.quantity || 0);
+    var r = Number(it.rate || 0);
+    var a = it.amount !== undefined ? Number(it.amount) : Math.round(q * r * 100) / 100;
+    totalQty += q;
+    grandTotal += a;
+    html += '<tr>';
+    html += '  <td>' + (i + 1) + '</td>';
+    html += '  <td><strong>' + escapeHtml(it.itemName || '') + '</strong>' + (it.specification ? ('<br><span style="font-size:11px;color:var(--slate);">' + escapeHtml(it.specification) + '</span>') : '') + '</td>';
+    html += '  <td><span class="pr-uom-badge">' + escapeHtml(it.uom || 'Nos') + '</span></td>';
+    html += '  <td style="text-align:right;font-family:var(--font-mono);">' + Math.round(q).toLocaleString('en-IN', { maximumFractionDigits: 0 }) + '</td>';
+    html += '  <td style="text-align:right;font-family:var(--font-mono);white-space:nowrap;">' + formatInr(r) + ' &times; ' + Math.round(q).toLocaleString('en-IN', { maximumFractionDigits: 0 }) + '</td>';
+    html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + formatInr(a) + '</td>';
+    html += '</tr>';
+  }
+  html += '  </tbody></table></div>';
+  html += '  <div class="pr-bill-totals">';
+  html += '    <div class="pr-total-box"><div class="pr-total-label">Item Lines</div><div class="pr-total-val">' + items.length + '</div></div>';
+  html += '    <div class="pr-total-box"><div class="pr-total-label">Total Quantity</div><div class="pr-total-val">' + Math.round(totalQty).toLocaleString('en-IN', { maximumFractionDigits: 0 }) + '</div></div>';
+  html += '    <div class="pr-total-box is-grand"><div class="pr-total-label">Estimated Grand Total</div><div class="pr-total-val">' + formatInr(Math.round(grandTotal * 100) / 100) + '</div></div>';
+  html += '  </div>';
+  html += '</div>';
+  return html;
+}
+
 function openDeptPrDetailModal(prId) {
   var pr = DeptPrState.prById[prId] || PurchaseBillsState.prById[prId];
   if (!pr) return;
+  var enc = encodeURIComponent(pr.prId);
   var html = '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px;">';
   html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">Purchase Request — <code>' + escapeHtml(pr.prId) + '</code></h3>';
   html += '  <button onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   html += '</div>';
   html += '<div class="bom-readonly-box"><div class="bom-readonly-grid">';
-  html += '  <div><div class="bom-readonly-label">Department</div>' + escapeHtml(pr.department) + '</div>';
+  html += '  <div><div class="bom-readonly-label">Department / Category</div>' + escapeHtml(pr.department + ' · ' + (pr.category || 'OTHER')) + '</div>';
   html += '  <div><div class="bom-readonly-label">Status</div><span class="bom-status-pill ' + getPrStatusPillClass(pr.status) + '">' + escapeHtml(pr.status) + '</span></div>';
-  html += '  <div><div class="bom-readonly-label">Item &amp; Spec</div><strong>' + escapeHtml(pr.itemTitle) + '</strong><br>' + escapeHtml(pr.specification || '—') + '</div>';
-  html += '  <div><div class="bom-readonly-label">Quantity / Estimate</div>' + escapeHtml(pr.quantity + ' ' + (pr.uom || 'Nos')) + ' · ' + formatInr(pr.estimatedTotal || 0) + '</div>';
-  html += '  <div><div class="bom-readonly-label">Needed By</div>' + escapeHtml(pr.neededByDate || '—') + '</div>';
+  html += '  <div><div class="bom-readonly-label">Need By Date</div>' + escapeHtml(pr.neededByDate || '—') + '</div>';
   html += '  <div><div class="bom-readonly-label">Linked PO</div><code>' + escapeHtml(pr.linkedPoRef || '—') + '</code></div>';
+  if (pr.attachmentName || pr.attachmentUrl) {
+    html += '  <div><div class="bom-readonly-label">Supporting Attachment</div>' + (pr.attachmentUrl ? ('<a href="' + escapeHtml(pr.attachmentUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(pr.attachmentName || 'View Attachment ↗') + '</a>') : escapeHtml(pr.attachmentName)) + '</div>';
+  }
   html += '</div><div style="margin-top:8px;font-size:12px;"><strong>Justification:</strong> ' + escapeHtml(pr.reason || '—') + '</div></div>';
+
+  html += renderPrItemsBreakdownHtml(pr);
 
   if (pr.returnNote) {
     html += '<div class="fa-action-banner fa-banner-info"><div><strong>Returned for Correction</strong>' + (pr.returnedBy ? (' by ' + escapeHtml(pr.returnedBy)) : '') + ': ' + escapeHtml(pr.returnNote) + '</div></div>';
@@ -7278,8 +7458,11 @@ function openDeptPrDetailModal(prId) {
     html += '</tbody></table></div>';
   }
   html += '</div>';
-  html += '<div style="display:flex;justify-content:flex-end;"><button class="button button-secondary button-sm" onclick="closeMouldModal()">Close</button></div>';
-  openMouldModalShell(html, '680px');
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">';
+  html += '  <button type="button" class="button button-secondary button-sm" onclick="downloadSavedPrPdf(decodeURIComponent(\'' + enc + '\'))">Download Request (PDF)</button>';
+  html += '  <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Close</button>';
+  html += '</div>';
+  openMouldModalShell(html, '780px');
 }
 
 function submitDeptPrQuickSubmit(prId) {
@@ -7296,6 +7479,81 @@ function submitDeptPrQuickSubmit(prId) {
     .api_transitionPurchaseRequest({ prId: prId, targetStatus: 'Submitted' }, AppState.sessionToken);
 }
 
+var PrFormState = {
+  items: [],
+  catalog: [],
+  fromDeptView: false,
+  existing: null
+};
+
+var PR_UOM_OPTIONS = ['Nos', 'Kg', 'Set', 'Mtr', 'Ltr', 'Pcs', 'Box', 'Pairs'];
+
+function getAvailablePrItemCatalog(sourceData) {
+  var map = {};
+  var addEntry = function(name, uom, rate, spec) {
+    var cleanName = String(name || '').trim();
+    if (!cleanName) return;
+    var key = cleanName.toLowerCase();
+    if (!map[key]) {
+      map[key] = {
+        name: cleanName,
+        uom: String(uom || 'Nos').trim() || 'Nos',
+        defaultRate: Number(rate) > 0 ? Number(rate) : 0,
+        spec: String(spec || '').trim()
+      };
+    } else {
+      if (!map[key].defaultRate && Number(rate) > 0) map[key].defaultRate = Number(rate);
+      if (uom && map[key].uom === 'Nos') map[key].uom = String(uom).trim();
+    }
+  };
+
+  var defaults = [
+    { name: 'P20 Tool Steel Block', uom: 'Kg', rate: 280, spec: 'Pre-hardened mould base steel' },
+    { name: 'H13 Core & Cavity Steel', uom: 'Kg', rate: 540, spec: 'ESR hot-work tool steel' },
+    { name: '718H Mould Base Plate', uom: 'Kg', rate: 360, spec: 'Precision ground steel plate' },
+    { name: 'Hot Runner Manifold System', uom: 'Set', rate: 48000, spec: 'Multi-drop heated manifold' },
+    { name: 'Ejector Pin Set (Hardened)', uom: 'Set', rate: 2400, spec: 'Nitrided H13 ejector pins' },
+    { name: 'Guide Pillar & Bush Assembly', uom: 'Set', rate: 3800, spec: 'Precision ground leader pins' },
+    { name: 'Hydraulic Male Tee Joint', uom: 'Nos', rate: 850, spec: '3/8 BSP high-pressure fitting' },
+    { name: '3/8 BSP High-Pressure Hose', uom: 'Mtr', rate: 620, spec: 'Braided hydraulic hose' },
+    { name: 'CNC Carbide End Mill (D10)', uom: 'Nos', rate: 1650, spec: '4-flute solid carbide coated' },
+    { name: 'Copper EDM Electrode Rod', uom: 'Kg', rate: 1150, spec: 'Electrolytic copper grade' },
+    { name: 'EDM Dielectric Fluid', uom: 'Ltr', rate: 210, spec: 'Low-viscosity spark erosion oil' },
+    { name: 'CNC Cutting Coolant Concentrate', uom: 'Ltr', rate: 340, spec: 'Semi-synthetic machining coolant' },
+    { name: 'Cooling Nipple & Brass Plug Kit', uom: 'Set', rate: 1450, spec: 'Quick-disconnect mould cooling' },
+    { name: 'Compact Office PC', uom: 'Nos', rate: 42000, spec: '16GB RAM, Core i5, 512GB SSD' },
+    { name: 'Industrial Safety Gloves & PPE Kit', uom: 'Pairs', rate: 280, spec: 'Cut-resistant shopfloor PPE' }
+  ];
+  for (var di = 0; di < defaults.length; di++) {
+    addEntry(defaults[di].name, defaults[di].uom, defaults[di].rate, defaults[di].spec);
+  }
+
+  var cats = (sourceData && sourceData.catalogs) || {};
+  var bomItems = cats.bomItems || [];
+  for (var bi = 0; bi < bomItems.length; bi++) {
+    var b = bomItems[bi];
+    if (b && b.description) {
+      addEntry(b.description, 'Nos', b.extendedCost || 0, b.material || '');
+    }
+  }
+
+  var existingPrs = (sourceData && sourceData.requests) || [];
+  for (var ri = 0; ri < existingPrs.length; ri++) {
+    var pr = existingPrs[ri];
+    if (!pr) continue;
+    if (Array.isArray(pr.items) && pr.items.length > 0) {
+      for (var pii = 0; pii < pr.items.length; pii++) {
+        var pit = pr.items[pii];
+        addEntry(pit.itemName, pit.uom, pit.rate, pit.specification);
+      }
+    } else if (pr.itemTitle) {
+      addEntry(pr.itemTitle, pr.uom, pr.estimatedUnitPrice, pr.specification);
+    }
+  }
+
+  return Object.keys(map).sort().map(function(k) { return map[k]; });
+}
+
 function openPurchaseRequestFormModal(prId, fromDeptView) {
   var sourceData = fromDeptView ? DeptPrState.data : PurchaseBillsState.data;
   var cats = (sourceData && sourceData.catalogs) || {};
@@ -7303,43 +7561,573 @@ function openPurchaseRequestFormModal(prId, fromDeptView) {
   var existing = prId ? ((fromDeptView ? DeptPrState.prById[prId] : PurchaseBillsState.prById[prId]) || null) : null;
   var defPrId = existing ? existing.prId : '';
 
+  var initialItems = [];
+  if (existing && Array.isArray(existing.items) && existing.items.length > 0) {
+    initialItems = existing.items.map(function(it) {
+      return {
+        itemName: String(it.itemName || ''),
+        specification: String(it.specification || ''),
+        uom: String(it.uom || 'Nos') || 'Nos',
+        quantity: Number(it.quantity) > 0 ? Math.max(1, Math.round(Number(it.quantity))) : 1,
+        rate: Number(it.rate) >= 0 ? Number(it.rate) : 0
+      };
+    });
+  } else if (existing && existing.itemTitle) {
+    initialItems = [{
+      itemName: String(existing.itemTitle || ''),
+      specification: String(existing.specification || ''),
+      uom: String(existing.uom || 'Nos') || 'Nos',
+      quantity: Number(existing.quantity) > 0 ? Math.max(1, Math.round(Number(existing.quantity))) : 1,
+      rate: Number(existing.estimatedUnitPrice) >= 0 ? Number(existing.estimatedUnitPrice) : 0
+    }];
+  } else {
+    initialItems = [{ itemName: '', specification: '', uom: 'Nos', quantity: 1, rate: '' }];
+  }
+
+  PrFormState = {
+    items: initialItems,
+    catalog: getAvailablePrItemCatalog(sourceData),
+    fromDeptView: Boolean(fromDeptView),
+    existing: existing
+  };
+
   var html = '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px;">';
   html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">' + (existing ? ('Edit Purchase Request ' + escapeHtml(existing.prId)) : 'New Purchase Request') + '</h3>';
-  html += '  <button onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  html += '  <button type="button" onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   html += '</div>';
   if (existing && existing.returnNote) {
     html += '<div class="fa-action-banner fa-banner-info" style="font-size:12px;"><div><strong>Returned by Finance for Correction:</strong> ' + escapeHtml(existing.returnNote) + '</div></div>';
   }
   html += '<div id="pr-form-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
-  html += '<form onsubmit="event.preventDefault(); submitPurchaseRequestForm(\'' + (fromDeptView ? '1' : '0') + '\', true);">';
+  html += '<form novalidate onsubmit="event.preventDefault(); submitPurchaseRequestForm(\'' + (fromDeptView ? '1' : '0') + '\', true);">';
   html += '  <input type="hidden" id="prf-prid" value="' + escapeHtml(defPrId) + '">';
-  html += '  <div class="admin-form-grid" style="grid-template-columns:1fr 1fr;gap:10px;">';
+  html += '  <div class="admin-form-grid pr-form-header-grid" style="grid-template-columns:repeat(3, minmax(0, 1fr));gap:10px;">';
   html += '    <div class="form-group"><label>Department *</label><select id="prf-dept" class="form-control">' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (existing && existing.department === d.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(d.label)) + '</option>'; }).join('') + '</select></div>';
   html += '    <div class="form-group"><label>Category *</label><select id="prf-cat" class="form-control">' + ['IT_EQUIPMENT','CONSUMABLES','STEEL_RAW_MATERIAL','MOULD_COMPONENT','TOOLING_SERVICE','PORTER_DELIVERY','COURIER_CHARGES','OTHER'].map(function(c) { return '<option value="' + c + '"' + (existing && existing.category === c ? ' selected' : '') + '>' + c + '</option>'; }).join('') + '</select></div>';
-  html += '    <div class="form-group"><label>Item Name *</label><input id="prf-title" class="form-control" required value="' + escapeHtml(existing ? existing.itemTitle : '') + '" placeholder="e.g. Compact Office PC / Hydraulic Male Tee Joint"></div>';
-  html += '    <div class="form-group"><label>Technical Specification</label><input id="prf-spec" class="form-control" value="' + escapeHtml(existing ? existing.specification : '') + '" placeholder="e.g. 16GB RAM i5 / 3/8 BSP High-Pressure Hose"></div>';
-  html += '    <div class="form-group"><label>Quantity *</label><input id="prf-qty" type="number" step="0.01" min="0.01" class="form-control" required value="' + escapeHtml(existing ? existing.quantity : 1) + '"></div>';
-  html += '    <div class="form-group"><label>UOM</label><input id="prf-uom" class="form-control" value="' + escapeHtml(existing ? (existing.uom || 'Nos') : 'Nos') + '"></div>';
-  html += '    <div class="form-group"><label>Estimated Unit Price (INR) *</label><input id="prf-est" type="number" step="0.01" min="0" class="form-control" required value="' + escapeHtml(existing ? existing.estimatedUnitPrice : 0) + '"></div>';
-  html += '    <div class="form-group"><label>Needed-By Date *</label><input id="prf-needby" type="date" class="form-control" required value="' + escapeHtml(existing ? existing.neededByDate : '') + '"></div>';
+  var minNeedByDate = getLocalTodayIso();
+  html += '    <div class="form-group"><label>Need By Date *</label><input id="prf-needby" type="date" class="form-control" min="' + minNeedByDate + '" required value="' + escapeHtml(existing ? existing.neededByDate : '') + '" oninput="validatePrNeededByDate(true)" onchange="validatePrNeededByDate(true)" onblur="validatePrNeededByDate(false)"><div id="err-prf-needby" class="field-error" style="display:none;color:#b91c1c;font-size:11.5px;margin-top:4px;"></div></div>';
   html += '  </div>';
-  html += '  <div class="form-group" style="margin-top:8px;"><label>Justification / Reason *</label><input id="prf-reason" class="form-control" required value="' + escapeHtml(existing ? existing.reason : '') + '" placeholder="Operational justification"></div>';
-  html += '  <div class="bom-readonly-box" style="margin-top:8px;"><div style="font-size:11.5px;font-weight:700;margin-bottom:4px;">Supporting Quote / Spec Attachment (Drive)</div><div style="display:flex;gap:8px;flex-wrap:wrap;"><input id="prf-att-url" class="form-control" style="flex:1;" value="' + escapeHtml(existing ? existing.attachmentUrl : '') + '" placeholder="Google Drive URL or upload below"><input id="prf-att-id" type="hidden" value="' + escapeHtml(existing ? existing.attachmentFileId : '') + '"><input id="prf-att-name" type="hidden" value="' + escapeHtml(existing ? existing.attachmentName : '') + '"><input type="file" accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx" onchange="handlePurchaseFileUpload(this, \'prf-att\', \'PR\')"></div></div>';
-  html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;"><button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Cancel</button><button type="button" class="button button-secondary button-sm" onclick="submitPurchaseRequestForm(\'' + (fromDeptView ? '1' : '0') + '\', false)">Save Draft</button><button type="submit" class="button button-primary button-sm">Submit Request</button></div>';
+  html += '  <div class="form-group" style="margin-top:10px;"><label>Justification / Reason *</label><input id="prf-reason" class="form-control" required value="' + escapeHtml(existing ? existing.reason : '') + '" placeholder="Operational justification for this purchase request"></div>';
+
+  // Bill-Style Item Table & Totals
+  html += '  <div class="pr-bill-card">';
+  html += '    <div class="pr-bill-head">';
+  html += '      <div><div class="pr-bill-title">Purchase Request Items</div><div style="font-size:11px;color:var(--slate);">Select an item from the searchable dropdown (or type a custom item), verify UOM, and enter quantity &amp; unit price.</div></div>';
+  html += '      <button type="button" class="button button-primary button-sm" onclick="addPrFormItemRow()">+ Add Item</button>';
+  html += '    </div>';
+  html += '    <div class="pr-bill-table-wrap">';
+  html += '      <table class="pr-bill-table">';
+  html += '        <thead><tr><th style="width:32px;">#</th><th style="min-width:250px;">Item *</th><th style="width:110px;text-align:right;">Quantity *</th><th style="width:148px;text-align:right;">Unit Price (₹) *</th><th style="width:130px;text-align:right;">Amount (₹)</th><th style="width:68px;text-align:center;">Action</th></tr></thead>';
+  html += '        <tbody id="prf-items-tbody"></tbody>';
+  html += '      </table>';
+  html += '    </div>';
+  html += '    <div class="pr-bill-totals" id="prf-bill-totals"></div>';
+  html += '  </div>';
+
+  // Supporting Attachment (Separate from Download Request PDF)
+  var attLabel = (existing && existing.attachmentName) ? ('Attached: ' + existing.attachmentName) : 'No file attached yet';
+  html += '  <div class="bom-readonly-box" style="margin-top:12px;">';
+  html += '    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">';
+  html += '      <span style="font-size:11.5px;font-weight:700;color:var(--navy);">Supporting Quote / Spec Attachment (Upload Separate from PDF Download)</span>';
+  html += '      <span id="prf-att-display" style="font-size:11px;color:var(--slate);">' + escapeHtml(attLabel) + '</span>';
+  html += '    </div>';
+  html += '    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">';
+  html += '      <input id="prf-att-url" class="form-control" style="flex:1;min-width:220px;" value="' + escapeHtml(existing ? existing.attachmentUrl : '') + '" placeholder="Google Drive URL or upload a supporting quote/spec file">';
+  html += '      <input id="prf-att-id" type="hidden" value="' + escapeHtml(existing ? existing.attachmentFileId : '') + '">';
+  html += '      <input id="prf-att-name" type="hidden" value="' + escapeHtml(existing ? existing.attachmentName : '') + '">';
+  html += '      <input type="file" id="prf-att-file" accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx,.xls" onchange="handlePrAttachmentSelect(this)">';
+  html += '    </div>';
+  html += '  </div>';
+
+  // Footer Actions
+  html += '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px;">';
+  html += '    <button type="button" class="button button-secondary button-sm" onclick="downloadPurchaseRequestPdfFromForm()">Download Request (PDF)</button>';
+  html += '    <div style="display:flex;gap:8px;flex-wrap:wrap;">';
+  html += '      <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Cancel</button>';
+  html += '      <button type="button" class="button button-secondary button-sm" onclick="submitPurchaseRequestForm(\'' + (fromDeptView ? '1' : '0') + '\', false)">Save Draft</button>';
+  html += '      <button type="submit" class="button button-primary button-sm">Submit Request</button>';
+  html += '    </div>';
+  html += '  </div>';
   html += '</form>';
-  openMouldModalShell(html, '720px');
+
+  openMouldModalShell(html, '900px');
+  renderPrFormItemRows();
+  if (existing && existing.neededByDate && existing.neededByDate < minNeedByDate) {
+    validatePrNeededByDate(false);
+  }
+}
+
+function getLocalTodayIso() {
+  var now = new Date();
+  var y = now.getFullYear();
+  var m = String(now.getMonth() + 1).padStart(2, '0');
+  var d = String(now.getDate()).padStart(2, '0');
+  return y + '-' + m + '-' + d;
+}
+
+function isValidIsoCalendarDate(str) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(str || ''))) return false;
+  var parts = str.split('-');
+  var y = parseInt(parts[0], 10);
+  var m = parseInt(parts[1], 10);
+  var d = parseInt(parts[2], 10);
+  var dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && (dt.getUTCMonth() + 1) === m && dt.getUTCDate() === d;
+}
+
+function validatePrNeededByDate(allowPartialWhileTyping) {
+  var el = document.getElementById('prf-needby');
+  var errEl = document.getElementById('err-prf-needby');
+  if (!el) return { ok: true, value: '' };
+  var todayIso = getLocalTodayIso();
+  el.min = todayIso;
+  var val = String(el.value || '').trim();
+  var hasBadInput = Boolean(el.validity && el.validity.badInput);
+  var msg = '';
+
+  if (hasBadInput) {
+    if (!allowPartialWhileTyping) {
+      msg = 'Please enter a valid Need By Date (' + todayIso + ' or later).';
+    }
+  } else if (!val) {
+    if (!allowPartialWhileTyping) {
+      msg = 'Please select a Need By Date.';
+    }
+  } else if (!isValidIsoCalendarDate(val)) {
+    msg = 'Please enter a valid Need By Date (' + todayIso + ' or later).';
+  } else if (val < todayIso) {
+    msg = 'Need By Date cannot be in the past. Please select today (' + todayIso + ') or a future date.';
+  }
+
+  if (errEl) {
+    errEl.textContent = msg;
+    errEl.style.display = msg ? 'block' : 'none';
+  }
+  el.style.borderColor = msg ? '#dc2626' : '';
+  if (msg) el.setAttribute('aria-invalid', 'true');
+  else el.removeAttribute('aria-invalid');
+
+  return { ok: !msg && Boolean(val) && !hasBadInput, value: val, message: msg };
+}
+
+function handlePrAttachmentSelect(inputEl) {
+  if (inputEl && inputEl.files && inputEl.files[0]) {
+    var fName = inputEl.files[0].name;
+    var nEl = document.getElementById('prf-att-name');
+    var dEl = document.getElementById('prf-att-display');
+    if (nEl) nEl.value = fName;
+    if (dEl) dEl.textContent = 'Selected: ' + fName;
+  }
+  handlePurchaseFileUpload(inputEl, 'prf-att', 'PR');
+}
+
+function renderPrFormItemRows() {
+  closePrItemDropdown();
+  var tbody = document.getElementById('prf-items-tbody');
+  if (!tbody) return;
+  var items = PrFormState.items || [];
+  var html = '';
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i];
+    var qty = Math.max(0, Math.round(Number(it.quantity) || 0));
+    var rate = Number(it.rate) || 0;
+    var amt = Math.round(qty * rate * 100) / 100;
+    var uomOpts = PR_UOM_OPTIONS.slice();
+    if (it.uom && uomOpts.indexOf(it.uom) === -1) uomOpts.unshift(it.uom);
+
+    html += '<tr>';
+    html += '  <td style="padding-top:14px;font-weight:700;color:var(--slate);">' + (i + 1) + '</td>';
+    html += '  <td>';
+    html += '    <div class="pr-item-combo">';
+    html += '      <input type="text" id="prf-item-name-' + i + '" class="form-control" placeholder="Search or type item name…" autocomplete="off" value="' + escapeHtml(it.itemName || '') + '" onfocus="openPrItemDropdown(' + i + ')" oninput="onPrItemSearchInput(' + i + ', this.value)" onblur="scheduleClosePrItemDropdown(' + i + ')">';
+    html += '    </div>';
+    html += '    <div class="pr-uom-row">';
+    html += '      <span style="font-size:11px;color:var(--slate);font-weight:600;">UOM:</span>';
+    html += '      <select id="prf-item-uom-' + i + '" class="form-control" style="width:auto;padding:2px 8px;font-size:11.5px;height:26px;" onchange="onPrItemFieldChange(' + i + ', \'uom\', this.value)">';
+    for (var u = 0; u < uomOpts.length; u++) {
+      html += '        <option value="' + escapeHtml(uomOpts[u]) + '"' + (it.uom === uomOpts[u] ? ' selected' : '') + '>' + escapeHtml(uomOpts[u]) + '</option>';
+    }
+    html += '      </select>';
+    html += '      <input type="text" class="form-control" style="flex:1;padding:2px 8px;font-size:11.5px;height:26px;" placeholder="Optional spec / model" value="' + escapeHtml(it.specification || '') + '" oninput="onPrItemFieldChange(' + i + ', \'specification\', this.value)">';
+    html += '    </div>';
+    html += '  </td>';
+    html += '  <td><input type="number" id="prf-item-qty-' + i + '" class="form-control" style="text-align:right;font-family:var(--font-mono);" step="1" min="1" inputmode="numeric" value="' + escapeHtml(it.quantity === '' || it.quantity === null || it.quantity === undefined ? '' : it.quantity) + '" onkeydown="blockNonIntegerQtyKey(event)" oninput="onPrItemQtyInput(' + i + ', this)"></td>';
+    html += '  <td><input type="number" id="prf-item-rate-' + i + '" class="form-control" style="text-align:right;font-family:var(--font-mono);" step="0.01" min="0" placeholder="Price per unit" value="' + escapeHtml(it.rate === '' || it.rate === null || it.rate === undefined ? '' : it.rate) + '" oninput="onPrItemFieldChange(' + i + ', \'rate\', this.value)"><div class="pr-unit-expr" id="prf-item-expr-' + i + '">' + escapeHtml(formatPrUnitPriceExpr(it.rate, it.quantity)) + '</div></td>';
+    html += '  <td style="text-align:right;padding-top:14px;font-family:var(--font-mono);font-weight:700;color:var(--navy);" id="prf-item-amt-' + i + '">' + formatInr(amt) + '</td>';
+    html += '  <td style="text-align:center;padding-top:10px;"><button type="button" class="button button-secondary button-sm" style="min-height:30px;padding:4px 9px;color:var(--crimson);border-color:var(--red-border);" onclick="removePrFormItemRow(' + i + ')" title="Remove item row">&times;</button></td>';
+    html += '</tr>';
+  }
+  tbody.innerHTML = html;
+  recalcPrFormTotals();
+}
+
+function addPrFormItemRow() {
+  PrFormState.items.push({ itemName: '', specification: '', uom: 'Nos', quantity: 1, rate: '' });
+  renderPrFormItemRows();
+  var newIdx = PrFormState.items.length - 1;
+  var inp = document.getElementById('prf-item-name-' + newIdx);
+  if (inp) inp.focus();
+}
+
+function removePrFormItemRow(idx) {
+  if (PrFormState.items.length <= 1) {
+    PrFormState.items[0] = { itemName: '', specification: '', uom: 'Nos', quantity: 1, rate: '' };
+    renderPrFormItemRows();
+    return;
+  }
+  PrFormState.items.splice(idx, 1);
+  renderPrFormItemRows();
+}
+
+var prDropdownCloseTimer = null;
+var activePrDropdownIdx = null;
+var prDropdownPointerDown = false;
+var prDropdownListenersBound = false;
+
+function ensurePrItemDropdownEl() {
+  var dd = document.getElementById('pr-item-dropdown-floating');
+  if (!dd) {
+    dd = document.createElement('div');
+    dd.id = 'pr-item-dropdown-floating';
+    dd.className = 'pr-item-dropdown';
+    dd.setAttribute('role', 'listbox');
+    dd.addEventListener('mousedown', function() {
+      prDropdownPointerDown = true;
+      clearTimeout(prDropdownCloseTimer);
+    });
+    document.body.appendChild(dd);
+  }
+  if (!prDropdownListenersBound) {
+    prDropdownListenersBound = true;
+    document.addEventListener('mouseup', function() {
+      prDropdownPointerDown = false;
+    });
+    document.addEventListener('click', function(ev) {
+      var fdd = document.getElementById('pr-item-dropdown-floating');
+      if (!fdd || !fdd.classList.contains('is-open')) return;
+      if (fdd.contains(ev.target)) return;
+      if (activePrDropdownIdx !== null) {
+        var inp = document.getElementById('prf-item-name-' + activePrDropdownIdx);
+        if (inp && (ev.target === inp || inp.contains(ev.target))) return;
+      }
+      closePrItemDropdown();
+    });
+    window.addEventListener('resize', positionActivePrItemDropdown);
+    window.addEventListener('scroll', function(ev) {
+      var fdd = document.getElementById('pr-item-dropdown-floating');
+      if (fdd && ev && (ev.target === fdd || fdd.contains(ev.target))) return;
+      positionActivePrItemDropdown();
+    }, true);
+  }
+  return dd;
+}
+
+function positionActivePrItemDropdown() {
+  if (activePrDropdownIdx === null) return;
+  var dd = document.getElementById('pr-item-dropdown-floating');
+  var inp = document.getElementById('prf-item-name-' + activePrDropdownIdx);
+  if (!dd || !dd.classList.contains('is-open') || !inp) return;
+  var rect = inp.getBoundingClientRect();
+  var vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+  var vh = window.innerHeight || document.documentElement.clientHeight || 768;
+  if (rect.bottom < 0 || rect.top > vh) {
+    closePrItemDropdown();
+    return;
+  }
+  var targetW = Math.min(vw - 16, Math.max(rect.width, vw < 520 ? Math.min(320, vw - 16) : rect.width));
+  var leftPos = Math.max(8, Math.min(vw - targetW - 8, rect.left));
+  var spaceBelow = vh - rect.bottom - 12;
+  var spaceAbove = rect.top - 12;
+  dd.style.width = targetW + 'px';
+  dd.style.left = leftPos + 'px';
+  if (spaceBelow >= 150 || spaceBelow >= spaceAbove) {
+    dd.style.top = (rect.bottom + 4) + 'px';
+    dd.style.bottom = 'auto';
+    dd.style.maxHeight = Math.max(120, Math.min(260, spaceBelow)) + 'px';
+  } else {
+    dd.style.top = 'auto';
+    dd.style.bottom = (vh - rect.top + 4) + 'px';
+    dd.style.maxHeight = Math.max(120, Math.min(260, spaceAbove)) + 'px';
+  }
+}
+
+function closePrItemDropdown() {
+  clearTimeout(prDropdownCloseTimer);
+  activePrDropdownIdx = null;
+  var dd = document.getElementById('pr-item-dropdown-floating');
+  if (dd) {
+    dd.classList.remove('is-open');
+    dd.innerHTML = '';
+  }
+}
+
+function openPrItemDropdown(idx) {
+  clearTimeout(prDropdownCloseTimer);
+  var inp = document.getElementById('prf-item-name-' + idx);
+  var dd = ensurePrItemDropdownEl();
+  if (!inp || !dd) return;
+  activePrDropdownIdx = idx;
+  var q = String((PrFormState.items[idx] && PrFormState.items[idx].itemName) || '').trim().toLowerCase();
+  var matches = PrFormState.catalog.filter(function(c) {
+    return !q || c.name.toLowerCase().indexOf(q) !== -1 || (c.spec && c.spec.toLowerCase().indexOf(q) !== -1);
+  });
+
+  if (matches.length === 0) {
+    closePrItemDropdown();
+    return;
+  }
+  var html = '';
+  for (var m = 0; m < matches.length; m++) {
+    var item = matches[m];
+    var encName = encodeURIComponent(item.name);
+    html += '<div class="pr-item-opt" role="option" onmousedown="event.preventDefault(); selectPrCatalogItem(' + idx + ', decodeURIComponent(\'' + encName + '\'))" onclick="selectPrCatalogItem(' + idx + ', decodeURIComponent(\'' + encName + '\'))">';
+    html += '  <div style="min-width:0;flex:1;word-break:break-word;"><strong>' + escapeHtml(item.name) + '</strong>' + (item.spec ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(item.spec) + '</span>') : '') + '</div>';
+    html += '  <div style="text-align:right;flex-shrink:0;"><span class="pr-uom-badge">' + escapeHtml(item.uom) + '</span>' + (item.defaultRate > 0 ? ('<div style="font-size:10.5px;color:var(--slate);font-family:var(--font-mono);margin-top:2px;">' + formatInr(item.defaultRate) + '</div>') : '') + '</div>';
+    html += '</div>';
+  }
+  dd.innerHTML = html;
+  dd.classList.add('is-open');
+  positionActivePrItemDropdown();
+}
+
+function scheduleClosePrItemDropdown(idx) {
+  clearTimeout(prDropdownCloseTimer);
+  prDropdownCloseTimer = setTimeout(function() {
+    if (prDropdownPointerDown) return;
+    if (activePrDropdownIdx === idx) {
+      var inp = document.getElementById('prf-item-name-' + idx);
+      if (inp && document.activeElement === inp) return;
+    }
+    closePrItemDropdown();
+  }, 180);
+}
+
+function onPrItemSearchInput(idx, val) {
+  if (!PrFormState.items[idx]) return;
+  PrFormState.items[idx].itemName = val;
+  openPrItemDropdown(idx);
+  recalcPrFormTotals();
+}
+
+function selectPrCatalogItem(idx, itemName) {
+  var it = PrFormState.items[idx];
+  if (!it) return;
+  var found = null;
+  for (var i = 0; i < PrFormState.catalog.length; i++) {
+    if (PrFormState.catalog[i].name === itemName) { found = PrFormState.catalog[i]; break; }
+  }
+  it.itemName = itemName;
+  if (found) {
+    it.uom = found.uom || it.uom || 'Nos';
+    if ((!it.rate || Number(it.rate) === 0) && found.defaultRate > 0) {
+      it.rate = found.defaultRate;
+    }
+    if (!it.specification && found.spec) {
+      it.specification = found.spec;
+    }
+  }
+  closePrItemDropdown();
+  renderPrFormItemRows();
+}
+
+function blockNonIntegerQtyKey(e) {
+  if (!e) return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  var allowed = ['Backspace', 'Delete', 'Tab', 'Escape', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'];
+  if (allowed.indexOf(e.key) !== -1) return;
+  if (!/^[0-9]$/.test(e.key)) e.preventDefault();
+}
+
+function onPrItemQtyInput(idx, inputEl) {
+  if (!inputEl) return;
+  var raw = String(inputEl.value || '');
+  var cleaned = raw.replace(/[^0-9]/g, '');
+  if (raw !== cleaned) inputEl.value = cleaned;
+  onPrItemFieldChange(idx, 'quantity', cleaned);
+}
+
+function formatPrUnitPriceExpr(rate, qty) {
+  if (rate === '' || rate === null || rate === undefined) return '';
+  var r = Number(rate);
+  if (!isFinite(r) || r < 0) return '';
+  var q = Math.max(0, Math.round(Number(qty) || 0));
+  return formatInr(r) + ' × ' + q.toLocaleString('en-IN', { maximumFractionDigits: 0 });
+}
+
+function updatePrRowDisplay(idx) {
+  var it = PrFormState.items[idx];
+  if (!it) return;
+  var exprEl = document.getElementById('prf-item-expr-' + idx);
+  if (exprEl) {
+    exprEl.textContent = formatPrUnitPriceExpr(it.rate, it.quantity);
+  }
+  var amtCell = document.getElementById('prf-item-amt-' + idx);
+  if (amtCell) {
+    var qtyVal = Math.max(0, Math.round(Number(it.quantity) || 0));
+    var rateVal = (it.rate === '' || it.rate === null || it.rate === undefined) ? 0 : (Number(it.rate) || 0);
+    var lineAmt = Math.round(qtyVal * rateVal * 100) / 100;
+    amtCell.textContent = formatInr(lineAmt);
+  }
+}
+
+function onPrItemFieldChange(idx, field, val) {
+  var it = PrFormState.items[idx];
+  if (!it) return;
+  if (field === 'quantity') {
+    var str = String(val === null || val === undefined ? '' : val).trim();
+    if (str === '') {
+      it.quantity = '';
+    } else if (/^[0-9]+$/.test(str)) {
+      it.quantity = parseInt(str, 10);
+    } else {
+      var qNum = Number(str);
+      it.quantity = isFinite(qNum) ? qNum : '';
+    }
+    updatePrRowDisplay(idx);
+  } else if (field === 'rate') {
+    var num = Number(val);
+    it.rate = (val === '' || !isFinite(num)) ? '' : num;
+    updatePrRowDisplay(idx);
+  } else {
+    it[field] = val;
+  }
+  recalcPrFormTotals();
+}
+
+function recalcPrFormTotals() {
+  var box = document.getElementById('prf-bill-totals');
+  if (!box) return;
+  var items = PrFormState.items || [];
+  var lineCount = items.length;
+  var totalQty = 0;
+  var grandTotal = 0;
+  for (var i = 0; i < items.length; i++) {
+    var q = Math.max(0, Math.round(Number(items[i].quantity) || 0));
+    var r = Math.max(0, Number(items[i].rate) || 0);
+    var amt = Math.round(q * r * 100) / 100;
+    totalQty += q;
+    grandTotal = Math.round((grandTotal + amt) * 100) / 100;
+  }
+  box.innerHTML =
+    '<div class="pr-total-box"><div class="pr-total-label">Item Lines</div><div class="pr-total-val">' + lineCount + '</div></div>' +
+    '<div class="pr-total-box"><div class="pr-total-label">Total Quantity</div><div class="pr-total-val">' + totalQty.toLocaleString('en-IN', { maximumFractionDigits: 0 }) + '</div></div>' +
+    '<div class="pr-total-box is-grand"><div class="pr-total-label">Estimated Grand Total</div><div class="pr-total-val">' + formatInr(grandTotal) + '</div></div>';
+}
+
+function buildPrFormSnapshot() {
+  var g = function(id) { var el = document.getElementById(id); return el ? el.value : ''; };
+  var deptEl = document.getElementById('prf-dept');
+  var deptLabel = (deptEl && deptEl.selectedOptions && deptEl.selectedOptions[0]) ? deptEl.selectedOptions[0].textContent : g('prf-dept');
+  var attFileEl = document.getElementById('prf-att-file');
+  var attName = g('prf-att-name') || (attFileEl && attFileEl.files && attFileEl.files[0] ? attFileEl.files[0].name : '') || g('prf-att-url');
+
+  var items = (PrFormState.items || []).map(function(it) {
+    var q = Math.max(0, Math.round(Number(it.quantity) || 0));
+    var r = Math.round((Number(it.rate) || 0) * 100) / 100;
+    return {
+      itemName: String(it.itemName || '').trim(),
+      specification: String(it.specification || '').trim(),
+      uom: String(it.uom || 'Nos').trim() || 'Nos',
+      quantity: q,
+      rate: r,
+      amount: Math.round(q * r * 100) / 100
+    };
+  });
+  var totalQty = 0;
+  var grandTotal = 0;
+  for (var i = 0; i < items.length; i++) {
+    totalQty += items[i].quantity;
+    grandTotal = Math.round((grandTotal + items[i].amount) * 100) / 100;
+  }
+
+  return {
+    prId: g('prf-prid') || 'DRAFT',
+    department: g('prf-dept'),
+    departmentLabel: deptLabel,
+    category: g('prf-cat'),
+    neededByDate: g('prf-needby'),
+    reason: g('prf-reason'),
+    attachmentName: attName,
+    attachmentUrl: g('prf-att-url'),
+    status: (PrFormState.existing && PrFormState.existing.status) ? PrFormState.existing.status : 'Draft',
+    requesterName: (PrFormState.existing && PrFormState.existing.requesterName) || (AppState.user && AppState.user.name) || 'Requester',
+    requesterEmail: (PrFormState.existing && PrFormState.existing.requesterEmail) || (AppState.user && AppState.user.email) || '',
+    approvedBy: (PrFormState.existing && PrFormState.existing.approvedBy) || '',
+    approvedAt: (PrFormState.existing && PrFormState.existing.approvedAt) || '',
+    items: items,
+    totalQuantity: totalQty,
+    estimatedTotal: grandTotal
+  };
 }
 
 function submitPurchaseRequestForm(fromDeptFlag, submitNow) {
   var g = function(id) { var el = document.getElementById(id); return el ? el.value : ''; };
+  var errBox = document.getElementById('pr-form-err');
+  if (errBox) errBox.style.display = 'none';
+  var showErr = function(msg) {
+    if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; }
+    showToast(msg, 'error');
+  };
+
+  var dept = String(g('prf-dept') || '').trim();
+  var cat = String(g('prf-cat') || '').trim();
+  var dateCheck = validatePrNeededByDate(false);
+  var needBy = dateCheck.value;
+  var reason = String(g('prf-reason') || '').trim();
+  if (!dept) { showErr('Please select a Department.'); return; }
+  if (!cat) { showErr('Please select a Category.'); return; }
+  if (!dateCheck.ok) {
+    var needByEl = document.getElementById('prf-needby');
+    if (needByEl) needByEl.focus();
+    showErr(dateCheck.message || 'Please select today or a future Need By Date.');
+    return;
+  }
+  if (!reason) { showErr('Please enter a Justification / Reason.'); return; }
+
+  var rawItems = PrFormState.items || [];
+  var validItems = [];
+  for (var i = 0; i < rawItems.length; i++) {
+    var it = rawItems[i];
+    var name = String(it.itemName || '').trim();
+    var rawQty = it.quantity;
+    var qty = Number(rawQty);
+    var rate = Number(it.rate);
+    var isBlankRow = (!name && (rawQty === '' || qty === 1 || qty === 0) && (!rate || rate === 0) && rawItems.length > 1);
+    if (isBlankRow) continue;
+    if (!name) { showErr('Row ' + (i + 1) + ': Please select or enter an Item name.'); return; }
+    if (rawQty === '' || rawQty === null || rawQty === undefined || !isFinite(qty) || Math.floor(qty) !== qty || qty < 1) { showErr('Row ' + (i + 1) + ': Quantity must be a whole number of at least 1.'); return; }
+    if (!isFinite(rate) || rate < 0) { showErr('Row ' + (i + 1) + ': Unit Price cannot be negative.'); return; }
+    var rQty = Math.round(qty);
+    var rRate = Math.round(rate * 100) / 100;
+    validItems.push({
+      itemName: name,
+      specification: String(it.specification || '').trim(),
+      uom: String(it.uom || 'Nos').trim() || 'Nos',
+      quantity: rQty,
+      rate: rRate,
+      amount: Math.round(rQty * rRate * 100) / 100
+    });
+  }
+  if (validItems.length === 0) {
+    showErr('Please add at least one complete item row before saving or submitting.');
+    return;
+  }
+
   var doSubmit = (submitNow === undefined) ? true : Boolean(submitNow);
+  var totalQty = 0;
+  var grandTotal = 0;
+  for (var j = 0; j < validItems.length; j++) {
+    totalQty += validItems[j].quantity;
+    grandTotal = Math.round((grandTotal + validItems[j].amount) * 100) / 100;
+  }
+  var summaryTitle = validItems.length === 1
+    ? validItems[0].itemName
+    : (validItems[0].itemName + ' (+' + (validItems.length - 1) + ' more)');
+
   google.script.run
     .withSuccessHandler(function(res) {
       if (!res || !res.ok) {
-        var msg = (res && res.error) ? res.error.message : 'Unable to save Purchase Request.';
-        var errBox = document.getElementById('pr-form-err');
-        if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; }
-        showToast(msg, 'error');
+        showErr((res && res.error) ? res.error.message : 'Unable to save Purchase Request.');
         return;
       }
       closeMouldModal();
@@ -7347,23 +8135,341 @@ function submitPurchaseRequestForm(fromDeptFlag, submitNow) {
       if (fromDeptFlag === '1') loadDeptPrView();
       else reloadActivePurchaseUi(res.message || 'Purchase Request saved.', 'success');
     })
-    .withFailureHandler(function(err) { showToast('Error: ' + err.message, 'error'); })
+    .withFailureHandler(function(err) { showErr('Error: ' + err.message); })
     .api_savePurchaseRequest({
       prId: g('prf-prid'),
-      department: g('prf-dept'),
-      category: g('prf-cat'),
-      itemTitle: g('prf-title'),
-      specification: g('prf-spec'),
-      quantity: g('prf-qty'),
-      uom: g('prf-uom'),
-      estimatedUnitPrice: g('prf-est'),
-      neededByDate: g('prf-needby'),
-      reason: g('prf-reason'),
+      department: dept,
+      category: cat,
+      itemTitle: summaryTitle,
+      specification: validItems.map(function(x) { return x.itemName + ' × ' + x.quantity + ' ' + x.uom; }).join('; '),
+      quantity: totalQty,
+      uom: validItems.length === 1 ? validItems[0].uom : 'Mixed',
+      estimatedUnitPrice: validItems.length === 1 ? validItems[0].rate : (totalQty > 0 ? Math.round((grandTotal / totalQty) * 100) / 100 : 0),
+      estimatedTotal: grandTotal,
+      items: validItems,
+      neededByDate: needBy,
+      reason: reason,
       attachmentUrl: g('prf-att-url'),
       attachmentFileId: g('prf-att-id'),
       attachmentName: g('prf-att-name'),
       submitNow: doSubmit
     }, AppState.sessionToken);
+}
+
+function downloadPurchaseRequestPdfFromForm() {
+  var snap = buildPrFormSnapshot();
+  if (!snap.items || snap.items.length === 0 || !snap.items.some(function(it) { return it.itemName; })) {
+    var errBox = document.getElementById('pr-form-err');
+    var msg = 'Add at least one item before downloading the Purchase Request PDF.';
+    if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; }
+    showToast(msg, 'error');
+    return;
+  }
+  generatePurchaseRequestPdf(snap);
+}
+
+function downloadSavedPrPdf(prId) {
+  var pr = DeptPrState.prById[prId] || PurchaseBillsState.prById[prId];
+  if (!pr) return;
+  var items = (Array.isArray(pr.items) && pr.items.length > 0) ? pr.items : [{
+    itemName: pr.itemTitle || 'Item',
+    specification: pr.specification || '',
+    uom: pr.uom || 'Nos',
+    quantity: Number(pr.quantity || 0),
+    rate: Number(pr.estimatedUnitPrice || 0),
+    amount: Number(pr.estimatedTotal || 0)
+  }];
+  var totalQty = 0;
+  var grandTotal = 0;
+  for (var i = 0; i < items.length; i++) {
+    totalQty += Number(items[i].quantity || 0);
+    grandTotal += Number(items[i].amount !== undefined ? items[i].amount : (Number(items[i].quantity || 0) * Number(items[i].rate || 0)));
+  }
+  generatePurchaseRequestPdf({
+    prId: pr.prId,
+    department: pr.department,
+    departmentLabel: pr.department,
+    category: pr.category,
+    neededByDate: pr.neededByDate,
+    reason: pr.reason,
+    attachmentName: pr.attachmentName || pr.attachmentUrl || '',
+    status: pr.status || 'Draft',
+    requesterName: pr.requesterName || '',
+    requesterEmail: pr.requesterEmail || '',
+    approvedBy: pr.approvedBy || '',
+    approvedAt: pr.approvedAt || '',
+    items: items,
+    totalQuantity: Math.round(totalQty),
+    estimatedTotal: Math.round(grandTotal * 100) / 100
+  });
+}
+
+function formatPdfCurrency(val) {
+  var num = Number(val || 0);
+  if (!isFinite(num)) num = 0;
+  return 'Rs. ' + num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function generatePurchaseRequestPdf(prData) {
+  var logoImg = document.querySelector('img.ktpl-brand-logo');
+  var logoSrc = logoImg ? logoImg.src : '';
+  var loadJsPdf = function() {
+    if (window.jspdf && window.jspdf.jsPDF) return Promise.resolve(window.jspdf.jsPDF);
+    return new Promise(function(resolve, reject) {
+      var s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js';
+      s.onload = function() {
+        if (window.jspdf && window.jspdf.jsPDF) resolve(window.jspdf.jsPDF);
+        else reject(new Error('jsPDF unavailable'));
+      };
+      s.onerror = function() { reject(new Error('Failed to load jsPDF')); };
+      document.head.appendChild(s);
+    });
+  };
+
+  loadJsPdf().then(function(JsPDF) {
+    var doc = new JsPDF({ unit: 'pt', format: 'a4' });
+    var pageW = doc.internal.pageSize.getWidth();
+    var margin = 40;
+    var usableW = pageW - margin * 2;
+    var y = 36;
+
+    // Header band (strict two-column layout so brand & title never overlap)
+    var headerH = 82;
+    doc.setFillColor(236, 254, 234);
+    doc.setDrawColor(196, 216, 200);
+    doc.rect(margin, y, usableW, headerH, 'FD');
+
+    var textStartX = margin + 12;
+    if (logoSrc && logoSrc.indexOf('data:image/') === 0) {
+      try {
+        doc.addImage(logoSrc, 'JPEG', margin + 12, y + 14, 42, 52);
+        textStartX = margin + 64;
+      } catch (eImg) {}
+    }
+
+    var leftMaxW = 245;
+    doc.setTextColor(12, 97, 34);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    var brandLines = doc.splitTextToSize('KARTHIGEYA TOOLROOM PRIVATE LIMITED (KTPL)', leftMaxW);
+    doc.text(brandLines, textStartX, y + 24);
+
+    var subY = y + 24 + brandLines.length * 13 + 2;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(62, 77, 65);
+    var subLines = doc.splitTextToSize('Internal Material & Service Requisition (Not a Supplier Invoice)', leftMaxW);
+    doc.text(subLines, textStartX, subY);
+
+    var rightEdge = pageW - margin - 14;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(14);
+    doc.setTextColor(16, 31, 19);
+    doc.text('PURCHASE REQUEST', rightEdge, y + 27, { align: 'right' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(62, 77, 65);
+    doc.text('Request No: ' + String(prData.prId || 'DRAFT'), rightEdge, y + 45, { align: 'right' });
+    doc.text('Status: ' + String(prData.status || 'Draft'), rightEdge, y + 60, { align: 'right' });
+
+    y += headerH + 14;
+
+    // Request Details box (clean two-column grid with wrapped values)
+    var midX = margin + usableW / 2 + 6;
+    var leftValW = (midX - margin - 16) - 76;
+    var rightValW = (pageW - margin - 12) - (midX + 86);
+
+    doc.setFontSize(8.5);
+    var deptLines = doc.splitTextToSize(String(prData.departmentLabel || prData.department || '—'), leftValW);
+    var catLines = doc.splitTextToSize(String(prData.category || '—'), leftValW);
+    var reqLines = doc.splitTextToSize(String(prData.requesterName || prData.requesterEmail || '—'), leftValW);
+    var attLines = doc.splitTextToSize(String(prData.attachmentName || 'None attached'), rightValW);
+
+    var row1H = Math.max(16, deptLines.length * 11 + 4);
+    var row2H = Math.max(16, catLines.length * 11 + 4);
+    var row3H = Math.max(16, Math.max(reqLines.length, attLines.length) * 11 + 4);
+    var detailsH = 16 + row1H + row2H + row3H + 6;
+
+    doc.setDrawColor(215, 224, 218);
+    doc.setFillColor(248, 250, 248);
+    doc.rect(margin, y, usableW, detailsH, 'FD');
+
+    var dy = y + 18;
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(62, 77, 65);
+    doc.text('Department:', margin + 12, dy);
+    doc.text('Need By Date:', midX, dy);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(16, 31, 19);
+    doc.text(deptLines, margin + 84, dy);
+    doc.text(String(prData.neededByDate || '—'), midX + 86, dy);
+
+    dy += row1H;
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(62, 77, 65);
+    doc.text('Category:', margin + 12, dy);
+    doc.text('Generated On:', midX, dy);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(16, 31, 19);
+    doc.text(catLines, margin + 84, dy);
+    doc.text(new Date().toISOString().slice(0, 10), midX + 86, dy);
+
+    dy += row2H;
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(62, 77, 65);
+    doc.text('Requester:', margin + 12, dy);
+    doc.text('Attachment:', midX, dy);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(16, 31, 19);
+    doc.text(reqLines, margin + 84, dy);
+    doc.text(attLines, midX + 86, dy);
+
+    y += detailsH + 14;
+
+    // Justification
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(62, 77, 65);
+    doc.text('Justification / Business Reason:', margin, y);
+    y += 13;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(16, 31, 19);
+    var justLines = doc.splitTextToSize(String(prData.reason || '—'), usableW);
+    doc.text(justLines, margin, y);
+    y += justLines.length * 12 + 12;
+
+    // Item Table Header (aligned columns: #, Item, UOM, Qty, Rate, Amount)
+    var colX = [margin, margin + 24, margin + 210, margin + 252, margin + 298, margin + 412, pageW - margin];
+    var drawTableHeader = function() {
+      doc.setFillColor(12, 97, 34);
+      doc.rect(margin, y, usableW, 24, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(255, 255, 255);
+      doc.text('#', colX[0] + 7, y + 15);
+      doc.text('ITEM & SPECIFICATION', colX[1] + 6, y + 15);
+      doc.text('UOM', colX[2] + 6, y + 15);
+      doc.text('QTY', colX[4] - 6, y + 15, { align: 'right' });
+      doc.text('UNIT PRICE (INR)', colX[5] - 6, y + 15, { align: 'right' });
+      doc.text('AMOUNT (INR)', colX[6] - 8, y + 15, { align: 'right' });
+      y += 24;
+    };
+
+    drawTableHeader();
+    var validRows = (prData.items || []).filter(function(it) { return it && it.itemName; });
+    for (var i = 0; i < validRows.length; i++) {
+      var it = validRows[i];
+      var descTxt = String(it.itemName || '') + (it.specification ? ('\n' + it.specification) : '');
+      var descLines = doc.splitTextToSize(descTxt, colX[2] - colX[1] - 12);
+      var rowH = Math.max(24, descLines.length * 11 + 12);
+      if (y + rowH > 720) {
+        doc.addPage();
+        y = 40;
+        drawTableHeader();
+      }
+      if (i % 2 === 1) {
+        doc.setFillColor(248, 250, 248);
+        doc.rect(margin, y, usableW, rowH, 'F');
+      }
+      doc.setDrawColor(215, 224, 218);
+      doc.rect(margin, y, usableW, rowH, 'S');
+      for (var c = 1; c < colX.length - 1; c++) {
+        doc.line(colX[c], y, colX[c], y + rowH);
+      }
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(16, 31, 19);
+      doc.text(String(i + 1), colX[0] + 7, y + 15);
+      doc.text(descLines, colX[1] + 6, y + 15);
+      doc.text(String(it.uom || 'Nos'), colX[2] + 6, y + 15);
+      doc.text(Math.round(Number(it.quantity || 0)).toLocaleString('en-IN', { maximumFractionDigits: 0 }), colX[4] - 6, y + 15, { align: 'right' });
+      var qtyInt = Math.round(Number(it.quantity || 0));
+      doc.text(formatPdfCurrency(it.rate || 0) + ' x ' + qtyInt.toLocaleString('en-IN', { maximumFractionDigits: 0 }), colX[5] - 6, y + 15, { align: 'right' });
+      doc.setFont('helvetica', 'bold');
+      doc.text(formatPdfCurrency(it.amount || 0), colX[6] - 8, y + 15, { align: 'right' });
+      y += rowH;
+    }
+
+    y += 14;
+    if (y + 165 > 790) { doc.addPage(); y = 40; }
+
+    // Totals Summary Box
+    doc.setFillColor(236, 254, 234);
+    doc.setDrawColor(196, 216, 200);
+    doc.rect(margin, y, usableW, 56, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(62, 77, 65);
+    doc.text('ITEM LINES: ' + validRows.length, margin + 14, y + 21);
+    doc.text('TOTAL QUANTITY: ' + Math.round(Number(prData.totalQuantity || 0)).toLocaleString('en-IN', { maximumFractionDigits: 0 }), margin + 125, y + 21);
+
+    doc.setTextColor(12, 97, 34);
+    doc.setFontSize(11);
+    doc.text('ESTIMATED GRAND TOTAL: ' + formatPdfCurrency(prData.estimatedTotal || 0), pageW - margin - 14, y + 22, { align: 'right' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(62, 77, 65);
+    var footerAtt = doc.splitTextToSize('Supporting Attachment: ' + String(prData.attachmentName || 'None attached'), usableW - 28);
+    doc.text(footerAtt[0], margin + 14, y + 42);
+
+    y += 72;
+
+    // Approval & Authorization Details Box
+    doc.setDrawColor(215, 224, 218);
+    doc.rect(margin, y, usableW, 88, 'S');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(16, 31, 19);
+    doc.text('APPROVAL & AUTHORIZATION DETAILS', margin + 12, y + 17);
+    doc.line(margin, y + 25, pageW - margin, y + 25);
+
+    var boxW = usableW / 3;
+    doc.line(margin + boxW, y + 25, margin + boxW, y + 88);
+    doc.line(margin + boxW * 2, y + 25, margin + boxW * 2, y + 88);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(62, 77, 65);
+    doc.text('Requested By', margin + 12, y + 39);
+    doc.text('Finance Review', margin + boxW + 12, y + 39);
+    doc.text('Approved By', margin + boxW * 2 + 12, y + 39);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(16, 31, 19);
+    var reqNameTrunc = doc.splitTextToSize(String(prData.requesterName || ''), boxW - 24)[0] || '';
+    var appNameTrunc = doc.splitTextToSize(String(prData.approvedBy || ''), boxW - 24)[0] || '';
+    if (reqNameTrunc) doc.text(reqNameTrunc, margin + 12, y + 53);
+    if (appNameTrunc) doc.text(appNameTrunc, margin + boxW * 2 + 12, y + 53);
+
+    doc.setDrawColor(190, 200, 194);
+    doc.line(margin + 12, y + 73, margin + boxW - 14, y + 73);
+    doc.line(margin + boxW + 12, y + 73, margin + boxW * 2 - 14, y + 73);
+    doc.line(margin + boxW * 2 + 12, y + 73, margin + usableW - 14, y + 73);
+
+    doc.setFontSize(7.5);
+    doc.setTextColor(62, 77, 65);
+    doc.text('Signature / Date', margin + 12, y + 83);
+    doc.text('Signature / Date', margin + boxW + 12, y + 83);
+    doc.text('Date: ' + String((prData.approvedAt || '').split('T')[0] || '________'), margin + boxW * 2 + 12, y + 83);
+
+    var safeFile = 'Purchase_Request_' + String(prData.prId || 'DRAFT').replace(/[^A-Za-z0-9_-]/g, '_') + '.pdf';
+    doc.save(safeFile);
+    showToast('Downloaded ' + safeFile, 'success');
+  }).catch(function() {
+    var rowsHtml = (prData.items || []).filter(function(it) { return it && it.itemName; }).map(function(it, idx) {
+      return '<tr><td>' + (idx + 1) + '</td><td><strong>' + escapeHtml(it.itemName) + '</strong>' + (it.specification ? ('<br><small>' + escapeHtml(it.specification) + '</small>') : '') + '</td><td>' + escapeHtml(it.uom || 'Nos') + '</td><td style="text-align:right;">' + Math.round(Number(it.quantity || 0)).toLocaleString('en-IN', { maximumFractionDigits: 0 }) + '</td><td style="text-align:right;white-space:nowrap;">' + formatInr(it.rate) + ' &times; ' + Math.round(Number(it.quantity || 0)).toLocaleString('en-IN', { maximumFractionDigits: 0 }) + '</td><td style="text-align:right;"><strong>' + formatInr(it.amount) + '</strong></td></tr>';
+    }).join('');
+    var win = window.open('', '_blank', 'width=860,height=720');
+    if (!win) { showToast('Pop-up blocked. Allow pop-ups to print/save PDF.', 'error'); return; }
+    win.document.write('<!doctype html><html><head><title>Purchase Request - ' + escapeHtml(prData.prId) + '</title><style>body{font-family:Arial,sans-serif;padding:28px;color:#101f13;}table{width:100%;border-collapse:collapse;margin-top:14px;}th,td{border:1px solid #d1d5db;padding:8px;font-size:12px;text-align:left;}th{background:#0c6122;color:#fff;}.box{background:#ecfeea;border:1px solid #c4d8c8;padding:12px;margin-top:12px;}</style></head><body><h2>KARTHIGEYA TOOLROOM PRIVATE LIMITED (KTPL) — PURCHASE REQUEST</h2><p><strong>Request No:</strong> ' + escapeHtml(prData.prId) + ' | <strong>Department:</strong> ' + escapeHtml(prData.departmentLabel || prData.department) + ' | <strong>Category:</strong> ' + escapeHtml(prData.category) + ' | <strong>Need By Date:</strong> ' + escapeHtml(prData.neededByDate || '—') + ' | <strong>Status:</strong> ' + escapeHtml(prData.status) + '</p><p><strong>Justification:</strong> ' + escapeHtml(prData.reason || '—') + '</p><p><strong>Supporting Attachment:</strong> ' + escapeHtml(prData.attachmentName || 'None attached') + '</p><table><thead><tr><th>#</th><th>Item</th><th>UOM</th><th>Qty</th><th>Unit Price (₹)</th><th>Amount (₹)</th></tr></thead><tbody>' + rowsHtml + '</tbody></table><div class="box"><strong>Item Lines:</strong> ' + (prData.items || []).length + ' | <strong>Total Quantity:</strong> ' + Math.round(Number(prData.totalQuantity || 0)).toLocaleString('en-IN', { maximumFractionDigits: 0 }) + ' | <strong>Estimated Grand Total:</strong> ' + formatInr(prData.estimatedTotal) + '</div><div style="margin-top:28px;display:flex;justify-content:space-between;font-size:12px;"><div>Requested By: ____________</div><div>Finance Review: ____________</div><div>Approved By: ____________</div></div><script>window.print();<\/script></body></html>');
+    win.document.close();
+  });
 }
 
 function openPrDetailReviewModal(prId) {
@@ -7390,14 +8496,15 @@ function openPrDetailReviewModal(prId) {
   html += '<div class="bom-readonly-box"><div class="bom-readonly-grid">';
   html += '  <div><div class="bom-readonly-label">Department / Category</div>' + escapeHtml(pr.department + ' · ' + pr.category) + '</div>';
   html += '  <div><div class="bom-readonly-label">Requester</div>' + escapeHtml(pr.requesterName || '') + '<br><span style="font-size:11px;color:var(--slate);">' + escapeHtml(pr.requesterEmail) + '</span></div>';
-  html += '  <div><div class="bom-readonly-label">Item &amp; Specification</div><strong>' + escapeHtml(pr.itemTitle) + '</strong><br>' + escapeHtml(pr.specification || '—') + '</div>';
-  html += '  <div><div class="bom-readonly-label">Quantity &amp; Needed By</div>' + escapeHtml(pr.quantity + ' ' + (pr.uom || 'Nos')) + ' · Need: ' + escapeHtml(pr.neededByDate || '—') + '</div>';
+  html += '  <div><div class="bom-readonly-label">Need By Date</div>' + escapeHtml(pr.neededByDate || '—') + '</div>';
   html += '  <div><div class="bom-readonly-label">PR Estimate (Separate)</div><strong>' + formatInr(pr.estimatedTotal || 0) + '</strong></div>';
   html += '  <div><div class="bom-readonly-label">Current Status</div><span class="bom-status-pill ' + getPrStatusPillClass(pr.status) + '">' + escapeHtml(pr.status) + '</span></div>';
   if (pr.linkedPoRef) html += '  <div><div class="bom-readonly-label">Linked PO</div><code>' + escapeHtml(pr.linkedPoRef) + '</code> (' + formatInr(pr.poCommittedAmount || 0) + ')</div>';
   if (pr.linkedBillIds && pr.linkedBillIds.length > 0) html += '  <div><div class="bom-readonly-label">Linked Bills</div>' + escapeHtml(pr.linkedBillIds.join(', ')) + ' (Billed: ' + formatInr(pr.billedAmountTotal || 0) + ', Paid: ' + formatInr(pr.paidAmountTotal || 0) + ')</div>';
-  if (pr.attachmentUrl) html += '  <div><div class="bom-readonly-label">Supporting Document</div><a href="' + escapeHtml(pr.attachmentUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(pr.attachmentName || 'View Quote / Spec ↗') + '</a></div>';
+  if (pr.attachmentUrl || pr.attachmentName) html += '  <div><div class="bom-readonly-label">Supporting Document</div>' + (pr.attachmentUrl ? ('<a href="' + escapeHtml(pr.attachmentUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(pr.attachmentName || 'View Quote / Spec ↗') + '</a>') : escapeHtml(pr.attachmentName)) + '</div>';
   html += '</div><div style="margin-top:8px;font-size:12px;"><strong>Justification:</strong> ' + escapeHtml(pr.reason || '—') + (pr.financeReviewNotes ? ('<br><strong>Finance Notes:</strong> ' + escapeHtml(pr.financeReviewNotes)) : '') + '</div></div>';
+
+  html += renderPrItemsBreakdownHtml(pr);
 
   html += renderEntityStatusHistoryHtml('PR', pr.prId, false);
 
@@ -7444,8 +8551,11 @@ function openPrDetailReviewModal(prId) {
     html += '  <button class="button button-primary button-sm" onclick="executePrTransitionUi(decodeURIComponent(\'' + enc + '\'), \'Paid\')">Sync Paid</button>';
   }
   html += '</div></div>';
-  html += '<div style="display:flex;justify-content:flex-end;"><button class="button button-secondary button-sm" onclick="closeMouldModal()">Close</button></div>';
-  openMouldModalShell(html, '760px');
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">';
+  html += '  <button type="button" class="button button-secondary button-sm" onclick="downloadSavedPrPdf(decodeURIComponent(\'' + enc + '\'))">Download Request (PDF)</button>';
+  html += '  <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Close</button>';
+  html += '</div>';
+  openMouldModalShell(html, '780px');
 }
 
 function openPrTransitionModal(prId) {
@@ -7888,7 +8998,7 @@ function renderFinanceApprovalsWorkspaceView(data) {
   if (filteredItems.length === 0) {
     html += '<div class="empty-state-box" style="margin:20px;"><div class="empty-state-title">Queue Empty</div><div class="empty-state-desc">No live records in this queue match your filters. Demo Sample PDFs are isolated in the Purchase Bills Demo tab.</div></div>';
   } else if (qKey === 'pr-review') {
-    html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>PR ID / Needed By</th><th>Department / Requester</th><th>Item &amp; Spec</th><th>PO / Links</th><th style="text-align:right;">Estimate</th><th>Current Status</th><th>Next Action</th><th style="text-align:right;">Review / Actions</th></tr></thead><tbody>';
+    html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>PR ID / Need By Date</th><th>Department / Requester</th><th>Item &amp; Spec</th><th>PO / Links</th><th style="text-align:right;">Estimate</th><th>Current Status</th><th>Next Action</th><th style="text-align:right;">Review / Actions</th></tr></thead><tbody>';
     filteredItems.forEach(function(pr) {
       var encPr = encodeURIComponent(pr.prId);
       html += '<tr>';

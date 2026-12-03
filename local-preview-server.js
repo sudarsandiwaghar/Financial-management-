@@ -101,6 +101,8 @@ const mockUser = {
   role: 'ADMIN',
   roleLabel: 'ADMIN',
   isAdmin: true,
+  authenticated: true,
+  division: 'FINANCE',
   divisions: ['ALL'],
   allowedDivisions: ['ALL'],
   accessibleDivisions: ['PRODUCTION', 'QAQC', 'MAINTENANCE', 'SUPPLY_CHAIN', 'RND', 'HSE', 'FINANCE', 'HR', 'LOGISTICS', 'SALES', 'IT'],
@@ -130,6 +132,33 @@ const mockProjects = [
     ecnDetails: ''
   }
 ];
+
+const mockPurchaseRequests = [];
+let mockPrSeq = 1;
+
+const mockPurchaseCatalogs = {
+  poSources: [],
+  suppliers: [],
+  projects: mockProjects.map((p) => ({ projectId: p.projectId, projectName: p.projectName })),
+  moulds: [{ mouldNo: 'MLD-001', mouldName: 'Control Panel Mould', customer: 'CI0001' }],
+  bomItems: [
+    { stableKey: 'BOM-001', jobNumber: 'JOB-101', section: 'Tool Steel', itemNo: '1', description: 'P20 Tool Steel Block', material: 'P20', extendedCost: 280, approvalStatus: 'Approved' },
+    { stableKey: 'BOM-002', jobNumber: 'JOB-101', section: 'Hot Runner', itemNo: '2', description: 'Hot Runner Manifold System', material: 'H13', extendedCost: 48000, approvalStatus: 'Approved' }
+  ],
+  departments: [
+    { key: 'PRODUCTION', label: 'Production / Manufacturing', code: 'PM' },
+    { key: 'QAQC', label: 'Quality Assurance & QC (QA/QC)', code: 'QAQC' },
+    { key: 'MAINTENANCE', label: 'Maintenance & Engineering', code: 'ME' },
+    { key: 'SUPPLY_CHAIN', label: 'Supply Chain, Procurement & Stores', code: 'SCPS' },
+    { key: 'RND', label: 'R&D / Mould Design', code: 'RDPD' },
+    { key: 'HSE', label: 'Health, Safety & Environment (HSE)', code: 'HSE' },
+    { key: 'FINANCE', label: 'Finance & Accounts', code: 'FA' },
+    { key: 'HR', label: 'Human Resources (HR) & Admin', code: 'HRA' },
+    { key: 'LOGISTICS', label: 'Logistics, Dispatch & Distribution', code: 'LDD' },
+    { key: 'SALES', label: 'Sales, Marketing & Customer Relations', code: 'SMCR' },
+    { key: 'IT', label: 'IT & Automation', code: 'ITA' }
+  ]
+};
 
 function buildProjectsDashboardResponse(filters) {
   const f = filters || {};
@@ -371,7 +400,160 @@ function handleMockApi(fnName, args) {
     case 'api_getBomCostingData':
       return { ok: true, data: { items: [], validationOptions: {}, mappings: [] } };
     case 'api_getPurchaseBillsWorkspace':
-      return { ok: true, data: { bills: [], requests: [], policy: {}, summary: {} } };
+      return {
+        ok: true,
+        data: {
+          bills: [],
+          requests: mockPurchaseRequests.slice(),
+          payments: [],
+          auditLog: [],
+          policy: { porterCycleDays: 15, dueSoonWindowDays: 7, attachmentsFolderId: '' },
+          summary: {
+            totalBillsCount: 0,
+            awaitingReviewCount: 0,
+            totalBilledAmount: 0,
+            totalPaidAmount: 0,
+            totalRequestsCount: mockPurchaseRequests.length,
+            pendingPrCount: mockPurchaseRequests.filter((r) => r.status === 'Submitted' || r.status === 'Finance Review').length
+          },
+          catalogs: mockPurchaseCatalogs
+        }
+      };
+    case 'api_getDepartmentPurchaseRequests':
+      return {
+        ok: true,
+        data: {
+          isFinance: true,
+          department: 'ALL',
+          departmentLabel: 'Finance & Admin Scope',
+          requests: mockPurchaseRequests.slice(),
+          auditLog: [],
+          catalogs: mockPurchaseCatalogs
+        }
+      };
+    case 'api_savePurchaseRequest': {
+      const payload = args[0] || {};
+      const itemsIn = Array.isArray(payload.items) && payload.items.length > 0
+        ? payload.items
+        : (payload.itemTitle ? [{
+            itemName: String(payload.itemTitle).trim(),
+            specification: String(payload.specification || '').trim(),
+            uom: String(payload.uom || 'Nos').trim() || 'Nos',
+            quantity: Number(payload.quantity) || 0,
+            rate: Number(payload.estimatedUnitPrice) || 0
+          }] : []);
+      if (itemsIn.length === 0) {
+        return { ok: false, error: { code: 'INVALID_INPUT', message: 'At least one complete item row is required.' } };
+      }
+      const normalizedItems = [];
+      let totalQty = 0;
+      let estTotal = 0;
+      for (let i = 0; i < itemsIn.length; i++) {
+        const it = itemsIn[i];
+        const name = String(it.itemName || '').trim();
+        const rawQ = Number(it.quantity);
+        const r = Math.round((Number(it.rate) || 0) * 100) / 100;
+        if (!name) return { ok: false, error: { code: 'INVALID_INPUT', message: 'Item row ' + (i + 1) + ': Item name is required.' } };
+        if (!isFinite(rawQ) || Math.floor(rawQ) !== rawQ || rawQ < 1) {
+          return { ok: false, error: { code: 'INVALID_INPUT', message: 'Item row ' + (i + 1) + ': Quantity must be a whole number of at least 1.' } };
+        }
+        const q = Math.round(rawQ);
+        if (!isFinite(r) || r < 0) return { ok: false, error: { code: 'INVALID_INPUT', message: 'Item row ' + (i + 1) + ': Unit Price cannot be negative.' } };
+        const amt = Math.round(q * r * 100) / 100;
+        totalQty += q;
+        estTotal = Math.round((estTotal + amt) * 100) / 100;
+        normalizedItems.push({
+          itemName: name,
+          specification: String(it.specification || '').trim(),
+          uom: String(it.uom || 'Nos').trim() || 'Nos',
+          quantity: q,
+          rate: r,
+          amount: amt
+        });
+      }
+      if (!String(payload.reason || '').trim()) {
+        return { ok: false, error: { code: 'INVALID_INPUT', message: 'Business justification / reason is required.' } };
+      }
+      const rawNeedBy = String(payload.neededByDate || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(rawNeedBy)) {
+        return { ok: false, error: { code: 'INVALID_INPUT', message: 'Valid Need By Date (YYYY-MM-DD) is required.' } };
+      }
+      const nowLocal = new Date();
+      const todayLocalIso = nowLocal.getFullYear() + '-' + String(nowLocal.getMonth() + 1).padStart(2, '0') + '-' + String(nowLocal.getDate()).padStart(2, '0');
+      if (rawNeedBy < todayLocalIso) {
+        return { ok: false, error: { code: 'INVALID_INPUT', message: 'Need By Date cannot be in the past. Please select today (' + todayLocalIso + ') or a future date.' } };
+      }
+      const existingIdx = payload.prId ? mockPurchaseRequests.findIndex((r) => r.prId === payload.prId) : -1;
+      const existing = existingIdx >= 0 ? mockPurchaseRequests[existingIdx] : null;
+      const prId = existing ? existing.prId : ('PR-' + String(mockPrSeq++).padStart(4, '0'));
+      const submitNow = Boolean(payload.submitNow);
+      const status = submitNow ? 'Submitted' : (existing ? existing.status : 'Draft');
+      const nowIso = new Date().toISOString();
+      const summaryTitle = normalizedItems.length === 1
+        ? normalizedItems[0].itemName
+        : (normalizedItems[0].itemName + ' (+' + (normalizedItems.length - 1) + ' more)');
+      const record = {
+        prId,
+        department: payload.department || 'FINANCE',
+        requesterEmail: mockUser.email,
+        requesterName: mockUser.name,
+        category: payload.category || 'OTHER',
+        itemTitle: summaryTitle,
+        specification: normalizedItems.map((x) => x.itemName + ' × ' + x.quantity + ' ' + x.uom).join('; '),
+        quantity: totalQty,
+        uom: normalizedItems.length === 1 ? normalizedItems[0].uom : 'Mixed',
+        estimatedUnitPrice: normalizedItems.length === 1 ? normalizedItems[0].rate : (totalQty > 0 ? Math.round((estTotal / totalQty) * 100) / 100 : 0),
+        estimatedTotal: estTotal,
+        items: normalizedItems,
+        itemCount: normalizedItems.length,
+        totalQuantity: totalQty,
+        currency: 'INR',
+        reason: String(payload.reason || '').trim(),
+        neededByDate: String(payload.neededByDate || '').trim(),
+        status,
+        attachmentFileId: payload.attachmentFileId || '',
+        attachmentUrl: payload.attachmentUrl || '',
+        attachmentName: payload.attachmentName || '',
+        createdAt: existing ? existing.createdAt : nowIso,
+        updatedAt: nowIso,
+        statusHistory: existing ? existing.statusHistory : []
+      };
+      if (existingIdx >= 0) mockPurchaseRequests[existingIdx] = record;
+      else mockPurchaseRequests.unshift(record);
+      return { ok: true, data: record, message: 'Purchase Request ' + prId + ' (' + status + ') saved.' };
+    }
+    case 'api_transitionPurchaseRequest': {
+      const payload = args[0] || {};
+      const pr = mockPurchaseRequests.find((r) => r.prId === payload.prId);
+      if (!pr) return { ok: false, error: { code: 'NOT_FOUND', message: 'Purchase Request not found.' } };
+      pr.status = payload.targetStatus || 'Submitted';
+      pr.updatedAt = new Date().toISOString();
+      return { ok: true, data: pr, message: 'Purchase Request ' + pr.prId + ' updated to ' + pr.status + '.' };
+    }
+    case 'api_deletePurchaseRequest': {
+      const prId = String(args[0] || '').trim();
+      const idx = mockPurchaseRequests.findIndex((r) => r.prId === prId);
+      if (idx === -1) return { ok: false, error: { code: 'NOT_FOUND', message: 'Purchase Request not found.' } };
+      const pr = mockPurchaseRequests[idx];
+      if (pr.status !== 'Draft') {
+        return { ok: false, error: { code: 'INVALID_STATUS', message: 'Only Draft Purchase Requests can be deleted.' } };
+      }
+      mockPurchaseRequests.splice(idx, 1);
+      return { ok: true, data: { prId }, message: 'Draft Purchase Request ' + prId + ' deleted.' };
+    }
+    case 'api_uploadPurchaseAttachment': {
+      const payload = args[0] || {};
+      const fileName = String(payload.fileName || 'attachment.pdf').trim();
+      const fileId = 'local-file-' + Date.now();
+      return {
+        ok: true,
+        data: {
+          attachmentFileId: fileId,
+          attachmentName: fileName,
+          attachmentUrl: 'local-attachment://' + encodeURIComponent(fileName)
+        }
+      };
+    }
     case 'api_getFinanceUtilizationAlerts':
     case 'api_getDivisionAlerts':
       return { ok: true, data: { alerts: [] } };

@@ -496,7 +496,8 @@
     letter-spacing: -.02em;
     line-height: 1.1;
   }
-  .proof-item span {
+  .proof-item > span {
+    display: block;
     color: var(--slate);
     font-size: 11px;
     font-weight: 800;
@@ -3939,6 +3940,243 @@
   @media (max-width: 480px) {
     .bom-filter-grid { grid-template-columns: 1fr; }
     .pb-more-filters-box { padding: 10px; }
+  }
+
+  /* ─── Purchase Request Bill-Style Item Table & Totals ──────────────── */
+  .pr-bill-card {
+    margin-top: 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--white);
+    overflow: visible;
+    box-shadow: var(--shadow-sm);
+  }
+  .pr-bill-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    background: var(--surface-subtle);
+    border-bottom: 1px solid var(--line);
+    border-radius: 12px 12px 0 0;
+  }
+  .pr-bill-title {
+    font-size: 12.5px;
+    font-weight: 800;
+    color: var(--navy);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .pr-bill-table-wrap {
+    overflow-x: auto;
+    overflow-y: visible;
+    width: 100%;
+  }
+  .pr-bill-table {
+    width: 100%;
+    border-collapse: collapse;
+    min-width: 640px;
+    font-size: 12.5px;
+  }
+  .pr-bill-table th {
+    padding: 9px 10px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--slate);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    background: var(--soft-blue);
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  .pr-bill-table td {
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  .pr-bill-table tbody tr:last-child td {
+    border-bottom: none;
+  }
+  .pr-item-combo {
+    position: relative;
+  }
+  .pr-item-dropdown {
+    position: fixed;
+    z-index: 10050;
+    background: var(--white);
+    border: 1px solid var(--primary-border);
+    border-radius: 8px;
+    box-shadow: 0 12px 28px rgba(16, 31, 19, 0.16);
+    max-height: 260px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: none;
+  }
+  .pr-item-dropdown.is-open {
+    display: block;
+  }
+  .pr-item-opt {
+    padding: 8px 10px;
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 12px;
+    line-height: 1.35;
+    border-bottom: 1px solid var(--line);
+  }
+  .pr-item-opt:last-child {
+    border-bottom: none;
+  }
+  .pr-item-opt:hover {
+    background: var(--surface-low);
+  }
+  .pr-uom-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 5px;
+  }
+  .pr-uom-badge {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--primary);
+    background: var(--surface-low);
+    border: 1px solid var(--primary-border);
+    border-radius: 99px;
+    padding: 1px 8px;
+  }
+  .pr-unit-expr {
+    margin-top: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--slate);
+    text-align: right;
+    font-family: var(--font-mono);
+    white-space: nowrap;
+  }
+  .pr-actions-cell {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  .pr-history-btn {
+    padding: 4px 10px;
+    font-size: 11px;
+    min-height: 26px;
+  }
+  .pr-more-btn {
+    width: 26px;
+    min-width: 26px;
+    height: 26px;
+    min-height: 26px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    color: var(--slate);
+  }
+  .pr-more-btn:hover,
+  .pr-more-btn[aria-expanded="true"] {
+    color: var(--navy);
+    background: var(--surface-low);
+    border-color: var(--primary-border);
+  }
+  .pr-more-spacer {
+    display: inline-block;
+    width: 26px;
+    height: 26px;
+    flex-shrink: 0;
+  }
+  .pr-overflow-menu {
+    position: fixed;
+    z-index: 4200;
+    min-width: 148px;
+    background: var(--white);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    box-shadow: var(--shadow-md);
+    padding: 4px;
+    display: none;
+  }
+  .pr-overflow-menu.is-open {
+    display: block;
+  }
+  .pr-overflow-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border: none;
+    background: transparent;
+    border-radius: 7px;
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--navy);
+    cursor: pointer;
+    text-align: left;
+  }
+  .pr-overflow-item:hover {
+    background: var(--surface-low);
+  }
+  .pr-overflow-item.is-danger {
+    color: #b91c1c;
+  }
+  .pr-overflow-item.is-danger:hover {
+    background: #fef2f2;
+  }
+  .pr-bill-totals {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    padding: 12px 14px;
+    background: var(--surface-low);
+    border-top: 1px solid var(--primary-border);
+    border-radius: 0 0 12px 12px;
+  }
+  .pr-total-box {
+    background: var(--white);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 12px;
+  }
+  .pr-total-box.is-grand {
+    border-color: var(--primary-border);
+    background: var(--white);
+  }
+  .pr-total-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--slate);
+  }
+  .pr-total-val {
+    font-size: 16px;
+    font-weight: 800;
+    color: var(--navy);
+    font-family: var(--font-mono);
+    margin-top: 2px;
+  }
+  .pr-total-box.is-grand .pr-total-val {
+    color: var(--primary);
+    font-size: 18px;
+  }
+  @media (max-width: 640px) {
+    .pr-bill-totals {
+      grid-template-columns: 1fr;
+    }
+    .pr-form-header-grid {
+      grid-template-columns: 1fr !important;
+    }
   }
 </style>
 
