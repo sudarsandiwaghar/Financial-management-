@@ -4947,6 +4947,110 @@ function getPrStatusPillClass(status) {
   return 'bom-pill-uncosted';
 }
 
+function renderPurchaseBillsTableHtml_(rows, opts) {
+  opts = opts || {};
+  var isDemoTable = Boolean(opts.isDemo);
+  var deptLabelMap = opts.deptLabelMap || {};
+  var tableId = opts.tableId || (isDemoTable ? 'pb-demo-register-table' : 'pb-register-table');
+  var html = '<div class="util-table-wrap"><table class="util-table" id="' + escapeHtml(tableId) + '"><thead><tr>';
+  html += '  <th>Bill Number</th><th>Customer Name</th><th>Mode / Category</th><th>Department</th><th>Supplier Name</th><th>Supplier GST Number &amp; GST Certificate</th><th>MSME Certificate</th><th>Web Link</th><th>PO / PR Link</th><th>Bill Dates</th><th style="text-align:right;">Total / Balance Due</th><th>Approval / Payment</th><th>Supplier Bill Status / Credit Terms</th><th>Review Status</th><th style="text-align:right;">Action</th>';
+  html += '</tr></thead><tbody>';
+  (rows || []).forEach(function(b) {
+    var isDemo = Boolean(isDemoTable || b.isDemoRecord || String(b.billId || '').indexOf('DEMO-') === 0);
+    var rowCls = b.isOverdue ? 'pb-overdue-row' : (b.isDueSoon ? 'pb-duesoon-row' : (isDemo && billHasReviewConditionUi(b) ? 'bom-row-review' : ''));
+    var encId = encodeURIComponent(b.billId);
+    var appSt = b.approvalStatus || 'Pending Finance Approval';
+    var paySt = b.paymentStatus || 'Unpaid';
+    var isLocked = isDemo || (appSt === 'Approved / Cleared' || appSt === 'Reversed' || appSt === 'Rejected' || b.recordState === 'LOCKED_APPROVED' || b.recordState === 'LOCKED_PAID' || b.recordState === 'REVERSED' || paySt === 'Paid' || paySt === 'Partially Paid');
+    var supBillSt = b.supplierBillStatus || (paySt === 'Paid' && (Number(b.balanceDue) || 0) <= 0.005 ? 'Closed' : ((Number(b.paidAmount) || 0) > 0 ? 'Partially Paid' : 'Open'));
+    var credDays = parseInt(b.creditPeriodDays || 0, 10) || 0;
+    var credLabel = credDays > 0 ? (credDays + ' days') : (b.paymentTermLabel || '—');
+    var effDue = b.creditDueDate || b.dueDate || '';
+    var linkHref = b.webLink || b.attachmentUrl || '';
+    var deptName = deptLabelMap[b.department] || b.department || (b.departmentOcrCandidate ? ('Confirm "' + b.departmentOcrCandidate + '"') : 'Pending Confirmation');
+    var custName = String(b.customerName || '').trim();
+    var gstNo = String(b.supplierGstNumber || '').trim();
+
+    html += '<tr class="' + rowCls + '" data-bill-ref="' + escapeHtml(b.billId) + '">';
+    // 1. Bill Number
+    html += '  <td><strong>' + escapeHtml(b.billNumber) + '</strong>';
+    if (isDemo) {
+      html += '<div style="margin-top:2px;"><span class="bom-status-pill bom-pill-uncosted" style="font-size:9.5px;">DEMO / NOT POSTED</span></div>';
+      if (b.sourceFileName) {
+        html += '<div style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.sourceFileName + (b.sourcePageCount ? ' (' + b.sourcePageCount + 'p, ' + (b.sourcePageRefs || '') + ')' : '')) + '</div>';
+      }
+    }
+    html += '  </td>';
+    // 2. Customer Name
+    html += '  <td style="font-size:11.5px;">';
+    if (custName) {
+      html += '<div>' + escapeHtml(custName) + '</div>';
+      if (b.customerNameSourceRef) {
+        html += '<div style="font-size:10px;color:var(--slate);">Src: ' + escapeHtml(b.customerNameSourceRef) + '</div>';
+      }
+    } else {
+      html += '<span class="bom-status-pill bom-pill-uncosted" style="font-size:10px;">Verification Needed</span>';
+    }
+    html += '  </td>';
+    // 3. Mode / Category
+    html += '  <td><span style="font-weight:600;font-size:11.5px;color:var(--navy);">' + escapeHtml(b.billMode === 'PO_BACKED' ? 'PO-Backed' : 'Non-PO') + '</span><br><span style="font-size:11px;color:var(--slate);">' + escapeHtml(b.category) + '</span></td>';
+    // 4. Department
+    html += '  <td style="font-size:11.5px;">' + escapeHtml(deptName) + '</td>';
+    // 5. Supplier Name
+    html += '  <td><strong>' + escapeHtml(b.supplierName) + '</strong>' + (isDemo && b.supportingDocs && b.supportingDocs.length ? ('<div style="font-size:10px;color:var(--slate);">' + b.supportingDocs.length + ' supporting docs</div>') : '') + '</td>';
+    // 6. Supplier GST Number & GST Certificate
+    html += '  <td style="font-size:11px;">';
+    if (gstNo) {
+      html += '<div><code>' + escapeHtml(gstNo) + '</code></div>';
+      if (b.supplierGstSourceRef) {
+        html += '<div style="font-size:10px;color:var(--slate);">Src: ' + escapeHtml(b.supplierGstSourceRef) + '</div>';
+      }
+    } else {
+      html += '<div><span class="bom-status-pill bom-pill-uncosted" style="font-size:10px;">GST Verification Needed</span></div>';
+      html += '<div style="font-size:10px;color:var(--slate);">No verified GST doc</div>';
+    }
+    if (b.gstCertificateUrl) {
+      html += '<div><a href="' + escapeHtml(b.gstCertificateUrl) + '" target="_blank" rel="noopener noreferrer">GST PDF ↗</a></div>';
+    }
+    if (!isLocked) {
+      html += '<label class="pb-inline-upload-label" style="margin-top:3px;">' + (b.gstCertificateUrl ? 'Replace GST PDF' : 'Upload GST PDF') + '<input type="file" accept=".pdf" style="display:none;" onchange="handleRegisterBillCertUpload(this, decodeURIComponent(\'' + encId + '\'), \'GST\')"></label>';
+    }
+    html += '  </td>';
+    // 7. MSME Certificate
+    html += '  <td style="font-size:11px;">';
+    if (b.msmeCertificateUrl) {
+      html += '<div><a href="' + escapeHtml(b.msmeCertificateUrl) + '" target="_blank" rel="noopener noreferrer">MSME PDF ↗</a></div>';
+    } else {
+      html += '<span style="color:var(--slate);">—</span>';
+    }
+    if (!isLocked) {
+      html += '<div><label class="pb-inline-upload-label" style="margin-top:3px;">' + (b.msmeCertificateUrl ? 'Replace MSME PDF' : 'Upload MSME PDF') + '<input type="file" accept=".pdf" style="display:none;" onchange="handleRegisterBillCertUpload(this, decodeURIComponent(\'' + encId + '\'), \'MSME\')"></label></div>';
+    }
+    html += '  </td>';
+    // 8. Web Link
+    html += '  <td style="font-size:11px;">' + (linkHref ? ('<a href="' + escapeHtml(linkHref) + '" target="_blank" rel="noopener noreferrer">Open Link ↗</a>') : '—') + '</td>';
+    // 9. PO / PR Link
+    var poLiveRefAmt = b.poApprovedAmountLive !== undefined ? b.poApprovedAmountLive : (b.poApprovedAmount || 0);
+    var poBilledAmt = b.poBilledToDate !== undefined ? b.poBilledToDate : (b.totalAmount || 0);
+    html += '  <td style="font-size:11px;">' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(poBilledAmt) + ' / ' + formatInr(poLiveRefAmt) + ')') : ('Non-PO: ' + escapeHtml(b.nonPoReason || b.settlementMode || 'Standard'))) + (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '<br><span style="color:#b45309;">PR not linked</span>') + '</td>';
+    // 10. Bill Dates (Purchase Date, Finance Date, Due Date)
+    html += '  <td style="font-size:11px;white-space:nowrap;">Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: <strong>' + escapeHtml(effDue || '—') + '</strong>' + (b.effectiveDueLabel && b.effectiveDueLabel !== '—' ? ('<br><span style="color:' + (b.isOverdue ? '#b91c1c' : 'var(--slate)') + ';">' + escapeHtml(b.effectiveDueLabel) + '</span>') : '') + '</td>';
+    // 11. Total / Balance Due
+    html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + formatInr(b.totalAmount) + '<br><span style="font-size:11px;color:' + (b.balanceDue > 0 ? '#b91c1c' : 'var(--success)') + ';">Bal: ' + formatInr(b.balanceDue) + '</span>' + (b.reverseChargeTaxAmount > 0 ? ('<br><span style="font-size:10.5px;color:var(--slate);">RCM Tax: ' + formatInr(b.reverseChargeTaxAmount) + '</span>') : '') + '</td>';
+    // 12. Approval / Payment
+    html += '  <td><span class="bom-status-pill ' + getPurchaseApprovalPillClass(appSt) + '">' + escapeHtml(appSt) + '</span><br><span class="bom-status-pill ' + getPurchaseBillStatusPillClass(b) + '" style="margin-top:3px;">Pay: ' + escapeHtml(b.isOverdue ? (paySt + ' (OVERDUE)') : paySt) + '</span></td>';
+    // 13. Supplier Bill Status / Credit Terms
+    html += '  <td style="font-size:11px;"><span class="bom-status-pill ' + getSupplierBillStatePillClass(supBillSt) + '">' + escapeHtml(supBillSt) + '</span><br><span style="color:var(--slate);">Terms: ' + escapeHtml(credLabel) + '</span></td>';
+    // 14. Review Status
+    html += '  <td>' + renderPurchaseBillReviewBadgeHtml(b) + '</td>';
+    // Row-level Review action control (not a 15th attribute)
+    html += '  <td style="text-align:right;white-space:nowrap;"><button class="button button-primary button-sm" style="padding:4px 10px;font-size:11px;" onclick="openPurchaseBillDetailModal(decodeURIComponent(\'' + encId + '\'), ' + (isDemo ? 'true' : 'false') + ')">Review</button></td>';
+    html += '</tr>';
+  });
+  html += '</tbody></table></div>';
+  return html;
+}
+
 function renderPurchaseBillsWorkspaceView(data) {
   var container = document.getElementById('purchase-bills-content');
   if (!container || !data) return;
@@ -5111,72 +5215,7 @@ function renderPurchaseBillsWorkspaceView(data) {
     if (filteredBills.length === 0) {
       html += '<div style="padding:36px;text-align:center;color:var(--slate);font-size:13px;">No live Purchase Bills match your filters. Open the <strong>Sample PDFs (Demo / Not Posted)</strong> tab to review the 7 scanned sample bundles, or click <strong>+ Create Purchase Bill</strong>.</div>';
     } else {
-      html += '  <div class="util-table-wrap"><table class="util-table" id="pb-register-table"><thead><tr>';
-      html += '    <th>Bill Number</th><th>Customer Name</th><th>Mode / Category</th><th>Department</th><th>Supplier Name</th><th>Supplier GST Number &amp; GST Certificate</th><th>MSME Certificate</th><th>Web Link</th><th>PO / PR Link</th><th>Bill Dates</th><th style="text-align:right;">Total / Balance Due</th><th>Approval / Payment</th><th>Supplier Bill Status / Credit Terms</th><th>Review Status</th><th style="text-align:right;">Action</th>';
-      html += '  </tr></thead><tbody>';
-      filteredBills.forEach(function(b) {
-        var rowCls = b.isOverdue ? 'pb-overdue-row' : (b.isDueSoon ? 'pb-duesoon-row' : '');
-        var encId = encodeURIComponent(b.billId);
-        var appSt = b.approvalStatus || 'Pending Finance Approval';
-        var paySt = b.paymentStatus || 'Unpaid';
-        var isLocked = (appSt === 'Approved / Cleared' || appSt === 'Reversed' || appSt === 'Rejected' || b.recordState === 'LOCKED_APPROVED' || b.recordState === 'LOCKED_PAID' || b.recordState === 'REVERSED' || paySt === 'Paid' || paySt === 'Partially Paid');
-        var supBillSt = b.supplierBillStatus || (paySt === 'Paid' && (Number(b.balanceDue) || 0) <= 0.005 ? 'Closed' : ((Number(b.paidAmount) || 0) > 0 ? 'Partially Paid' : 'Open'));
-        var credDays = parseInt(b.creditPeriodDays || 0, 10) || 0;
-        var credLabel = credDays > 0 ? (credDays + ' days') : (b.paymentTermLabel || '—');
-        var effDue = b.creditDueDate || b.dueDate || '';
-        var linkHref = b.webLink || b.attachmentUrl || '';
-        var deptName = deptLabelMap[b.department] || b.department || 'Pending Confirmation';
-
-        html += '<tr class="' + rowCls + '" data-bill-ref="' + escapeHtml(b.billId) + '">';
-        // 1. Bill Number
-        html += '  <td><strong>' + escapeHtml(b.billNumber) + '</strong></td>';
-        // 2. Customer Name
-        html += '  <td style="font-size:11.5px;">' + escapeHtml(b.customerName || '—') + '</td>';
-        // 3. Mode / Category
-        html += '  <td><span style="font-weight:600;font-size:11.5px;color:var(--navy);">' + escapeHtml(b.billMode === 'PO_BACKED' ? 'PO-Backed' : 'Non-PO') + '</span><br><span style="font-size:11px;color:var(--slate);">' + escapeHtml(b.category) + '</span></td>';
-        // 4. Department
-        html += '  <td style="font-size:11.5px;">' + escapeHtml(deptName) + '</td>';
-        // 5. Supplier Name
-        html += '  <td><strong>' + escapeHtml(b.supplierName) + '</strong></td>';
-        // 6. Supplier GST Number & GST Certificate
-        html += '  <td style="font-size:11px;"><div><code>' + escapeHtml(b.supplierGstNumber || '—') + '</code></div>';
-        if (b.gstCertificateUrl) {
-          html += '<div><a href="' + escapeHtml(b.gstCertificateUrl) + '" target="_blank" rel="noopener noreferrer">GST PDF ↗</a></div>';
-        }
-        if (!isLocked) {
-          html += '<label class="pb-inline-upload-label" style="margin-top:3px;">' + (b.gstCertificateUrl ? 'Replace GST PDF' : 'Upload GST PDF') + '<input type="file" accept=".pdf" style="display:none;" onchange="handleRegisterBillCertUpload(this, decodeURIComponent(\'' + encId + '\'), \'GST\')"></label>';
-        }
-        html += '  </td>';
-        // 7. MSME Certificate
-        html += '  <td style="font-size:11px;">';
-        if (b.msmeCertificateUrl) {
-          html += '<div><a href="' + escapeHtml(b.msmeCertificateUrl) + '" target="_blank" rel="noopener noreferrer">MSME PDF ↗</a></div>';
-        } else {
-          html += '<span style="color:var(--slate);">—</span>';
-        }
-        if (!isLocked) {
-          html += '<div><label class="pb-inline-upload-label" style="margin-top:3px;">' + (b.msmeCertificateUrl ? 'Replace MSME PDF' : 'Upload MSME PDF') + '<input type="file" accept=".pdf" style="display:none;" onchange="handleRegisterBillCertUpload(this, decodeURIComponent(\'' + encId + '\'), \'MSME\')"></label></div>';
-        }
-        html += '  </td>';
-        // 8. Web Link
-        html += '  <td style="font-size:11px;">' + (linkHref ? ('<a href="' + escapeHtml(linkHref) + '" target="_blank" rel="noopener noreferrer">Open Link ↗</a>') : '—') + '</td>';
-        // 9. PO / PR Link
-        html += '  <td style="font-size:11px;">' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(b.poBilledToDate || 0) + ' / ' + formatInr(b.poApprovedAmountLive || 0) + ')') : ('Non-PO: ' + escapeHtml(b.nonPoReason || b.settlementMode))) + (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '<br><span style="color:#b45309;">PR not linked</span>') + '</td>';
-        // 10. Bill Dates (Purchase Date, Finance Date, Due Date)
-        html += '  <td style="font-size:11px;white-space:nowrap;">Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: <strong>' + escapeHtml(effDue || '—') + '</strong>' + (b.effectiveDueLabel && b.effectiveDueLabel !== '—' ? ('<br><span style="color:' + (b.isOverdue ? '#b91c1c' : 'var(--slate)') + ';">' + escapeHtml(b.effectiveDueLabel) + '</span>') : '') + '</td>';
-        // 11. Total / Balance Due
-        html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + formatInr(b.totalAmount) + '<br><span style="font-size:11px;color:' + (b.balanceDue > 0 ? '#b91c1c' : 'var(--success)') + ';">Bal: ' + formatInr(b.balanceDue) + '</span>' + (b.reverseChargeTaxAmount > 0 ? ('<br><span style="font-size:10.5px;color:var(--slate);">RCM Tax: ' + formatInr(b.reverseChargeTaxAmount) + '</span>') : '') + '</td>';
-        // 12. Approval / Payment
-        html += '  <td><span class="bom-status-pill ' + getPurchaseApprovalPillClass(appSt) + '">' + escapeHtml(appSt) + '</span><br><span class="bom-status-pill ' + getPurchaseBillStatusPillClass(b) + '" style="margin-top:3px;">Pay: ' + escapeHtml(b.isOverdue ? (paySt + ' (OVERDUE)') : paySt) + '</span></td>';
-        // 13. Supplier Bill Status / Credit Terms
-        html += '  <td style="font-size:11px;"><span class="bom-status-pill ' + getSupplierBillStatePillClass(supBillSt) + '">' + escapeHtml(supBillSt) + '</span><br><span style="color:var(--slate);">Terms: ' + escapeHtml(credLabel) + '</span></td>';
-        // 14. Review Status
-        html += '  <td>' + renderPurchaseBillReviewBadgeHtml(b) + '</td>';
-        // Row-level Review action control (not a 15th attribute)
-        html += '  <td style="text-align:right;white-space:nowrap;"><button class="button button-primary button-sm" style="padding:4px 10px;font-size:11px;" onclick="openPurchaseBillDetailModal(decodeURIComponent(\'' + encId + '\'), false)">Review</button></td>';
-        html += '</tr>';
-      });
-      html += '  </tbody></table></div>';
+      html += renderPurchaseBillsTableHtml_(filteredBills, { tableId: 'pb-register-table', isDemo: false, deptLabelMap: deptLabelMap });
     }
     html += '</div>';
   } else if (tab === 'demo') {
@@ -5185,24 +5224,7 @@ function renderPurchaseBillsWorkspaceView(data) {
     html += '  <div><strong>' + escapeHtml(demo.banner || 'DEMO / NOT POSTED / PENDING REVIEW') + '</strong><br><span style="font-size:12px;">These 7 bundles &amp; PR #492 live in an isolated fixture dataset and are NOT posted to live Purchase_Bills, POs, or Project Spend. Supplier Payable Total: ' + formatInr(demoSum.totalBilledAmount || 0) + ' · Separate Porter RCM Tax: ' + formatInr(demoSum.reverseChargeTaxTotal || 0) + ' · Open Remainder PO KTPL/PUR/599/26-27 (Mould 3281): ' + formatInr(110000) + '.</span></div>';
     html += '  <button class="button button-secondary button-sm" onclick="resetPurchaseDemoReviewsUi()" style="white-space:nowrap;">Reset Demo Review Notes</button>';
     html += '</div>';
-    html += '<div class="table-card"><div class="util-table-wrap"><table class="util-table"><thead><tr>';
-    html += '  <th>Demo Bill / Source Scan</th><th>Category / Mode</th><th>Supplier</th><th>PO / PR &amp; Terms</th><th style="text-align:right;">Supplier Payable</th><th>Review Status</th><th style="text-align:right;">Action</th>';
-    html += '</tr></thead><tbody>';
-    filteredDemo.forEach(function(b) {
-      var encId = encodeURIComponent(b.billId);
-      var needsRev = billHasReviewConditionUi(b);
-      var prSummaryLine = b.prId ? ('PR: ' + escapeHtml(b.prId)) : 'PR not linked';
-      html += '<tr class="' + (needsRev ? 'bom-row-review' : '') + '">';
-      html += '  <td><strong>' + escapeHtml(b.billNumber) + '</strong><br><span style="font-size:11px;color:var(--slate);">' + escapeHtml(b.sourceFileName + ' (' + b.sourcePageCount + 'p, ' + b.sourcePageRefs + ')') + '</span></td>';
-      html += '  <td><strong>' + escapeHtml(b.category) + '</strong><br><span style="font-size:11px;color:var(--slate);">' + escapeHtml((b.billMode === 'PO_BACKED' ? 'PO-Backed' : 'Non-PO') + ' · Dept: ' + (b.department || ('Confirm "' + (b.departmentOcrCandidate || '?') + '"'))) + '</span></td>';
-      html += '  <td><strong>' + escapeHtml(b.supplierName) + '</strong><br><span style="font-size:11px;color:var(--slate);">' + (b.supportingDocs || []).length + ' supporting docs attached</span></td>';
-      html += '  <td style="font-size:11px;">' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code>') : 'No formal PO') + '<br>' + prSummaryLine + '<br><span style="color:var(--slate);">Terms: ' + escapeHtml(b.paymentTermLabel || '—') + '</span></td>';
-      html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + formatInr(b.totalAmount) + '<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.settlementStatus || 'UNSETTLED') + '</span>' + (b.reverseChargeTaxAmount > 0 ? ('<br><span style="font-size:10.5px;color:#b45309;">RCM: ' + formatInr(b.reverseChargeTaxAmount) + '</span>') : '') + '</td>';
-      html += '  <td>' + renderPurchaseBillReviewBadgeHtml(b) + '</td>';
-      html += '  <td style="text-align:right;white-space:nowrap;"><button class="button button-primary button-sm" style="padding:4px 10px;font-size:11px;" onclick="openPurchaseBillDetailModal(decodeURIComponent(\'' + encId + '\'), true)">Review</button></td>';
-      html += '</tr>';
-    });
-    html += '</tbody></table></div></div>';
+    html += '<div class="table-card">' + renderPurchaseBillsTableHtml_(filteredDemo, { tableId: 'pb-demo-register-table', isDemo: true, deptLabelMap: deptLabelMap }) + '</div>';
 
     // Linked Demo PR #492 summary card
     (demo.requests || []).forEach(function(dpr) {
@@ -5969,11 +5991,11 @@ function openPurchaseBillDetailModal(billId, isDemo) {
 
   html += '<div class="bom-readonly-box"><div class="bom-readonly-grid">';
   html += '  <div><div class="bom-readonly-label">1. Bill Number</div><strong>' + escapeHtml(b.billNumber) + '</strong></div>';
-  html += '  <div><div class="bom-readonly-label">2. Customer Name</div>' + escapeHtml(b.customerName || '—') + '</div>';
+  html += '  <div><div class="bom-readonly-label">2. Customer Name</div>' + (b.customerName ? escapeHtml(b.customerName) : '<span class="bom-status-pill bom-pill-uncosted">Verification Needed</span>') + (b.customerNameSourceRef ? ('<br><span style="font-size:10.5px;color:var(--slate);">Src: ' + escapeHtml(b.customerNameSourceRef) + '</span>') : '') + '</div>';
   html += '  <div><div class="bom-readonly-label">3. Mode / Category</div>' + escapeHtml((b.billMode === 'PO_BACKED' ? 'PO-Backed' : 'Non-PO') + ' · ' + b.category) + '</div>';
   html += '  <div><div class="bom-readonly-label">4. Department</div>' + escapeHtml(b.department || (b.departmentOcrCandidate ? ('Unconfirmed (' + b.departmentOcrCandidate + ')') : 'Pending Confirmation')) + '</div>';
   html += '  <div><div class="bom-readonly-label">5. Supplier Name</div>' + escapeHtml(b.supplierName) + '</div>';
-  html += '  <div><div class="bom-readonly-label">6. Supplier GST &amp; Certificate</div><code>' + escapeHtml(b.supplierGstNumber || '—') + '</code>' + (b.gstCertificateUrl ? ('<br><a href="' + escapeHtml(b.gstCertificateUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(b.gstCertificateName || 'View GST Certificate PDF ↗') + '</a>') : '') + '</div>';
+  html += '  <div><div class="bom-readonly-label">6. Supplier GST &amp; Certificate</div>' + (b.supplierGstNumber ? ('<code>' + escapeHtml(b.supplierGstNumber) + '</code>' + (b.supplierGstSourceRef ? ('<br><span style="font-size:10.5px;color:var(--slate);">Src: ' + escapeHtml(b.supplierGstSourceRef) + '</span>') : '')) : '<span class="bom-status-pill bom-pill-uncosted">GST Verification Needed</span><br><span style="font-size:10.5px;color:var(--slate);">No verified GST doc</span>') + (b.gstCertificateUrl ? ('<br><a href="' + escapeHtml(b.gstCertificateUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(b.gstCertificateName || 'View GST Certificate PDF ↗') + '</a>') : '') + '</div>';
   html += '  <div><div class="bom-readonly-label">7. MSME Certificate</div>' + (b.msmeCertificateUrl ? ('<a href="' + escapeHtml(b.msmeCertificateUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(b.msmeCertificateName || 'View MSME Certificate PDF ↗') + '</a>') : '—') + '</div>';
   html += '  <div><div class="bom-readonly-label">8. Web Link</div>' + (linkHref ? ('<a href="' + escapeHtml(linkHref) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(b.attachmentName || 'Open Link ↗') + '</a>') : '—') + '</div>';
   html += '  <div><div class="bom-readonly-label">9. PO / PR Link</div>' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(b.poBilledToDate) + ' / ' + formatInr(b.poApprovedAmountLive) + ')') : escapeHtml(b.nonPoReason || 'Non-PO')) + (linkedPr ? ('<br>PR: <code>' + escapeHtml(linkedPr.prId) + '</code> (' + escapeHtml(linkedPr.status) + ')') : (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '')) + '</div>';
