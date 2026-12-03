@@ -575,7 +575,10 @@ function normalizeBillLifecycleFields_(b) {
   b.docReviewCompletedBy = purchaseTrim_(b.docReviewCompletedBy);
   b.docReviewCompletedAt = purchaseTrim_(b.docReviewCompletedAt);
   b.customerName = purchaseTrim_(b.customerName);
+  b.customerNameSourceRef = purchaseTrim_(b.customerNameSourceRef);
   b.supplierGstNumber = purchaseTrim_(b.supplierGstNumber).toUpperCase();
+  b.supplierGstSourceRef = purchaseTrim_(b.supplierGstSourceRef);
+  b.gstVerificationNeeded = !b.supplierGstNumber;
   b.gstCertificateFileId = purchaseTrim_(b.gstCertificateFileId);
   b.gstCertificateUrl = purchaseTrim_(b.gstCertificateUrl);
   b.gstCertificateName = purchaseTrim_(b.gstCertificateName);
