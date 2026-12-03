@@ -3433,7 +3433,7 @@ function renderRealProjectsDashboard(data) {
   html += '  </div>';
 
   if (alerts.length === 0) {
-    html += '  <div class="alerts-empty-state"><div class="alerts-empty-title">No Project Alerts Triggered Yet</div><div class="alerts-empty-desc">Dashboard alerts appear here automatically when a PO crosses 20%, 40%, 60%, 80%, 90%, 92%, or 94%, or when Finance/Admin posts a manual alert.</div></div>';
+    html += '  <div class="alerts-empty-state"><div class="alerts-empty-title">No Project Alerts Triggered Yet</div></div>';
   } else {
     html += renderProjectAlertCardsHtml(alerts, canSeeFull);
   }
@@ -5057,8 +5057,7 @@ function renderBomCostingView(data) {
 
   if (filteredRows.length === 0) {
     html += '  <div style="padding:40px 24px;text-align:center;">';
-    html += '    <h3 style="margin:0 0 6px;color:var(--navy);font-size:16px;">No Matching BOM Rows</h3>';
-    html += '    <p style="margin:0 0 14px;font-size:13px;color:var(--slate);">No BOM items matched your current search or filter criteria.</p>';
+    html += '    <h3 style="margin:0 0 14px;color:var(--navy);font-size:16px;">No Matching BOM Rows</h3>';
     html += '    <button class="button button-secondary button-sm" onclick="resetBomFilters()">Clear All Filters</button>';
     html += '  </div>';
   } else {
@@ -9022,7 +9021,7 @@ function renderFinanceApprovalsWorkspaceView(data) {
   html += '  </div>';
 
   if (filteredItems.length === 0) {
-    html += '<div class="empty-state-box" style="margin:20px;"><div class="empty-state-title">Queue Empty</div><div class="empty-state-desc">No live records in this queue match your filters. Demo Sample PDFs are isolated in the Purchase Bills Demo tab.</div></div>';
+    html += '<div class="empty-state-box" style="margin:24px auto;max-width:min(540px, calc(100% - 32px));"><div class="empty-state-title">Queue Empty</div><div class="empty-state-desc">No live records in this queue match your filters. Demo Sample PDFs are isolated in the Purchase Bills Demo tab.</div></div>';
   } else if (qKey === 'pr-review') {
     html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>PR ID / Need By Date</th><th>Department / Requester</th><th>Item &amp; Spec</th><th>PO / Links</th><th style="text-align:right;">Estimate</th><th>Current Status</th><th>Next Action</th><th style="text-align:right;">Review / Actions</th></tr></thead><tbody>';
     filteredItems.forEach(function(pr) {

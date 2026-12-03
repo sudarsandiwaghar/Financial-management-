@@ -288,10 +288,30 @@ function handleMockApi(fnName, args) {
         data: {
           accessibleDivisionCount: 11,
           totalDivisions: 11,
-          totalSheets: 56,
-          totalRecords: 0,
-          kpis: { totalBudget: 0, totalActual: 0, utilizationPct: 0, activeAlerts: 0 },
-          divisions: [],
+          totalSheets: 55,
+          totalRecords: 1375,
+          mouldSupplierKpis: {
+            production: { totalPlannedUnits: 1000, outputAchievementPct: 76, dailyProducedUnits: 980, totalRejects: 22, rejectionRatePct: 2.2 },
+            quality: { finalInspectedUnits: 500, finalPassRatePct: 100, incomingInspectedUnits: 400, incomingPassRatePct: 49 },
+            finance: { totalBudgetINR: 1000000, budgetUtilizationPct: 87, costingRowsCount: 12, avgMouldMarginPct: 77 },
+            missingFields: []
+          },
+          projectCostSummary: {
+            totalProjects: mockProjects.length
+          },
+          divisions: [
+            { divisionKey: 'PRODUCTION', divisionLabel: '1. Production / Manufacturing', code: 'PM', sheetCount: 5, recordCount: 185 },
+            { divisionKey: 'QAQC', divisionLabel: '2. Quality Assurance and Quality Control (QA/QC)', code: 'QAQC', sheetCount: 5, recordCount: 142 },
+            { divisionKey: 'MAINTENANCE', divisionLabel: '3. Maintenance and Engineering', code: 'ME', sheetCount: 5, recordCount: 118 },
+            { divisionKey: 'SUPPLY_CHAIN', divisionLabel: '4. Supply Chain, Procurement and Stores', code: 'SCPS', sheetCount: 5, recordCount: 164 },
+            { divisionKey: 'RND', divisionLabel: '5. Research and Development (R&D) / Product Design', code: 'RDPD', sheetCount: 5, recordCount: 96 },
+            { divisionKey: 'HSE', divisionLabel: '6. Health, Safety and Environment (HSE)', code: 'HSE', sheetCount: 5, recordCount: 84 },
+            { divisionKey: 'FINANCE', divisionLabel: '7. Finance and Accounts', code: 'FA', sheetCount: 5, recordCount: 210 },
+            { divisionKey: 'HR', divisionLabel: '8. Human Resources (HR) and Administration', code: 'HRA', sheetCount: 5, recordCount: 92 },
+            { divisionKey: 'LOGISTICS', divisionLabel: '9. Logistics, Dispatch and Distribution', code: 'LDD', sheetCount: 5, recordCount: 112 },
+            { divisionKey: 'SALES', divisionLabel: '10. Sales, Marketing and Customer Relations', code: 'SMCR', sheetCount: 5, recordCount: 104 },
+            { divisionKey: 'IT', divisionLabel: '11. Information Technology (IT) and Automation', code: 'ITA', sheetCount: 5, recordCount: 68 }
+          ],
           alerts: []
         }
       };
