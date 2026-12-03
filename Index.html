@@ -3,15 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#1e3a5f">
-  <meta name="description" content="Automotive Mould Manufacturing Strategic Reporting Portal — Role-governed enterprise dashboards and tracking across all 11 plant divisions for four-wheeler vehicle mould supply.">
-  <title>Automotive Mould Manufacturing Portal | Four-Wheeler Tooling Intelligence</title>
+  <meta name="theme-color" content="#0c6122">
+  <meta name="description" content="KTPL Financial & Tooling Management Portal — Role-governed purchase requests, supplier bills, approvals, and plant division analytics for Karthigeya Toolroom Private Limited.">
+  <title>KTPL Financial Management Portal | Karthigeya Toolroom Pvt. Ltd.</title>
 
   <!-- Google Fonts Preconnect -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 
-  <!-- Embedded Stylesheet (Enterprise Red, Navy Blue & White UI/UX Design System) -->
+  <!-- Google Identity Services (GIS) Client Library -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+
+  <!-- Embedded Stylesheet (KTPL Precision Industrial Tooling UI/UX System) -->
   <?!= include('Stylesheet'); ?>
 </head>
 <body>
@@ -20,15 +23,15 @@
   <!-- ══════════════════════════════════════════════════════════════════════════
        1. INITIAL LOADING OVERLAY
        ══════════════════════════════════════════════════════════════════════════ -->
-  <div id="loading-screen" style="position:fixed;inset:0;background:var(--white);display:grid;place-items:center;z-index:99999;">
-    <div style="text-align:center;max-width:440px;padding:32px;">
-      <div style="width:52px;height:52px;border-radius:15px;background:var(--navy);color:var(--white);display:grid;place-items:center;margin:0 auto 18px;box-shadow:0 8px 24px rgba(30,58,95,0.22);">
-        <svg viewBox="0 0 24 24" fill="none" style="width:28px;height:28px;"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" stroke="currentColor" stroke-width="1.8"/><path d="m4.5 7.8 7.5 4.3 7.5-4.3M12 12.1V21" stroke="currentColor" stroke-width="1.8"/></svg>
+  <div id="loading-screen" style="position:fixed;inset:0;background:var(--surface);display:grid;place-items:center;z-index:99999;">
+    <div style="text-align:center;max-width:420px;padding:36px;background:var(--white);border:1px solid var(--line-strong);border-radius:16px;box-shadow:var(--shadow);">
+      <div class="loading-brand-icon">
+        <img class="ktpl-brand-logo" src="<?!= getKtplLogoDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited official logo">
       </div>
-      <h2 style="font-size:22px;color:var(--navy);margin-bottom:8px;font-weight:800;">Automotive Mould Portal</h2>
-      <p style="font-size:14px;color:var(--muted);margin-bottom:24px;">Authenticating Google credentials &amp; loading four-wheeler tooling division scope…</p>
-      <div style="height:6px;background:var(--soft-blue);border-radius:99px;overflow:hidden;">
-        <div style="height:100%;width:50%;background:linear-gradient(90deg, var(--accent-blue), var(--crimson));border-radius:99px;animation:load-bar 1.3s infinite ease-in-out;"></div>
+      <h2 style="font-size:21px;color:var(--ink);margin-bottom:8px;font-weight:700;">KTPL Financial Management</h2>
+      <p style="font-size:13.5px;color:var(--slate);margin-bottom:22px;">Verifying session credentials &amp; loading plant division workspace…</p>
+      <div style="height:6px;background:var(--surface-container);border-radius:99px;overflow:hidden;">
+        <div style="height:100%;width:50%;background:linear-gradient(90deg, var(--primary), var(--primary-container));border-radius:99px;animation:load-bar 1.3s infinite ease-in-out;"></div>
       </div>
     </div>
   </div>
@@ -41,51 +44,352 @@
   </style>
 
   <!-- ══════════════════════════════════════════════════════════════════════════
-       2. PROFESSIONAL GOOGLE WELCOME & SIGN-IN SCREEN
+       2. SEPARATE PUBLIC LANDING PAGE (KTPL Financial Management Reference)
        ══════════════════════════════════════════════════════════════════════════ -->
-  <div id="welcome-screen" class="welcome-screen" style="display:none;">
-    <div class="welcome-card">
-      <div class="welcome-card-icon">
-        <svg viewBox="0 0 24 24" fill="none" style="width:32px;height:32px;"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" stroke="currentColor" stroke-width="1.8"/><path d="m4.5 7.8 7.5 4.3 7.5-4.3M12 12.1V21" stroke="currentColor" stroke-width="1.8"/></svg>
-      </div>
-      <span class="eyebrow eyebrow-red" style="margin-bottom:10px;">Automotive Mould &amp; Tooling Supply</span>
-      <h1 class="welcome-title">Four-Wheeler Manufacturing Intelligence</h1>
-      <p class="welcome-subtitle">
-        Enterprise reporting for four-wheeler vehicle mould manufacturing and OEM supply. Access is governed by server-side Role-Based Access Control (RBAC) connecting directly to your verified Google Sheets source workbook.
-      </p>
+  <div id="view-public-landing" class="public-landing-view">
+    <!-- Sticky Top Header / Navigation Bar -->
+    <header class="landing-topbar" id="landing-site-header">
+      <div class="landing-topbar-inner">
+        <a class="landing-brand" href="#hero" onclick="event.preventDefault(); navigateToLanding();">
+          <div class="landing-brand-icon">
+            <img class="ktpl-brand-logo" src="<?!= getKtplLogoDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited official logo">
+          </div>
+          <div class="landing-brand-text">
+            <span class="landing-brand-title">KTPL</span>
+            <span class="landing-brand-sub">Karthigeya Toolroom Private Limited</span>
+          </div>
+        </a>
 
-      <!-- Unauthorized Warning Banner (Shown if Google email has no assigned role) -->
-      <div id="welcome-unauthorized-banner" class="welcome-unauthorized-banner">
-        <strong style="display:block;margin-bottom:4px;font-size:13px;color:var(--crimson);">🛑 Access Restricted: Unassigned Role</strong>
-        <div id="welcome-unauthorized-text">
-          Your Google account does not currently have an assigned manufacturing division or executive role. Please contact the plant administrator for authorization.
+        <nav class="landing-nav" aria-label="Landing Navigation">
+          <a class="landing-nav-link active-nav" href="#hero">Home</a>
+          <a class="landing-nav-link" href="#finance-process">Finance Process</a>
+          <a class="landing-nav-link" href="#capabilities">What We Do</a>
+          <a class="landing-nav-link" href="#quality">Quality</a>
+          <a class="landing-nav-link" href="#landing-contact">Help</a>
+        </nav>
+
+        <div>
+          <button type="button" class="button button-primary button-sm" onclick="navigateToSignIn()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+            <span>Sign In</span>
+          </button>
         </div>
       </div>
+    </header>
 
-      <!-- Google Sign-in CTA Button -->
-      <button class="google-signin-btn" id="welcome-signin-btn" onclick="initPortal()">
-        <svg class="google-icon-svg" viewBox="0 0 24 24">
-          <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.8-2.4 3.66v3.05h3.87c2.26-2.09 3.67-5.17 3.67-9.15z"/>
-          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.87-3.05c-1.08.72-2.45 1.16-4.06 1.16-3.13 0-5.78-2.11-6.73-4.96H1.25v3.15C3.25 21.36 7.34 24 12 24z"/>
-          <path fill="#FBBC05" d="M5.27 14.24A7.18 7.18 0 0 1 4.89 12c0-.78.14-1.54.38-2.24V6.61H1.25A11.96 11.96 0 0 0 0 12c0 1.92.45 3.74 1.25 5.39l4.02-3.15z"/>
-          <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.34 0 3.25 2.64 1.25 6.61l4.02 3.15c.95-2.85 3.6-4.96 6.73-4.96z"/>
-        </svg>
-        <span>Continue with Google Account</span>
+    <!-- Main Landing Content -->
+    <main class="landing-main">
+      <!-- Hero & About the Company Card -->
+      <section class="landing-hero-card" id="hero">
+        <div class="landing-hero-inner">
+          <h1 class="landing-title">Financial Management</h1>
+          <p class="landing-subtitle">
+            Track purchase requests, supplier bills and payments in one place.
+          </p>
+          <div class="landing-about-block">
+            <h2 class="landing-about-title">About the Company</h2>
+            <p class="landing-about-text">
+              Karthigeya Toolroom Pvt. Ltd. was founded in 1990 in Chennai, India. The Company has become a leading manufacturer of Medium and Large Size Plastic Injection Moulds and Moulding Components for Automotive Parts, Toys and FMCG.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Finance Process Section (6 Clear Workflow Steps) -->
+      <section class="landing-section" id="finance-process">
+        <div>
+          <div class="landing-pill-tag">FINANCE PROCESS</div>
+          <h2 class="landing-section-title">How finance work moves</h2>
+          <p class="landing-section-subtitle">A clear path from purchase request to supplier payment.</p>
+        </div>
+
+        <div class="landing-process-grid">
+          <div class="landing-step-card">
+            <div class="landing-step-visual">
+              <img class="landing-step-img step-pos-1" src="<?!= getFinanceProcessImageDataUri('step1'); ?>" alt="Department user submitting a purchase request on a laptop" decoding="async" onerror="this.classList.add('is-broken');">
+            </div>
+            <div class="landing-step-body">
+              <span class="landing-step-badge">Step 1</span>
+              <h3 class="landing-step-title">Submit purchase request</h3>
+              <p class="landing-step-desc">Departments submit purchase requests with items, purpose, and supporting details.</p>
+            </div>
+          </div>
+
+          <div class="landing-step-card">
+            <div class="landing-step-visual">
+              <img class="landing-step-img step-pos-2" src="<?!= getFinanceProcessImageDataUri('step2'); ?>" alt="Finance reviewer inspecting purchase request details on a tablet" decoding="async" onerror="this.classList.add('is-broken');">
+            </div>
+            <div class="landing-step-body">
+              <span class="landing-step-badge">Step 2</span>
+              <h3 class="landing-step-title">Finance reviews request</h3>
+              <p class="landing-step-desc">Finance reviews, approves, returns for correction, or rejects the request.</p>
+            </div>
+          </div>
+
+          <div class="landing-step-card">
+            <div class="landing-step-visual">
+              <img class="landing-step-img step-pos-3" src="<?!= getFinanceProcessImageDataUri('step3'); ?>" alt="Purchase order approval, supplier confirmation, and procurement file" decoding="async" onerror="this.classList.add('is-broken');">
+            </div>
+            <div class="landing-step-body">
+              <span class="landing-step-badge">Step 3</span>
+              <h3 class="landing-step-title">Purchase is made</h3>
+              <p class="landing-step-desc">Purchase is made and PO linked when applicable.</p>
+            </div>
+          </div>
+
+          <div class="landing-step-card">
+            <div class="landing-step-visual">
+              <img class="landing-step-img step-pos-4" src="<?!= getFinanceProcessImageDataUri('step4'); ?>" alt="Finance reviewer checking a supplier tax invoice and supporting documents" decoding="async" onerror="this.classList.add('is-broken');">
+            </div>
+            <div class="landing-step-body">
+              <span class="landing-step-badge">Step 4</span>
+              <h3 class="landing-step-title">Finance records &amp; reviews bill</h3>
+              <p class="landing-step-desc">Finance records supplier invoice, links it to request or PO, and checks amounts, taxes, and supporting documents.</p>
+            </div>
+          </div>
+
+          <div class="landing-step-card">
+            <div class="landing-step-visual">
+              <img class="landing-step-img step-pos-5" src="<?!= getFinanceProcessImageDataUri('step5'); ?>" alt="Official bill review and digital signature approval screen" decoding="async" onerror="this.classList.add('is-broken');">
+            </div>
+            <div class="landing-step-body">
+              <span class="landing-step-badge">Step 5</span>
+              <h3 class="landing-step-title">Finance approves or resolves bill</h3>
+              <p class="landing-step-desc">Finance approves, returns, holds, or rejects the bill.</p>
+            </div>
+          </div>
+
+          <div class="landing-step-card">
+            <div class="landing-step-visual">
+              <img class="landing-step-img step-pos-6" src="<?!= getFinanceProcessImageDataUri('step6'); ?>" alt="Payment disbursement and general ledger reconciliation workflow" decoding="async" onerror="this.classList.add('is-broken');">
+            </div>
+            <div class="landing-step-body">
+              <span class="landing-step-badge">Step 6</span>
+              <h3 class="landing-step-title">Payment is tracked</h3>
+              <p class="landing-step-desc">Payment is tracked separately as unpaid, partially paid, or paid.</p>
+            </div>
+          </div>
+        </div>
+
+        <p class="landing-process-note">
+          Approving a bill validates the payable amount and supporting documents, but does not mean it has been paid. Payment execution and settlement are tracked separately.
+        </p>
+      </section>
+
+      <!-- What We Do / Capabilities Section -->
+      <section class="landing-section" id="capabilities">
+        <div>
+          <div class="landing-pill-tag">WHAT WE DO</div>
+          <h2 class="landing-section-title">A clearer way to manage purchasing and payments</h2>
+          <p class="landing-section-subtitle">
+            The KTPL Finance Management System helps departments and Finance manage purchase requests, supplier bills, approvals, and payment tracking in one place.
+          </p>
+        </div>
+
+        <div class="landing-grid-4">
+          <div class="landing-card">
+            <div class="landing-card-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:24px;height:24px;"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
+            </div>
+            <div>
+              <h3 class="landing-card-title">Purchase Requests</h3>
+              <p class="landing-card-desc">Submit requests with items, purpose, department, and supporting details.</p>
+            </div>
+          </div>
+
+          <div class="landing-card">
+            <div class="landing-card-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:24px;height:24px;"><path d="M9 11l3 3L22 4"/><circle cx="12" cy="12" r="9"/></svg>
+            </div>
+            <div>
+              <h3 class="landing-card-title">Finance Approvals</h3>
+              <p class="landing-card-desc">Review requests and bills, with clear options to approve, return, hold, or reject.</p>
+            </div>
+          </div>
+
+          <div class="landing-card">
+            <div class="landing-card-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:24px;height:24px;"><path d="M14 2H6a2 2 0 0 0-2 2v16l3-2 3 2 3-2 3 2 2-1.3V8z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>
+            </div>
+            <div>
+              <h3 class="landing-card-title">Supplier Bills</h3>
+              <p class="landing-card-desc">Record invoices, link them to purchase requests or purchase orders when applicable, and review supporting documents.</p>
+            </div>
+          </div>
+
+          <div class="landing-card">
+            <div class="landing-card-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:24px;height:24px;"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+            </div>
+            <div>
+              <h3 class="landing-card-title">Payment Tracking</h3>
+              <p class="landing-card-desc">Track bills as unpaid, partially paid, or paid, separately from their approval status.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Quality Section -->
+      <section class="landing-quality-card" id="quality">
+        <div class="landing-quality-visual" aria-hidden="true">
+          <svg viewBox="0 0 180 120" fill="none" stroke="currentColor" stroke-width="2" style="width:168px;height:112px;">
+            <rect x="22" y="16" width="136" height="88" rx="12" fill="#ffffff" stroke="#c4d8c8"/>
+            <path d="M90 30 120 42v20c0 17-13 28-30 34-17-6-30-17-30-34V42l30-12Z" fill="#e6f9e5" stroke="#0c6122" stroke-width="2.2"/>
+            <path d="m77 62 9 9 19-19" stroke="#0c6122" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div>
+          <div class="landing-pill-tag">QUALITY</div>
+          <h3 class="landing-section-title" style="margin-bottom:10px;">Quality at every stage</h3>
+          <p class="landing-section-subtitle" style="margin-top:0;">
+            Karthigeya Toolroom is committed to precision and quality in the design and manufacture of tooling and moulded components. Its quality process supports accurate machining, careful inspection, and dependable results for customers across automotive, toys, and FMCG.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <!-- Complete Industrial Footer -->
+    <footer class="landing-footer" id="landing-contact">
+      <div class="landing-footer-inner">
+        <div class="landing-contact-strip">
+          <a class="landing-contact-item" href="mailto:sales.ktpl@karthigeya.com">
+            <div class="landing-contact-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:22px;height:22px;"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+            </div>
+            <div>
+              <span class="landing-contact-label">EMAIL ADDRESS</span>
+              <span class="landing-contact-value">sales.ktpl@karthigeya.com</span>
+            </div>
+          </a>
+          <a class="landing-contact-item" href="tel:+919962005543">
+            <div class="landing-contact-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:22px;height:22px;"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+            </div>
+            <div>
+              <span class="landing-contact-label">PHONE NUMBER</span>
+              <span class="landing-contact-value">+91 99620 05543</span>
+            </div>
+          </a>
+        </div>
+
+        <div class="landing-footer-cols">
+          <div>
+            <h4 class="landing-footer-heading">KARTHIGEYA TOOLROOM PRIVATE LIMITED</h4>
+            <p style="font-size:13.5px;color:var(--slate);line-height:1.65;max-width:480px;margin:0;">
+              Karthigeya Toolroom Pvt. Ltd. was founded in 1990 in Chennai, India. The Company has become a leading manufacturer of Medium and Large Size Plastic Injection Moulds and Moulding Components for Automotive Parts, Toys and FMCG.
+            </p>
+          </div>
+          <div>
+            <h4 class="landing-footer-heading">QUICK LINKS</h4>
+            <ul class="landing-footer-links">
+              <li><a href="#hero">About Us</a></li>
+              <li><a href="#finance-process">Finance Process</a></li>
+              <li><a href="#capabilities">What We Do</a></li>
+              <li><a href="#quality">Quality</a></li>
+              <li><a href="#landing-contact">Contact Us</a></li>
+            </ul>
+          </div>
+          <div>
+            <h4 class="landing-footer-heading">PORTAL ACCESS</h4>
+            <p style="font-size:13px;color:var(--slate);line-height:1.55;margin-bottom:12px;">
+              Authorized KTPL personnel can sign in with their assigned credentials to access live Google Sheets divisions and finance workflows.
+            </p>
+            <button type="button" class="button button-primary button-sm" onclick="navigateToSignIn()">Sign In to Portal</button>
+          </div>
+        </div>
+
+        <div class="landing-footer-bottom">
+          <span>© 2026 Karthigeya Toolroom Private Limited. All rights reserved.</span>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ══════════════════════════════════════════════════════════════════════════
+       3. SEPARATE DEDICATED SIGN-IN PAGE (KTPL Minimal Mint Login Card)
+       ══════════════════════════════════════════════════════════════════════════ -->
+  <div id="view-auth-signin" class="auth-signin-view" style="display:none;">
+    <div class="auth-top-nav">
+      <button type="button" class="auth-back-btn" onclick="navigateToLanding()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;"><polyline points="15 18 9 12 15 6"/></svg>
+        <span>Back to Overview</span>
       </button>
+    </div>
 
-      <div class="welcome-security-note">
-        <strong>Security &amp; Governance Notice:</strong><br>
-        Direct live connection to Google Sheets source workbook. No passwords are stored; identity is validated natively via Google OAuth 2.0.
+    <div class="auth-main">
+      <div class="auth-visual-slot" aria-hidden="true"></div>
+
+      <div class="auth-form-column">
+        <div class="auth-form-center">
+          <div class="auth-card">
+            <div class="auth-card-icon">
+              <img class="ktpl-brand-logo" src="<?!= getKtplLogoDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited official logo">
+            </div>
+
+            <h2 class="auth-title">Sign In</h2>
+            <p class="auth-subtitle">Enter your credentials to access the portal</p>
+
+            <!-- Unauthorized / Deactivated Alert Banner -->
+            <div id="signin-unauthorized-banner" class="auth-unauthorized-banner">
+              <strong style="display:block;margin-bottom:4px;font-size:13px;color:var(--crimson);" id="signin-banner-title">Access Restricted</strong>
+              <div id="signin-unauthorized-text">
+                Unable to authenticate. Please verify your username and password.
+              </div>
+            </div>
+
+            <!-- Explicit Typing Sign-In Form -->
+            <form id="signin-typing-form" onsubmit="event.preventDefault(); submitPasswordLogin();" style="text-align:left;">
+              <div class="form-group" style="margin-bottom:18px;">
+                <label for="signin-email">Username <span style="color:var(--crimson);font-weight:500;">*</span></label>
+                <div class="auth-input-wrap">
+                  <span class="auth-input-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" style="width:16px;height:16px;"><path d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+                  <input type="text" id="signin-email" class="form-control auth-input" placeholder="e.g. name@ktpl.com" required autocomplete="username">
+                </div>
+              </div>
+
+              <div class="form-group" style="margin-bottom:22px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <label for="signin-password">Password <span style="color:var(--crimson);font-weight:500;">*</span></label>
+                  <button type="button" onclick="togglePasswordVisibility()" class="auth-pw-toggle" id="pw-toggle-btn">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:14px;height:14px;"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                    <span id="pw-toggle-label">Show</span>
+                  </button>
+                </div>
+                <div class="auth-input-wrap">
+                  <span class="auth-input-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" style="width:16px;height:16px;"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+                  <input type="password" id="signin-password" class="form-control auth-input" placeholder="••••••••" required autocomplete="current-password">
+                </div>
+              </div>
+
+              <button type="submit" id="signin-submit-btn" class="button button-primary" style="width:100%;height:44px;font-size:14.5px;">
+                <span>Sign In</span>
+              </button>
+            </form>
+          </div>
+        </div>
+
+        <div class="auth-bottom-bar">
+          <p class="auth-security-badge">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>Encrypted enterprise authentication</span>
+          </p>
+          <div class="auth-footer-copy">
+            © 2026 KTPL Enterprise Solutions. All rights reserved.
+          </div>
+        </div>
       </div>
     </div>
   </div>
+
 
   <!-- ══════════════════════════════════════════════════════════════════════════
        3. FATAL ERROR SCREEN
        ══════════════════════════════════════════════════════════════════════════ -->
   <div id="error-screen" style="display:none;position:fixed;inset:0;background:var(--paper);place-items:center;z-index:99990;padding:20px;">
     <div style="background:var(--white);border:1px solid var(--red-border);border-top:5px solid var(--crimson);border-radius:var(--radius-card);padding:44px 36px;max-width:480px;text-align:center;box-shadow:var(--shadow);">
-      <div style="font-size:42px;margin-bottom:14px;">🛑</div>
+      <div style="width:52px;height:52px;border-radius:50%;background:#fef2f2;border:1px solid #fecaca;display:grid;place-items:center;margin:0 auto 16px;color:var(--crimson);">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:26px;height:26px;"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+      </div>
       <h2 style="font-size:22px;color:var(--crimson);margin-bottom:10px;" id="error-title">Access Restricted</h2>
       <p style="font-size:14px;color:var(--muted);margin-bottom:22px;line-height:1.6;" id="error-message">
         Unable to verify your account authorization. Please ensure you are signed in with an authorized Google account.
@@ -112,58 +416,80 @@
       <div class="sidebar-header">
         <div class="sidebar-brand" onclick="navigateToOverview()">
           <div class="sidebar-brand-icon">
-            <svg viewBox="0 0 24 24" fill="none" style="width:22px;height:22px;"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" stroke="currentColor" stroke-width="2"/><path d="m4.5 7.8 7.5 4.3 7.5-4.3M12 12.1V21" stroke="currentColor" stroke-width="2"/></svg>
+            <img class="ktpl-brand-logo" src="<?!= getKtplLogoDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited official logo">
           </div>
           <div class="sidebar-brand-text">
-            <span class="sidebar-brand-title">AutoMould<span>Strat</span></span>
-            <span class="sidebar-brand-sub">4-Wheeler Tooling Portal</span>
+            <span class="sidebar-brand-title">KTPL <span>Portal</span></span>
+            <span class="sidebar-brand-sub">Karthigeya Toolroom Pvt. Ltd.</span>
           </div>
         </div>
         <button class="sidebar-close-btn" id="sidebar-close-btn" aria-label="Close Sidebar" onclick="closeMobileSidebar()">✕</button>
       </div>
 
-      <!-- User Profile Card in Sidebar -->
-      <div class="sidebar-user" id="sidebar-user-card">
-        <div class="sidebar-user-avatar" id="sidebar-avatar">U</div>
-        <div class="sidebar-user-info">
-          <span class="sidebar-user-email" id="sidebar-email">user@company.com</span>
-          <span class="sidebar-user-role" id="sidebar-role">ROLE</span>
-        </div>
-      </div>
-
       <!-- Navigation Links Container -->
       <nav class="sidebar-nav" id="sidebar-nav">
 
-        <!-- Group 1: Executive Oversight -->
-        <div class="sidebar-group-title">Executive Oversight</div>
+        <!-- Overview Link -->
         <div class="sidebar-link active" id="nav-item-overview" onclick="navigateToOverview()">
-          <span class="sidebar-link-icon">📊</span>
-          <span class="sidebar-link-text">Strategic Overview</span>
-          <span class="sidebar-link-badge" id="badge-overview-count">11</span>
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg></span>
+          <span class="sidebar-link-text">Overview</span>
         </div>
 
-        <!-- Group 2: Authorized Manufacturing Divisions -->
-        <div class="sidebar-group-title">Authorized Plant Divisions</div>
+        <!-- Project & Cost Control Link -->
+        <div class="sidebar-link" id="nav-item-mould-costing" onclick="navigateToMouldCostingView()">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="M12 12v9M12 12l8-4.5M12 12L4 7.5"/></svg></span>
+          <span class="sidebar-link-text">Project Cost Control</span>
+        </div>
+
+        <!-- Finance-Only BOM & Costing Link -->
+        <div class="sidebar-link" id="nav-item-bom-costing" style="display:none;" onclick="navigateToBomCostingView()">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h6"/></svg></span>
+          <span class="sidebar-link-text">BOM &amp; Costing</span>
+        </div>
+
+        <!-- Finance-Only Purchase Bills & PR Link -->
+        <div class="sidebar-link" id="nav-item-purchase-bills" style="display:none;" onclick="navigateToPurchaseBillsView()">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M14 2H6a2 2 0 0 0-2 2v16l3-2 3 2 3-2 3 2 2-1.3V8z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg></span>
+          <span class="sidebar-link-text">Purchase Bills</span>
+        </div>
+
+        <!-- Finance-Only Approval Queues Link -->
+        <div class="sidebar-link" id="nav-item-finance-approvals" style="display:none;" onclick="navigateToFinanceApprovalsView()">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>
+          <span class="sidebar-link-text">Finance Approvals</span>
+        </div>
+
+        <!-- Department-Scoped Purchase Requests Link -->
+        <div class="sidebar-link" id="nav-item-dept-pr" style="display:none;" onclick="navigateToDeptPrView()">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 12l2 2 4-4"/></svg></span>
+          <span class="sidebar-link-text">Purchase Requests</span>
+        </div>
+
+        <!-- Single Divisions Group -->
+        <div class="sidebar-group-title">Divisions</div>
         <div id="sidebar-divisions-list">
-          <!-- Dynamically populated based on user.accessibleDivisions -->
-          <div style="padding:10px 14px;color:#64748b;font-size:12px;">Loading divisions…</div>
+          <div style="padding:8px 12px;color:var(--slate);font-size:12px;">Loading divisions…</div>
         </div>
 
-        <!-- Group 3: Governance & Security Tools -->
-        <div class="sidebar-group-title">Governance &amp; Tools</div>
+        <!-- System & Tools Group -->
+        <div class="sidebar-group-title" id="sidebar-admin-title" style="display:none;">Administration</div>
+        <div class="sidebar-link" id="nav-item-admin-users" style="display:none;" onclick="navigateToAdminUsersView()">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+          <span class="sidebar-link-text">User Assignments</span>
+        </div>
+
+        <div class="sidebar-group-title">System</div>
         <div class="sidebar-link" id="nav-item-audit" onclick="navigateToAuditView()">
-          <span class="sidebar-link-icon">🧪</span>
-          <span class="sidebar-link-text">Policy Audit (RBAC)</span>
-          <span class="sidebar-link-badge">22 Tests</span>
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
+          <span class="sidebar-link-text">Policy Audit</span>
         </div>
         <div class="sidebar-link" id="nav-item-health" onclick="navigateToHealthView()">
-          <span class="sidebar-link-icon">🩺</span>
-          <span class="sidebar-link-text">System Health &amp; Telemetry</span>
-          <span class="sidebar-link-badge">Live</span>
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span>
+          <span class="sidebar-link-text">System Health</span>
         </div>
-        <div class="sidebar-link" id="nav-item-sync" onclick="refreshCurrentView()">
-          <span class="sidebar-link-icon">🔄</span>
-          <span class="sidebar-link-text">Live Sheet Sync</span>
+        <div class="sidebar-link" id="nav-item-signout" onclick="signOutToLanding()">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg></span>
+          <span class="sidebar-link-text">Sign Out</span>
         </div>
 
       </nav>
@@ -171,7 +497,7 @@
       <!-- Sidebar Footer -->
       <div class="sidebar-footer">
         <span>Connected Google Sheets</span>
-        <span style="color:#10b981;font-weight:700;">● Live</span>
+        <span style="color:var(--primary);font-weight:700;">● Live</span>
       </div>
 
     </aside>
@@ -185,20 +511,66 @@
           <button class="sidebar-toggle-btn" aria-label="Toggle Navigation Menu" onclick="openMobileSidebar()">
             <svg viewBox="0 0 24 24" fill="none" style="width:20px;height:20px;"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
           </button>
+          <div class="topbar-mobile-logo" onclick="navigateToOverview()">
+            <img class="ktpl-brand-logo" src="<?!= getKtplLogoDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited official logo">
+          </div>
           <div class="topbar-breadcrumb" id="topbar-breadcrumb">
-            <span>Portal</span>
-            <span style="color:#cbd5e1;">/</span>
             <span class="active-view-name" id="topbar-view-title">Strategic Overview</span>
           </div>
         </div>
 
         <div class="topbar-actions">
-          <div class="topbar-pill">
-            <span class="status-dot"></span>
-            <span id="topbar-role-badge">CEO</span>
+          <div class="profile-dropdown-wrap" id="topbar-profile-wrap">
+            <button type="button"
+                    id="topbar-profile-btn"
+                    class="topbar-pill topbar-profile-trigger"
+                    aria-haspopup="true"
+                    aria-expanded="false"
+                    aria-controls="topbar-profile-menu"
+                    aria-label="Signed-in user profile and permissions"
+                    onclick="toggleProfileMenu(event)">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span id="topbar-role-badge">Role</span>
+              <svg class="profile-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                <path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+
+            <div id="topbar-profile-menu"
+                 class="profile-popover-card"
+                 role="region"
+                 aria-label="User profile and authorization summary"
+                 aria-hidden="true">
+              <div class="profile-popover-header">
+                <div class="profile-popover-avatar" id="profile-popover-avatar" aria-hidden="true">U</div>
+                <div class="profile-popover-identity">
+                  <div class="profile-popover-name" id="profile-popover-name">Signed-in User</div>
+                  <span class="profile-popover-role-badge" id="profile-popover-role-badge">Role</span>
+                </div>
+              </div>
+              <div class="profile-popover-meta">
+                <div class="profile-popover-row">
+                  <span class="profile-meta-label">Plant Scope</span>
+                  <span class="profile-meta-val" id="profile-popover-plant-scope">—</span>
+                </div>
+                <div class="profile-popover-row">
+                  <span class="profile-meta-label">Division Access Level</span>
+                  <span class="profile-meta-val profile-access-val" id="profile-popover-access-level">
+                    <span class="profile-access-dot" aria-hidden="true"></span>
+                    <span id="profile-popover-access-text">—</span>
+                  </span>
+                </div>
+                <div class="profile-popover-row profile-popover-row-last">
+                  <span class="profile-meta-label">Authorization</span>
+                  <span class="profile-meta-val" id="profile-popover-auth-level">—</span>
+                </div>
+              </div>
+            </div>
           </div>
-          <button class="button button-secondary button-sm" onclick="refreshCurrentView()" title="Refresh latest data from Google Sheets">
-            🔄 Sync Data
+
+          <button class="button button-secondary button-sm" onclick="refreshCurrentView()" title="Refresh latest data from Google Sheets" style="display:inline-flex;align-items:center;gap:6px;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
+            <span>Sync Data</span>
           </button>
         </div>
       </header>
@@ -211,135 +583,104 @@
              ══════════════════════════════════════════════════════════════════ -->
         <section id="view-overview" class="landing-view">
           
-          <!-- View Header -->
-          <div class="view-header">
+          <!-- Clean View Header -->
+          <div class="view-header" style="margin-bottom:20px;">
             <div>
-              <span class="eyebrow">Enterprise Manufacturing Intelligence</span>
-              <h1 class="view-header-title">Executive Operations Overview</h1>
+              <h1 class="view-header-title">Operations Overview</h1>
               <p class="view-header-desc">
-                Precision oversight across all authorized manufacturing plant divisions. Connected directly to your live Google Sheets reporting workbooks.
+                Live metrics across all 11 plant manufacturing divisions.
               </p>
             </div>
             <div class="view-header-actions">
-              <button class="button button-primary button-sm" onclick="navigateToAuditView()">
-                🧪 Run RBAC Audit
+              <button class="button button-secondary button-sm" onclick="refreshCurrentView()" style="display:inline-flex;align-items:center;gap:6px;">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
+                <span>Refresh Data</span>
               </button>
             </div>
           </div>
 
-          <!-- Hero Strategy Scope & Role Status Card -->
-          <div style="background:linear-gradient(135deg, var(--navy), #162e4e);border-radius:var(--radius-card);padding:28px 32px;color:var(--white);margin-bottom:28px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:20px;box-shadow:var(--shadow-md);">
-            <div>
-              <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
-                <span style="font-size:11px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;color:#93c5fd;background:rgba(255,255,255,0.12);padding:3px 10px;border-radius:6px;" id="hero-role-pill">ROLE VERIFIED</span>
-                <span style="font-size:12px;color:#cbd5e1;">Active Google Identity</span>
-              </div>
-              <h2 style="color:var(--white);font-size:22px;margin:0 0 6px;">Operational Authority &amp; Plant Scope</h2>
-              <p style="color:#94a3b8;font-size:13.5px;margin:0;max-width:540px;">
-                Your account is currently authorized to inspect live production metrics, quality checks, and inventory sheets.
-              </p>
-            </div>
-            <div style="min-width:240px;">
-              <div style="display:flex;justify-content:space-between;font-size:12px;color:#cbd5e1;margin-bottom:8px;font-weight:600;">
-                <span>Authorized Plant Scope</span>
-                <span id="hero-progress-text">11 / 11 Active</span>
-              </div>
-              <div style="height:8px;background:rgba(255,255,255,0.15);border-radius:99px;overflow:hidden;">
-                <div id="hero-progress-bar" style="height:100%;width:100%;background:linear-gradient(90deg, #38bdf8, var(--crimson));border-radius:99px;transition:width 0.4s ease;"></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Proof KPI Counters Band -->
-          <div class="proof" style="border-radius:18px;margin-bottom:36px;box-shadow:var(--shadow-sm);">
+          <!-- Essential Summary Strip (4 Clean Cards) -->
+          <div class="proof" style="margin-bottom:28px;">
             <div class="proof-grid">
               <div class="proof-item">
                 <strong id="stat-divisions">11</strong>
-                <span>Authorized Divisions</span>
+                <span>Plant Divisions</span>
               </div>
               <div class="proof-item">
-                <strong id="stat-sheets">55+</strong>
-                <span>Monitored Sheets</span>
+                <strong id="stat-sheets">56</strong>
+                <span>Worksheets</span>
               </div>
               <div class="proof-item">
                 <strong id="stat-records">Loading…</strong>
                 <span>Operational Records</span>
               </div>
               <div class="proof-item">
-                <strong id="stat-security">100%</strong>
-                <span>Server-Enforced Scope</span>
+                <strong id="stat-security" style="color:var(--success);display:inline-flex;align-items:center;gap:8px;"><span class="status-dot"></span>Active</strong>
+                <span>Scope Status</span>
               </div>
             </div>
           </div>
 
-          <!-- ─── Automotive Mould Supplier Operational Intelligence Section ─── -->
-          <div style="margin-bottom:38px;">
-            <div class="section-head" style="margin-bottom:18px;">
-              <div class="section-heading">
-                <span class="eyebrow eyebrow-red">Automotive Mould Operations</span>
-                <h2 style="font-size:22px;">Four-Wheeler Mould &amp; Tooling Performance</h2>
-                <p>Domain-specific operational tracking aggregated live from your verified manufacturing workbook sheets.</p>
-              </div>
-              <span class="service-badge" style="background:#fef2f2;color:var(--crimson);border-color:#fecaca;">
-                🏎️ Four-Wheeler Tooling Scope
-              </span>
+          <!-- Minimal Operational Performance Percentage Metrics (Only Valid Denominators) -->
+          <div id="overview-mould-perf-section" style="margin-bottom:28px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+              <h2 style="font-size:16px;font-weight:700;color:var(--navy);margin:0;">Mould Operational Performance</h2>
+              <span id="hero-progress-text" class="overview-count-pill">11 of 11 Active</span>
             </div>
+            <!-- Hidden DOM anchors for JS state bindings -->
+            <div style="display:none;"><div id="hero-progress-bar"></div><span id="hero-role-pill"></span></div>
 
-            <!-- Automotive Mould Domain KPI Cards -->
-            <div class="division-kpi-grid" id="mould-kpis-grid" style="grid-template-columns:repeat(auto-fit, minmax(260px, 1fr));gap:20px;margin-bottom:24px;">
+            <!-- Minimal Percentage-Only KPIs Grid -->
+            <div class="overview-pct-grid" id="mould-kpis-grid">
               <div class="view-loading-box" style="grid-column:1/-1;">
                 <div class="view-loading-spinner"></div>
-                <span>Computing automotive mould performance metrics from workbook…</span>
+                <span>Loading mould performance metrics…</span>
               </div>
             </div>
 
-            <!-- Missing Data Fields Disclosure Panel (Audit Governance) -->
-            <div style="background:var(--white);border:1px solid var(--line);border-left:4px solid var(--accent-blue);border-radius:16px;padding:22px 24px;box-shadow:var(--shadow-sm);" id="mould-missing-fields-box">
-              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:10px;">
-                <div style="display:flex;align-items:center;gap:10px;">
-                  <span style="font-size:20px;">ℹ️</span>
-                  <strong style="color:var(--navy);font-size:14px;">Automotive Mould Data Field Governance</strong>
-                </div>
-                <span style="font-size:11.5px;color:var(--muted);font-family:var(--font-mono);">Source Schema Verified</span>
-              </div>
-              <p style="font-size:13px;color:var(--muted);line-height:1.6;margin:0 0 14px;">
-                The metrics above are strictly calculated from the workbook's actual fields. The following mould-specific metrics are currently omitted until corresponding columns are added to your Google Sheets workbook:
+            <!-- Collapsible Schema Notes (Tucked Away to Reduce Clutter) -->
+            <details class="schema-details" id="mould-missing-fields-box" style="background:var(--white);border:1px solid var(--line);border-radius:10px;padding:12px 16px;font-size:12.5px;color:var(--slate);">
+              <summary style="cursor:pointer;font-weight:600;color:var(--navy);outline:none;">View Schema Notes &amp; Pending Workbook Fields</summary>
+              <p style="margin:8px 0 10px;font-size:12px;color:var(--muted);line-height:1.5;">
+                Metrics without a valid denominator in the workbook are omitted from the percentage cards above. Pending column configurations in Google Sheets:
               </p>
-              <div id="mould-missing-fields-list" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(260px, 1fr));gap:12px;">
+              <div id="mould-missing-fields-list" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:8px;">
                 <!-- Populated dynamically by JavaScript -->
               </div>
-            </div>
+            </details>
           </div>
 
-          <!-- Section Heading: Authorized Division Cards -->
-          <div class="section-head" style="margin-bottom:14px;">
-            <div class="section-heading">
-              <span class="eyebrow">Manufacturing Divisions</span>
-              <h2 style="font-size:20px;">Plant &amp; Departmental Divisions</h2>
-              <p>Select any authorized division below to inspect real-time tooling sheets, CNC machine logs, and defect registers.</p>
-            </div>
-          </div>
+          <!-- Mould Costing & PO Budget Control Summary (Compact Project Count Only) -->
+          <div id="overview-mould-cost-summary" style="margin-bottom:28px;"></div>
 
-          <!-- Division Search & Category Filter Controls -->
-          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:20px;">
-            <div class="search-input-wrap" style="width:280px;background:var(--white);">
-              <span>🔍</span>
-              <input type="text" id="overview-division-search" placeholder="Filter divisions by name, code, domain…" onkeyup="filterOverviewDivisions()">
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;" id="overview-category-pills">
-              <button class="filter-pill-tab active" onclick="setOverviewCategoryFilter('ALL', this)">All Divisions</button>
-              <button class="filter-pill-tab" onclick="setOverviewCategoryFilter('MACHINING', this)">Machining &amp; PM</button>
-              <button class="filter-pill-tab" onclick="setOverviewCategoryFilter('QUALITY', this)">Quality &amp; Metrology</button>
-              <button class="filter-pill-tab" onclick="setOverviewCategoryFilter('SUPPLY', this)">Supply &amp; Logistics</button>
-              <button class="filter-pill-tab" onclick="setOverviewCategoryFilter('COMMERCIAL', this)">Finance &amp; Sales</button>
-            </div>
-          </div>
+          <!-- Section: Plant Divisions Directory (Screenshot 2 Layout) -->
+          <div id="overview-divisions-section" style="margin-top:8px;">
+            <div class="overview-divisions-header">
+              <div>
+                <div class="overview-divisions-title-row">
+                  <h2 style="font-size:16px;font-weight:700;color:var(--navy);margin:0;">Plant Divisions</h2>
+                  <span class="overview-count-pill" id="overview-divisions-count-pill">11 Total</span>
+                </div>
+                <p style="font-size:13px;color:var(--slate);margin:3px 0 0;">Manufacturing, engineering and commercial work units</p>
+              </div>
 
-          <!-- Division Cards Grid -->
-          <div class="service-grid" id="divisions-grid">
-            <div class="view-loading-box">
-              <div class="view-loading-spinner"></div>
-              <span>Loading authorized plant divisions…</span>
+              <div class="overview-divisions-controls">
+                <div style="display:flex;gap:6px;flex-wrap:wrap;" id="overview-category-pills">
+                  <button type="button" class="filter-pill-tab active" onclick="setOverviewCategoryFilter('ALL', this)">All</button>
+                  <button type="button" class="filter-pill-tab" onclick="setOverviewCategoryFilter('MACHINING', this)">Machining</button>
+                  <button type="button" class="filter-pill-tab" onclick="setOverviewCategoryFilter('QUALITY', this)">Quality</button>
+                  <button type="button" class="filter-pill-tab" onclick="setOverviewCategoryFilter('SUPPLY', this)">Supply Chain</button>
+                  <button type="button" class="filter-pill-tab" onclick="setOverviewCategoryFilter('COMMERCIAL', this)">Commercial</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Division Cards Grid -->
+            <div class="service-grid" id="divisions-grid">
+              <div class="view-loading-box">
+                <div class="view-loading-spinner"></div>
+                <span>Loading plant divisions…</span>
+              </div>
             </div>
           </div>
 
@@ -364,20 +705,93 @@
         </section>
 
         <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 3B: REAL PROJECTS & LEGACY ARCHIVE COST CONTROL VIEW
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-mould-costing" class="landing-view" style="display:none;">
+          <div id="mould-costing-content">
+            <div class="view-loading-box">
+              <div class="view-loading-spinner"></div>
+              <span>Loading project cost reports &amp; PO threshold status…</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 3C: DEDICATED SINGLE PROJECT DETAIL PAGE
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-project-detail" class="landing-view" style="display:none;">
+          <div id="project-detail-content">
+            <div class="view-loading-box">
+              <div class="view-loading-spinner"></div>
+              <span>Loading dedicated project budget &amp; cost ledger…</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 3D: FINANCE-ONLY BOM & COSTING CONTROL WORKSPACE
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-bom-costing" class="landing-view" style="display:none;">
+          <div id="bom-costing-content">
+            <div class="view-loading-box">
+              <div class="view-loading-spinner"></div>
+              <span>Loading BOM workbook items, validation lists, and costing metrics…</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 3E: FINANCE-ONLY PURCHASE BILLS & PURCHASE REQUESTS
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-purchase-bills" class="landing-view" style="display:none;">
+          <div id="purchase-bills-content">
+            <div class="view-loading-box">
+              <div class="view-loading-spinner"></div>
+              <span>Loading Finance Purchase Bills, POs, Non-PO cycles, and Purchase Requests…</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 3E-2: FINANCE APPROVAL QUEUES (PRs & PURCHASE BILLS)
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-finance-approvals" class="landing-view" style="display:none;">
+          <div id="finance-approvals-content">
+            <div class="view-loading-box">
+              <div class="view-loading-spinner"></div>
+              <span>Loading Finance review &amp; approval queues…</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 3F: DEPARTMENT-SCOPED PURCHASE REQUESTS
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-dept-pr" class="landing-view" style="display:none;">
+          <div id="dept-pr-content">
+            <div class="view-loading-box">
+              <div class="view-loading-spinner"></div>
+              <span>Loading department Purchase Requests…</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══════════════════════════════════════════════════════════════════
              VIEW 4: DEDICATED POLICY AUDIT (RBAC) LANDING VIEW
              ══════════════════════════════════════════════════════════════════ -->
         <section id="view-audit" class="landing-view" style="display:none;">
           <div class="view-header">
             <div>
-              <span class="eyebrow eyebrow-red">Security Architecture</span>
-              <h1 class="view-header-title">Role-Based Access Policy Audit (Tests.gs)</h1>
+              <div class="landing-badge" style="margin-bottom:12px;">Security Architecture</div>
+              <h1 class="view-header-title">Role-Based Access Policy <span>Audit</span></h1>
               <p class="view-header-desc">
                 Automated server-side verification suite evaluating access policies across all 4 roles (Board, CEO, COO, Department Head) and all 11 plant divisions.
               </p>
             </div>
             <div class="view-header-actions">
-              <button class="button button-primary button-sm" id="btn-run-audit" onclick="executeAuditTestSuite()">
-                🧪 Run Full Policy Audit
+              <button class="button button-primary button-sm" id="btn-run-audit" onclick="executeAuditTestSuite()" style="display:inline-flex;align-items:center;gap:6px;">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                <span>Run Full Policy Audit</span>
               </button>
             </div>
           </div>
@@ -389,12 +803,12 @@
               <div class="division-kpi-value" id="audit-stat-total">22</div>
               <div class="division-kpi-sub">Across all roles &amp; boundaries</div>
             </div>
-            <div class="division-kpi-card" style="border-left:4px solid var(--success);">
+            <div class="division-kpi-card" style="border-top:4px solid var(--success);">
               <div class="division-kpi-label">Passed Assertions</div>
               <div class="division-kpi-value" style="color:var(--success);" id="audit-stat-passed">—</div>
               <div class="division-kpi-sub">100% Verified Server Enforced</div>
             </div>
-            <div class="division-kpi-card" style="border-left:4px solid var(--crimson);">
+            <div class="division-kpi-card" style="border-top:4px solid var(--crimson);">
               <div class="division-kpi-label">Violations / Failures</div>
               <div class="division-kpi-value" style="color:var(--crimson);" id="audit-stat-failed">0</div>
               <div class="division-kpi-sub">Fail-Closed Guarantee</div>
@@ -429,15 +843,16 @@
         <section id="view-health" class="landing-view" style="display:none;">
           <div class="view-header">
             <div>
-              <span class="eyebrow">Cloud Telemetry &amp; Connectivity</span>
-              <h1 class="view-header-title">System Health &amp; Diagnostics</h1>
+              <div class="landing-badge" style="margin-bottom:12px;">Cloud Telemetry &amp; Diagnostics</div>
+              <h1 class="view-header-title">System Health &amp; <span>Telemetry</span></h1>
               <p class="view-header-desc">
                 Real-time diagnostic telemetry checking Google Identity session state, Google Sheets workbook connection, and division registry rules.
               </p>
             </div>
             <div class="view-header-actions">
-              <button class="button button-secondary button-sm" onclick="loadHealthData()">
-                🩺 Refresh Diagnostics
+              <button class="button button-secondary button-sm" onclick="loadHealthData()" style="display:inline-flex;align-items:center;gap:6px;">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+                <span>Refresh Diagnostics</span>
               </button>
             </div>
           </div>
@@ -450,42 +865,148 @@
           </div>
         </section>
 
+        <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 6: ADMIN-ONLY USER & DIVISION ASSIGNMENTS VIEW
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-admin-users" class="landing-view" style="display:none;">
+          <div class="view-header">
+            <div>
+              <div class="landing-badge" style="margin-bottom:12px;">Server-Enforced Access Control</div>
+              <h1 class="view-header-title">Authorized Division <span>User Assignments</span></h1>
+              <p class="view-header-desc">
+                Super-Admin Console: Assign verified Google email addresses to manufacturing plant divisions and executive roles. Assignments are validated on the server and persisted directly in Script Properties.
+              </p>
+            </div>
+            <div class="view-header-actions">
+              <button class="button button-secondary button-sm" onclick="loadAdminUserAssignments()" style="display:inline-flex;align-items:center;gap:6px;">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
+                <span>Refresh Assignments</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Assignment Form Panel -->
+          <div class="admin-panel" id="admin-form-panel">
+            <div class="admin-panel-head">
+              <h2 class="admin-panel-title">
+                <span id="admin-form-heading">Assign Real Google Account to Plant Division</span>
+              </h2>
+              <span style="font-size:12px;color:var(--slate);">All 11 Divisions Covered</span>
+            </div>
+
+            <p style="font-size:13px;color:var(--slate);margin-bottom:20px;line-height:1.5;">
+              Map a real person's Google email address to their authorized manufacturing division. Generic placeholders remain inactive until real addresses are supplied.
+            </p>
+
+            <form id="admin-user-assignment-form" onsubmit="event.preventDefault(); submitAdminUserAssignment();">
+              <div class="admin-form-grid">
+                <!-- Field 1: Email Address -->
+                <div class="form-group">
+                  <label for="admin-user-email">Google Email Address *</label>
+                  <input type="email" id="admin-user-email" class="form-control" placeholder="e.g. director.pm@company.com" required>
+                </div>
+
+                <!-- Field 2: Assigned Division -->
+                <div class="form-group">
+                  <label for="admin-user-division">Assigned Plant Division *</label>
+                  <select id="admin-user-division" class="form-control">
+                    <option value="PRODUCTION">Production / Manufacturing</option>
+                    <option value="QAQC">Quality Assurance &amp; QC</option>
+                    <option value="MAINTENANCE">Maintenance &amp; Engineering</option>
+                    <option value="SUPPLY_CHAIN">Supply Chain, Procurement &amp; Stores</option>
+                    <option value="RND">R&amp;D / Mould Design</option>
+                    <option value="HSE">Health, Safety &amp; Environment (HSE)</option>
+                    <option value="FINANCE">Finance &amp; Accounts</option>
+                    <option value="HR">Human Resources &amp; Admin</option>
+                    <option value="LOGISTICS">Logistics, Dispatch &amp; Distribution</option>
+                    <option value="SALES">Sales, Marketing &amp; Customer Relations</option>
+                    <option value="IT">IT &amp; Automation</option>
+                    <option value="">Executive Scope (All Divisions)</option>
+                  </select>
+                </div>
+
+                <!-- Field 3: Assigned Role -->
+                <div class="form-group">
+                  <label for="admin-user-role">Assigned Role *</label>
+                  <select id="admin-user-role" class="form-control">
+                    <option value="DEPARTMENT_HEAD">Department Director / Head</option>
+                    <option value="CEO">CEO / Managing Director</option>
+                    <option value="COO">COO / Plant Head / General Manager</option>
+                    <option value="BOARD">Board of Directors / Owner</option>
+                  </select>
+                </div>
+
+                <!-- Field 4: Status -->
+                <div class="form-group">
+                  <label for="admin-user-status">Account Access Status *</label>
+                  <select id="admin-user-status" class="form-control">
+                    <option value="ACTIVE">Active (Permitted Access)</option>
+                    <option value="INACTIVE">Inactive (Access Blocked)</option>
+                  </select>
+                </div>
+
+                <!-- Field 5: Password (Optional Update) -->
+                <div class="form-group">
+                  <label for="admin-user-password">Set / Update Password</label>
+                  <input type="password" id="admin-user-password" class="form-control" placeholder="Leave blank to retain current password">
+                </div>
+              </div>
+
+              <div class="admin-form-actions">
+                <button type="submit" class="button button-primary button-sm" id="btn-save-assignment" style="display:inline-flex;align-items:center;gap:6px;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+                  <span>Save Assignment</span>
+                </button>
+                <button type="button" class="button button-secondary button-sm" onclick="resetAdminUserForm()">
+                  Clear Form
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Current Assignments Table Panel -->
+          <div class="table-card" style="border-radius:var(--radius-card);overflow:hidden;">
+            <div class="table-header-bar">
+              <div>
+                <strong style="color:var(--navy);font-size:14.5px;">Current Plant Division &amp; Role Directory</strong>
+                <div style="font-size:12px;color:var(--slate);margin-top:2px;">
+                  Real accounts and inactive placeholders across all 11 plant divisions
+                </div>
+              </div>
+              <span style="font-size:11.5px;color:var(--slate);font-family:var(--font-mono);" id="admin-assignments-count">—</span>
+            </div>
+
+            <div class="table-scroll-wrap" style="max-height:560px;overflow-y:auto;">
+              <table class="report-table" id="admin-assignments-table">
+                <thead>
+                  <tr>
+                    <th>Division / Scope</th>
+                    <th>Assigned Google Email</th>
+                    <th>Role</th>
+                    <th>Access Status</th>
+                    <th style="text-align:right;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-assignments-table-body">
+                  <tr>
+                    <td colspan="5" style="text-align:center;padding:48px 20px;color:var(--slate);">
+                      <div class="view-loading-spinner" style="margin:0 auto 12px;"></div>
+                      <span>Loading user assignments from server…</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
       </div> <!-- /#view-container -->
 
-      <!-- ─── FOOTER ────────────────────────────────────────────────────────── -->
-      <footer class="site-footer" id="site-footer">
-        <div class="container">
-          <div class="footer-grid">
-            <div>
-              <div class="brand" onclick="navigateToOverview()">
-                <span class="brand-mark" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" stroke="currentColor" stroke-width="1.8"/><path d="m4.5 7.8 7.5 4.3 7.5-4.3M12 12.1V21" stroke="currentColor" stroke-width="1.8"/></svg>
-                </span>
-                <span>MFG<span>Strat</span></span>
-              </div>
-              <p style="margin-top:16px;color:var(--muted);font-size:13px;max-width:320px;">
-                Role-governed manufacturing intelligence and real-time operational reporting. Protected by server-enforced Google Workspace access policies.
-              </p>
-            </div>
-            <div>
-              <h3 style="font-size:13px;text-transform:uppercase;letter-spacing:.1em;color:var(--navy);margin-bottom:14px;">Divisions Scope</h3>
-              <p style="font-size:13px;color:var(--muted);line-height:1.8;">
-                Production · Quality Control · Maintenance · Supply Chain · R&amp;D · Safety (HSE) · Finance · Human Resources · Logistics · Sales · IT
-              </p>
-            </div>
-            <div>
-              <h3 style="font-size:13px;text-transform:uppercase;letter-spacing:.1em;color:var(--navy);margin-bottom:14px;">System Governance</h3>
-              <p style="font-size:13px;color:var(--muted);line-height:1.8;">
-                Runtime: Google Apps Script V8<br>
-                Security: Fail-Closed Active User RBAC<br>
-                Source: Converted Google Sheets Workbook (56 Sheets)
-              </p>
-            </div>
-          </div>
-          <div class="footer-bottom">
-            <span>© <span id="footer-year">2026</span> Manufacturing Strategic Reporting Portal. All rights reserved.</span>
-            <span>Internal Enterprise Deployment · Confidential</span>
-          </div>
+      <!-- ─── COMPACT ENTERPRISE FOOTER ───────────────────────────────────────── -->
+      <footer class="site-footer" id="site-footer" style="padding:18px 24px;border-top:1px solid var(--line);background:var(--white);font-size:12px;color:var(--slate);">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <span>© <span id="footer-year">2026</span> KTPL · Karthigeya Toolroom Private Limited</span>
+          <span>Google Sheets Integration · Role-Governed Access</span>
         </div>
       </footer>
 
@@ -495,6 +1016,9 @@
 
   <!-- Toast Notification Container -->
   <div id="toast-container" class="toast-box"></div>
+
+  <!-- Mould Costing Modal Container (Detail, PO Entry, Actual Cost, Email Settings) -->
+  <div id="mould-cost-modal" style="display:none;position:fixed;inset:0;background:rgba(16,31,19,0.52);backdrop-filter:blur(3px);z-index:9998;align-items:center;justify-content:center;padding:16px;overflow-y:auto;"></div>
 
   <!-- Embedded Client-Side JavaScript Application Logic -->
   <?!= include('JavaScript'); ?>

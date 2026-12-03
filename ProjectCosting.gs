@@ -798,6 +798,7 @@ function getProjectsDashboardData(userProfile, filters) {
   var mouldNumbersMap = {};
   var projectIdsMap = {};
   var customersMap = {};
+  var statusesMap = {};
 
   var sanitizedProjects = [];
   var search = String(filters.search || '').trim().toLowerCase();
@@ -805,6 +806,7 @@ function getProjectsDashboardData(userProfile, filters) {
   var mouldFilter = String(filters.mouldNumber || '').trim().toLowerCase();
   var projectIdFilter = String(filters.projectId || '').trim().toLowerCase();
   var customerFilter = String(filters.customer || '').trim().toLowerCase();
+  var projectStatusFilter = String(filters.projectStatus || '').trim().toLowerCase();
 
   for (var i = 0; i < allProjects.length; i++) {
     var p = allProjects[i];
@@ -821,6 +823,7 @@ function getProjectsDashboardData(userProfile, filters) {
     if (p.mouldNumber) mouldNumbersMap[String(p.mouldNumber).trim()] = true;
     if (p.projectId) projectIdsMap[String(p.projectId).trim()] = true;
     if (p.customer) customersMap[String(p.customer).trim()] = true;
+    if (p.status) statusesMap[String(p.status).trim()] = true;
 
     if (search) {
       var hay = (p.projectId + ' ' + p.projectName + ' ' + p.customer + ' ' + (p.mouldNumber || '')).toLowerCase();
@@ -828,8 +831,9 @@ function getProjectsDashboardData(userProfile, filters) {
     }
 
     if (mouldFilter && String(p.mouldNumber || '').trim().toLowerCase() !== mouldFilter) continue;
-    if (projectIdFilter && String(p.projectId || '').trim().toLowerCase() !== projectIdFilter) continue;
-    if (customerFilter && String(p.customer || '').trim().toLowerCase() !== customerFilter) continue;
+    if (projectIdFilter && String(p.projectId || '').trim().toLowerCase().indexOf(projectIdFilter) === -1) continue;
+    if (customerFilter && String(p.customer || '').trim().toLowerCase().indexOf(customerFilter) === -1) continue;
+    if (projectStatusFilter && String(p.status || '').trim().toLowerCase() !== projectStatusFilter) continue;
 
     if (statusFilter === 'HARD_STOP' && !p.hardStopActive) continue;
     if (statusFilter === 'ALERT_ACTIVE' && (p.hardStopActive || p.crossedThresholds.length === 0)) continue;
@@ -842,6 +846,7 @@ function getProjectsDashboardData(userProfile, filters) {
   var availableMouldNumbers = Object.keys(mouldNumbersMap).sort();
   var availableProjectIds = Object.keys(projectIdsMap).sort();
   var availableCustomers = Object.keys(customersMap).sort();
+  var availableStatuses = Object.keys(statusesMap).sort();
 
   var overallPct = totalOperationalBudget > 0
     ? Number(((totalCumulativePoCost / totalOperationalBudget) * 100).toFixed(2))
@@ -863,6 +868,7 @@ function getProjectsDashboardData(userProfile, filters) {
     availableMouldNumbers: availableMouldNumbers,
     availableProjectIds: availableProjectIds,
     availableCustomers: availableCustomers,
+    availableStatuses: availableStatuses,
     thresholdsDefined: MOULD_ALERT_THRESHOLDS,
     hardStopThreshold: MOULD_HARD_STOP_THRESHOLD,
     canViewFullAmount: canSeeFull,
