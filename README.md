@@ -193,3 +193,12 @@ If you see *"You need access"* or *"Script error"* when clicking the deployment 
 5. Once authorized, the execution log will print:
    `Live workbook connection verified! Found 56 sheets.`
 6. Return to your web app URL and refresh — the portal will open immediately!
+
+### C. Local UI Preview
+To preview the interface locally, install Node.js and run this from the project folder:
+
+```powershell
+node local-preview-server.js
+```
+
+Open `http://127.0.0.1:4173` in your browser. The preview server renders the Apps Script HTML templates and serves the embedded styles, scripts, and brand images without installing dependencies. It is UI-only: sign-in, Google Sheets access, and server-backed features require the deployed Google Apps Script app.

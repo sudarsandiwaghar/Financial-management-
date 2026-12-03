@@ -112,6 +112,83 @@ var PURCHASE_CONSTANTS = {
   }
 };
 
+// Verified supplier options extracted verbatim from "Supplier karthigeya .jpeg" (rows 1-74; exact duplicate row 60 removed).
+var KTPL_SUPPLIER_CATALOG_NAMES = [
+  'Affinity Engineering Solution',
+  'Ardee HI-Tech Private Limited',
+  'Basanta Design',
+  'CRD Solution',
+  'Design Solutions',
+  'Karpaga Consultancy',
+  'Lavanya Design',
+  'D.Rajesh Kumar - Designer',
+  'Guha Engineering Technology',
+  'JS Design Center / Suresh Kumar.S',
+  'MCS Engineering and Technologies',
+  'Mouldstudio TN- M.Thulasipathy',
+  'Mrinal Das',
+  'Mrs Romia patra',
+  'Pick Design Solution (A.Kandhan)',
+  'Precision Rev Tech Engineering',
+  'S.M.Packaging',
+  'Rheomold Engineering Solutions LLP',
+  'Ved Engineering Design Pvt Ltd',
+  'Venkadesan.M - Design',
+  'Vetrivel Design Engineering',
+  'Vishvakumar TM (Designer)',
+  '3D Metrology',
+  'A1G Plast',
+  'Aadarsham Technologies',
+  'Agask Milltronics',
+  'Alpha ogen Tech',
+  'Amirtha Offset Printers',
+  'Annai Laser Tech',
+  'AR Traders',
+  'Aqua EDM Centre',
+  'A. Rangan',
+  'ARK Mouldtech Solutions',
+  'ART Mould Texturing',
+  'AVB Enterprises',
+  'Balaji Engineering Services',
+  'BHARATHI ENTERPRISES',
+  'Cad Macro Design & Solutions (P) Ltd.,',
+  'Capital Technical Services',
+  'Chennai Laser Tech',
+  'CMP Enterprises India LLP',
+  'Concept 2 manufacture',
+  'g KO Mountain Engineering Industries',
+  'Cosmos Impex',
+  'Cranesmith services private limited',
+  'CRUX TECH METROLOGY',
+  'Cuts& Curves Tooling Solutions',
+  'D3 Laser Texture',
+  'Delta Automation',
+  'Hari Tools',
+  'H.D.Traders',
+  'Hifit Industries',
+  'Botek India pvt ltd',
+  'High Technologies',
+  'Hydro-Pneumatic Accessories',
+  'Hi Tech Tool & Traders',
+  'Hot Mold Engineering India Pvt.Ltd',
+  'HRS flow India Pvt Ltd',
+  'Hydraulique Production Systems India Pvt Ltd',
+  'Hydro Serve System',
+  'Hyundai Engineering Plastics India Pvt Ltd',
+  'Imosys Engineering Company Pvt Ltd',
+  'IMT Industrial Solutions',
+  'Industrial Equipment Stores',
+  'Jasmine Enterprises',
+  'JK Hydro Products',
+  'JKS Engineering',
+  'Karthikeya Industries',
+  'Kingfa Science & Technology (India)LTD',
+  'Kushal Metal & Steel',
+  'K.V. Sky Industries',
+  'Lakshan Engineering',
+  'Lakshmi Tool Tech Pvt Ltd.,'
+];
+
 // ─── 1. Authorization & Common Formatting Helpers ────────────────────────────
 
 function canAccessPurchaseFinance_(userProfile) {
@@ -1184,8 +1261,15 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     }
   }
 
-  // Suppliers from SCPS_2_Supplier Register
+  // Suppliers from SCPS_2_Supplier Register + verified KTPL Supplier image catalog (exact dedupe)
   var suppliers = [];
+  var seenSupplierExact = {};
+  var pushUniqueSupplier = function(entry) {
+    var name = purchaseTrim_(entry && entry.supplierName);
+    if (!name || seenSupplierExact[name]) return;
+    seenSupplierExact[name] = true;
+    suppliers.push(entry);
+  };
   try {
     var sc2 = (typeof readSheetData === 'function') ? readSheetData('SCPS_2_Supplier Register') : null;
     if (sc2 && Array.isArray(sc2.rows)) {
@@ -1193,7 +1277,7 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         var sr = sc2.rows[si];
         var sName = purchaseTrim_(sr.Supplier_Name || sr.Supplier || sr.Vendor || sr.Supplier_ID);
         if (sName) {
-          suppliers.push({
+          pushUniqueSupplier({
             supplierId: purchaseTrim_(sr.Supplier_ID || ('SUP-' + (si + 1))),
             supplierName: sName,
             gstNumber: purchaseTrim_(sr.GSTIN || sr.GST_No || sr.GST_Number || sr.Supplier_GST_Number).toUpperCase(),
@@ -1204,6 +1288,21 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
       }
     }
   } catch (eSup) {}
+  if (typeof KTPL_SUPPLIER_CATALOG_NAMES !== 'undefined' && Array.isArray(KTPL_SUPPLIER_CATALOG_NAMES)) {
+    for (var ki = 0; ki < KTPL_SUPPLIER_CATALOG_NAMES.length; ki++) {
+      var kName = purchaseTrim_(KTPL_SUPPLIER_CATALOG_NAMES[ki]);
+      if (kName) {
+        pushUniqueSupplier({
+          supplierId: 'SUP-IMG-' + (ki + 1),
+          supplierName: kName,
+          gstNumber: '',
+          gstCertificateUrl: '',
+          msmeCertificateUrl: '',
+          source: 'Supplier karthigeya .jpeg'
+        });
+      }
+    }
+  }
 
   // Legacy FA_3_Supplier Invoices (read-only reference only)
   var legacyInvoices = [];

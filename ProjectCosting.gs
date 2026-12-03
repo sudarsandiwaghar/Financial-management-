@@ -441,6 +441,7 @@ function computeInternalProjectRecord(rawProj, allEntries) {
     projectId: rawProj.projectId,
     projectName: rawProj.projectName,
     customer: rawProj.customer || 'Unassigned',
+    mouldNumber: rawProj.mouldNumber || '',
     status: rawProj.status || 'Active',
     notes: rawProj.notes || '',
     sourcePoRef: rawProj.sourcePoRef || '',
@@ -519,6 +520,7 @@ function sanitizeProjectSummaryForUser(p, canSeeFull, alertHistory) {
     projectId: p.projectId,
     projectName: p.projectName,
     customer: p.customer,
+    mouldNumber: p.mouldNumber || '',
     status: p.status,
     notes: p.notes,
     sourcePoRef: p.sourcePoRef || '',
@@ -792,10 +794,17 @@ function getProjectsDashboardData(userProfile, filters) {
   var hardStoppedCount = 0;
   var alertActiveCount = 0;
   var normalCount = 0;
+  var hasEcnCount = 0;
+  var mouldNumbersMap = {};
+  var projectIdsMap = {};
+  var customersMap = {};
 
   var sanitizedProjects = [];
   var search = String(filters.search || '').trim().toLowerCase();
   var statusFilter = String(filters.status || 'ALL').trim().toUpperCase();
+  var mouldFilter = String(filters.mouldNumber || '').trim().toLowerCase();
+  var projectIdFilter = String(filters.projectId || '').trim().toLowerCase();
+  var customerFilter = String(filters.customer || '').trim().toLowerCase();
 
   for (var i = 0; i < allProjects.length; i++) {
     var p = allProjects[i];
@@ -808,19 +817,31 @@ function getProjectsDashboardData(userProfile, filters) {
     if (p.hardStopActive) hardStoppedCount++;
     else if (p.crossedThresholds.length > 0) alertActiveCount++;
     else normalCount++;
+    if (p.ecnCount > 0 || p.revisionCount > 0 || p.notes) hasEcnCount++;
+    if (p.mouldNumber) mouldNumbersMap[String(p.mouldNumber).trim()] = true;
+    if (p.projectId) projectIdsMap[String(p.projectId).trim()] = true;
+    if (p.customer) customersMap[String(p.customer).trim()] = true;
 
     if (search) {
-      var hay = (p.projectId + ' ' + p.projectName + ' ' + p.customer).toLowerCase();
+      var hay = (p.projectId + ' ' + p.projectName + ' ' + p.customer + ' ' + (p.mouldNumber || '')).toLowerCase();
       if (hay.indexOf(search) === -1) continue;
     }
+
+    if (mouldFilter && String(p.mouldNumber || '').trim().toLowerCase() !== mouldFilter) continue;
+    if (projectIdFilter && String(p.projectId || '').trim().toLowerCase() !== projectIdFilter) continue;
+    if (customerFilter && String(p.customer || '').trim().toLowerCase() !== customerFilter) continue;
 
     if (statusFilter === 'HARD_STOP' && !p.hardStopActive) continue;
     if (statusFilter === 'ALERT_ACTIVE' && (p.hardStopActive || p.crossedThresholds.length === 0)) continue;
     if (statusFilter === 'NORMAL' && (p.hardStopActive || p.crossedThresholds.length > 0)) continue;
-    if (statusFilter === 'HAS_ECN' && p.ecnCount === 0 && p.revisionCount === 0) continue;
+    if (statusFilter === 'HAS_ECN' && p.ecnCount === 0 && p.revisionCount === 0 && !p.notes) continue;
 
     sanitizedProjects.push(sanitizeProjectSummaryForUser(p, canSeeFull, history));
   }
+
+  var availableMouldNumbers = Object.keys(mouldNumbersMap).sort();
+  var availableProjectIds = Object.keys(projectIdsMap).sort();
+  var availableCustomers = Object.keys(customersMap).sort();
 
   var overallPct = totalOperationalBudget > 0
     ? Number(((totalCumulativePoCost / totalOperationalBudget) * 100).toFixed(2))
@@ -838,6 +859,10 @@ function getProjectsDashboardData(userProfile, filters) {
     hardStoppedCount: hardStoppedCount,
     alertActiveCount: alertActiveCount,
     normalCount: normalCount,
+    hasEcnCount: hasEcnCount,
+    availableMouldNumbers: availableMouldNumbers,
+    availableProjectIds: availableProjectIds,
+    availableCustomers: availableCustomers,
     thresholdsDefined: MOULD_ALERT_THRESHOLDS,
     hardStopThreshold: MOULD_HARD_STOP_THRESHOLD,
     canViewFullAmount: canSeeFull,
@@ -955,6 +980,7 @@ function saveProjectForUser(userProfile, payload, options) {
     projectId: projectId,
     projectName: projectName,
     customer: customer,
+    mouldNumber: payload.mouldNumber ? String(payload.mouldNumber).trim() : (existingRec ? (existingRec.mouldNumber || '') : ''),
     fullBudget: fullBudget,
     status: status,
     notes: notes,

@@ -4966,6 +4966,9 @@ function renderPurchaseBillsWorkspaceView(data) {
   var uniqueCustomers = [];
   var seenCust = {};
   var uniqueCreditDays = {};
+  (cats.suppliers || []).forEach(function(s) {
+    if (s && s.supplierName && !seenSup[s.supplierName]) { seenSup[s.supplierName] = true; uniqueSuppliers.push(s.supplierName); }
+  });
   (data.bills || []).forEach(function(b) {
     if (b && b.supplierName && !seenSup[b.supplierName]) { seenSup[b.supplierName] = true; uniqueSuppliers.push(b.supplierName); }
     if (b && b.customerName && !seenCust[b.customerName]) { seenCust[b.customerName] = true; uniqueCustomers.push(b.customerName); }
@@ -6640,7 +6643,8 @@ function openPrDetailReviewModal(prId) {
     html += '    <div class="admin-form-grid" style="grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px;">';
     html += '      <input id="prt-poref" class="form-control" placeholder="PO Ref * (e.g. PO-IT-101)">';
     html += '      <input id="prt-poamt" type="number" step="0.01" min="0.01" class="form-control" placeholder="PO Committed Amt *" value="' + escapeHtml(pr.estimatedTotal || '') + '">';
-    html += '      <input id="prt-posup" class="form-control" placeholder="Supplier Name">';
+    html += '      <input id="prt-posup" list="pb-pr-sup-datalist" class="form-control" placeholder="Supplier Name">';
+    html += '      <datalist id="pb-pr-sup-datalist">' + ((PurchaseBillsState.data && PurchaseBillsState.data.catalogs && PurchaseBillsState.data.catalogs.suppliers) || []).map(function(s) { return '<option value="' + escapeHtml(s.supplierName) + '">'; }).join('') + '</datalist>';
     html += '    </div>';
     html += '    <button class="button button-primary button-sm" style="margin-top:8px;" onclick="executePrOrderUi(decodeURIComponent(\'' + enc + '\'))">Mark Ordered &amp; Create PO</button>';
     html += '  </div>';
