@@ -870,6 +870,78 @@ function handleDivisionFocusKeydown(event, el) {
   }
 }
 
+function toggleCompactExpandCard(triggerEl) {
+  if (!triggerEl || typeof triggerEl.closest !== 'function') return;
+  var card = triggerEl.closest('.compact-expand-card');
+  if (!card) return;
+  var expanded = card.classList.toggle('is-expanded');
+  if (expanded) {
+    card.classList.remove('is-dismissed');
+  } else {
+    card.classList.add('is-dismissed');
+  }
+  triggerEl.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+}
+
+function clearCompactExpandDismissed(card) {
+  if (card && card.classList) {
+    card.classList.remove('is-dismissed');
+  }
+}
+
+function handleCompactExpandFocusOut(event, card) {
+  if (!card || !card.classList) return;
+  var related = event ? event.relatedTarget : null;
+  if (!related || (typeof card.contains === 'function' && !card.contains(related))) {
+    card.classList.remove('is-dismissed');
+  }
+}
+
+function handleCompactExpandKeydown(event, el) {
+  if (!event || !el) return;
+  if (event.key === 'Escape') {
+    var card = typeof el.closest === 'function' ? el.closest('.compact-expand-card') : el;
+    if (card) {
+      card.classList.remove('is-expanded');
+      card.classList.add('is-dismissed');
+      var trigger = typeof card.querySelector === 'function' ? card.querySelector('.compact-expand-trigger') : null;
+      if (trigger) {
+        trigger.setAttribute('aria-expanded', 'false');
+        if (typeof trigger.focus === 'function') trigger.focus();
+      }
+    }
+  }
+}
+
+function renderCompactExpandHeaderHtml(opts) {
+  opts = opts || {};
+  var cardId = opts.cardId || 'compact-expand-card';
+  var panelId = cardId + '-panel';
+  var tag = opts.headingTag === 'h3' ? 'h3' : 'h1';
+  var titleClass = tag === 'h3' ? 'compact-expand-subtitle-title' : 'compact-expand-title';
+  var cardCls = opts.cardClass ? ('compact-expand-card ' + opts.cardClass) : 'compact-expand-card';
+  var html = '<section class="' + escapeHtml(cardCls) + '" id="' + escapeHtml(cardId) + '" onmouseleave="clearCompactExpandDismissed(this)" onfocusout="handleCompactExpandFocusOut(event, this)" onkeydown="handleCompactExpandKeydown(event, this)">';
+  html += '  <button type="button" class="compact-expand-trigger" aria-expanded="false" aria-controls="' + escapeHtml(panelId) + '" onclick="toggleCompactExpandCard(this)">';
+  html += '    <span class="compact-expand-heading-row">';
+  html += '      <' + tag + ' class="' + titleClass + '">' + escapeHtml(opts.title || '') + '</' + tag + '>';
+  if (opts.headingSuffixHtml) html += opts.headingSuffixHtml;
+  html += '    </span>';
+  html += '    <svg class="compact-expand-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
+  html += '  </button>';
+  html += '  <div class="compact-expand-panel-wrap" id="' + escapeHtml(panelId) + '">';
+  html += '    <div class="compact-expand-panel-inner">';
+  html += '      <div class="compact-expand-panel-content">';
+  if (opts.descHtml) html += '        <p class="compact-expand-desc">' + opts.descHtml + '</p>';
+  if (opts.actionsHtml) html += '        <div class="compact-expand-actions">' + opts.actionsHtml + '</div>';
+  if (opts.extraPanelHtml) html += opts.extraPanelHtml;
+  html += '      </div>';
+  html += '    </div>';
+  html += '  </div>';
+  if (opts.alwaysBelowHtml) html += opts.alwaysBelowHtml;
+  html += '</section>';
+  return html;
+}
+
 function renderSidebarNav(accessibleDivisions) {
   var listContainer = document.getElementById('sidebar-divisions-list');
   var badgeOverview = document.getElementById('badge-overview-count');
@@ -1800,29 +1872,25 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
         html += '  </td>';
 
         html += '  <td>';
-        var reachedSet = {};
-        var reachedList = [];
         var rawThresholds = Array.isArray(o.thresholdsReached) && o.thresholdsReached.length > 0
           ? o.thresholdsReached
           : (Array.isArray(o.thresholdStatuses) ? o.thresholdStatuses.map(function(st) { return st && st.threshold; }) : []);
+        var highestReached = null;
+        if (o.highestThreshold !== undefined && o.highestThreshold !== null && isFinite(Number(o.highestThreshold)) && Number(o.highestThreshold) > 0) {
+          highestReached = Number(o.highestThreshold);
+        }
         for (var ti = 0; ti < rawThresholds.length; ti++) {
           var tNum = Number(rawThresholds[ti]);
-          if (isFinite(tNum) && tNum > 0 && !reachedSet[tNum]) {
-            reachedSet[tNum] = true;
-            reachedList.push(tNum);
+          if (isFinite(tNum) && tNum > 0 && (highestReached === null || tNum > highestReached)) {
+            highestReached = tNum;
           }
         }
-        reachedList.sort(function(a, b) { return a - b; });
-        if (reachedList.length === 0) {
-          html += '<span style="color:var(--slate);font-size:11.5px;">Below 20% (Normal)</span>';
+        if (highestReached === null) {
+          html += '<span class="alert-thresh-none" style="color:var(--slate);font-size:12px;">—</span>';
         } else {
+          var pctCls = highestReached >= 95 ? 'alert-thresh-pct is-stop' : 'alert-thresh-pct';
           html += '<div class="alert-thresh-summary">';
-          for (var s = 0; s < reachedList.length; s++) {
-            if (s > 0) html += '<span class="alert-thresh-sep" aria-hidden="true">&middot;</span>';
-            var thVal = reachedList[s];
-            var pctCls = thVal >= 95 ? 'alert-thresh-pct is-stop' : 'alert-thresh-pct';
-            html += '<button type="button" class="' + pctCls + '" title="View ' + thVal + '% alert details" onclick="openSmsPreviewModal(\'' + escapeHtml(o.orderRef) + '\', ' + thVal + ')">' + thVal + '%</button>';
-          }
+          html += '<button type="button" class="' + pctCls + '" title="Highest reached threshold: ' + highestReached + '%" onclick="openSmsPreviewModal(\'' + escapeHtml(o.orderRef) + '\', ' + highestReached + ')">' + highestReached + '%</button>';
           html += '</div>';
         }
         html += '  </td>';
@@ -3062,30 +3130,27 @@ function renderRealProjectsDashboard(data) {
 
   var html = '';
 
-  // Header
-  html += '<div class="view-header" style="margin-bottom:18px;">';
-  html += '  <div>';
-  html += '    <div class="landing-badge" style="margin-bottom:8px;">PO-Derived Project Budgets · Synced with Google Sheets (Customer_POs &amp; Projects_Master)</div>';
-  html += '    <h1 class="view-header-title" style="margin:0;font-size:22px;">Project Cost Control &amp; PO Guardrails</h1>';
-  html += '    <p class="view-header-desc" style="margin-top:4px;">Budgets are extracted directly from Purchase Orders (no double manual entry). Click any project to open its dedicated page. Dashboard alerts trigger at <strong>20%–94%</strong> and enforce a hard stop at <strong>95%</strong>.</p>';
-  html += '  </div>';
-  html += '  <div class="view-header-actions" style="display:flex;gap:8px;flex-wrap:wrap;">';
+  // Compact Expandable Header (description & actions revealed on hover/focus/click-tap)
+  var pccActionsHtml = '';
   if (canSeeFull) {
-    html += '    <button class="button button-primary button-sm" onclick="openExtractProjectFromPoModal()">+ Extract Project from PO</button>';
-    html += '    <button class="button button-secondary button-sm" id="btn-sync-po-sheet" onclick="syncProjectsFromPoSheet()" title="Syncs Full Project Budget from POs without altering source PO entries">Sync Budgets from POs</button>';
+    pccActionsHtml += '<button type="button" class="button button-primary button-sm" onclick="openExtractProjectFromPoModal()">+ Extract Project from PO</button>';
+    pccActionsHtml += '<button type="button" class="button button-secondary button-sm" id="btn-sync-po-sheet" onclick="syncProjectsFromPoSheet()" title="Syncs Full Project Budget from POs without altering source PO entries">Sync Budgets from POs</button>';
   }
   if (projects.length > 0) {
-    html += '    <button class="button button-secondary button-sm" onclick="exportProjectCostCsv(\'\', \'SHARE_SAFE\')">Export Share-Safe CSV</button>';
+    pccActionsHtml += '<button type="button" class="button button-secondary button-sm" onclick="exportProjectCostCsv(\'\', \'SHARE_SAFE\')">Export Share-Safe CSV</button>';
   }
-  if (canSeeFull) {
-    if (projects.length > 0) {
-      html += '    <button class="button button-secondary button-sm" onclick="exportProjectCostCsv(\'\', \'FINANCE_INTERNAL\')" title="Finance &amp; Admin only: includes Full Budget">Export Finance Internal CSV</button>';
-      html += '    <button class="button button-secondary button-sm" id="btn-proj-batch-check" onclick="runProjectBatchThresholdCheck()">Generate Threshold Alerts</button>';
-      html += '    <button class="button button-secondary button-sm" onclick="openCreateManualAlertModal(\'\')">+ Create Manual Alert</button>';
-    }
+  if (canSeeFull && projects.length > 0) {
+    pccActionsHtml += '<button type="button" class="button button-secondary button-sm" onclick="exportProjectCostCsv(\'\', \'FINANCE_INTERNAL\')" title="Finance &amp; Admin only: includes Full Budget">Export Finance Internal CSV</button>';
+    pccActionsHtml += '<button type="button" class="button button-secondary button-sm" id="btn-proj-batch-check" onclick="runProjectBatchThresholdCheck()">Generate Threshold Alerts</button>';
+    pccActionsHtml += '<button type="button" class="button button-secondary button-sm" onclick="openCreateManualAlertModal(\'\')">+ Create Manual Alert</button>';
   }
-  html += '  </div>';
-  html += '</div>';
+  html += renderCompactExpandHeaderHtml({
+    cardId: 'pcc-header-card',
+    headingTag: 'h1',
+    title: 'Project Cost Control & PO Guardrails',
+    descHtml: 'Budgets are extracted directly from Purchase Orders (no double manual entry). Click any project to open its dedicated page. Dashboard alerts trigger at <strong>20%–94%</strong> and enforce a hard stop at <strong>95%</strong>.',
+    actionsHtml: pccActionsHtml
+  });
 
   // Top Active Dashboard Alerts Banner (No emails; Dashboard Alerts Only)
   if (alerts.length > 0 || (summary.hardStoppedCount || 0) > 0) {
@@ -3104,39 +3169,33 @@ function renderRealProjectsDashboard(data) {
     html += '</div>';
   }
 
-  // Summary KPI Cards
+  // Summary KPI Cards (heading + primary value only)
   html += '<div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(185px, 1fr));gap:14px;margin-bottom:22px;">';
   if (canSeeFull) {
     html += '  <div class="division-kpi-card" style="border-top:3px solid var(--navy);">';
     html += '    <div class="division-kpi-label">Finance / Admin Full Budget</div>';
     html += '    <div class="division-kpi-value" style="font-size:20px;">' + formatInr(summary.fullBudgetTotal) + '</div>';
-    html += '    <div class="division-kpi-sub">Across ' + (summary.totalProjects || 0) + ' real project(s)</div>';
     html += '  </div>';
   }
   html += '  <div class="division-kpi-card" style="border-top:3px solid var(--accent-blue);">';
   html += '    <div class="division-kpi-label">' + escapeHtml(budgetColLabel) + '</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;">' + formatInr(summary.budgetTotal) + '</div>';
-  html += '    <div class="division-kpi-sub">100% PO threshold &amp; stop basis</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="border-top:3px solid #f59e0b;">';
   html += '    <div class="division-kpi-label">Cumulative PO Cost</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;">' + formatInr(summary.cumulativePoCostTotal) + '</div>';
-  html += '    <div class="division-kpi-sub">' + Number(summary.overallUtilizationPct || 0).toFixed(1) + '% committed</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="border-top:3px solid var(--success);">';
   html += '    <div class="division-kpi-label">Remaining Budget</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--success);">' + formatInr(summary.remainingOperationalTotal) + '</div>';
-  html += '    <div class="division-kpi-sub">Available capacity</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="border-top:3px solid #6366f1;">';
   html += '    <div class="division-kpi-label">Actual Cost (Separate)</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;">' + formatInr(summary.totalActualCost) + '</div>';
-  html += '    <div class="division-kpi-sub">Excluded from thresholds</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="border-top:3px solid var(--crimson);">';
   html += '    <div class="division-kpi-label">95% Hard-Stopped</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--crimson);">' + (summary.hardStoppedCount || 0) + ' <span style="font-size:13px;color:var(--slate);">projects</span></div>';
-  html += '    <div class="division-kpi-sub">Alerting: ' + (summary.alertActiveCount || 0) + ' · Normal: ' + (summary.normalCount || 0) + '</div>';
   html += '  </div>';
   html += '</div>';
 
@@ -3183,7 +3242,7 @@ function renderRealProjectsDashboard(data) {
     html += '        <th style="text-align:right;">Cumulative PO Cost</th>';
     html += '        <th style="text-align:right;">Remaining &amp; 95% Cap</th>';
     html += '        <th>PO Utilization %</th>';
-    html += '        <th>Thresholds (20–94%)</th>';
+    html += '        <th>Thresholds Reached</th>';
     html += '        <th>Hard Stop</th>';
     html += '        <th style="text-align:right;">Actual Cost (Separate)</th>';
     html += '        <th style="text-align:right;">Actions</th>';
@@ -3209,15 +3268,31 @@ function renderRealProjectsDashboard(data) {
         html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:600;">' + formatInr(p.budgetAmount) + '</td>';
         html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;color:' + (p.hardStopActive ? '#b91c1c' : 'var(--navy)') + ';">' + formatInr(p.cumulativePoCost) + '</td>';
         html += '  <td style="text-align:right;font-family:var(--font-mono);">' + formatInr(p.remainingBudget) + '<br><span style="font-size:10.5px;color:var(--slate);">Before 95%: ' + formatInr(p.remainingHardStopCapacity) + '</span></td>';
-        html += '  <td><div style="display:flex;align-items:center;gap:6px;"><div class="util-progress-wrap"><div class="util-progress-fill" style="width:' + Math.min(100, pct) + '%;background:' + fillColor + ';"></div></div><strong style="font-family:var(--font-mono);font-size:12px;">' + pct.toFixed(1) + '%</strong></div></td>';
-        html += '  <td><div class="thresh-badge-list">';
-        for (var t = 0; t < allThresh.length; t++) {
-          var th = allThresh[t];
-          var reached = (p.crossedThresholds || []).indexOf(th) !== -1;
-          var cls = reached ? (th >= 90 ? 'thresh-stop' : 'thresh-reached') : 'thresh-unreached';
-          html += '<span class="thresh-badge ' + cls + '">' + th + '%</span>';
+        html += '  <td><div style="display:flex;align-items:center;gap:8px;"><div class="util-progress-wrap"><div class="util-progress-fill" style="width:' + Math.min(100, pct) + '%;background:' + fillColor + ';"></div></div><strong style="font-family:var(--font-mono);font-size:13px;color:' + (p.hardStopActive ? '#b91c1c' : (pct >= 90 ? '#ea580c' : 'var(--navy)')) + ';">' + pct.toFixed(1) + '%</strong></div></td>';
+        var reachedProjThresh = [];
+        var seenPThresh = {};
+        var rawCrossed = Array.isArray(p.crossedThresholds) ? p.crossedThresholds : [];
+        for (var pt = 0; pt < rawCrossed.length; pt++) {
+          var ptn = Number(rawCrossed[pt]);
+          if (isFinite(ptn) && ptn > 0 && ptn < 95 && !seenPThresh[ptn]) {
+            seenPThresh[ptn] = true;
+            reachedProjThresh.push(ptn);
+          }
         }
-        html += '  </div></td>';
+        reachedProjThresh.sort(function(a, b) { return a - b; });
+        html += '  <td>';
+        if (reachedProjThresh.length === 0) {
+          html += '<span style="color:var(--slate);font-size:11.5px;">Below 20%</span>';
+        } else {
+          html += '<span class="proj-thresh-summary">';
+          for (var rt = 0; rt < reachedProjThresh.length; rt++) {
+            if (rt > 0) html += '<span aria-hidden="true" style="color:var(--slate);"> &middot; </span>';
+            var rVal = reachedProjThresh[rt];
+            html += '<span class="proj-thresh-pct' + (rVal >= 90 ? ' is-high' : '') + '">' + rVal + '%</span>';
+          }
+          html += '</span>';
+        }
+        html += '  </td>';
         html += '  <td>' + (p.hardStopActive ? '<span class="stop-badge stop-active">95% STOP</span>' : '<span class="stop-badge stop-normal">Open</span>') + '</td>';
         html += '  <td style="text-align:right;font-family:var(--font-mono);"><strong>' + formatInr(p.totalActualCost) + '</strong></td>';
         html += '  <td style="text-align:right;white-space:nowrap;" onclick="event.stopPropagation();">';
@@ -4122,71 +4197,59 @@ function renderBomCostingView(data) {
 
   var html = '';
 
-  // Header & Workbook Actions
-  html += '<div class="view-header" style="margin-bottom:18px;">';
-  html += '  <div>';
-  html += '    <div class="landing-badge" style="margin-bottom:8px;">Finance-Only · Live BOM Costing &amp; Control Workbook</div>';
-  html += '    <h1 class="view-header-title" style="margin:0;font-size:22px;">BOM &amp; Costing Control</h1>';
-  html += '    <p class="view-header-desc" style="margin-top:4px;">';
-  html += '      Product: <strong>' + escapeHtml(hdr.projectName || 'OCR_HEADER_UNVERIFIED') + '</strong>';
-  html += '      · Part No.: <code>' + escapeHtml(hdr.partNumber || '—') + '</code>';
-  html += '      · Job No.: <code>' + escapeHtml(hdr.jobNumber || '—') + '</code>';
+  // Compact Expandable BOM Header & Workbook Actions
+  var bomMetaHtml = 'Product: <strong>' + escapeHtml(hdr.projectName || 'OCR_HEADER_UNVERIFIED') + '</strong>' +
+    ' · Part No.: <code>' + escapeHtml(hdr.partNumber || '—') + '</code>' +
+    ' · Job No.: <code>' + escapeHtml(hdr.jobNumber || '—') + '</code>';
   if (data.lastImport && data.lastImport.runId) {
-    html += '      · Last Import: <code>' + escapeHtml(data.lastImport.runId) + '</code> (' + escapeHtml(data.lastImport.status || '') + ')';
+    bomMetaHtml += ' · Last Import: <code>' + escapeHtml(data.lastImport.runId) + '</code> (' + escapeHtml(data.lastImport.status || '') + ')';
   }
   if (wb.hasBackupSheet) {
-    html += '      · Backup: <code>' + escapeHtml(wb.backupSheetName) + '</code>';
+    bomMetaHtml += ' · Backup: <code>' + escapeHtml(wb.backupSheetName) + '</code>';
   }
-  html += '    </p>';
-  html += '  </div>';
-  html += '  <div class="view-header-actions" style="display:flex;gap:8px;flex-wrap:wrap;">';
+  var bomActionsHtml = '';
   if (wb.spreadsheetUrl) {
-    html += '    <a href="' + escapeHtml(wb.spreadsheetUrl) + '" target="_blank" rel="noopener noreferrer" class="button button-secondary button-sm">Open Source Workbook ↗</a>';
+    bomActionsHtml += '<a href="' + escapeHtml(wb.spreadsheetUrl) + '" target="_blank" rel="noopener noreferrer" class="button button-secondary button-sm">Open Source Workbook ↗</a>';
   }
-  html += '    <button class="button button-primary button-sm" onclick="openAddBomValidationOptionModal()">+ Add Approved List Option</button>';
-  html += '    <button class="button button-secondary button-sm" onclick="loadBomCostingView()">Refresh BOM</button>';
-  html += '  </div>';
-  html += '</div>';
+  bomActionsHtml += '<button type="button" class="button button-primary button-sm" onclick="openAddBomValidationOptionModal()">+ Add Approved List Option</button>';
+  bomActionsHtml += '<button type="button" class="button button-secondary button-sm" onclick="loadBomCostingView()">Refresh BOM</button>';
+  html += renderCompactExpandHeaderHtml({
+    cardId: 'bom-header-card',
+    headingTag: 'h1',
+    title: 'BOM & Costing Control',
+    descHtml: bomMetaHtml,
+    actionsHtml: bomActionsHtml
+  });
 
-  // Summary KPI Grid
+  // Summary KPI Grid (heading + primary value only)
   html += '<div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:14px;margin-bottom:18px;">';
   html += '  <div class="division-kpi-card" style="border-top:3px solid var(--navy);">';
   html += '    <div class="division-kpi-label">BOM Item Count</div>';
   html += '    <div class="division-kpi-value" style="font-size:22px;">' + (sum.totalBomItems || 0) + '</div>';
-  html += '    <div class="division-kpi-sub">Excluding ' + (sum.sectionHeadingsCount || 0) + ' section headings</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="border-top:3px solid var(--accent-blue);">';
   html += '    <div class="division-kpi-label">Estimated BOM Cost</div>';
   html += '    <div class="division-kpi-value" style="font-size:22px;">' + formatInr(sum.estimatedBomCostTotal || 0) + '</div>';
-  html += '    <div class="division-kpi-sub">Approved: ' + formatInr(sum.estimatedBomCostApproved || 0) + ' · Unapproved: ' + formatInr(sum.estimatedBomCostUnapproved || 0) + '</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="border-top:3px solid var(--success);">';
   html += '    <div class="division-kpi-label">Costed / Uncosted Items</div>';
   html += '    <div class="division-kpi-value" style="font-size:22px;">' + (sum.costedItemsCount || 0) + ' <span style="font-size:13px;color:var(--slate);">costed</span> / <span style="color:#b45309;">' + (sum.uncostedItemsCount || 0) + '</span> <span style="font-size:13px;color:var(--slate);">uncosted</span></div>';
-  html += '    <div class="division-kpi-sub">Missing rate: ' + (sum.uncostedMissingRateCount || 0) + ' · UOM: ' + (sum.uomIssueCount || 0) + ' · Qty: ' + (sum.invalidQtyCount || 0) + '</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="border-top:3px solid #dc2626;">';
   html += '    <div class="division-kpi-label">Rows Requiring OCR Review</div>';
   html += '    <div class="division-kpi-value" style="font-size:22px;color:' + ((sum.reviewRequiredItemsCount || 0) > 0 ? '#b91c1c' : 'var(--success)') + ';">' + (sum.reviewRequiredItemsCount || 0) + '</div>';
-  html += '    <div class="division-kpi-sub">Blank Finished Size: ' + (sum.reviewBlankFinishedSizeCount || 0) + ' · Populated Size Review: ' + (sum.reviewPopulatedFinishedSizeCount || 0) + '</div>';
   html += '  </div>';
   html += '</div>';
 
-  // Prominent OCR Review Warning Banner
+  // Compact OCR Review Control
   if ((sum.reviewRequiredItemsCount || 0) > 0) {
-    html += '<div class="bom-review-banner">';
-    html += '  <svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" style="width:22px;height:22px;flex-shrink:0;margin-top:2px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 1 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
-    html += '  <div style="flex:1;">';
-    html += '    <div style="font-weight:750;font-size:13.5px;color:#92400e;margin-bottom:4px;">OCR Review Required (' + sum.reviewRequiredItemsCount + ' live rows in BOM Items)</div>';
-    html += '    <div style="font-size:12.5px;color:#78350f;line-height:1.5;">';
-    html += '      These rows contain uncertain OCR fields, blanked/ambiguous Finished Sizes (' + (sum.reviewBlankFinishedSizeCount || 0) + ' blank size, ' + (sum.reviewPopulatedFinishedSizeCount || 0) + ' other flagged fields), or interleaved columns. Workbook costing formulas hold their Costing Status at <code>REVIEW_REQUIRED</code> until verified against the source PDF. Do not treat flagged OCR values as verified or promote them into approved Validation Lists.';
-    html += '      <br><strong>Page breakdown (live workbook):</strong> ' + escapeHtml(formatBomPageReviewBreakdownText(sum.reviewCountsByPage));
-    if (data.lastImport && data.lastImport.rowsRequiringReview !== undefined && data.lastImport.rowsRequiringReview !== '') {
-      html += ' · <strong>Last Import Log review count:</strong> ' + escapeHtml(data.lastImport.rowsRequiringReview);
-    }
-    html += '    </div>';
+    html += '<div class="bom-review-banner bom-review-compact">';
+    html += '  <div class="bom-review-compact-left">';
+    html += '    <svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" style="width:18px;height:18px;flex-shrink:0;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 1 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+    html += '    <span class="bom-review-compact-title">OCR Review</span>';
+    html += '    <span class="bom-review-count-pill">' + sum.reviewRequiredItemsCount + ' live rows</span>';
     html += '  </div>';
-    html += '  <button class="button button-secondary button-sm" onclick="filterBomReviewOnly()" style="white-space:nowrap;">Show Review Rows</button>';
+    html += '  <button type="button" class="button button-secondary button-sm" onclick="filterBomReviewOnly()" style="white-space:nowrap;">Show Review Rows</button>';
     html += '</div>';
   }
 
@@ -4305,48 +4368,45 @@ function renderBomProjectComparisonHtml(cmp, hdr) {
   var avail = cmp.availableProjects || [];
   var curProjectId = (cmp.mapping && cmp.mapping.projectId) ? cmp.mapping.projectId : '';
 
-  var html = '<div class="bom-project-link-card">';
-  html += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:12px;">';
-  html += '    <div>';
-  html += '      <h3 style="margin:0;font-size:15px;font-weight:750;color:var(--navy);">Project Budget Comparison (Explicit Job ↔ Project ID Mapping)</h3>';
-  html += '      <p style="margin:2px 0 0;font-size:12px;color:var(--slate);">Job Number: <code>' + escapeHtml(jobNo || 'Unassigned') + '</code> · Strictly explicit mapping (no guessing). BOM estimates remain informational and separate from PO Commitments &amp; Actual Spend.</p>';
-  html += '    </div>';
-  html += '    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">';
-  html += '      <select id="bom-project-map-select" class="form-control" style="width:240px;font-size:12px;padding:6px 8px;">';
-  html += '        <option value="">-- Unlinked (No Project Mapping) --</option>';
+  var mapControlsHtml = '<span style="font-size:12px;color:var(--slate);">Job <code>' + escapeHtml(jobNo || 'Unassigned') + '</code></span>';
+  mapControlsHtml += '<select id="bom-project-map-select" class="form-control" style="width:240px;max-width:100%;font-size:12px;padding:6px 8px;">';
+  mapControlsHtml += '<option value="">-- Unlinked (No Project Mapping) --</option>';
   for (var i = 0; i < avail.length; i++) {
     var p = avail[i];
-    html += '        <option value="' + escapeHtml(p.projectId) + '"' + (p.projectId === curProjectId ? ' selected' : '') + '>' + escapeHtml(p.projectId + ' — ' + p.projectName) + '</option>';
+    mapControlsHtml += '<option value="' + escapeHtml(p.projectId) + '"' + (p.projectId === curProjectId ? ' selected' : '') + '>' + escapeHtml(p.projectId + ' — ' + p.projectName) + '</option>';
   }
-  html += '      </select>';
-  html += '      <button id="btn-save-bom-proj-map" class="button button-secondary button-sm" onclick="saveBomJobProjectLink()">Save Project Link</button>';
-  html += '    </div>';
-  html += '  </div>';
+  mapControlsHtml += '</select>';
+  mapControlsHtml += '<button type="button" id="btn-save-bom-proj-map" class="button button-secondary button-sm" onclick="saveBomJobProjectLink()">Save Project Link</button>';
 
+  var belowHtml = '';
   if (cmp.mapped && cmp.project) {
     var pr = cmp.project;
-    html += '  <div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(175px, 1fr));gap:10px;margin-bottom:10px;">';
-    html += '    <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Linked Project Full Budget</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.fullBudget) + '</div><div class="division-kpi-sub">' + escapeHtml(pr.projectId + ' · ' + pr.customer) + '</div></div>';
-    html += '    <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Operational Budget (40%)</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.operationalBudget) + '</div><div class="division-kpi-sub">PO Alert &amp; 95% Stop Basis</div></div>';
-    html += '    <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Committed PO Cost</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.committedPoCost) + '</div><div class="division-kpi-sub">' + Number(pr.poUtilizationPct || 0).toFixed(1) + '% of Operational Budget</div></div>';
-    html += '    <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Project Actual Spend</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.actualSpend) + '</div><div class="division-kpi-sub">Tracked separately from PO &amp; BOM</div></div>';
-    html += '    <div class="division-kpi-card" style="padding:10px 12px;border-left:3px solid var(--accent-blue);"><div class="division-kpi-label">BOM Estimated Cost (Separate)</div><div class="division-kpi-value" style="font-size:16px;color:var(--accent-blue);">' + formatInr(cmp.bomEstimatedCostTotal || 0) + '</div><div class="division-kpi-sub">' + pr.bomEstimatedVsOperationalBudgetPct + '% vs 40% Cap · ' + pr.bomEstimatedVsFullBudgetPct + '% vs Full</div></div>';
-    html += '  </div>';
+    belowHtml += '<div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(175px, 1fr));gap:10px;margin-top:12px;">';
+    belowHtml += '  <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Linked Project (' + escapeHtml(pr.projectId) + ')</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.fullBudget) + '</div></div>';
+    belowHtml += '  <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Operational Budget (40%)</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.operationalBudget) + '</div></div>';
+    belowHtml += '  <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Committed PO Cost</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.committedPoCost) + '</div></div>';
+    belowHtml += '  <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Project Actual Spend</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.actualSpend) + '</div></div>';
+    belowHtml += '  <div class="division-kpi-card" style="padding:10px 12px;border-left:3px solid var(--accent-blue);"><div class="division-kpi-label">BOM Estimated Cost</div><div class="division-kpi-value" style="font-size:16px;color:var(--accent-blue);">' + formatInr(cmp.bomEstimatedCostTotal || 0) + '</div></div>';
+    belowHtml += '</div>';
   } else {
-    html += '  <div style="background:var(--surface-subtle);border:1px dashed var(--line-strong);border-radius:8px;padding:10px 12px;font-size:12px;color:var(--slate);margin-bottom:8px;">';
+    belowHtml += '<div class="bom-cmp-warning">';
     if (cmp.mappingConfiguredButProjectMissing) {
-      html += 'Configured Project ID <code>' + escapeHtml(curProjectId) + '</code> was not found in active Projects_Master / Customer_POs.';
+      belowHtml += 'Configured Project ID <code>' + escapeHtml(curProjectId) + '</code> was not found in active projects.';
     } else if (avail.length === 0) {
-      html += 'No real projects exist in <code>Projects_Master</code> / <code>Customer_POs</code> yet. Extract a project from a PO under Project Cost Control first, then map Job <code>' + escapeHtml(jobNo || '—') + '</code> explicitly.';
+      belowHtml += 'No active projects are available yet to map Job <code>' + escapeHtml(jobNo || '—') + '</code>.';
     } else {
-      html += 'No explicit Project ID mapping is configured yet for Job <code>' + escapeHtml(jobNo || '—') + '</code>. Select a project above to compare BOM estimated cost against its approved/operational budget.';
+      belowHtml += 'No Project ID mapping is configured for Job <code>' + escapeHtml(jobNo || '—') + '</code>.';
     }
-    html += '  </div>';
+    belowHtml += '</div>';
   }
 
-  html += '  <div style="font-size:11.5px;color:var(--slate);line-height:1.45;"><strong>Governance Note:</strong> ' + escapeHtml(cmp.openAlertBasisDecision || '') + '</div>';
-  html += '</div>';
-  return html;
+  return renderCompactExpandHeaderHtml({
+    cardId: 'bom-cmp-card',
+    headingTag: 'h3',
+    title: 'Project Budget Comparison',
+    actionsHtml: mapControlsHtml,
+    alwaysBelowHtml: belowHtml
+  });
 }
 
 function onBomFilterChanged() {
@@ -4844,63 +4904,56 @@ function renderPurchaseBillsWorkspaceView(data) {
     if (b && b.supplierName && !seenSup[b.supplierName]) { seenSup[b.supplierName] = true; uniqueSuppliers.push(b.supplierName); }
   });
 
-  var html = '';
-  html += '<div class="view-header" style="margin-bottom:16px;">';
-  html += '  <div>';
-  html += '    <div class="landing-badge" style="margin-bottom:8px;">Finance-Only · PO-Backed &amp; Non-PO Supplier Ledger + PR Control</div>';
-  html += '    <h1 class="view-header-title" style="margin:0;font-size:22px;">Purchase Bills &amp; Purchase Requests</h1>';
-  html += '    <p class="view-header-desc" style="margin-top:4px;">Track steel, mould base, telescopic cylinder PO bills, ' + (policy.porterCycleDays || 15) + '-day Porter cycles, Courier credit transfers, and department PR approvals.</p>';
-  html += '  </div>';
-  html += '  <div class="view-header-actions" style="display:flex;gap:8px;flex-wrap:wrap;">';
-  html += '    <button class="button button-primary button-sm" onclick="navigateToFinanceApprovalsView()">Finance Approval Queues (' + (sum.financeQueueTotalCount || 0) + ') →</button>';
-  html += '    <button class="button button-secondary button-sm" onclick="openPurchaseBillFormModal(\'\')">+ Record Purchase Bill</button>';
-  html += '    <button class="button button-secondary button-sm" onclick="openPurchaseRequestFormModal(\'\', false)">+ New Purchase Request</button>';
-  html += '    <button class="button button-secondary button-sm" onclick="exportPurchaseBillsCsvUi()">Export Bills CSV</button>';
-  html += '    <button class="button button-secondary button-sm" onclick="loadPurchaseBillsView()">Refresh</button>';
-  html += '  </div>';
-  html += '</div>';
+  var pbActionsHtml = '';
+  pbActionsHtml += '<button type="button" class="button button-primary button-sm" onclick="navigateToFinanceApprovalsView()">Finance Approval Queues (' + (sum.financeQueueTotalCount || 0) + ') →</button>';
+  pbActionsHtml += '<button type="button" class="button button-secondary button-sm" onclick="openPurchaseBillFormModal(\'\')">+ Record Purchase Bill</button>';
+  pbActionsHtml += '<button type="button" class="button button-secondary button-sm" onclick="openPurchaseRequestFormModal(\'\', false)">+ New Purchase Request</button>';
+  pbActionsHtml += '<button type="button" class="button button-secondary button-sm" onclick="exportPurchaseBillsCsvUi()">Export Bills CSV</button>';
+  pbActionsHtml += '<button type="button" class="button button-secondary button-sm" onclick="loadPurchaseBillsView()">Refresh</button>';
 
-  // Finance Dashboard Summary KPI Cards
+  var html = renderCompactExpandHeaderHtml({
+    cardId: 'pb-header-card',
+    headingTag: 'h1',
+    title: 'Purchase Bills & Purchase Requests',
+    descHtml: 'Track steel, mould base, telescopic cylinder PO bills, ' + (policy.porterCycleDays || 15) + '-day Porter cycles, Courier credit transfers, and department PR approvals.',
+    actionsHtml: pbActionsHtml
+  });
+
+  // Finance Dashboard Summary KPI Cards (heading + primary amount/count only)
   html += '<div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(175px, 1fr));gap:12px;margin-bottom:14px;">';
   html += '  <div class="division-kpi-card" style="border-top:3px solid var(--navy);">';
   html += '    <div class="division-kpi-label">Unpaid Bills (Live)</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;">' + formatInr(sum.unpaidAmount || 0) + '</div>';
-  html += '    <div class="division-kpi-sub">' + (sum.unpaidBillsCount || 0) + ' unpaid active bills</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="border-top:3px solid #d97706;">';
   html += '    <div class="division-kpi-label">Due Soon (' + (policy.dueSoonWindowDays || 7) + 'd)</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;color:#b45309;">' + formatInr(sum.dueSoonAmount || 0) + '</div>';
-  html += '    <div class="division-kpi-sub">' + (sum.dueSoonCount || 0) + ' bills maturing soon</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="border-top:3px solid #dc2626;">';
   html += '    <div class="division-kpi-label">Overdue Bills</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;color:' + ((sum.overdueCount || 0) > 0 ? '#b91c1c' : 'var(--success)') + ';">' + formatInr(sum.overdueAmount || 0) + '</div>';
-  html += '    <div class="division-kpi-sub">' + (sum.overdueCount || 0) + ' overdue bills</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="border-top:3px solid var(--secondary-accent);">';
   html += '    <div class="division-kpi-label">Awaiting Review</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--secondary);">' + (sum.awaitingReviewCount || 0) + ' <span style="font-size:12px;color:var(--slate);">live</span> / ' + (demoSum.awaitingReviewCount || 0) + ' <span style="font-size:12px;color:var(--slate);">demo</span></div>';
-  html += '    <div class="division-kpi-sub">' + (sum.billsPendingApprovalCount || 0) + ' ready in Approval Queue</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="border-top:3px solid var(--primary-container);">';
   html += '    <div class="division-kpi-label">PRs Awaiting Approval</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--primary-container);">' + (sum.prAwaitingApprovalCount || 0) + '</div>';
-  html += '    <div class="division-kpi-sub">Submitted / Finance Review</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="border-top:3px solid var(--accent-blue);">';
   html += '    <div class="division-kpi-label">Total Billed (Live)</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;">' + formatInr(sum.totalBilledAmount || 0) + '</div>';
-  html += '    <div class="division-kpi-sub">PO: ' + formatInr(sum.poBackedBilledAmount || 0) + ' · Non-PO: ' + formatInr(sum.nonPoBilledAmount || 0) + '</div>';
   html += '  </div>';
   html += '</div>';
 
-  // Separate Financial Measures Strip (Zero Double-Counting)
+  // Separate Financial Measures Strip (category name + value only, no numbering or clutter)
   html += '<div class="pb-separation-strip">';
-  html += '  <div class="pb-sep-item"><div class="bom-readonly-label">1. BOM Approved Estimate</div><strong style="color:var(--navy);font-size:14px;">' + formatInr(sum.bomApprovedEstimatedTotal || 0) + '</strong><div style="font-size:11px;color:var(--slate);">Costed approved BOM baseline</div></div>';
-  html += '  <div class="pb-sep-item"><div class="bom-readonly-label">2. PR Estimates (Uncommitted)</div><strong style="color:var(--navy);font-size:14px;">' + formatInr(sum.prTotalEstimatedAmount || 0) + '</strong><div style="font-size:11px;color:var(--slate);">Requested estimates only</div></div>';
-  html += '  <div class="pb-sep-item"><div class="bom-readonly-label">3. PO Commitments</div><strong style="color:var(--navy);font-size:14px;">' + formatInr(sum.poCommittedTotalAmount || 0) + '</strong><div style="font-size:11px;color:var(--slate);">SCPS / Project / Mould / PR POs</div></div>';
-  html += '  <div class="pb-sep-item"><div class="bom-readonly-label">4. Supplier Bills (Live)</div><strong style="color:var(--accent-blue);font-size:14px;">' + formatInr(sum.totalBilledAmount || 0) + '</strong><div style="font-size:11px;color:var(--slate);">RCM Tax Sep: ' + formatInr(sum.reverseChargeTaxTotal || 0) + '</div></div>';
-  html += '  <div class="pb-sep-item"><div class="bom-readonly-label">5. Actual Payments Settled</div><strong style="color:var(--success);font-size:14px;">' + formatInr(sum.paidTotalAmount || 0) + '</strong><div style="font-size:11px;color:var(--slate);">Cash / Credit transfers paid</div></div>';
+  html += '  <div class="pb-sep-item"><div class="bom-readonly-label">BOM Approved Estimate</div><strong style="color:var(--navy);font-size:14px;">' + formatInr(sum.bomApprovedEstimatedTotal || 0) + '</strong></div>';
+  html += '  <div class="pb-sep-item"><div class="bom-readonly-label">PR Estimates (Uncommitted)</div><strong style="color:var(--navy);font-size:14px;">' + formatInr(sum.prTotalEstimatedAmount || 0) + '</strong></div>';
+  html += '  <div class="pb-sep-item"><div class="bom-readonly-label">PO Commitments</div><strong style="color:var(--navy);font-size:14px;">' + formatInr(sum.poCommittedTotalAmount || 0) + '</strong></div>';
+  html += '  <div class="pb-sep-item"><div class="bom-readonly-label">Supplier Bills (Live)</div><strong style="color:var(--accent-blue);font-size:14px;">' + formatInr(sum.totalBilledAmount || 0) + '</strong></div>';
+  html += '  <div class="pb-sep-item"><div class="bom-readonly-label">Actual Payments Settled</div><strong style="color:var(--success);font-size:14px;">' + formatInr(sum.paidTotalAmount || 0) + '</strong></div>';
   html += '</div>';
 
   // Tab Bar
@@ -6420,19 +6473,18 @@ function renderFinanceApprovalsWorkspaceView(data) {
 
   var filteredItems = applyFinanceApprovalFiltersToItems(activeRawItems, f);
 
-  var html = '';
-  html += '<div class="view-header" style="margin-bottom:16px;">';
-  html += '  <div>';
-  html += '    <div class="landing-badge" style="margin-bottom:8px;">Finance-Only · Review &amp; Clearance Queues (Demo Fixtures Excluded)</div>';
-  html += '    <h1 class="view-header-title" style="margin:0;font-size:22px;">Finance Review &amp; Approval Queues</h1>';
-  html += '    <p class="view-header-desc" style="margin-top:4px;">Dedicated Finance workspace for Purchase Request review, OCR vs Clearance separation, Bill approval / clearance, Hold / Return / Rejection, and payment tracking.</p>';
-  html += '  </div>';
-  html += '  <div class="view-header-actions" style="display:flex;gap:8px;flex-wrap:wrap;">';
-  html += '    <button class="button button-secondary button-sm" onclick="openPurchaseBillFormModal()">+ Record Purchase Bill</button>';
-  html += '    <button class="button button-secondary button-sm" onclick="navigateToPurchaseBillsView()">Open Bills Ledger →</button>';
-  html += '    <button class="button button-primary button-sm" onclick="loadFinanceApprovalsView()">Refresh Queues</button>';
-  html += '  </div>';
-  html += '</div>';
+  var faActionsHtml = '';
+  faActionsHtml += '<button type="button" class="button button-secondary button-sm" onclick="openPurchaseBillFormModal()">+ Record Purchase Bill</button>';
+  faActionsHtml += '<button type="button" class="button button-secondary button-sm" onclick="navigateToPurchaseBillsView()">Open Bills Ledger →</button>';
+  faActionsHtml += '<button type="button" class="button button-primary button-sm" onclick="loadFinanceApprovalsView()">Refresh Queues</button>';
+
+  var html = renderCompactExpandHeaderHtml({
+    cardId: 'fa-header-card',
+    headingTag: 'h1',
+    title: 'Finance Review & Approval Queues',
+    descHtml: 'Dedicated Finance workspace for Purchase Request review, OCR vs Clearance separation, Bill approval / clearance, Hold / Return / Rejection, and payment tracking.',
+    actionsHtml: faActionsHtml
+  });
 
   if (FinanceApprovalsState.banner && FinanceApprovalsState.banner.message) {
     var bType = FinanceApprovalsState.banner.type || 'info';
@@ -6440,32 +6492,27 @@ function renderFinanceApprovalsWorkspaceView(data) {
     html += '<div id="fa-action-banner" class="fa-action-banner ' + bCls + '"><span>' + escapeHtml(FinanceApprovalsState.banner.message) + '</span><button class="button button-secondary button-sm" style="padding:2px 8px;font-size:11px;" onclick="FinanceApprovalsState.banner=null;renderFinanceApprovalsWorkspaceView(PurchaseBillsState.data);">Dismiss</button></div>';
   }
 
-  // Clickable 5-Queue KPI Strip
+  // Clickable 5-Queue KPI Strip (heading + current count only)
   html += '<div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(175px, 1fr));gap:12px;margin-bottom:14px;">';
   html += '  <div class="division-kpi-card" style="cursor:pointer;border-top:3px solid var(--primary);' + (qKey === 'pr-review' ? 'box-shadow:0 0 0 2px rgba(12,97,34,0.28);' : '') + '" onclick="setFinanceApprovalsQueue(\'pr-review\')">';
   html += '    <div class="division-kpi-label">PRs Awaiting Finance Review</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--primary);">' + prAwaitingCount + '</div>';
-  html += '    <div class="division-kpi-sub">Submitted &amp; Finance Review</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="cursor:pointer;border-top:3px solid var(--secondary-accent);' + (qKey === 'bill-doc-review' ? 'box-shadow:0 0 0 2px rgba(243,139,33,0.32);' : '') + '" onclick="setFinanceApprovalsQueue(\'bill-doc-review\')">';
   html += '    <div class="division-kpi-label">Bills Awaiting Document Review</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--secondary);">' + docReviewCount + '</div>';
-  html += '    <div class="division-kpi-sub">OCR &amp; variance verification</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="cursor:pointer;border-top:3px solid var(--primary-container);' + (qKey === 'bill-approval' ? 'box-shadow:0 0 0 2px rgba(45,122,56,0.28);' : '') + '" onclick="setFinanceApprovalsQueue(\'bill-approval\')">';
   html += '    <div class="division-kpi-label">Bills Pending Finance Approval</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--primary-container);">' + readyBillsCount + '</div>';
-  html += '    <div class="division-kpi-sub">Ready for Approve / Hold / Return</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="cursor:pointer;border-top:3px solid var(--success);' + (qKey === 'approved-bills' ? 'box-shadow:0 0 0 2px rgba(30,94,40,0.28);' : '') + '" onclick="setFinanceApprovalsQueue(\'approved-bills\')">';
   html += '    <div class="division-kpi-label">Approved / Cleared Bills</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--success);">' + approvedBillsQueue.length + '</div>';
-  html += '    <div class="division-kpi-sub">Payment tracked separately</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="cursor:pointer;border-top:3px solid var(--crimson);' + (qKey === 'exceptions' ? 'box-shadow:0 0 0 2px rgba(186,26,26,0.28);' : '') + '" onclick="setFinanceApprovalsQueue(\'exceptions\')">';
   html += '    <div class="division-kpi-label">Rejected / Returned / Hold</div>';
   html += '    <div class="division-kpi-value" style="font-size:20px;color:var(--crimson);">' + exceptionItems.length + '</div>';
-  html += '    <div class="division-kpi-sub">Live exceptions requiring follow-up</div>';
   html += '  </div>';
   html += '</div>';
 
