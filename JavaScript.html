@@ -625,16 +625,16 @@ function onProfileLoaded(response) {
     });
   }
 
-  // Render User Badges in Sidebar & Topbar Profile Dropdown
-  var email = AppState.user.email || 'user@company.com';
+  // Render User Badges in Sidebar & Topbar Profile Dropdown (name, initials, role — no email displayed)
+  var email = AppState.user.email || '';
   var roleLabel = AppState.user.roleLabel || 'USER';
   var displayName = deriveUserDisplayName(AppState.user);
   var initials = getUserInitials(displayName, email);
 
-  var sEmail = document.getElementById('sidebar-email');
+  var sName = document.getElementById('sidebar-name');
   var sRole = document.getElementById('sidebar-role');
   var sAvatar = document.getElementById('sidebar-avatar');
-  if (sEmail) sEmail.textContent = email;
+  if (sName) sName.textContent = displayName;
   if (sRole) sRole.textContent = roleLabel;
   if (sAvatar) sAvatar.textContent = initials;
 
@@ -975,7 +975,7 @@ function deriveUserDisplayName(user) {
   }
   var local = email.split('@')[0] || '';
   var cleaned = local.replace(/\d+$/g, '').replace(/[._-]+/g, ' ').trim();
-  if (!cleaned) return email;
+  if (!cleaned) return 'Signed-in User';
   return cleaned.replace(/\b\w/g, function(ch) { return ch.toUpperCase(); });
 }
 
@@ -1060,7 +1060,6 @@ function renderProfileDropdown(user, displayName, initials) {
   };
   setT('profile-popover-avatar', resolvedInitials);
   setT('profile-popover-name', resolvedName);
-  setT('profile-popover-email', email);
   setT('profile-popover-role-badge', roleLabel);
   setT('profile-popover-plant-scope', summary.plantScope);
   setT('profile-popover-access-text', summary.accessLevel);
@@ -1261,22 +1260,34 @@ function renderOverview(data) {
     return;
   }
 
+  var DIVISION_ORDER_NUMBERS = {
+    PRODUCTION: 1,
+    QAQC: 2,
+    MAINTENANCE: 3,
+    SUPPLY_CHAIN: 4,
+    RND: 5,
+    HSE: 6,
+    FINANCE: 7,
+    HR: 8,
+    LOGISTICS: 9,
+    SALES: 10,
+    IT: 11
+  };
+
   var html = '';
   for (var i = 0; i < divs.length; i++) {
     var d = divs[i];
     var iconSvg = getDivisionSvgIcon(d.divisionKey);
-    var divTitle = stripDivisionOrdinal(d.divisionLabel || d.divisionKey);
-    var ctx = DIVISION_MOULD_CONTEXT[d.divisionKey];
-    var descText = (ctx && (ctx.shortDesc || ctx.desc)) ? (ctx.shortDesc || ctx.desc) : '';
+    var rawDivLabel = String(d.divisionLabel || d.divisionKey || '').trim();
+    var divTitle = /^\d+\.\s+/.test(rawDivLabel)
+      ? rawDivLabel
+      : (DIVISION_ORDER_NUMBERS[d.divisionKey] ? (DIVISION_ORDER_NUMBERS[d.divisionKey] + '. ' + stripDivisionOrdinal(rawDivLabel)) : rawDivLabel);
 
     html += '<article class="service-card" data-division-key="' + escapeHtml(d.divisionKey) + '" onclick="navigateToDivision(\'' + escapeHtml(d.divisionKey) + '\')">';
     html += '  <div class="service-card-main">';
     html += '    <span class="service-icon" aria-hidden="true">' + iconSvg + '</span>';
     html += '    <div class="service-card-text">';
     html += '      <h3 class="service-card-title">' + escapeHtml(divTitle) + '</h3>';
-    if (descText) {
-      html += '      <p class="service-card-desc">' + escapeHtml(descText) + '</p>';
-    }
     html += '    </div>';
     html += '  </div>';
     html += '  <button type="button" class="service-action-link" onclick="event.stopPropagation(); navigateToDivision(\'' + escapeHtml(d.divisionKey) + '\')" aria-label="View ' + escapeHtml(divTitle) + '">View &rarr;</button>';
@@ -1747,7 +1758,6 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
       html += '        <th style="text-align:right;">Utilized (₹)</th>';
       html += '        <th style="text-align:right;">Remaining (₹)</th>';
       html += '        <th>Utilization %</th>';
-      html += '        <th>Thresholds Reached</th>';
       html += '        <th>In-App Alert Status</th>';
       html += '        <th>Financial Stop</th>';
       html += '        <th>Alert Text</th>';
@@ -1789,31 +1799,29 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
         html += '    </div>';
         html += '  </td>';
 
-        html += '  <td><div class="thresh-badge-list">';
-        var allThresh = [20, 40, 60, 80, 90, 95];
-        for (var k = 0; k < allThresh.length; k++) {
-          var th = allThresh[k];
-          var reached = (o.thresholdsReached || []).indexOf(th) !== -1;
-          var badgeClass = 'thresh-unreached';
-          if (reached) {
-            badgeClass = (th >= 95) ? 'thresh-stop' : 'thresh-reached';
-          }
-          html += '<span class="thresh-badge ' + badgeClass + '" title="' + th + '% threshold ' + (reached ? 'reached' : 'not reached') + '">' + th + '%</span>';
-        }
-        html += '  </div></td>';
-
         html += '  <td>';
-        var statuses = o.thresholdStatuses || [];
-        if (statuses.length === 0) {
+        var reachedSet = {};
+        var reachedList = [];
+        var rawThresholds = Array.isArray(o.thresholdsReached) && o.thresholdsReached.length > 0
+          ? o.thresholdsReached
+          : (Array.isArray(o.thresholdStatuses) ? o.thresholdStatuses.map(function(st) { return st && st.threshold; }) : []);
+        for (var ti = 0; ti < rawThresholds.length; ti++) {
+          var tNum = Number(rawThresholds[ti]);
+          if (isFinite(tNum) && tNum > 0 && !reachedSet[tNum]) {
+            reachedSet[tNum] = true;
+            reachedList.push(tNum);
+          }
+        }
+        reachedList.sort(function(a, b) { return a - b; });
+        if (reachedList.length === 0) {
           html += '<span style="color:var(--slate);font-size:11.5px;">Below 20% (Normal)</span>';
         } else {
-          html += '<div style="display:flex;gap:4px;flex-wrap:wrap;">';
-          for (var s = 0; s < statuses.length; s++) {
-            var st = statuses[s];
-            var tagClass = (st.status === 'SIMULATED') ? 'sms-sent' : 'sms-ready';
-            var statusLabel = st.threshold + '%: ' + (st.status === 'SIMULATED' ? 'In-App Recorded' : 'Ready');
-            var tooltip = (st.sentAt ? ('Recorded: ' + st.sentAt) : 'Pending simulation');
-            html += '<span class="sms-tag ' + tagClass + '" title="' + tooltip + '" style="cursor:pointer;" onclick="openSmsPreviewModal(\'' + escapeHtml(o.orderRef) + '\', ' + st.threshold + ')">' + escapeHtml(statusLabel) + '</span>';
+          html += '<div class="alert-thresh-summary">';
+          for (var s = 0; s < reachedList.length; s++) {
+            if (s > 0) html += '<span class="alert-thresh-sep" aria-hidden="true">&middot;</span>';
+            var thVal = reachedList[s];
+            var pctCls = thVal >= 95 ? 'alert-thresh-pct is-stop' : 'alert-thresh-pct';
+            html += '<button type="button" class="' + pctCls + '" title="View ' + thVal + '% alert details" onclick="openSmsPreviewModal(\'' + escapeHtml(o.orderRef) + '\', ' + thVal + ')">' + thVal + '%</button>';
           }
           html += '</div>';
         }
