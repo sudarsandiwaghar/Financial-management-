@@ -4665,6 +4665,7 @@ var PurchaseBillsState = {
   prById: {},
   demoPrById: {},
   activeTab: 'bills',
+  moreFiltersExpanded: false,
   billFilters: {
     search: '',
     customer: 'ALL',
@@ -5039,6 +5040,10 @@ function renderPurchaseBillsWorkspaceView(data) {
     var bf = PurchaseBillsState.billFilters;
     var allLiveBills = data.bills || [];
     var filteredBills = applyPurchaseBillsFilters(allLiveBills, bf);
+    var moreExpanded = Boolean(PurchaseBillsState.moreFiltersExpanded);
+    var activeMore = getActiveMorePurchaseBillFilters(bf);
+    var totalActiveCount = getActivePurchaseBillFilterCount(bf);
+
     html += '<div class="table-card">';
     html += '  <div class="filter-panel">';
     html += '    <div class="filter-row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;">';
@@ -5049,29 +5054,54 @@ function renderPurchaseBillsWorkspaceView(data) {
     html += '      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">';
     html += '        <button type="button" class="button button-primary button-sm" onclick="openPurchaseBillFormModal(\'\')">+ Create Purchase Bill</button>';
     html += '        <button type="button" class="button button-secondary button-sm" onclick="openPurchaseBillImportModal()">Upload Excel / CSV / PDF</button>';
-    html += '        <button type="button" class="button button-secondary button-sm" onclick="resetPurchaseBillFilters()">Reset Filters</button>';
+    html += '        <button type="button" id="pb-more-filters-toggle" class="button button-secondary button-sm pb-more-filters-btn" aria-expanded="' + (moreExpanded ? 'true' : 'false') + '" aria-controls="pb-more-filters-panel" onclick="togglePurchaseBillMoreFilters()">';
+    html += '          <span>More Filters</span>';
+    if (activeMore.count > 0) {
+      html += '          <span class="pb-more-filters-count" id="pb-more-filters-count" title="' + activeMore.count + ' advanced filter(s) active">' + activeMore.count + '</span>';
+    }
+    html += '          <svg class="pb-more-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
+    html += '        </button>';
+    html += '        <button type="button" class="button button-secondary button-sm" onclick="resetPurchaseBillFilters()">Reset Filters' + (totalActiveCount > 0 ? (' (' + totalActiveCount + ')') : '') + '</button>';
     html += '        <span id="pb-filter-count" style="font-size:12px;color:var(--slate);">Showing <strong>' + filteredBills.length + '</strong> of <strong>' + allLiveBills.length + '</strong> bills</span>';
     html += '      </div>';
     html += '    </div>';
-    html += '    <div class="bom-filter-grid">';
-    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Customer Name</label><select id="pb-filter-cust" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Customers</option>' + uniqueCustomers.map(function(c) { return '<option value="' + escapeHtml(c) + '"' + (bf.customer === c ? ' selected' : '') + '>' + escapeHtml(c) + '</option>'; }).join('') + '</select></div>';
-    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Mode</label><select id="pb-filter-mode" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Modes</option><option value="PO_BACKED"' + (bf.billMode === 'PO_BACKED' ? ' selected' : '') + '>PO-Backed</option><option value="NON_PO"' + (bf.billMode === 'NON_PO' ? ' selected' : '') + '>Non-PO</option></select></div>';
-    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Category</label><select id="pb-filter-cat" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Categories</option>' + ['STEEL_RAW_MATERIAL','MOULD_PURCHASE','COMPONENT_SERVICE','IT_EQUIPMENT','CONSUMABLES','PORTER_DELIVERY','COURIER_CHARGES','UTILITY_MISC','OTHER'].map(function(c) { return '<option value="' + c + '"' + (bf.category === c ? ' selected' : '') + '>' + c + '</option>'; }).join('') + '</select></div>';
+
+    if (!moreExpanded && activeMore.count > 0) {
+      html += '    <div id="pb-more-filters-active-strip" class="pb-active-filter-strip">';
+      html += '      <span style="font-size:11px;font-weight:700;color:var(--slate);">More Filters Active (' + activeMore.count + '):</span>';
+      activeMore.badges.forEach(function(lbl) {
+        html += '      <span class="pb-active-filter-chip">' + escapeHtml(lbl) + '</span>';
+      });
+      html += '    </div>';
+    }
+
+    // Frequently used filters — visible by default (Department, Supplier, Approval/Payment, Supplier Bill Status, Review Status, Due Window)
+    html += '    <div id="pb-primary-filters-grid" class="bom-filter-grid">';
     html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Department</label><select id="pb-filter-dept" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Departments</option>' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (bf.department === d.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(d.label)) + '</option>'; }).join('') + '</select></div>';
     html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Supplier</label><select id="pb-filter-sup" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Suppliers</option>' + uniqueSuppliers.map(function(s) { return '<option value="' + escapeHtml(s) + '"' + (bf.supplier === s ? ' selected' : '') + '>' + escapeHtml(s) + '</option>'; }).join('') + '</select></div>';
-    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Supplier GST Number</label><input type="text" id="pb-filter-gst" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Filter GSTIN…" value="' + escapeHtml(bf.gstNumber || '') + '" onkeyup="onPurchaseBillFilterChange()"></div>';
-    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">GST / MSME Docs</label><select id="pb-filter-cert" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Doc States</option><option value="HAS_GST_CERT"' + (bf.certFilter === 'HAS_GST_CERT' ? ' selected' : '') + '>Has GST PDF</option><option value="MISSING_GST_CERT"' + (bf.certFilter === 'MISSING_GST_CERT' ? ' selected' : '') + '>Missing GST PDF</option><option value="HAS_MSME_CERT"' + (bf.certFilter === 'HAS_MSME_CERT' ? ' selected' : '') + '>Has MSME PDF</option><option value="MISSING_MSME_CERT"' + (bf.certFilter === 'MISSING_MSME_CERT' ? ' selected' : '') + '>Missing MSME PDF</option></select></div>';
-    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">PO / PR Link</label><select id="pb-filter-popr" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All PO / PR States</option><option value="HAS_PO"' + (bf.poPrStatus === 'HAS_PO' ? ' selected' : '') + '>Has PO Ref</option><option value="NO_PO"' + (bf.poPrStatus === 'NO_PO' ? ' selected' : '') + '>No Formal PO</option><option value="HAS_PR"' + (bf.poPrStatus === 'HAS_PR' ? ' selected' : '') + '>Has PR Linked</option><option value="NO_PR"' + (bf.poPrStatus === 'NO_PR' ? ' selected' : '') + '>PR Not Linked</option></select></div>';
-    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date Basis</label><select id="pb-filter-datefield" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ANY"' + (bf.dateField === 'ANY' ? ' selected' : '') + '>Any Bill Date</option><option value="PURCHASE"' + (bf.dateField === 'PURCHASE' ? ' selected' : '') + '>Purchase Date</option><option value="FINANCE"' + (bf.dateField === 'FINANCE' ? ' selected' : '') + '>Finance Date</option><option value="DUE"' + (bf.dateField === 'DUE' ? ' selected' : '') + '>Due Date</option></select></div>';
-    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date From</label><input type="date" id="pb-filter-datefrom" class="form-control" style="padding:6px 8px;font-size:12px;" value="' + escapeHtml(bf.dateFrom || '') + '" onchange="onPurchaseBillFilterChange()"></div>';
-    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date To</label><input type="date" id="pb-filter-dateto" class="form-control" style="padding:6px 8px;font-size:12px;" value="' + escapeHtml(bf.dateTo || '') + '" onchange="onPurchaseBillFilterChange()"></div>';
-    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Due Window</label><select id="pb-filter-due" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Due Dates</option><option value="OVERDUE"' + (bf.dueWindow === 'OVERDUE' ? ' selected' : '') + '>Overdue Only</option><option value="DUE_SOON"' + (bf.dueWindow === 'DUE_SOON' ? ' selected' : '') + '>Due Soon (' + (policy.dueSoonWindowDays || 7) + 'd)</option></select></div>';
-    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Min Total (INR)</label><input type="number" step="0.01" id="pb-filter-minamt" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Min" value="' + escapeHtml(bf.minAmount || '') + '" onchange="onPurchaseBillFilterChange()"></div>';
-    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Max Total (INR)</label><input type="number" step="0.01" id="pb-filter-maxamt" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Max" value="' + escapeHtml(bf.maxAmount || '') + '" onchange="onPurchaseBillFilterChange()"></div>';
     html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Approval / Payment</label><select id="pb-filter-status" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Statuses</option><option value="UNPAID_ACTIVE"' + (bf.paymentStatus === 'UNPAID_ACTIVE' ? ' selected' : '') + '>Unpaid / Open Balance</option>' + ['Draft','Document Review','Pending Finance Approval','Returned for Correction','On Hold','Approved / Cleared','Unpaid','Partially Paid','Paid','Rejected','Reversed'].map(function(s) { return '<option value="' + s + '"' + (bf.paymentStatus === s ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div>';
     html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Supplier Bill Status</label><select id="pb-filter-billstatus" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Bill States</option>' + ['Open','Partially Paid','Closed'].map(function(s) { return '<option value="' + s + '"' + (bf.supplierBillStatus === s ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div>';
-    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Credit Terms</label><select id="pb-filter-credit" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Credit Terms</option>' + creditDayOptions.map(function(d) { return '<option value="' + d + '"' + (String(bf.creditTerms) === String(d) ? ' selected' : '') + '>' + d + ' days</option>'; }).join('') + '<option value="NONE"' + (bf.creditTerms === 'NONE' ? ' selected' : '') + '>Unspecified</option></select></div>';
     html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Review Status</label><select id="pb-filter-review" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Review States</option><option value="NEEDS_REVIEW"' + (bf.reviewStatus === 'NEEDS_REVIEW' ? ' selected' : '') + '>Needs Review</option><option value="OCR_REVIEW_REQUIRED"' + (bf.reviewStatus === 'OCR_REVIEW_REQUIRED' ? ' selected' : '') + '>OCR Review</option><option value="PO_VARIANCE_REVIEW"' + (bf.reviewStatus === 'PO_VARIANCE_REVIEW' ? ' selected' : '') + '>PO Variance</option><option value="PR_LINK_CONFIRMATION_NEEDED"' + (bf.reviewStatus === 'PR_LINK_CONFIRMATION_NEEDED' ? ' selected' : '') + '>PR / PO Confirmation</option><option value="DEPARTMENT_CONFIRMATION_NEEDED"' + (bf.reviewStatus === 'DEPARTMENT_CONFIRMATION_NEEDED' ? ' selected' : '') + '>Department Confirmation</option><option value="REVIEWED_CORRECTED"' + (bf.reviewStatus === 'REVIEWED_CORRECTED' ? ' selected' : '') + '>Reviewed</option><option value="VERIFIED"' + (bf.reviewStatus === 'VERIFIED' ? ' selected' : '') + '>Clear / Verified</option></select></div>';
+    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Due Window</label><select id="pb-filter-due" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Due Dates</option><option value="OVERDUE"' + (bf.dueWindow === 'OVERDUE' ? ' selected' : '') + '>Overdue Only</option><option value="DUE_SOON"' + (bf.dueWindow === 'DUE_SOON' ? ' selected' : '') + '>Due Soon (' + (policy.dueSoonWindowDays || 7) + 'd)</option></select></div>';
+    html += '    </div>';
+
+    // Progressive disclosure: collapsed "More Filters" section
+    html += '    <div id="pb-more-filters-panel" class="pb-more-filters-box" style="display:' + (moreExpanded ? 'block' : 'none') + ';"' + (moreExpanded ? '' : ' hidden') + '>';
+    html += '      <div class="pb-more-filters-heading">More Filters' + (activeMore.count > 0 ? (' · ' + activeMore.count + ' active') : '') + '</div>';
+    html += '      <div class="bom-filter-grid">';
+    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Customer Name</label><select id="pb-filter-cust" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Customers</option>' + uniqueCustomers.map(function(c) { return '<option value="' + escapeHtml(c) + '"' + (bf.customer === c ? ' selected' : '') + '>' + escapeHtml(c) + '</option>'; }).join('') + '</select></div>';
+    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Mode</label><select id="pb-filter-mode" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Modes</option><option value="PO_BACKED"' + (bf.billMode === 'PO_BACKED' ? ' selected' : '') + '>PO-Backed</option><option value="NON_PO"' + (bf.billMode === 'NON_PO' ? ' selected' : '') + '>Non-PO</option></select></div>';
+    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Category</label><select id="pb-filter-cat" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Categories</option>' + ['STEEL_RAW_MATERIAL','MOULD_PURCHASE','COMPONENT_SERVICE','IT_EQUIPMENT','CONSUMABLES','PORTER_DELIVERY','COURIER_CHARGES','UTILITY_MISC','OTHER'].map(function(c) { return '<option value="' + c + '"' + (bf.category === c ? ' selected' : '') + '>' + c + '</option>'; }).join('') + '</select></div>';
+    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Supplier GST Number</label><input type="text" id="pb-filter-gst" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Filter GSTIN…" value="' + escapeHtml(bf.gstNumber || '') + '" onkeyup="onPurchaseBillFilterChange()"></div>';
+    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">GST / MSME Documents</label><select id="pb-filter-cert" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Doc States</option><option value="HAS_GST_CERT"' + (bf.certFilter === 'HAS_GST_CERT' ? ' selected' : '') + '>Has GST PDF</option><option value="MISSING_GST_CERT"' + (bf.certFilter === 'MISSING_GST_CERT' ? ' selected' : '') + '>Missing GST PDF</option><option value="HAS_MSME_CERT"' + (bf.certFilter === 'HAS_MSME_CERT' ? ' selected' : '') + '>Has MSME PDF</option><option value="MISSING_MSME_CERT"' + (bf.certFilter === 'MISSING_MSME_CERT' ? ' selected' : '') + '>Missing MSME PDF</option></select></div>';
+    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">PO / PR Link</label><select id="pb-filter-popr" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All PO / PR States</option><option value="HAS_PO"' + (bf.poPrStatus === 'HAS_PO' ? ' selected' : '') + '>Has PO Ref</option><option value="NO_PO"' + (bf.poPrStatus === 'NO_PO' ? ' selected' : '') + '>No Formal PO</option><option value="HAS_PR"' + (bf.poPrStatus === 'HAS_PR' ? ' selected' : '') + '>Has PR Linked</option><option value="NO_PR"' + (bf.poPrStatus === 'NO_PR' ? ' selected' : '') + '>PR Not Linked</option></select></div>';
+    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date Basis</label><select id="pb-filter-datefield" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ANY"' + (bf.dateField === 'ANY' ? ' selected' : '') + '>Any Bill Date</option><option value="PURCHASE"' + (bf.dateField === 'PURCHASE' ? ' selected' : '') + '>Purchase Date</option><option value="FINANCE"' + (bf.dateField === 'FINANCE' ? ' selected' : '') + '>Finance Date</option><option value="DUE"' + (bf.dateField === 'DUE' ? ' selected' : '') + '>Due Date</option></select></div>';
+    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date From</label><input type="date" id="pb-filter-datefrom" class="form-control" style="padding:6px 8px;font-size:12px;" value="' + escapeHtml(bf.dateFrom || '') + '" onchange="onPurchaseBillFilterChange()"></div>';
+    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date To</label><input type="date" id="pb-filter-dateto" class="form-control" style="padding:6px 8px;font-size:12px;" value="' + escapeHtml(bf.dateTo || '') + '" onchange="onPurchaseBillFilterChange()"></div>';
+    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Min Total (INR)</label><input type="number" step="0.01" id="pb-filter-minamt" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Min" value="' + escapeHtml(bf.minAmount || '') + '" onchange="onPurchaseBillFilterChange()"></div>';
+    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Max Total (INR)</label><input type="number" step="0.01" id="pb-filter-maxamt" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Max" value="' + escapeHtml(bf.maxAmount || '') + '" onchange="onPurchaseBillFilterChange()"></div>';
+    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Credit Terms</label><select id="pb-filter-credit" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onPurchaseBillFilterChange()"><option value="ALL">All Credit Terms</option>' + creditDayOptions.map(function(d) { return '<option value="' + d + '"' + (String(bf.creditTerms) === String(d) ? ' selected' : '') + '>' + d + ' days</option>'; }).join('') + '<option value="NONE"' + (bf.creditTerms === 'NONE' ? ' selected' : '') + '>Unspecified</option></select></div>';
+    html += '      </div>';
     html += '    </div>';
     html += '  </div>';
 
@@ -5264,6 +5294,63 @@ function renderPurchaseBillsWorkspaceView(data) {
   }
 
   container.innerHTML = html;
+}
+
+function getActiveMorePurchaseBillFilters(f) {
+  f = f || PurchaseBillsState.billFilters;
+  var badges = [];
+  if (f.customer && f.customer !== 'ALL') badges.push('Customer: ' + f.customer);
+  if (f.billMode && f.billMode !== 'ALL') badges.push('Mode: ' + (f.billMode === 'PO_BACKED' ? 'PO-Backed' : 'Non-PO'));
+  if (f.category && f.category !== 'ALL') badges.push('Category: ' + f.category);
+  if (String(f.gstNumber || '').trim()) badges.push('GST: ' + String(f.gstNumber).trim());
+  if (f.certFilter && f.certFilter !== 'ALL') {
+    var certMap = {
+      'HAS_GST_CERT': 'Has GST PDF',
+      'MISSING_GST_CERT': 'Missing GST PDF',
+      'HAS_MSME_CERT': 'Has MSME PDF',
+      'MISSING_MSME_CERT': 'Missing MSME PDF'
+    };
+    badges.push(certMap[f.certFilter] || f.certFilter);
+  }
+  if (f.poPrStatus && f.poPrStatus !== 'ALL') {
+    var poMap = { 'HAS_PO': 'Has PO Ref', 'NO_PO': 'No Formal PO', 'HAS_PR': 'Has PR Linked', 'NO_PR': 'PR Not Linked' };
+    badges.push('Link: ' + (poMap[f.poPrStatus] || f.poPrStatus));
+  }
+  if ((f.dateField && f.dateField !== 'ANY') || f.dateFrom || f.dateTo) {
+    var basisMap = { 'ANY': 'Date', 'PURCHASE': 'Purchase Date', 'FINANCE': 'Finance Date', 'DUE': 'Due Date' };
+    var dParts = [basisMap[f.dateField || 'ANY'] || 'Date'];
+    if (f.dateFrom || f.dateTo) dParts.push((f.dateFrom || '…') + ' to ' + (f.dateTo || '…'));
+    badges.push(dParts.join(': '));
+  }
+  if ((f.minAmount !== undefined && String(f.minAmount) !== '') || (f.maxAmount !== undefined && String(f.maxAmount) !== '')) {
+    badges.push('Amount: ' + (f.minAmount !== '' ? f.minAmount : '0') + '–' + (f.maxAmount !== '' ? f.maxAmount : '∞'));
+  }
+  if (f.creditTerms && f.creditTerms !== 'ALL') {
+    badges.push('Terms: ' + (f.creditTerms === 'NONE' ? 'Unspecified' : (f.creditTerms + ' days')));
+  }
+  return { count: badges.length, badges: badges };
+}
+
+function getActivePurchaseBillFilterCount(f) {
+  f = f || PurchaseBillsState.billFilters;
+  var n = getActiveMorePurchaseBillFilters(f).count;
+  if (String(f.search || '').trim()) n++;
+  if (f.department && f.department !== 'ALL') n++;
+  if (f.supplier && f.supplier !== 'ALL') n++;
+  if (f.paymentStatus && f.paymentStatus !== 'ALL') n++;
+  if (f.supplierBillStatus && f.supplierBillStatus !== 'ALL') n++;
+  if (f.reviewStatus && f.reviewStatus !== 'ALL') n++;
+  if (f.dueWindow && f.dueWindow !== 'ALL') n++;
+  return n;
+}
+
+function togglePurchaseBillMoreFilters() {
+  PurchaseBillsState.moreFiltersExpanded = !PurchaseBillsState.moreFiltersExpanded;
+  if (PurchaseBillsState.data) {
+    renderPurchaseBillsWorkspaceView(PurchaseBillsState.data);
+    var btn = document.getElementById('pb-more-filters-toggle');
+    if (btn && typeof btn.focus === 'function') btn.focus();
+  }
 }
 
 function onPurchaseBillFilterChange() {
