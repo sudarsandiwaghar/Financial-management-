@@ -6197,10 +6197,8 @@ function renderBomCostingView(data) {
   if (!container || !data) return;
 
   var wb = data.workbook || {};
-  var hdr = data.headerMeta || {};
   var sum = data.summary || {};
   var fo = data.filterOptions || {};
-  var cmp = data.projectComparison || {};
   var f = BomCostState.filters;
   var filteredRows = applyBomClientFilters(data.rows || [], f);
   var filteredItemCount = filteredRows.filter(function(r) { return r.rowType !== 'SECTION_HEADING'; }).length;
@@ -6208,15 +6206,14 @@ function renderBomCostingView(data) {
   var html = '';
 
   // Compact Expandable BOM Header & Workbook Actions
-  var bomMetaHtml = 'Product: <strong>' + escapeHtml(hdr.projectName || 'OCR_HEADER_UNVERIFIED') + '</strong>' +
-    ' · Part No.: <code>' + escapeHtml(hdr.partNumber || '—') + '</code>' +
-    ' · Job No.: <code>' + escapeHtml(hdr.jobNumber || '—') + '</code>';
+  var bomMetaParts = [];
   if (data.lastImport && data.lastImport.runId) {
-    bomMetaHtml += ' · Last Import: <code>' + escapeHtml(data.lastImport.runId) + '</code> (' + escapeHtml(data.lastImport.status || '') + ')';
+    bomMetaParts.push('Last Import: <code>' + escapeHtml(data.lastImport.runId) + '</code> (' + escapeHtml(data.lastImport.status || '') + ')');
   }
   if (wb.hasBackupSheet) {
-    bomMetaHtml += ' · Backup: <code>' + escapeHtml(wb.backupSheetName) + '</code>';
+    bomMetaParts.push('Backup: <code>' + escapeHtml(wb.backupSheetName) + '</code>');
   }
+  var bomMetaHtml = bomMetaParts.join(' · ');
   var bomActionsHtml = '';
   if (wb.spreadsheetUrl) {
     bomActionsHtml += '<a href="' + escapeHtml(wb.spreadsheetUrl) + '" target="_blank" rel="noopener noreferrer" class="button button-secondary button-sm">Open Source Workbook ↗</a>';
@@ -6262,9 +6259,6 @@ function renderBomCostingView(data) {
     html += '  <button type="button" class="button button-secondary button-sm" onclick="filterBomReviewOnly()" style="white-space:nowrap;">Show Review Rows</button>';
     html += '</div>';
   }
-
-  // Explicit Job <-> Project Mapping & Informational Budget Comparison
-  html += renderBomProjectComparisonHtml(cmp, hdr);
 
   // Filter Bar & BOM Items Table
   html += '<div class="table-card">';
@@ -6369,53 +6363,6 @@ function renderBomFilterSelectHtml(id, label, values, selected) {
   }
   html += '</select></div>';
   return html;
-}
-
-function renderBomProjectComparisonHtml(cmp, hdr) {
-  cmp = cmp || {};
-  var jobNo = cmp.jobNumber || (hdr && hdr.jobNumber) || '';
-  var avail = cmp.availableProjects || [];
-  var curProjectId = (cmp.mapping && cmp.mapping.projectId) ? cmp.mapping.projectId : '';
-
-  var mapControlsHtml = '<span style="font-size:12px;color:var(--slate);">Job <code>' + escapeHtml(jobNo || 'Unassigned') + '</code></span>';
-  mapControlsHtml += '<select id="bom-project-map-select" class="form-control" style="width:240px;max-width:100%;font-size:12px;padding:6px 8px;">';
-  mapControlsHtml += '<option value="">-- Unlinked (No Project Mapping) --</option>';
-  for (var i = 0; i < avail.length; i++) {
-    var p = avail[i];
-    mapControlsHtml += '<option value="' + escapeHtml(p.projectId) + '"' + (p.projectId === curProjectId ? ' selected' : '') + '>' + escapeHtml(p.projectId + ' — ' + p.projectName) + '</option>';
-  }
-  mapControlsHtml += '</select>';
-  mapControlsHtml += '<button type="button" id="btn-save-bom-proj-map" class="button button-secondary button-sm" onclick="saveBomJobProjectLink()">Save Project Link</button>';
-
-  var belowHtml = '';
-  if (cmp.mapped && cmp.project) {
-    var pr = cmp.project;
-    belowHtml += '<div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(175px, 1fr));gap:10px;margin-top:12px;">';
-    belowHtml += '  <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Linked Project (' + escapeHtml(pr.projectId) + ')</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.fullBudget) + '</div></div>';
-    belowHtml += '  <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Operational Budget (40%)</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.operationalBudget) + '</div></div>';
-    belowHtml += '  <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Committed PO Cost</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.committedPoCost) + '</div></div>';
-    belowHtml += '  <div class="division-kpi-card" style="padding:10px 12px;"><div class="division-kpi-label">Project Actual Spend</div><div class="division-kpi-value" style="font-size:16px;">' + formatInr(pr.actualSpend) + '</div></div>';
-    belowHtml += '  <div class="division-kpi-card" style="padding:10px 12px;border-left:3px solid var(--accent-blue);"><div class="division-kpi-label">BOM Estimated Cost</div><div class="division-kpi-value" style="font-size:16px;color:var(--accent-blue);">' + formatInr(cmp.bomEstimatedCostTotal || 0) + '</div></div>';
-    belowHtml += '</div>';
-  } else {
-    belowHtml += '<div class="bom-cmp-warning">';
-    if (cmp.mappingConfiguredButProjectMissing) {
-      belowHtml += 'Configured Project ID <code>' + escapeHtml(curProjectId) + '</code> was not found in active projects.';
-    } else if (avail.length === 0) {
-      belowHtml += 'No active projects are available yet to map Job <code>' + escapeHtml(jobNo || '—') + '</code>.';
-    } else {
-      belowHtml += 'No Project ID mapping is configured for Job <code>' + escapeHtml(jobNo || '—') + '</code>.';
-    }
-    belowHtml += '</div>';
-  }
-
-  return renderCompactExpandHeaderHtml({
-    cardId: 'bom-cmp-card',
-    headingTag: 'h3',
-    title: 'Project Budget Comparison',
-    actionsHtml: mapControlsHtml,
-    alwaysBelowHtml: belowHtml
-  });
 }
 
 function onBomFilterChanged() {
@@ -6640,37 +6587,6 @@ function submitAddBomValidationOption() {
       if (errBox) { errBox.textContent = 'Error: ' + err.message; errBox.style.display = 'block'; }
     })
     .api_addBomValidationOption(payload, AppState.sessionToken);
-}
-
-function saveBomJobProjectLink() {
-  if (!BomCostState.data) return;
-  var sel = document.getElementById('bom-project-map-select');
-  var btn = document.getElementById('btn-save-bom-proj-map');
-  var jobNo = (BomCostState.data.headerMeta && BomCostState.data.headerMeta.jobNumber) || '';
-  if (!jobNo) {
-    showToast('BOM Job Number is not available for mapping.', 'error');
-    return;
-  }
-  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
-
-  google.script.run
-    .withSuccessHandler(function(res) {
-      if (btn) { btn.disabled = false; btn.textContent = 'Save Project Link'; }
-      if (!res || !res.ok) {
-        showToast((res && res.error) ? res.error.message : 'Failed to save mapping.', 'error');
-        return;
-      }
-      showToast(res.message || 'Project mapping saved.', 'success');
-      loadBomCostingView();
-    })
-    .withFailureHandler(function(err) {
-      if (btn) { btn.disabled = false; btn.textContent = 'Save Project Link'; }
-      showToast('Error saving project mapping: ' + err.message, 'error');
-    })
-    .api_saveBomJobProjectMapping({
-      jobNumber: jobNo,
-      projectId: sel ? sel.value : ''
-    }, AppState.sessionToken);
 }
 
 
