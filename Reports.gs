@@ -9,7 +9,7 @@
  */
 
 function getOverviewDashboard(userProfile) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforceOverviewAccess === 'function') ? enforceOverviewAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   var accessibleDivisions = userProfile.accessibleDivisions || [];

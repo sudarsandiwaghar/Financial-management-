@@ -414,7 +414,7 @@
 
       <!-- Sidebar Top Brand Header -->
       <div class="sidebar-header">
-        <div class="sidebar-brand" onclick="navigateToOverview()">
+        <div class="sidebar-brand" onclick="navigateToDefaultHome()">
           <div class="sidebar-brand-icon">
             <img class="ktpl-brand-logo" src="<?!= getKtplLogoDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited official logo">
           </div>
@@ -466,7 +466,7 @@
         </div>
 
         <!-- Single Divisions Group -->
-        <div class="sidebar-group-title">Divisions</div>
+        <div class="sidebar-group-title" id="sidebar-divisions-title">Divisions</div>
         <div id="sidebar-divisions-list">
           <div style="padding:8px 12px;color:var(--slate);font-size:12px;">Loading divisions…</div>
         </div>
@@ -478,7 +478,7 @@
           <span class="sidebar-link-text">User Assignments</span>
         </div>
 
-        <div class="sidebar-group-title">System</div>
+        <div class="sidebar-group-title" id="sidebar-system-title">System</div>
         <div class="sidebar-link" id="nav-item-audit" style="display:none;" onclick="navigateToAuditView()">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
           <span class="sidebar-link-text">Policy Audit</span>
@@ -511,7 +511,7 @@
           <button class="sidebar-toggle-btn" aria-label="Toggle Navigation Menu" onclick="openMobileSidebar()">
             <svg viewBox="0 0 24 24" fill="none" style="width:20px;height:20px;"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
           </button>
-          <div class="topbar-mobile-logo" onclick="navigateToOverview()">
+          <div class="topbar-mobile-logo" onclick="navigateToDefaultHome()">
             <img class="ktpl-brand-logo" src="<?!= getKtplLogoDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited official logo">
           </div>
           <div class="topbar-breadcrumb" id="topbar-breadcrumb">

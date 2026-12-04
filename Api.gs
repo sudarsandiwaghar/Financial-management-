@@ -195,6 +195,9 @@ function api_getDivisionFullView(divisionKey, sessionToken) {
 function api_healthCheck(sessionToken) {
   try {
     var user = resolveCurrentUser(sessionToken);
+    if (user && user.authenticated && typeof canAccessSystemHealth === 'function' && !canAccessSystemHealth(user)) {
+      return errorResponse('FORBIDDEN', 'System Health & Diagnostics is not enabled for your account scope.');
+    }
     var wbConfigured = isWorkbookConfigured();
     var wbAccessible = false;
 
@@ -330,6 +333,9 @@ function api_getFinanceUtilizationAlerts(sessionToken, divisionKey) {
     // Non-Finance Department Heads can ONLY read alerts for their own assigned division!
     var targetDept = null;
     if (!isFinanceAuthorized) {
+      if (!canAccessDivision(user, user.division)) {
+        return errorResponse('ACCESS_DENIED', 'Access Denied: Division utilization alerts are not enabled for your account scope.');
+      }
       if (divisionKey && divisionKey !== user.division) {
         return errorResponse('ACCESS_DENIED', 'Access Denied: You are only authorized to view alerts for your assigned division (' + (DIVISIONS[user.division] ? DIVISIONS[user.division].label : user.division) + ').');
       }
@@ -462,6 +468,9 @@ function api_getDivisionAlerts(sessionToken, divisionKey) {
     var targetDept = divisionKey;
 
     if (!isFinanceAuthorized) {
+      if (!canAccessDivision(user, user.division)) {
+        return errorResponse('ACCESS_DENIED', 'Access Denied: Division utilization alerts are not enabled for your account scope.');
+      }
       if (divisionKey && divisionKey !== user.division) {
         return errorResponse('ACCESS_DENIED', 'Access Denied: You are only authorized to view alerts for your assigned division (' + (DIVISIONS[user.division] ? DIVISIONS[user.division].label : user.division) + ').');
       }
@@ -538,6 +547,9 @@ function api_previewOrderSmsAlert(orderRef, threshold, sessionToken) {
 
     // Dept Heads can preview alerts for orders belonging to their division
     if (user.role !== 'CEO' && user.division !== 'FINANCE') {
+      if (!canAccessDivision(user, user.division)) {
+        return errorResponse('ACCESS_DENIED', 'You are not authorized to preview division budget alerts.');
+      }
       var allOrders = getFinanceOrderUtilizationRecords();
       var targetOrder = allOrders.find(function(o) { return o.orderRef === orderRef; });
       if (targetOrder && targetOrder.department !== user.division) {

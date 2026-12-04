@@ -115,6 +115,7 @@ function resolveCurrentUser(tokenOrEmail) {
   var statusMap = getUserStatusMap();
   var adminEmails = getAdminEmails();
   var purchaseDeskEmails = (typeof getPurchaseDeskEmails === 'function') ? getPurchaseDeskEmails() : ['purchase@karthigeya.com'];
+  var strictSalesEmails = (typeof getStrictSalesEmails === 'function') ? getStrictSalesEmails() : ['sales@karthigeya.com'];
 
   var isAdmin = adminEmails.indexOf(email) !== -1;
   var status = statusMap[email] || (isAdmin ? 'ACTIVE' : (roleMap[email] ? 'ACTIVE' : 'INACTIVE'));
@@ -132,6 +133,7 @@ function resolveCurrentUser(tokenOrEmail) {
       accessibleDivisions: [],
       isAdmin: false,
       isPurchaseDesk: false,
+      isStrictSalesOnly: false,
       status: 'INACTIVE'
     };
   }
@@ -139,12 +141,14 @@ function resolveCurrentUser(tokenOrEmail) {
   var roleKey = roleMap[email] || null;
   var divisionKey = divisionMap[email] || null;
   var isPurchaseDesk = purchaseDeskEmails.indexOf(email) !== -1;
+  var isStrictSalesOnly = strictSalesEmails.indexOf(email) !== -1;
+  var isPurchaseOnly = Boolean(isPurchaseDesk && !isAdmin && roleKey === 'DEPARTMENT_HEAD');
 
   var roleObj = roleKey && ROLES[roleKey] ? ROLES[roleKey] : null;
   var divisionObj = divisionKey && DIVISIONS[divisionKey] ? DIVISIONS[divisionKey] : null;
 
   // Calculate authorized divisions strictly on the server
-  var accessibleDivisions = getAccessibleDivisions(roleKey, divisionKey);
+  var accessibleDivisions = getAccessibleDivisions(roleKey, divisionKey, { purchaseOnly: isPurchaseOnly });
 
   return {
     authenticated: true,
@@ -157,6 +161,7 @@ function resolveCurrentUser(tokenOrEmail) {
     accessibleDivisions: accessibleDivisions,
     isAdmin: isAdmin,
     isPurchaseDesk: isPurchaseDesk,
+    isStrictSalesOnly: isStrictSalesOnly,
     status: status
   };
 }
@@ -338,7 +343,12 @@ function formatUserProfileForClient(user) {
     accessibleDivisions: mappedDivs,
     isAdmin: user.isAdmin,
     isPurchaseDesk: Boolean(user.isPurchaseDesk),
+    isStrictSalesOnly: Boolean(user.isStrictSalesOnly),
     canAccessPurchaseBills: (typeof canAccessPurchaseBills === 'function') ? canAccessPurchaseBills(user) : Boolean(user.isPurchaseDesk),
+    canAccessPurchaseRequests: (typeof canAccessPurchaseRequests === 'function') ? canAccessPurchaseRequests(user) : Boolean(user.authenticated && !user.isStrictSalesOnly),
+    canAccessOverview: (typeof canAccessOverview === 'function') ? canAccessOverview(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),
+    canAccessMouldCosting: (typeof canAccessMouldCosting === 'function') ? canAccessMouldCosting(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),
+    canAccessSystemHealth: (typeof canAccessSystemHealth === 'function') ? canAccessSystemHealth(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),
     canViewFullMouldAmount: canViewFullMouldAmount(user),
     status: user.status,
     isWorkbookConfigured: isWorkbookConfigured()

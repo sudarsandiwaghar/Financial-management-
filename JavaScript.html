@@ -87,14 +87,16 @@ var DIVISION_FOCUS_ACTIONS = {
     label: 'Purchase Requests →',
     onClick: 'navigateToDeptPrView()',
     variant: 'secondary',
-    requiresFinanceBom: false
+    requiresFinanceBom: false,
+    requiresDeptPr: true
   },
   MOULD_COSTING: {
     id: 'MOULD_COSTING',
     label: 'Open Mould Cost Control →',
     onClick: 'navigateToMouldCostingView()',
     variant: 'secondary',
-    requiresFinanceBom: false
+    requiresFinanceBom: false,
+    requiresMouldCosting: true
   }
 };
 
@@ -655,6 +657,16 @@ function onProfileLoaded(response) {
     if (auditItem) auditItem.style.display = 'none';
   }
 
+  // Overview & Project Cost Control visibility
+  var ovNavItem = document.getElementById('nav-item-overview');
+  if (ovNavItem) {
+    ovNavItem.style.display = canUserAccessOverview() ? 'flex' : 'none';
+  }
+  var mcNavItem = document.getElementById('nav-item-mould-costing');
+  if (mcNavItem) {
+    mcNavItem.style.display = canUserAccessMouldCosting() ? 'flex' : 'none';
+  }
+
   // Finance BOM / Approvals stay Finance-only; Purchase Bills supports Finance OR Purchase Desk
   var bomNavItem = document.getElementById('nav-item-bom-costing');
   if (bomNavItem) {
@@ -670,11 +682,26 @@ function onProfileLoaded(response) {
   }
   var deptPrNavItem = document.getElementById('nav-item-dept-pr');
   if (deptPrNavItem) {
-    deptPrNavItem.style.display = (AppState.user && AppState.user.authenticated) ? 'flex' : 'none';
+    deptPrNavItem.style.display = canUserAccessDeptPr() ? 'flex' : 'none';
   }
 
+  var healthNavItem = document.getElementById('nav-item-health');
+  if (healthNavItem) {
+    healthNavItem.style.display = canUserAccessSystemHealth() ? 'flex' : 'none';
+  }
+  var sysTitle = document.getElementById('sidebar-system-title');
+  if (sysTitle) {
+    sysTitle.style.display = (AppState.user.isAdmin || canUserAccessSystemHealth()) ? 'block' : 'none';
+  }
+
+  var authDivs = AppState.user.accessibleDivisions || [];
+  var divTitleEl = document.getElementById('sidebar-divisions-title');
+  var divListEl = document.getElementById('sidebar-divisions-list');
+  if (divTitleEl) divTitleEl.style.display = authDivs.length > 0 ? 'block' : 'none';
+  if (divListEl) divListEl.style.display = authDivs.length > 0 ? 'block' : 'none';
+
   // Render Left Sidebar Navigation (Filtered strictly by user's authorized divisions)
-  renderSidebarNav(AppState.user.accessibleDivisions || []);
+  renderSidebarNav(authDivs);
 
   // Display Main Application Shell
   var landing = document.getElementById('view-public-landing');
@@ -685,8 +712,8 @@ function onProfileLoaded(response) {
   if (signin) signin.style.display = 'none';
   if (shell) shell.style.display = 'flex';
 
-  // Load Initial Overview View
-  navigateToOverview();
+  // Load permitted default landing view
+  navigateToDefaultHome();
 }
 
 function showSignInError(code, message) {
@@ -811,6 +838,8 @@ function getDivisionFocusActions(divisionKey) {
   if (!ctx || !Array.isArray(ctx.actions)) return [];
   var canFinanceBom = (typeof canUserAccessFinanceBom === 'function') ? canUserAccessFinanceBom() : false;
   var canPurchaseBills = (typeof canUserAccessPurchaseBills === 'function') ? canUserAccessPurchaseBills() : canFinanceBom;
+  var canDeptPr = (typeof canUserAccessDeptPr === 'function') ? canUserAccessDeptPr() : false;
+  var canMouldCosting = (typeof canUserAccessMouldCosting === 'function') ? canUserAccessMouldCosting() : false;
   var seen = {};
   var out = [];
   for (var i = 0; i < ctx.actions.length; i++) {
@@ -820,6 +849,8 @@ function getDivisionFocusActions(divisionKey) {
     if (!actionDef) continue;
     if (actionDef.requiresFinanceBom && !canFinanceBom) continue;
     if (actionDef.requiresPurchaseBills && !canPurchaseBills) continue;
+    if (actionDef.requiresDeptPr && !canDeptPr) continue;
+    if (actionDef.requiresMouldCosting && !canMouldCosting) continue;
     seen[actionKey] = true;
     out.push(actionDef);
   }
@@ -1091,6 +1122,9 @@ function computeUserAccessSummary(user) {
     accessLevel = 'Unrestricted Global Access';
   } else if (user.role === 'COO') {
     accessLevel = count >= 11 ? 'Multi-Division Executive Access' : 'Scoped Multi-Division Access';
+  } else if (user.isPurchaseDesk && !user.isAdmin && count === 0) {
+    plantScope = 'Purchase Bills & Purchase Requests';
+    accessLevel = 'Purchase Desk Scoped Access';
   } else if (user.role === 'DEPARTMENT_HEAD') {
     accessLevel = 'Single-Division Scoped Access';
   }
@@ -1104,8 +1138,10 @@ function computeUserAccessSummary(user) {
     authLevel = 'Operations Oversight (Scoped)';
   } else if (user.role === 'DEPARTMENT_HEAD' && user.division === 'FINANCE') {
     authLevel = 'Finance Ledger, BOM & Approvals';
+  } else if (user.isPurchaseDesk && !user.isAdmin && count === 0) {
+    authLevel = 'Purchase Bills & Requests Only';
   } else if (user.role === 'DEPARTMENT_HEAD') {
-    authLevel = 'Division Read & Purchase Requests';
+    authLevel = user.isStrictSalesOnly ? 'Sales Division Read-Only' : 'Division Read & Purchase Requests';
   } else if (user.isAdmin) {
     authLevel = 'System Admin Access';
   }
@@ -1267,6 +1303,11 @@ function closeMobileSidebar() {
 // ─── View 1: Strategic Overview Landing View ────────────────────────────────
 
 function navigateToOverview() {
+  if (!canUserAccessOverview()) {
+    showToast('Overview dashboard is not enabled for your account scope.', 'error');
+    navigateToDefaultHome();
+    return;
+  }
   AppState.currentView = 'overview';
   AppState.currentDivisionKey = null;
   AppState.currentSheetName = null;
@@ -1488,7 +1529,7 @@ function renderMouldSupplierKpis(kpis) {
 function navigateToDivision(divisionKey) {
   if (!divisionKey || divisionKey === 'undefined' || divisionKey === 'null') {
     console.warn('navigateToDivision called with invalid key:', divisionKey);
-    navigateToOverview();
+    navigateToDefaultHome();
     return;
   }
 
@@ -1509,7 +1550,7 @@ function navigateToDivision(divisionKey) {
   google.script.run
     .withSuccessHandler(function(response) {
       if (!response.ok) {
-        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2" style="width:36px;height:36px;"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg></div><div class="empty-state-title">Access Restricted</div><div class="empty-state-desc">' + escapeHtml(response.error.message) + '</div><button class="button button-secondary" onclick="navigateToOverview()">← Return to Overview</button></div>';
+        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2" style="width:36px;height:36px;"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg></div><div class="empty-state-title">Access Restricted</div><div class="empty-state-desc">' + escapeHtml(response.error.message) + '</div>' + (canUserAccessOverview() ? '<button class="button button-secondary" onclick="navigateToOverview()">← Return to Overview</button>' : '') + '</div>';
         showToast('Error: ' + response.error.message, 'error');
         return;
       }
@@ -1540,9 +1581,11 @@ function renderDivisionLandingView(data) {
   html += '    </div>';
   html += '  </div>';
   html += '  <div class="view-header-actions">';
-  html += '    <button class="button button-secondary button-sm" onclick="navigateToOverview()">';
-  html += '      ← Back to Overview';
-  html += '    </button>';
+  if (canUserAccessOverview()) {
+    html += '    <button class="button button-secondary button-sm" onclick="navigateToOverview()">';
+    html += '      ← Back to Overview';
+    html += '    </button>';
+  }
   html += '  </div>';
   html += '</div>';
 
@@ -2594,7 +2637,7 @@ function filterDivisionSheets() {
 function navigateToAuditView() {
   if (!AppState.user || !AppState.user.isAdmin) {
     showToast('Super-admin authorization required to run Policy Audit.', 'error');
-    navigateToOverview();
+    navigateToDefaultHome();
     return;
   }
 
@@ -2723,6 +2766,11 @@ function executeAuditTestSuite() {
 // ─── View 5: System Health & Diagnostics Landing View ───────────────────────
 
 function navigateToHealthView() {
+  if (!canUserAccessSystemHealth()) {
+    showToast('System Health & Diagnostics is not enabled for your account scope.', 'error');
+    navigateToDefaultHome();
+    return;
+  }
   AppState.currentView = 'health';
   AppState.currentDivisionKey = null;
   AppState.currentSheetName = null;
@@ -2872,7 +2920,7 @@ function refreshCurrentView() {
 function navigateToAdminUsersView() {
   if (!AppState.user || !AppState.user.isAdmin) {
     showToast('Super-admin authorization required.', 'error');
-    navigateToOverview();
+    navigateToDefaultHome();
     return;
   }
 
@@ -3127,6 +3175,11 @@ function renderOverviewMouldCostSummary(summary) {
 }
 
 function navigateToMouldCostingView() {
+  if (!canUserAccessMouldCosting()) {
+    showToast('Project Cost Control is not enabled for your account scope.', 'error');
+    navigateToDefaultHome();
+    return;
+  }
   AppState.currentView = 'mould-costing';
   AppState.currentDivisionKey = null;
   AppState.currentSheetName = null;
@@ -4906,10 +4959,61 @@ function canUserAccessPurchaseBills() {
   return Boolean(u && u.authenticated && (u.isPurchaseDesk === true || u.canAccessPurchaseBills === true));
 }
 
+function canUserAccessOverview() {
+  var u = AppState && AppState.user;
+  if (!u || !u.authenticated) return false;
+  if (typeof u.canAccessOverview === 'boolean') return u.canAccessOverview;
+  return !((u.isPurchaseDesk && !u.isAdmin && u.role === 'DEPARTMENT_HEAD') || (u.isStrictSalesOnly && !u.isAdmin && u.role === 'DEPARTMENT_HEAD'));
+}
+
+function canUserAccessMouldCosting() {
+  var u = AppState && AppState.user;
+  if (!u || !u.authenticated) return false;
+  if (typeof u.canAccessMouldCosting === 'boolean') return u.canAccessMouldCosting;
+  return !((u.isPurchaseDesk && !u.isAdmin && u.role === 'DEPARTMENT_HEAD') || (u.isStrictSalesOnly && !u.isAdmin && u.role === 'DEPARTMENT_HEAD'));
+}
+
+function canUserAccessDeptPr() {
+  var u = AppState && AppState.user;
+  if (!u || !u.authenticated) return false;
+  if (typeof u.canAccessPurchaseRequests === 'boolean') return u.canAccessPurchaseRequests;
+  return !(u.isStrictSalesOnly && !u.isAdmin && u.role === 'DEPARTMENT_HEAD');
+}
+
+function canUserAccessSystemHealth() {
+  var u = AppState && AppState.user;
+  if (!u || !u.authenticated) return false;
+  if (typeof u.canAccessSystemHealth === 'boolean') return u.canAccessSystemHealth;
+  return !((u.isPurchaseDesk && !u.isAdmin && u.role === 'DEPARTMENT_HEAD') || (u.isStrictSalesOnly && !u.isAdmin && u.role === 'DEPARTMENT_HEAD'));
+}
+
+function navigateToDefaultHome() {
+  if (canUserAccessOverview()) {
+    navigateToOverview();
+    return;
+  }
+  if (canUserAccessPurchaseBills()) {
+    navigateToPurchaseBillsView();
+    return;
+  }
+  var u = AppState && AppState.user;
+  var divs = (u && Array.isArray(u.accessibleDivisions)) ? u.accessibleDivisions : [];
+  if (divs.length > 0) {
+    var firstKey = (typeof divs[0] === 'object' && divs[0] !== null && divs[0].key) ? divs[0].key : String(divs[0]);
+    if (firstKey) {
+      navigateToDivision(firstKey);
+      return;
+    }
+  }
+  if (canUserAccessDeptPr()) {
+    navigateToDeptPrView();
+  }
+}
+
 function navigateToBomCostingView() {
   if (!canUserAccessFinanceBom()) {
     showToast('Finance authorization is strictly required for BOM & Costing.', 'error');
-    navigateToOverview();
+    navigateToDefaultHome();
     return;
   }
 
@@ -5557,7 +5661,7 @@ var DeptPrState = {
 function navigateToPurchaseBillsView() {
   if (!canUserAccessPurchaseBills()) {
     showToast('Finance or authorized Purchase Desk permissions are required for Purchase Bills.', 'error');
-    navigateToOverview();
+    navigateToDefaultHome();
     return;
   }
   AppState.currentView = 'purchase-bills';
@@ -7269,8 +7373,9 @@ function openReverseBillModal(billId) {
 // ─── Department-Scoped & Finance Purchase Request Views & Modals ─────────────
 
 function navigateToDeptPrView() {
-  if (!AppState.user || !AppState.user.authenticated) {
-    navigateToOverview();
+  if (!canUserAccessDeptPr()) {
+    showToast('Purchase Requests are not enabled for your account scope.', 'error');
+    navigateToDefaultHome();
     return;
   }
   AppState.currentView = 'dept-pr';
@@ -8766,7 +8871,7 @@ var FinanceApprovalsState = {
 function navigateToFinanceApprovalsView() {
   if (!canUserAccessFinanceBom()) {
     showToast('Finance authorization is strictly required for Finance Approvals.', 'error');
-    navigateToOverview();
+    navigateToDefaultHome();
     return;
   }
   AppState.currentView = 'finance-approvals';

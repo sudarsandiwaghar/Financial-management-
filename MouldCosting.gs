@@ -1016,7 +1016,7 @@ function processNewlyCrossedMouldThresholds(m, poRef, triggeredByEmail, options)
  * Builds the complete role-sanitized Mould Costing Dashboard payload.
  */
 function getMouldCostDashboardData(userProfile, filters) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   filters = filters || {};
@@ -1114,7 +1114,7 @@ function getMouldCostDashboardData(userProfile, filters) {
  * Returns role-sanitized detail view for a single mould.
  */
 function getMouldDetailForUser(userProfile, mouldNo) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   if (!mouldNo) {
@@ -1149,7 +1149,7 @@ function getMouldDetailForUser(userProfile, mouldNo) {
  * Actual costs passed here are stored separately and NOT counted toward thresholds or hard stop.
  */
 function addMouldPoEntryForUser(userProfile, payload, options) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   if (!payload || typeof payload !== 'object') {
@@ -1295,7 +1295,7 @@ function addMouldPoEntryForUser(userProfile, payload, options) {
  * Actual costs NEVER trigger threshold alerts or the 95% hard stop.
  */
 function addMouldActualCostEntryForUser(userProfile, payload) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   if (!payload || typeof payload !== 'object') {
@@ -1417,7 +1417,7 @@ function runAllMouldThresholdChecksForUser(userProfile, options) {
  * Non-Finance / non-Admin exports NEVER contain the Finance/Admin full amount.
  */
 function buildMouldCostCsvForUser(userProfile, mouldNo) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   var canSeeFull = canViewFullMouldAmount(userProfile);

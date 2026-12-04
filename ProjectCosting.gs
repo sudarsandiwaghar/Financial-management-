@@ -776,7 +776,7 @@ function ensureAutomaticProjectThresholdAlerts_(allProjects, actorEmail) {
 // ─── 5. Public Project Costing Operations ───────────────────────────────────
 
 function getProjectsDashboardData(userProfile, filters) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   filters = filters || {};
@@ -897,7 +897,7 @@ function getProjectsDashboardData(userProfile, filters) {
 }
 
 function getProjectDetailForUser(userProfile, projectId) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   if (!projectId) {
@@ -938,7 +938,7 @@ function getProjectDetailForUser(userProfile, projectId) {
  * Strictly restricted server-side to Finance & Admin users.
  */
 function saveProjectForUser(userProfile, payload, options) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   if (!canViewFullMouldAmount(userProfile)) {
@@ -1049,7 +1049,7 @@ function runAllProjectThresholdChecksForUser(userProfile, options) {
 }
 
 function buildProjectCostCsvForUser(userProfile, projectId, exportMode) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   var normalizedMode = String(exportMode || 'SHARE_SAFE').trim().toUpperCase();
@@ -1291,7 +1291,7 @@ function buildPoSourceCatalog_() {
  * Lists available PO sources with full budgets for Finance/Admin to select and extract into Projects.
  */
 function getAvailablePoSourcesForUser(userProfile) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   if (!canViewFullMouldAmount(userProfile)) {
@@ -1313,7 +1313,7 @@ function getAvailablePoSourcesForUser(userProfile) {
  * Client never types Full Budget manually.
  */
 function createProjectFromPoSourceForUser(userProfile, payload, options) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   if (!canViewFullMouldAmount(userProfile)) {
@@ -1365,7 +1365,7 @@ function createProjectFromPoSourceForUser(userProfile, payload, options) {
  * into `Projects_Master` and Script Properties.
  */
 function syncProjectsFromPoSheetForUser(userProfile, options) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   if (!canViewFullMouldAmount(userProfile)) {
@@ -1433,7 +1433,7 @@ function syncProjectsFromPoSheetForUser(userProfile, options) {
  * Never alters source PO categories (`Customer_POs`, `SMCR_1_Sales Orders`, `SCPS_3_Purchase Orders`).
  */
 function deleteProjectForUser(userProfile, projectId) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   if (!canViewFullMouldAmount(userProfile)) {
@@ -1531,7 +1531,7 @@ function deleteProjectForUser(userProfile, projectId) {
  * Operational message is strictly role-sanitized (omits full project budget and 40%).
  */
 function createManualProjectAlertForUser(userProfile, payload) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   if (!canViewFullMouldAmount(userProfile)) {

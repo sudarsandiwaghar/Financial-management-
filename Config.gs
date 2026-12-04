@@ -76,6 +76,7 @@ var PROP_KEYS = {
   COO_RESTRICTED_DIVISIONS: 'COO_RESTRICTED_DIVISIONS',
   ADMIN_EMAILS:             'ADMIN_EMAILS',
   PURCHASE_DESK_EMAILS:     'PURCHASE_DESK_EMAILS',
+  STRICT_SALES_EMAILS:      'STRICT_SALES_EMAILS',
   OAUTH_CLIENT_ID:          'OAUTH_CLIENT_ID',
   // SMS Alert & Utilization Configuration Keys
   SMS_PROVIDER:             'SMS_PROVIDER',             // 'SIMULATED' (In-website dry run)
@@ -141,11 +142,13 @@ var DEFAULT_PURCHASE_DESK_EMAILS = [
   'purchase@karthigeya.com'
 ];
 
+var DEFAULT_STRICT_SALES_EMAILS = [
+  'sales@karthigeya.com'
+];
+
 /**
  * Verified default seed assignments for automotive mould plant divisions.
  * Preserved in Script Properties for server-side RBAC enforcement.
- * Note: New @karthigeya.com accounts do not get pre-seeded or guessed passwords
- * in DEFAULT_INITIAL_PASSWORDS; provision individually or via Google Sign-In.
  */
 var DEFAULT_INITIAL_ASSIGNMENTS = {
   'production.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', status: 'ACTIVE' },
@@ -183,7 +186,13 @@ var DEFAULT_INITIAL_PASSWORDS = {
   'hr.admin.div@gmail.com': 'Hr@1234',
   'logistics.dispatch.div@gmail.com': 'Logistics@1234',
   'sales.marketing.div@gmail.com': 'Sales@1234',
-  'it.automation.div@gmail.com': 'It@1234'
+  'it.automation.div@gmail.com': 'It@1234',
+  'finance.ktpl@karthigeya.com': 'KTPL@1234',
+  'arasu.t@karthigeya.com': 'KTPL@1234',
+  'parthasarathy.g@karthigeya.com': 'KTPL@1234',
+  'sivashankarg@karthigeya.com': 'KTPL@1234',
+  'sales@karthigeya.com': 'KTPL@1234',
+  'purchase@karthigeya.com': 'KTPL@1234'
 };
 
 // ─── 7. Password Cryptographic Hashing & Accessors ──────────────────────────
@@ -336,6 +345,12 @@ function getPurchaseDeskEmails() {
   var raw = getScriptProp(PROP_KEYS.PURCHASE_DESK_EMAILS);
   var stored = raw ? raw.split(',') : [];
   return normalizeEmailListDedup_(stored, DEFAULT_PURCHASE_DESK_EMAILS);
+}
+
+function getStrictSalesEmails() {
+  var raw = getScriptProp(PROP_KEYS.STRICT_SALES_EMAILS);
+  var stored = raw ? raw.split(',') : [];
+  return normalizeEmailListDedup_(stored, DEFAULT_STRICT_SALES_EMAILS);
 }
 
 /**
@@ -915,6 +930,7 @@ function setupInitialScriptProperties() {
     'USER_PASSWORD_MAP': JSON.stringify(pwdMap),
     'ADMIN_EMAILS': DEFAULT_ADMIN_EMAILS.join(','),
     'PURCHASE_DESK_EMAILS': DEFAULT_PURCHASE_DESK_EMAILS.join(','),
+    'STRICT_SALES_EMAILS': DEFAULT_STRICT_SALES_EMAILS.join(','),
     'SMS_PROVIDER': 'SIMULATED'
   });
   Logger.log('Script Properties configured successfully with default division accounts, super-admins, Purchase desk, passwords for seed test accounts, and simulated SMS engine.');
@@ -923,8 +939,8 @@ function setupInitialScriptProperties() {
 /**
  * Idempotent migration helper for existing production Script Properties.
  * Normalizes email keys to lowercase, removes duplicate list entries, adds missing
- * default super-admin/Sales/Purchase accounts, and preserves all existing customized
- * user assignments and password hashes unchanged. Never sets or guesses passwords.
+ * default super-admin/Sales/Purchase accounts and seed passwords, and preserves all
+ * existing customized user assignments and password hashes unchanged.
  */
 function migrateDefaultUserAssignments() {
   var existingRolesRaw = getJsonProp(PROP_KEYS.USER_ROLE_MAP, {});
@@ -959,14 +975,18 @@ function migrateDefaultUserAssignments() {
 
   var mergedAdmins = getAdminEmails();
   var mergedPurchaseDesk = getPurchaseDeskEmails();
+  var mergedStrictSales = getStrictSalesEmails();
+  var pwdMap = getUserPasswordMap();
 
   var props = PropertiesService.getScriptProperties();
   props.setProperties({
     'USER_ROLE_MAP': JSON.stringify(roleMap),
     'USER_DIVISION_MAP': JSON.stringify(divisionMap),
     'USER_STATUS_MAP': JSON.stringify(statusMap),
+    'USER_PASSWORD_MAP': JSON.stringify(pwdMap),
     'ADMIN_EMAILS': mergedAdmins.join(','),
-    'PURCHASE_DESK_EMAILS': mergedPurchaseDesk.join(',')
+    'PURCHASE_DESK_EMAILS': mergedPurchaseDesk.join(','),
+    'STRICT_SALES_EMAILS': mergedStrictSales.join(',')
   });
 
   Logger.log('Config: migrateDefaultUserAssignments completed. Preserved=' + existingCount + ', Added/Updated=' + addedAccounts.join(','));
@@ -975,7 +995,8 @@ function migrateDefaultUserAssignments() {
     preservedExistingCount: existingCount,
     addedAccounts: addedAccounts,
     adminEmails: mergedAdmins,
-    purchaseDeskEmails: mergedPurchaseDesk
+    purchaseDeskEmails: mergedPurchaseDesk,
+    strictSalesEmails: mergedStrictSales
   };
 }
 

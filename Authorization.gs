@@ -8,8 +8,13 @@
  * Frontend UI hiding is never treated as a security boundary.
  */
 
-function getAccessibleDivisions(roleKey, divisionKey) {
+function getAccessibleDivisions(roleKey, divisionKey, options) {
   if (!roleKey || !ROLES[roleKey]) {
+    return [];
+  }
+
+  var opts = options || {};
+  if (opts.purchaseOnly === true) {
     return [];
   }
 
@@ -185,6 +190,97 @@ function enforceSheetAccess(userProfile, sheetName) {
     };
   }
 
+  return null;
+}
+
+function isStrictPurchaseOnlyScope(userProfile) {
+  return Boolean(userProfile && userProfile.authenticated &&
+    userProfile.isPurchaseDesk === true && !userProfile.isAdmin &&
+    userProfile.role === 'DEPARTMENT_HEAD');
+}
+
+function isStrictSalesOnlyScope(userProfile) {
+  return Boolean(userProfile && userProfile.authenticated &&
+    userProfile.isStrictSalesOnly === true && !userProfile.isAdmin &&
+    userProfile.role === 'DEPARTMENT_HEAD');
+}
+
+function canAccessOverview(userProfile) {
+  return Boolean(userProfile && userProfile.authenticated &&
+    !isStrictPurchaseOnlyScope(userProfile) && !isStrictSalesOnlyScope(userProfile));
+}
+
+function canAccessMouldCosting(userProfile) {
+  return Boolean(userProfile && userProfile.authenticated &&
+    !isStrictPurchaseOnlyScope(userProfile) && !isStrictSalesOnlyScope(userProfile));
+}
+
+function canAccessSystemHealth(userProfile) {
+  return Boolean(userProfile && userProfile.authenticated &&
+    !isStrictPurchaseOnlyScope(userProfile) && !isStrictSalesOnlyScope(userProfile));
+}
+
+function canAccessPurchaseRequests(userProfile) {
+  return Boolean(userProfile && userProfile.authenticated && !isStrictSalesOnlyScope(userProfile));
+}
+
+function enforceOverviewAccess(userProfile) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
+  if (!canAccessOverview(userProfile)) {
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Overview dashboard is not enabled for your account scope.'
+      }
+    };
+  }
+  return null;
+}
+
+function enforceMouldCostingAccess(userProfile) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
+  if (!canAccessMouldCosting(userProfile)) {
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Project Cost Control is not enabled for your account scope.'
+      }
+    };
+  }
+  return null;
+}
+
+function enforceSystemHealthAccess(userProfile) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
+  if (!canAccessSystemHealth(userProfile)) {
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'System Health & Diagnostics is not enabled for your account scope.'
+      }
+    };
+  }
+  return null;
+}
+
+function enforcePurchaseRequestsAccess(userProfile) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
+  if (!canAccessPurchaseRequests(userProfile)) {
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Purchase Requests are not enabled for your account scope.'
+      }
+    };
+  }
   return null;
 }
 

@@ -197,11 +197,13 @@ function runAllAccessPolicyTests() {
     record('Configuration: All 5 Super-Admin accounts resolve CEO role with admin access and all 11 divisions (read-only)',
       allSuperAdminsResolved, 'Verified: ' + expectedAdminAccounts.join(', '));
 
-    // 14b. Dedicated Sales Account Scoped Isolation (Read-only)
+    // 14b. Dedicated Sales Account Scoped Isolation (Read-only, strictly Sales Division ONLY)
     var salesProfile = resolveCurrentUser('sales@karthigeya.com');
     var salesAllowedOwn = salesProfile.authenticated && salesProfile.role === 'DEPARTMENT_HEAD' &&
       salesProfile.division === 'SALES' && salesProfile.accessibleDivisions.length === 1 &&
+      salesProfile.accessibleDivisions[0] === 'SALES' &&
       salesProfile.isAdmin === false && !salesProfile.isPurchaseDesk &&
+      salesProfile.isStrictSalesOnly === true &&
       enforceDivisionAccess(salesProfile, 'SALES') === null &&
       enforceSheetAccess(salesProfile, 'SMCR_1_Sales Orders') === null;
     var salesBlockedOther = (function() {
@@ -209,38 +211,55 @@ function runAllAccessPolicyTests() {
       var dProd = enforceDivisionAccess(salesProfile, 'PRODUCTION');
       var sFin = enforceSheetAccess(salesProfile, 'FA_1_Department Budget');
       var adm = enforceSuperAdmin(salesProfile);
+      var ov = (typeof enforceOverviewAccess === 'function') ? enforceOverviewAccess(salesProfile) : null;
+      var mc = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(salesProfile) : null;
+      var hl = (typeof enforceSystemHealthAccess === 'function') ? enforceSystemHealthAccess(salesProfile) : null;
+      var pr = (typeof enforcePurchaseRequestsAccess === 'function') ? enforcePurchaseRequestsAccess(salesProfile) : null;
       var pb = (typeof enforcePurchaseBillsAccess === 'function') ? enforcePurchaseBillsAccess(salesProfile) : enforceDivisionAccess(salesProfile, 'FINANCE');
       return Boolean(dFin && dFin.error.code === 'FORBIDDEN' &&
         dProd && dProd.error.code === 'FORBIDDEN' &&
         sFin && sFin.error.code === 'FORBIDDEN' &&
         adm && adm.error.code === 'FORBIDDEN' &&
+        ov && ov.error.code === 'FORBIDDEN' &&
+        mc && mc.error.code === 'FORBIDDEN' &&
+        hl && hl.error.code === 'FORBIDDEN' &&
+        pr && pr.error.code === 'FORBIDDEN' &&
         pb && pb.error.code === 'FORBIDDEN');
     })();
-    record('Security: sales@karthigeya.com scoped strictly to Sales division (all restricted areas blocked)',
+    record('Security: sales@karthigeya.com scoped strictly to Sales division only (all other areas blocked)',
       salesAllowedOwn && salesBlockedOther,
       'SalesAllowed=' + salesAllowedOwn + ', RestrictedBlocked=' + salesBlockedOther);
 
-    // 14c. Purchase Account Scoped Access (Supply Chain & Stores + Purchase Bills Desk, NOT Finance/Admin)
+    // 14c. Purchase Account Scoped Access (Strictly Purchase Bills & Purchase Requests ONLY)
     var purchaseProfile = resolveCurrentUser('purchase@karthigeya.com');
     var purchaseAllowedDesk = purchaseProfile.authenticated && purchaseProfile.role === 'DEPARTMENT_HEAD' &&
-      purchaseProfile.division === 'SUPPLY_CHAIN' && purchaseProfile.accessibleDivisions.length === 1 &&
+      purchaseProfile.division === 'SUPPLY_CHAIN' && purchaseProfile.accessibleDivisions.length === 0 &&
       purchaseProfile.isAdmin === false && purchaseProfile.isPurchaseDesk === true &&
-      enforceDivisionAccess(purchaseProfile, 'SUPPLY_CHAIN') === null &&
-      enforceSheetAccess(purchaseProfile, 'SCPS_1_Purchase Requisiti') === null &&
-      ((typeof enforcePurchaseBillsAccess === 'function') ? enforcePurchaseBillsAccess(purchaseProfile) === null : true);
-    var purchaseBlockedFinanceAdmin = (function() {
+      ((typeof enforcePurchaseBillsAccess === 'function') ? enforcePurchaseBillsAccess(purchaseProfile) === null : true) &&
+      ((typeof enforcePurchaseRequestsAccess === 'function') ? enforcePurchaseRequestsAccess(purchaseProfile) === null : true);
+    var purchaseBlockedRest = (function() {
+      var dSc = enforceDivisionAccess(purchaseProfile, 'SUPPLY_CHAIN');
       var dFin = enforceDivisionAccess(purchaseProfile, 'FINANCE');
       var dSales = enforceDivisionAccess(purchaseProfile, 'SALES');
+      var sSc = enforceSheetAccess(purchaseProfile, 'SCPS_1_Purchase Requisiti');
+      var ov = (typeof enforceOverviewAccess === 'function') ? enforceOverviewAccess(purchaseProfile) : null;
+      var mc = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(purchaseProfile) : null;
+      var hl = (typeof enforceSystemHealthAccess === 'function') ? enforceSystemHealthAccess(purchaseProfile) : null;
       var adm = enforceSuperAdmin(purchaseProfile);
       var finGate = (typeof enforcePurchaseFinanceAccess_ === 'function') ? enforcePurchaseFinanceAccess_(purchaseProfile) : enforceDivisionAccess(purchaseProfile, 'FINANCE');
-      return Boolean(dFin && dFin.error.code === 'FORBIDDEN' &&
+      return Boolean(dSc && dSc.error.code === 'FORBIDDEN' &&
+        dFin && dFin.error.code === 'FORBIDDEN' &&
         dSales && dSales.error.code === 'FORBIDDEN' &&
+        sSc && sSc.error.code === 'FORBIDDEN' &&
+        ov && ov.error.code === 'FORBIDDEN' &&
+        mc && mc.error.code === 'FORBIDDEN' &&
+        hl && hl.error.code === 'FORBIDDEN' &&
         adm && adm.error.code === 'FORBIDDEN' &&
         finGate && finGate.error.code === 'FORBIDDEN');
     })();
-    record('Security: purchase@karthigeya.com permits Supply Chain & Purchase Bills Desk while blocking Finance approvals & Admin',
-      purchaseAllowedDesk && purchaseBlockedFinanceAdmin,
-      'PurchaseDeskAllowed=' + purchaseAllowedDesk + ', FinanceAdminBlocked=' + purchaseBlockedFinanceAdmin);
+    record('Security: purchase@karthigeya.com permits Purchase Bills & Requests only while blocking Divisions/Overview/Costing/Health/Finance/Admin',
+      purchaseAllowedDesk && purchaseBlockedRest,
+      'PurchaseAllowed=' + purchaseAllowedDesk + ', RestBlocked=' + purchaseBlockedRest);
 
     // 15. Super-Admin Gate Enforcement
     var nonAdminGate = enforceSuperAdmin(prodHeadProfile);

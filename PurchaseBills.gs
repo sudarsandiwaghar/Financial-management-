@@ -1731,7 +1731,7 @@ function sanitizePrForDepartmentUser_(pr, auditLog) {
 }
 
 function getDepartmentPurchaseRequestsData(userProfile, requestedDept) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforcePurchaseRequestsAccess === 'function') ? enforcePurchaseRequestsAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   var isFinance = canAccessPurchaseFinance_(userProfile);
@@ -2754,7 +2754,7 @@ function reverseOrCorrectPurchaseBillForUser(userProfile, payload) {
 // ─── 7. Purchase Request (PR) Creation, State Machine & PO/Bill Linkage ─────
 
 function savePurchaseRequestForUser(userProfile, payload) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforcePurchaseRequestsAccess === 'function') ? enforcePurchaseRequestsAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   payload = payload || {};
@@ -2954,7 +2954,7 @@ function savePurchaseRequestForUser(userProfile, payload) {
 }
 
 function transitionPurchaseRequestForUser(userProfile, payload) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforcePurchaseRequestsAccess === 'function') ? enforcePurchaseRequestsAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   payload = payload || {};
@@ -3130,7 +3130,7 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
 }
 
 function deletePurchaseRequestForUser(userProfile, prId) {
-  var authErr = enforceAuth(userProfile);
+  var authErr = (typeof enforcePurchaseRequestsAccess === 'function') ? enforcePurchaseRequestsAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   var cleanId = purchaseTrim_(prId);
@@ -3248,6 +3248,9 @@ function uploadPurchaseAttachmentForUser(userProfile, payload) {
 
   payload = payload || {};
   var scope = purchaseTrim_(payload.scope).toUpperCase() || 'BILL';
+  if (scope === 'PR' && typeof canAccessPurchaseRequests === 'function' && !canAccessPurchaseRequests(userProfile)) {
+    return errorResponse('FORBIDDEN', 'Purchase Requests are not enabled for your account scope.');
+  }
   if (scope !== 'PR' && !canAccessPurchaseBillsDesk_(userProfile)) {
     return errorResponse('FORBIDDEN', 'Only Finance, Executive, or authorized Purchase Desk users can upload Purchase Bill attachments.');
   }
