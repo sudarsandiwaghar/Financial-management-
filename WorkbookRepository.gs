@@ -45,6 +45,10 @@ function getAllSheetNames() {
     for (var i = 0; i < sheets.length; i++) {
       names.push(sheets[i].getName());
     }
+  } else if (sheetName.indexOf('SMCR_6') === 0) {
+    rows = (typeof getSalesProjectTrackerSampleRowsForSheet_ === 'function')
+      ? getSalesProjectTrackerSampleRowsForSheet_()
+      : [];
   } else {
     names = getSampleSheetNames();
   }
@@ -121,6 +125,10 @@ function getSheetHeaders(sheetName) {
         }
       }
     }
+  } else if (sheetName.indexOf('SMCR_6') === 0) {
+    rows = (typeof getSalesProjectTrackerSampleRowsForSheet_ === 'function')
+      ? getSalesProjectTrackerSampleRowsForSheet_()
+      : [];
   } else {
     headers = getSampleHeaders(sheetName);
   }
@@ -179,7 +187,11 @@ function readSheetData(sheetName) {
       var val = row[c];
       if (val instanceof Date) {
         record[headers[c]] = val.toISOString().split('T')[0];
-      } else {
+      } else if (sheetName.indexOf('SMCR_6') === 0) {
+    rows = (typeof getSalesProjectTrackerSampleRowsForSheet_ === 'function')
+      ? getSalesProjectTrackerSampleRowsForSheet_()
+      : [];
+  } else {
         record[headers[c]] = (val !== null && val !== undefined) ? val : '';
       }
     }
@@ -250,7 +262,11 @@ function getSheetSummary(sheetName) {
       dateVals.sort();
       summary.earliest = dateVals[0];
       summary.latest = dateVals[dateVals.length - 1];
-    } else {
+    } else if (sheetName.indexOf('SMCR_6') === 0) {
+    rows = (typeof getSalesProjectTrackerSampleRowsForSheet_ === 'function')
+      ? getSalesProjectTrackerSampleRowsForSheet_()
+      : [];
+  } else {
       summary.type = 'text';
     }
 
@@ -279,7 +295,7 @@ function getSampleSheetNames() {
     'FA_1_Department Budget', 'FA_2_Expense Claims', 'FA_3_Supplier Invoices', 'FA_4_Costing Register', 'FA_5_Capital Expenditur',
     'HRA_1_Employee Master', 'HRA_2_Attendance Registe', 'HRA_3_Training and Devel', 'HRA_4_Recruitment Tracke', 'HRA_5_Performance Review',
     'LDD_1_Dispatch Register', 'LDD_2_Shipment Tracking', 'LDD_3_Fleet Register', 'LDD_4_Freight Cost', 'LDD_5_Finished Goods',
-    'SMCR_1_Sales Orders', 'SMCR_2_Customer Register', 'SMCR_3_Sales Pipeline', 'SMCR_4_Customer Complaint', 'SMCR_5_Marketing Campaign',
+    'SMCR_1_Sales Orders', 'SMCR_2_Customer Register', 'SMCR_3_Sales Pipeline', 'SMCR_4_Customer Complaint', 'SMCR_5_Marketing Campaign', 'SMCR_6_Sales Project Tracker',
     'ITA_1_IT Asset Register', 'ITA_2_IT Support Tickets', 'ITA_3_System Access Regi', 'ITA_4_Automation Equipme', 'ITA_5_Cybersecurity Even'
   ];
 }
@@ -294,6 +310,11 @@ function getSampleHeaders(sheetName) {
   if (sheetName.indexOf('SCPS_3') === 0) return ['PO_ID', 'Order_Date', 'Supplier_ID', 'Item_Code', 'Quantity', 'Unit_Price_INR', 'Expected_Date', 'PO_Status'];
   if (sheetName.indexOf('HRA_1') === 0) return ['Employee_ID', 'Employee_Name', 'Department', 'Designation', 'Joining_Date', 'Employment_Type', 'Manager_ID', 'Employment_Status'];
   if (sheetName.indexOf('SMCR_1') === 0) return ['Order_ID', 'Order_Date', 'Customer_ID', 'Product', 'Quantity', 'Unit_Price_INR', 'Order_Value_INR', 'Order_Status'];
+  if (sheetName.indexOf('SMCR_6') === 0) {
+    return (typeof SALES_PROJECT_TRACKER_HEADERS !== 'undefined')
+      ? SALES_PROJECT_TRACKER_HEADERS.slice()
+      : ['Customer Name', 'Tool Number', 'Project Name / Description', 'Quantity', 'Mould Cost', 'Mould Status', 'Received Cost', 'Pending Cost', 'Advance Trial', 'Before Dispatch', 'SOP', 'Advance Payment Progress', 'Current Status', 'Received in Advance %', 'Balance %'];
+  }
   return ['Record_ID', 'Date', 'Department', 'Item_Name', 'Quantity', 'Status', 'Supervisor'];
 }
 
@@ -350,6 +371,10 @@ function getSampleRows(sheetName) {
       { Invoice_ID: 'INV-105', Invoice_Date: '2026-05-29', Supplier_ID: 'SUP-05', PO_ID: 'PI0005', Invoice_Amount_INR: 4600000, Due_Date: '2026-06-29', Payment_Date: '2026-06-24', Payment_Status: 'Paid' },    // 4.6M / 5M = 92.0% (reaches 20%, 40%, 60%, 80%, 90%)
       { Invoice_ID: 'INV-106', Invoice_Date: '2026-05-30', Supplier_ID: 'SUP-06', PO_ID: 'PI0006', Invoice_Amount_INR: 7750000, Due_Date: '2026-06-30', Payment_Date: '2026-06-25', Payment_Status: 'Paid' }     // 7.75M / 8M = 96.88% (reaches 20,40,60,80,90,95% -> STOP)
     ];
+  } else if (sheetName.indexOf('SMCR_6') === 0) {
+    rows = (typeof getSalesProjectTrackerSampleRowsForSheet_ === 'function')
+      ? getSalesProjectTrackerSampleRowsForSheet_()
+      : [];
   } else {
     rows = [
       { Record_ID: 'REC-001', Date: '2026-10-01', Department: 'Manufacturing', Item_Name: 'Item Alpha', Quantity: 120, Status: 'Active', Supervisor: 'M. Officer' },

@@ -574,6 +574,24 @@ function runAllAccessPolicyTests() {
   record('Demo Fixture Isolation: All 7 sample bills stay read-only, use Seller GSTIN, and block live Finance approval',
     demoIsolationBlocked, 'Checked 7 Demo / Not Posted fixtures');
 
+  // 41. Sales Project Tracker Schema, Calculations & RBAC (Read-Only, Zero Sheet Calls)
+  var salesUser = resolveCurrentUser('sales@karthigeya.com');
+  var purUser = resolveCurrentUser('purchase@karthigeya.com');
+  var sptPctZero = (typeof computeSalesTrackerPercentages_ === 'function') ? computeSalesTrackerPercentages_(0, 50000, 10000) : null;
+  var sptPctCheck = (typeof computeSalesTrackerPercentages_ === 'function') ? computeSalesTrackerPercentages_(1700000, 510000, 1190000) : null;
+  var sptPurErr = enforceDivisionAccess(purUser, 'SALES');
+  var sptProdErr = enforceDivisionAccess(prodUser, 'SALES');
+  record('Sales Project Tracker: 15-attribute schema, safe percentage math, and strict Sales access verified (read-only)',
+    Boolean(typeof SALES_PROJECT_TRACKER_HEADERS !== 'undefined' && SALES_PROJECT_TRACKER_HEADERS.length === 15 &&
+      typeof SALES_TRACKER_PERCENT_OPTIONS !== 'undefined' && SALES_TRACKER_PERCENT_OPTIONS.length === 10 &&
+      typeof SALES_PROJECT_TRACKER_PDF_SEED !== 'undefined' && SALES_PROJECT_TRACKER_PDF_SEED.length === 8 &&
+      enforceDivisionAccess(salesUser, 'SALES') === null &&
+      sptPurErr && sptPurErr.error.code === 'FORBIDDEN' &&
+      sptProdErr && sptProdErr.error.code === 'FORBIDDEN' &&
+      sptPctZero && sptPctZero.receivedInAdvancePct === '0%' && sptPctZero.balancePct === '0%' &&
+      sptPctCheck && sptPctCheck.receivedInAdvancePct === '30%' && sptPctCheck.balancePct === '70%'),
+    'Headers=' + (typeof SALES_PROJECT_TRACKER_HEADERS !== 'undefined' ? SALES_PROJECT_TRACKER_HEADERS.length : 0));
+
     var auditTotalCount = results.length;
     var auditPassedCount = results.filter(function(r) { return r.passed; }).length;
     var auditFailedCount = auditTotalCount - auditPassedCount;

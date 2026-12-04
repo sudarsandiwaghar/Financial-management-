@@ -101,7 +101,8 @@ var PROP_KEYS = {
   PURCHASE_PAYMENTS_STORE:  'PURCHASE_PAYMENTS_STORE',  // Bill settlement / credit-transfer payment records
   PURCHASE_AUDIT_LOG_STORE: 'PURCHASE_AUDIT_LOG_STORE', // Immutable lifecycle audit trail
   PURCHASE_POLICY_CONFIG:   'PURCHASE_POLICY_CONFIG',   // Porter 15-day payment cycle & due-window policy
-  PURCHASE_DEMO_OVERRIDES:  'PURCHASE_DEMO_OVERRIDES'   // Non-production OCR review notes on Demo sample bundles
+  PURCHASE_DEMO_OVERRIDES:  'PURCHASE_DEMO_OVERRIDES',  // Non-production OCR review notes on Demo sample bundles
+  SALES_PROJECT_TRACKER_STORE: 'SALES_PROJECT_TRACKER_STORE' // Sales Division 15-attribute Project Tracker store
 };
 
 // ─── 6b. Finance Order Utilization & Alert Thresholds ────────────────────────

@@ -1081,4 +1081,47 @@ function api_confirmPurchaseBillImport(payload, sessionToken) {
   }
 }
 
+// ─── Sales Division Project Tracker Endpoints ──────────────────────────────
+
+function api_getSalesProjectTracker(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getSalesProjectTrackerForUser(user);
+  } catch (e) {
+    Logger.log('API: api_getSalesProjectTracker error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load Sales Project Tracker.');
+  }
+}
+
+function api_saveSalesProjectTrackerRow(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return saveSalesProjectTrackerRowForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_saveSalesProjectTrackerRow error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save Sales Project Tracker row.');
+  }
+}
+
+function api_previewSalesTrackerImport(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return previewSalesTrackerImportForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_previewSalesTrackerImport error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to preview uploaded Sales file.');
+  }
+}
+
+function api_confirmSalesTrackerImport(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return confirmSalesTrackerImportForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_confirmSalesTrackerImport error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to import Sales Project Tracker rows.');
+  }
+}
+
+
 

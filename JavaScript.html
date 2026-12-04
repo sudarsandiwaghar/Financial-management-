@@ -1644,6 +1644,13 @@ function renderDivisionLandingView(data) {
     html += '</section>';
   }
 
+  // Sales Division Project Tracker (15 exact attributes)
+  if (divKey === 'SALES') {
+    html += '<div id="sales-project-tracker-container" style="margin-bottom:24px;">';
+    html += '  <div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading Sales Project Tracker…</span></div>';
+    html += '</div>';
+  }
+
   // Division In-App Alerts Section (Enabled for all 11 plant divisions)
   html += '<div id="finance-alerts-container" style="margin-bottom:24px;">';
   html += '  <div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading ' + escapeHtml(cleanDivLabel || 'division') + ' in-app budget alerts…</span></div>';
@@ -1693,8 +1700,545 @@ function renderDivisionLandingView(data) {
 
   container.innerHTML = html;
 
+  if (data.divisionKey === 'SALES' && typeof loadSalesProjectTracker === 'function') {
+    loadSalesProjectTracker();
+  }
+
   // Load In-App Budget Alerts for this division
   loadFinanceUtilizationAlerts(data.divisionKey, cleanDivLabel);
+}
+
+// ─── Sales Division Project Tracker Controller (15 Attributes) ─────────────
+
+var SalesTrackerState = {
+  data: null,
+  rows: [],
+  rowById: {},
+  filters: {
+    customerName: 'ALL',
+    toolNumber: '',
+    currentStatus: 'ALL'
+  },
+  importPreview: null,
+  importInclude: {}
+};
+
+var SALES_TRACKER_PCT_CHOICES = ['10%', '20%', '30%', '40%', '50%', '60%', '70%', '80%', '90%', '100%'];
+var SALES_TRACKER_MOULD_STATUSES = ['TRAIL', 'Hold'];
+var SALES_TRACKER_PAYMENT_STAGES = ['Not Paid', 'First Advance Paid', 'Second Advance Paid', 'Further Advance Paid', 'Fully Paid'];
+var SALES_TRACKER_CURRENT_STATUSES = ['Active', 'In Progress', 'Hold', 'Completed', 'Closed'];
+
+function applySalesTrackerFilters(rows, f) {
+  rows = Array.isArray(rows) ? rows : [];
+  f = f || SalesTrackerState.filters;
+  var cust = String(f.customerName || 'ALL');
+  var toolQ = String(f.toolNumber || '').toLowerCase().trim();
+  var st = String(f.currentStatus || 'ALL');
+  return rows.filter(function(r) {
+    if (!r) return false;
+    if (cust && cust !== 'ALL' && String(r.customerName || '') !== cust) return false;
+    if (toolQ && String(r.toolNumber || '').toLowerCase().indexOf(toolQ) === -1) return false;
+    if (st && st !== 'ALL' && String(r.currentStatus || '') !== st) return false;
+    return true;
+  });
+}
+
+function onSalesTrackerFilterChange() {
+  var cEl = document.getElementById('spt-filter-customer');
+  var tEl = document.getElementById('spt-filter-tool');
+  var sEl = document.getElementById('spt-filter-status');
+  SalesTrackerState.filters.customerName = cEl ? cEl.value : 'ALL';
+  SalesTrackerState.filters.toolNumber = tEl ? tEl.value : '';
+  SalesTrackerState.filters.currentStatus = sEl ? sEl.value : 'ALL';
+  renderSalesProjectTracker(SalesTrackerState.data);
+  var activeId = document.activeElement && document.activeElement.id;
+  if (activeId === 'spt-filter-tool') {
+    var nextEl = document.getElementById('spt-filter-tool');
+    if (nextEl && typeof nextEl.focus === 'function') {
+      nextEl.focus();
+      try { nextEl.setSelectionRange(nextEl.value.length, nextEl.value.length); } catch (e) {}
+    }
+  }
+}
+
+function resetSalesTrackerFilters() {
+  SalesTrackerState.filters = { customerName: 'ALL', toolNumber: '', currentStatus: 'ALL' };
+  renderSalesProjectTracker(SalesTrackerState.data);
+}
+
+function formatSalesTrackerPctClient(val) {
+  if (!isFinite(val)) return '0%';
+  var rounded = Math.round(val * 100) / 100;
+  return (rounded % 1 === 0 ? String(Math.round(rounded)) : String(rounded)) + '%';
+}
+
+function computeSalesTrackerPctClient(mouldCostVal, amountVal) {
+  var mc = Number(mouldCostVal);
+  var amt = Number(amountVal);
+  if (!isFinite(mc) || mc <= 0) return '0%';
+  var safeAmt = isFinite(amt) ? amt : 0;
+  return formatSalesTrackerPctClient((safeAmt / mc) * 100);
+}
+
+function formatSalesTrackerAmount(val) {
+  var n = Number(val);
+  if (!isFinite(n)) return '0';
+  return n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+}
+
+function loadSalesProjectTracker() {
+  var container = document.getElementById('sales-project-tracker-container');
+  if (!container) return;
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok || !res.data) {
+        var msg = (res && res.error) ? res.error.message : 'Unable to load Sales Project Tracker.';
+        container.innerHTML = '<div style="padding:14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">' + escapeHtml(msg) + '</div>';
+        return;
+      }
+      SalesTrackerState.data = res.data;
+      SalesTrackerState.rows = Array.isArray(res.data.rows) ? res.data.rows : [];
+      SalesTrackerState.rowById = {};
+      SalesTrackerState.rows.forEach(function(r) {
+        if (r && r.trackerId) SalesTrackerState.rowById[r.trackerId] = r;
+      });
+      renderSalesProjectTracker(res.data);
+    })
+    .withFailureHandler(function(err) {
+      container.innerHTML = '<div style="padding:14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">Failed to load Sales Project Tracker: ' + escapeHtml(err && err.message ? err.message : 'Connection error') + '</div>';
+    })
+    .api_getSalesProjectTracker(AppState.sessionToken);
+}
+
+function renderSalesProjectTracker(data) {
+  var container = document.getElementById('sales-project-tracker-container');
+  if (!container) return;
+  data = data || SalesTrackerState.data || {};
+  var allRows = Array.isArray(data.rows) ? data.rows : [];
+  var f = SalesTrackerState.filters;
+  var filteredRows = applySalesTrackerFilters(allRows, f);
+
+  var custMap = {};
+  allRows.forEach(function(r) {
+    if (r && r.customerName) custMap[String(r.customerName)] = true;
+  });
+  var customerList = Object.keys(custMap).sort();
+
+  var opts = data.options || {};
+  var currentStatuses = Array.isArray(opts.currentStatusOptions) && opts.currentStatusOptions.length ? opts.currentStatusOptions : SALES_TRACKER_CURRENT_STATUSES;
+
+  var html = '<div class="table-card" id="sales-project-tracker-card">';
+  html += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line);">';
+  html += '    <div>';
+  html += '      <h2 style="font-size:16px;font-weight:700;color:var(--navy);margin:0;">Sales Project Tracker</h2>';
+  html += '    </div>';
+  html += '    <div style="display:flex;gap:8px;flex-wrap:wrap;">';
+  html += '      <button type="button" class="button button-primary button-sm" id="btn-add-sales-tracker-row" onclick="openSalesProjectTrackerModal(\'\')">+ Create Project</button>';
+  html += '      <button type="button" class="button button-secondary button-sm" id="btn-upload-sales-tracker" onclick="openSalesTrackerImportModal()">Upload Excel / CSV / PDF</button>';
+  html += '    </div>';
+  html += '  </div>';
+
+  // Three exact filter options: Customer Name, Tool Number, Current Status
+  html += '  <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--surface-muted);">';
+  html += '    <div style="min-width:170px;"><label for="spt-filter-customer" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Customer Name</label><select id="spt-filter-customer" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onSalesTrackerFilterChange()"><option value="ALL">All Customers</option>' + customerList.map(function(c) { return '<option value="' + escapeHtml(c) + '"' + (f.customerName === c ? ' selected' : '') + '>' + escapeHtml(c) + '</option>'; }).join('') + '</select></div>';
+  html += '    <div style="min-width:160px;"><label for="spt-filter-tool" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Tool Number</label><input id="spt-filter-tool" type="text" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Filter tool no…" value="' + escapeHtml(f.toolNumber || '') + '" oninput="onSalesTrackerFilterChange()"></div>';
+  html += '    <div style="min-width:160px;"><label for="spt-filter-status" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Current Status</label><select id="spt-filter-status" class="form-control" style="padding:6px 8px;font-size:12px;" onchange="onSalesTrackerFilterChange()"><option value="ALL">All Statuses</option>' + currentStatuses.map(function(s) { return '<option value="' + escapeHtml(s) + '"' + (f.currentStatus === s ? ' selected' : '') + '>' + escapeHtml(s) + '</option>'; }).join('') + '</select></div>';
+  html += '    <button type="button" class="button button-secondary button-sm" onclick="resetSalesTrackerFilters()">Reset</button>';
+  html += '    <span id="spt-filter-count" style="font-size:12px;color:var(--slate);margin-left:auto;">Showing <strong>' + filteredRows.length + '</strong> of <strong>' + allRows.length + '</strong> rows</span>';
+  html += '  </div>';
+
+  html += '  <div class="util-table-wrap"><table class="util-table" id="sales-project-tracker-table"><thead><tr>';
+  html += '    <th>Customer Name</th>';
+  html += '    <th>Tool Number</th>';
+  html += '    <th>Project Name / Description</th>';
+  html += '    <th style="text-align:right;">Quantity</th>';
+  html += '    <th style="text-align:right;">Mould Cost</th>';
+  html += '    <th>Mould Status</th>';
+  html += '    <th style="text-align:right;">Received Cost</th>';
+  html += '    <th style="text-align:right;">Pending Cost</th>';
+  html += '    <th>Advance Trial</th>';
+  html += '    <th>Before Dispatch</th>';
+  html += '    <th>SOP</th>';
+  html += '    <th>Advance Payment Progress</th>';
+  html += '    <th>Current Status</th>';
+  html += '    <th style="text-align:right;">Received in Advance %</th>';
+  html += '    <th style="text-align:right;">Balance %</th>';
+  html += '    <th aria-label="Edit"></th>';
+  html += '  </tr></thead><tbody>';
+
+  if (filteredRows.length === 0) {
+    html += '<tr><td colspan="16" style="padding:24px;text-align:center;color:var(--slate);">' + (allRows.length === 0 ? 'No project rows yet. Click <strong>+ Create Project</strong> or <strong>Upload Excel / CSV / PDF</strong>.' : 'No project rows match the selected filters.') + '</td></tr>';
+  } else {
+    filteredRows.forEach(function(r) {
+      var encId = encodeURIComponent(r.trackerId || '');
+      html += '<tr>';
+      html += '  <td><strong>' + escapeHtml(r.customerName) + '</strong></td>';
+      html += '  <td><code>' + escapeHtml(r.toolNumber) + '</code></td>';
+      html += '  <td>' + escapeHtml(r.projectName) + '</td>';
+      html += '  <td style="text-align:right;font-family:var(--font-mono);">' + escapeHtml(String(r.quantity)) + '</td>';
+      html += '  <td style="text-align:right;font-family:var(--font-mono);">' + escapeHtml(formatSalesTrackerAmount(r.mouldCost)) + '</td>';
+      html += '  <td><span class="bom-status-pill ' + (r.mouldStatus === 'Hold' ? 'bom-pill-uncosted' : 'bom-pill-costed') + '">' + escapeHtml(r.mouldStatus) + '</span></td>';
+      html += '  <td style="text-align:right;font-family:var(--font-mono);">' + escapeHtml(formatSalesTrackerAmount(r.receivedCost)) + '</td>';
+      html += '  <td style="text-align:right;font-family:var(--font-mono);">' + escapeHtml(formatSalesTrackerAmount(r.pendingCost)) + '</td>';
+      html += '  <td>' + escapeHtml(r.advanceTrial) + '</td>';
+      html += '  <td>' + escapeHtml(r.beforeDispatch) + '</td>';
+      html += '  <td>' + escapeHtml(r.sop) + '</td>';
+      html += '  <td>' + escapeHtml(r.advancePaymentProgress) + '</td>';
+      html += '  <td><span class="bom-status-pill ' + (r.currentStatus === 'Hold' ? 'bom-pill-uncosted' : (r.currentStatus === 'Completed' || r.currentStatus === 'Closed' ? 'bom-pill-verified' : 'bom-pill-costed')) + '">' + escapeHtml(r.currentStatus) + '</span></td>';
+      html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + escapeHtml(r.receivedInAdvancePct) + '</td>';
+      html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + escapeHtml(r.balancePct) + '</td>';
+      html += '  <td style="text-align:right;white-space:nowrap;"><button type="button" class="button button-secondary button-sm" onclick="openSalesProjectTrackerModal(decodeURIComponent(\'' + encId + '\'))">Edit</button></td>';
+      html += '</tr>';
+    });
+  }
+
+  html += '  </tbody></table></div>';
+  html += '</div>';
+  container.innerHTML = html;
+}
+
+function updateSalesTrackerModalPercentages() {
+  var mcEl = document.getElementById('spt-mould-cost');
+  var rcEl = document.getElementById('spt-received-cost');
+  var pcEl = document.getElementById('spt-pending-cost');
+  var rPctEl = document.getElementById('spt-received-pct');
+  var bPctEl = document.getElementById('spt-balance-pct');
+  if (!mcEl || !rcEl || !pcEl) return;
+
+  var mc = mcEl.value;
+  if (rPctEl) rPctEl.value = computeSalesTrackerPctClient(mc, rcEl.value === '' ? 0 : rcEl.value);
+  if (bPctEl) bPctEl.value = computeSalesTrackerPctClient(mc, pcEl.value === '' ? 0 : pcEl.value);
+}
+
+function openSalesProjectTrackerModal(trackerId) {
+  var existing = trackerId ? (SalesTrackerState.rowById[trackerId] || null) : null;
+  var opts = (SalesTrackerState.data && SalesTrackerState.data.options) || {};
+  var pctOptions = Array.isArray(opts.percentOptions) && opts.percentOptions.length === 10 ? opts.percentOptions : SALES_TRACKER_PCT_CHOICES;
+  var mouldStatuses = Array.isArray(opts.mouldStatusOptions) && opts.mouldStatusOptions.length ? opts.mouldStatusOptions : SALES_TRACKER_MOULD_STATUSES;
+  var paymentStages = Array.isArray(opts.advanceProgressOptions) && opts.advanceProgressOptions.length ? opts.advanceProgressOptions : SALES_TRACKER_PAYMENT_STAGES;
+  var currentStatuses = Array.isArray(opts.currentStatusOptions) && opts.currentStatusOptions.length ? opts.currentStatusOptions : SALES_TRACKER_CURRENT_STATUSES;
+
+  var v = existing || {
+    trackerId: '',
+    customerName: '',
+    toolNumber: '',
+    projectName: '',
+    quantity: 1,
+    mouldCost: '',
+    mouldStatus: mouldStatuses[0],
+    receivedCost: '',
+    pendingCost: '',
+    advanceTrial: '30%',
+    beforeDispatch: '20%',
+    sop: '10%',
+    advancePaymentProgress: paymentStages[0],
+    currentStatus: currentStatuses[0],
+    receivedInAdvancePct: '0%',
+    balancePct: '0%'
+  };
+
+  var buildSelectOpts = function(arr, selectedVal) {
+    return arr.map(function(opt) {
+      return '<option value="' + escapeHtml(opt) + '"' + (String(selectedVal) === String(opt) ? ' selected' : '') + '>' + escapeHtml(opt) + '</option>';
+    }).join('');
+  };
+
+  var html = '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px;">';
+  html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">' + (existing ? 'Edit Sales Project Row' : 'Create Sales Project Row') + '</h3>';
+  html += '  <button type="button" onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  html += '</div>';
+  html += '<div id="spt-form-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
+  html += '<form id="spt-tracker-form" onsubmit="event.preventDefault(); submitSalesProjectTrackerForm();">';
+  html += '  <input type="hidden" id="spt-tracker-id" value="' + escapeHtml(v.trackerId || '') + '">';
+  html += '  <div class="admin-form-grid" style="grid-template-columns:repeat(3, minmax(0, 1fr));gap:12px;">';
+  html += '    <div class="form-group"><label for="spt-customer-name">Customer Name *</label><input id="spt-customer-name" type="text" class="form-control" required value="' + escapeHtml(v.customerName) + '"></div>';
+  html += '    <div class="form-group"><label for="spt-tool-number">Tool Number *</label><input id="spt-tool-number" type="text" class="form-control" required value="' + escapeHtml(v.toolNumber) + '"></div>';
+  html += '    <div class="form-group"><label for="spt-project-name">Project Name / Description *</label><input id="spt-project-name" type="text" class="form-control" required value="' + escapeHtml(v.projectName) + '"></div>';
+  html += '    <div class="form-group"><label for="spt-quantity">Quantity *</label><input id="spt-quantity" type="number" min="1" step="1" class="form-control" required value="' + escapeHtml(String(v.quantity)) + '"></div>';
+  html += '    <div class="form-group"><label for="spt-mould-cost">Mould Cost *</label><input id="spt-mould-cost" type="number" min="0" step="any" class="form-control" required placeholder="0" value="' + escapeHtml(v.mouldCost === '' ? '' : String(v.mouldCost)) + '" oninput="updateSalesTrackerModalPercentages()"></div>';
+  html += '    <div class="form-group"><label for="spt-mould-status">Mould Status *</label><select id="spt-mould-status" class="form-control">' + buildSelectOpts(mouldStatuses, v.mouldStatus) + '</select></div>';
+  html += '    <div class="form-group"><label for="spt-received-cost">Received Cost</label><input id="spt-received-cost" type="number" min="0" step="any" class="form-control" placeholder="0" value="' + escapeHtml(v.receivedCost === '' ? '' : String(v.receivedCost)) + '" oninput="updateSalesTrackerModalPercentages()"></div>';
+  html += '    <div class="form-group"><label for="spt-pending-cost">Pending Cost</label><input id="spt-pending-cost" type="number" min="0" step="any" class="form-control" placeholder="0" value="' + escapeHtml(v.pendingCost === '' ? '' : String(v.pendingCost)) + '" oninput="updateSalesTrackerModalPercentages()"></div>';
+  html += '    <div class="form-group"><label for="spt-advance-trial">Advance Trial *</label><select id="spt-advance-trial" class="form-control">' + buildSelectOpts(pctOptions, v.advanceTrial) + '</select></div>';
+  html += '    <div class="form-group"><label for="spt-before-dispatch">Before Dispatch *</label><select id="spt-before-dispatch" class="form-control">' + buildSelectOpts(pctOptions, v.beforeDispatch) + '</select></div>';
+  html += '    <div class="form-group"><label for="spt-sop">SOP *</label><input id="spt-sop" type="text" class="form-control" required value="' + escapeHtml(v.sop) + '"></div>';
+  html += '    <div class="form-group"><label for="spt-advance-progress">Advance Payment Progress *</label><select id="spt-advance-progress" class="form-control">' + buildSelectOpts(paymentStages, v.advancePaymentProgress) + '</select></div>';
+  html += '    <div class="form-group"><label for="spt-current-status">Current Status *</label><select id="spt-current-status" class="form-control">' + buildSelectOpts(currentStatuses, v.currentStatus) + '</select></div>';
+  html += '    <div class="form-group"><label for="spt-received-pct">Received in Advance %</label><input id="spt-received-pct" type="text" class="form-control" readonly value="' + escapeHtml(computeSalesTrackerPctClient(v.mouldCost === '' ? 0 : v.mouldCost, v.receivedCost === '' ? 0 : v.receivedCost)) + '"></div>';
+  html += '    <div class="form-group"><label for="spt-balance-pct">Balance %</label><input id="spt-balance-pct" type="text" class="form-control" readonly value="' + escapeHtml(computeSalesTrackerPctClient(v.mouldCost === '' ? 0 : v.mouldCost, v.pendingCost === '' ? 0 : v.pendingCost)) + '"></div>';
+  html += '  </div>';
+  html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">';
+  html += '    <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Cancel</button>';
+  html += '    <button type="submit" id="spt-submit-btn" class="button button-primary button-sm">Save Project Row</button>';
+  html += '  </div>';
+  html += '</form>';
+
+  openMouldModalShell(html, '860px');
+}
+
+function submitSalesProjectTrackerForm() {
+  var errEl = document.getElementById('spt-form-err');
+  var btn = document.getElementById('spt-submit-btn');
+  if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+
+  var payload = {
+    trackerId: (document.getElementById('spt-tracker-id') || {}).value || '',
+    customerName: (document.getElementById('spt-customer-name') || {}).value || '',
+    toolNumber: (document.getElementById('spt-tool-number') || {}).value || '',
+    projectName: (document.getElementById('spt-project-name') || {}).value || '',
+    quantity: (document.getElementById('spt-quantity') || {}).value || '',
+    mouldCost: (document.getElementById('spt-mould-cost') || {}).value || '',
+    mouldStatus: (document.getElementById('spt-mould-status') || {}).value || '',
+    receivedCost: (document.getElementById('spt-received-cost') || {}).value || '',
+    pendingCost: (document.getElementById('spt-pending-cost') || {}).value || '',
+    advanceTrial: (document.getElementById('spt-advance-trial') || {}).value || '',
+    beforeDispatch: (document.getElementById('spt-before-dispatch') || {}).value || '',
+    sop: (document.getElementById('spt-sop') || {}).value || '',
+    advancePaymentProgress: (document.getElementById('spt-advance-progress') || {}).value || '',
+    currentStatus: (document.getElementById('spt-current-status') || {}).value || ''
+  };
+
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save Project Row'; }
+      if (!res || !res.ok || !res.data) {
+        var msg = (res && res.error) ? res.error.message : 'Unable to save row.';
+        if (errEl) { errEl.textContent = msg; errEl.style.display = 'block'; }
+        return;
+      }
+      SalesTrackerState.rows = Array.isArray(res.data.rows) ? res.data.rows : SalesTrackerState.rows;
+      SalesTrackerState.rowById = {};
+      SalesTrackerState.rows.forEach(function(r) {
+        if (r && r.trackerId) SalesTrackerState.rowById[r.trackerId] = r;
+      });
+      if (SalesTrackerState.data) {
+        SalesTrackerState.data.rows = SalesTrackerState.rows;
+      }
+      closeMouldModal();
+      renderSalesProjectTracker(SalesTrackerState.data);
+      showToast(res.message || 'Saved Sales Project Tracker row.', 'success');
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save Project Row'; }
+      if (errEl) { errEl.textContent = (err && err.message) ? err.message : 'Connection error.'; errEl.style.display = 'block'; }
+    })
+    .api_saveSalesProjectTrackerRow(payload, AppState.sessionToken);
+}
+
+var SALES_TRACKER_IMPORT_TARGET_LABELS = {
+  '': '-- Ignore Column --',
+  'customerName': '1. Customer Name',
+  'toolNumber': '2. Tool Number',
+  'projectName': '3. Project Name / Description',
+  'quantity': '4. Quantity',
+  'mouldCost': '5. Mould Cost',
+  'mouldStatus': '6. Mould Status',
+  'receivedCost': '7. Received Cost',
+  'pendingCost': '8. Pending Cost',
+  'advanceTrial': '9. Advance Trial',
+  'beforeDispatch': '10. Before Dispatch',
+  'sop': '11. SOP',
+  'advancePaymentProgress': '12. Advance Payment Progress',
+  'currentStatus': '13. Current Status'
+};
+
+function openSalesTrackerImportModal() {
+  SalesTrackerState.importPreview = null;
+  SalesTrackerState.importInclude = {};
+
+  var html = '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px;">';
+  html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">Upload Sales Project Tracker (Excel / CSV / PDF)</h3>';
+  html += '  <button type="button" onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  html += '</div>';
+  html += '<div id="spti-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
+  html += '<div class="bom-readonly-box">';
+  html += '  <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">';
+  html += '    <div style="flex:1;min-width:240px;"><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Select File (.xlsx, .csv, or .pdf) *</label><input id="spti-file-input" type="file" accept=".xlsx,.csv,.pdf" class="form-control"></div>';
+  html += '    <button type="button" id="spti-preview-btn" class="button button-primary button-sm" onclick="handleSalesTrackerImportFileSelect()">Parse &amp; Preview</button>';
+  html += '  </div>';
+  html += '  <div style="margin-top:6px;font-size:11px;color:var(--slate);">Maps uploaded rows to the 15 Sales Project Tracker attributes; Received in Advance % and Balance % are computed automatically.</div>';
+  html += '</div>';
+  html += '<div id="spti-preview-body"></div>';
+  html += '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;"><button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Close</button></div>';
+
+  openMouldModalShell(html, '980px');
+}
+
+function handleSalesTrackerImportFileSelect() {
+  var fileEl = document.getElementById('spti-file-input');
+  var errEl = document.getElementById('spti-err');
+  var bodyEl = document.getElementById('spti-preview-body');
+  if (errEl) errEl.style.display = 'none';
+  if (!fileEl || !fileEl.files || !fileEl.files[0]) {
+    if (errEl) { errEl.textContent = 'Please select an Excel (.xlsx), CSV (.csv), or PDF (.pdf) file first.'; errEl.style.display = 'block'; }
+    return;
+  }
+  var file = fileEl.files[0];
+  if (file.size > 5 * 1024 * 1024) {
+    if (errEl) { errEl.textContent = 'File exceeds 5 MB upload limit.'; errEl.style.display = 'block'; }
+    return;
+  }
+
+  var btn = document.getElementById('spti-preview-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Parsing…'; }
+  if (bodyEl) bodyEl.innerHTML = '<div style="padding:14px;font-size:12.5px;color:var(--slate);">Parsing &amp; validating rows for preview…</div>';
+
+  var reader = new FileReader();
+  reader.onload = function() {
+    var b64 = String(reader.result || '').split(',')[1] || '';
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (btn) { btn.disabled = false; btn.textContent = 'Parse & Preview'; }
+        if (!res || !res.ok || !res.data) {
+          if (errEl) { errEl.textContent = (res && res.error) ? res.error.message : 'Unable to parse file.'; errEl.style.display = 'block'; }
+          if (bodyEl) bodyEl.innerHTML = '';
+          return;
+        }
+        SalesTrackerState.importPreview = res.data;
+        SalesTrackerState.importInclude = {};
+        (res.data.previewRows || []).forEach(function(r) {
+          SalesTrackerState.importInclude[r.rowNumber] = Boolean(r.include);
+        });
+        renderSalesTrackerImportPreview();
+      })
+      .withFailureHandler(function(err) {
+        if (btn) { btn.disabled = false; btn.textContent = 'Parse & Preview'; }
+        if (errEl) { errEl.textContent = (err && err.message) ? err.message : 'Upload preview error.'; errEl.style.display = 'block'; }
+        if (bodyEl) bodyEl.innerHTML = '';
+      })
+      .api_previewSalesTrackerImport({
+        fileName: file.name,
+        mimeType: file.type,
+        base64Data: b64
+      }, AppState.sessionToken);
+  };
+  reader.readAsDataURL(file);
+}
+
+function renderSalesTrackerImportPreview() {
+  var bodyEl = document.getElementById('spti-preview-body');
+  var prev = SalesTrackerState.importPreview;
+  if (!bodyEl || !prev) return;
+
+  var html = '';
+  if (prev.fileKind !== 'PDF' && Array.isArray(prev.headers) && prev.headers.length > 0) {
+    html += '<div style="margin-top:12px;"><strong style="font-size:12px;color:var(--navy);">Column Mapping</strong>';
+    html += '<div class="bom-filter-grid" style="margin-top:6px;">';
+    var targetKeys = Object.keys(SALES_TRACKER_IMPORT_TARGET_LABELS);
+    for (var i = 0; i < prev.headers.length; i++) {
+      var curMap = (prev.columnMapping && prev.columnMapping[i]) || '';
+      html += '<div><label style="display:block;font-size:10.5px;font-weight:700;color:var(--slate);margin-bottom:2px;">' + escapeHtml(prev.headers[i] || ('Col ' + (i + 1))) + '</label>';
+      html += '<select class="form-control spti-col-map" data-col-idx="' + i + '" style="padding:5px 7px;font-size:11.5px;" onchange="updateSalesTrackerImportMapping()">';
+      targetKeys.forEach(function(tk) {
+        html += '<option value="' + escapeHtml(tk) + '"' + (curMap === tk ? ' selected' : '') + '>' + escapeHtml(SALES_TRACKER_IMPORT_TARGET_LABELS[tk]) + '</option>';
+      });
+      html += '</select></div>';
+    }
+    html += '</div></div>';
+  }
+
+  var rows = prev.previewRows || [];
+  var c = prev.counts || {};
+  html += '<div style="margin-top:12px;font-size:12px;"><strong>Preview Rows (' + rows.length + ')</strong> — Ready: ' + (c.readyCount || 0) + ', Existing Tool Update: ' + (c.existingCount || 0) + ', Needs Fix: ' + (c.failedCount || 0) + '</div>';
+  html += '<div class="util-table-wrap" style="margin-top:8px;max-height:300px;overflow:auto;"><table class="util-table"><thead><tr><th>Use</th><th>Row</th><th>Customer</th><th>Tool No</th><th>Project</th><th>Mould Cost</th><th>Received</th><th>Pending</th><th>Rec %</th><th>Bal %</th><th>Status</th></tr></thead><tbody>';
+  rows.forEach(function(r) {
+    var rec = r.mappedRecord || {};
+    var checked = SalesTrackerState.importInclude[r.rowNumber] !== false && r.status !== 'ERROR';
+    html += '<tr>';
+    html += '  <td><input type="checkbox" ' + (checked ? 'checked' : '') + (r.status === 'ERROR' ? ' disabled' : '') + ' onchange="SalesTrackerState.importInclude[' + r.rowNumber + '] = this.checked"></td>';
+    html += '  <td>' + r.rowNumber + '</td>';
+    html += '  <td>' + escapeHtml(rec.customerName || '') + '</td>';
+    html += '  <td><code>' + escapeHtml(rec.toolNumber || '') + '</code></td>';
+    html += '  <td>' + escapeHtml(rec.projectName || '') + '</td>';
+    html += '  <td>' + escapeHtml(String(rec.mouldCost || 0)) + '</td>';
+    html += '  <td>' + escapeHtml(String(rec.receivedCost || 0)) + '</td>';
+    html += '  <td>' + escapeHtml(String(rec.pendingCost || 0)) + '</td>';
+    html += '  <td>' + escapeHtml(rec.receivedInAdvancePct || '0%') + '</td>';
+    html += '  <td>' + escapeHtml(rec.balancePct || '0%') + '</td>';
+    html += '  <td style="font-size:11px;">' + escapeHtml(r.status) + (r.errors && r.errors.length ? (' — ' + escapeHtml(r.errors.join(' '))) : (r.warnings && r.warnings.length ? (' — ' + escapeHtml(r.warnings.join(' '))) : '')) + '</td>';
+    html += '</tr>';
+  });
+  html += '</tbody></table></div>';
+  html += '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">';
+  html += '  <button type="button" id="spti-confirm-btn" class="button button-primary button-sm" onclick="confirmSalesTrackerImportUi()">Confirm &amp; Import Selected Rows</button>';
+  html += '</div>';
+  bodyEl.innerHTML = html;
+}
+
+function updateSalesTrackerImportMapping() {
+  var prev = SalesTrackerState.importPreview;
+  if (!prev || !prev.matrix) return;
+  var sels = document.querySelectorAll('.spti-col-map');
+  var customMap = {};
+  for (var i = 0; i < sels.length; i++) {
+    customMap[sels[i].getAttribute('data-col-idx')] = sels[i].value;
+  }
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (res && res.ok && res.data) {
+        SalesTrackerState.importPreview = res.data;
+        SalesTrackerState.importInclude = {};
+        (res.data.previewRows || []).forEach(function(r) {
+          SalesTrackerState.importInclude[r.rowNumber] = Boolean(r.include);
+        });
+        renderSalesTrackerImportPreview();
+      }
+    })
+    .api_previewSalesTrackerImport({
+      fileName: prev.fileName,
+      fileKind: prev.fileKind,
+      matrix: prev.matrix,
+      columnMapping: customMap
+    }, AppState.sessionToken);
+}
+
+function confirmSalesTrackerImportUi() {
+  var prev = SalesTrackerState.importPreview;
+  var errEl = document.getElementById('spti-err');
+  var btn = document.getElementById('spti-confirm-btn');
+  if (!prev) return;
+  if (errEl) errEl.style.display = 'none';
+
+  var payloadRows = (prev.previewRows || []).map(function(r) {
+    return {
+      rowNumber: r.rowNumber,
+      include: SalesTrackerState.importInclude[r.rowNumber] !== false && r.status !== 'ERROR',
+      matchingTrackerId: r.matchingTrackerId || '',
+      data: r.mappedRecord
+    };
+  });
+
+  if (btn) { btn.disabled = true; btn.textContent = 'Importing…'; }
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Confirm & Import Selected Rows'; }
+      if (!res || !res.ok || !res.data) {
+        if (errEl) { errEl.textContent = (res && res.error) ? res.error.message : 'Import failed.'; errEl.style.display = 'block'; }
+        return;
+      }
+      SalesTrackerState.rows = Array.isArray(res.data.rows) ? res.data.rows : SalesTrackerState.rows;
+      SalesTrackerState.rowById = {};
+      SalesTrackerState.rows.forEach(function(r) {
+        if (r && r.trackerId) SalesTrackerState.rowById[r.trackerId] = r;
+      });
+      if (SalesTrackerState.data) {
+        SalesTrackerState.data.rows = SalesTrackerState.rows;
+      }
+      closeMouldModal();
+      renderSalesProjectTracker(SalesTrackerState.data);
+      showToast(res.message || 'Imported Sales Project Tracker rows.', 'success');
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Confirm & Import Selected Rows'; }
+      if (errEl) { errEl.textContent = (err && err.message) ? err.message : 'Import error.'; errEl.style.display = 'block'; }
+    })
+    .api_confirmSalesTrackerImport({
+      confirmImport: true,
+      sourceFileName: prev.fileName,
+      rows: payloadRows
+    }, AppState.sessionToken);
 }
 
 // ─── Finance & Division Order Utilization Alerts Controller ────────────────
