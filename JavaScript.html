@@ -72,7 +72,8 @@ var DIVISION_FOCUS_ACTIONS = {
     label: 'Open Purchase Bills →',
     onClick: 'navigateToPurchaseBillsView()',
     variant: 'secondary',
-    requiresFinanceBom: true
+    requiresFinanceBom: false,
+    requiresPurchaseBills: true
   },
   BOM_COSTING: {
     id: 'BOM_COSTING',
@@ -104,7 +105,7 @@ var DIVISION_MOULD_CONTEXT = {
     focusBadge: "Core & Cavity Machining",
     shortDesc: "5-axis CNC milling, wire EDM cutting & tryout presses",
     desc: "Tracks 5-axis high-speed CNC milling, wire electrical discharge machining (EDM), electrode sparking, and hydraulic tryout press operations for four-wheeler vehicle moulds.",
-    actions: ["DEPT_PR", "MOULD_COSTING"],
+    actions: ["PURCHASE_BILLS", "DEPT_PR", "MOULD_COSTING"],
     trackingPoints: [
       "Production plan vs actual units (PM_1)",
       "Daily mould machining output & reject units (PM_2)",
@@ -146,7 +147,7 @@ var DIVISION_MOULD_CONTEXT = {
     focusBadge: "Mould Base & Steels",
     shortDesc: "P20/H13 steel procurement & standard mould hardware",
     desc: "Manages procurement of pre-hardened and ESR tool steels (P20, H13, 1.2344, 718H), hot runner manifolds, standard mould base plates, guide pins, and copper electrodes.",
-    actions: ["DEPT_PR", "MOULD_COSTING"],
+    actions: ["PURCHASE_BILLS", "DEPT_PR", "MOULD_COSTING"],
     trackingPoints: [
       "Certified tool steel & accessory supplier register (SCPS_2)",
       "Purchase orders for raw blocks, ejector pins, and hot runners (SCPS_3)",
@@ -198,7 +199,7 @@ var DIVISION_MOULD_CONTEXT = {
     focusBadge: "Catia / NX 3D Tool Design",
     shortDesc: "Catia/NX core & cavity design with Moldflow simulation",
     desc: "Directs 3D core/cavity mould design in Catia/NX, Moldflow plastic injection simulation (filling, cooling, warpage), runner balancing, and engineering Design Change Requests (DCR).",
-    actions: ["DEPT_PR", "MOULD_COSTING"],
+    actions: ["PURCHASE_BILLS", "DEPT_PR", "MOULD_COSTING"],
     trackingPoints: [
       "New vehicle mould development project lifecycle and stages (RDPD_1)",
       "OEM-initiated Design Change Requests (DCR) and cost impact (RDPD_3)",
@@ -640,25 +641,28 @@ function onProfileLoaded(response) {
   var heroRole = document.getElementById('hero-role-pill');
   if (heroRole) heroRole.textContent = roleLabel + ' VERIFIED';
 
-  // Admin link visibility in sidebar
+  // Admin link visibility in sidebar (User Assignments + Policy Audit)
   var adminTitle = document.getElementById('sidebar-admin-title');
   var adminItem = document.getElementById('nav-item-admin-users');
+  var auditItem = document.getElementById('nav-item-audit');
   if (AppState.user.isAdmin) {
     if (adminTitle) adminTitle.style.display = 'block';
     if (adminItem) adminItem.style.display = 'flex';
+    if (auditItem) auditItem.style.display = 'flex';
   } else {
     if (adminTitle) adminTitle.style.display = 'none';
     if (adminItem) adminItem.style.display = 'none';
+    if (auditItem) auditItem.style.display = 'none';
   }
 
-  // Finance-only BOM & Costing and Purchase Bills navigation visibility
+  // Finance BOM / Approvals stay Finance-only; Purchase Bills supports Finance OR Purchase Desk
   var bomNavItem = document.getElementById('nav-item-bom-costing');
   if (bomNavItem) {
     bomNavItem.style.display = canUserAccessFinanceBom() ? 'flex' : 'none';
   }
   var pbNavItem = document.getElementById('nav-item-purchase-bills');
   if (pbNavItem) {
-    pbNavItem.style.display = canUserAccessFinanceBom() ? 'flex' : 'none';
+    pbNavItem.style.display = canUserAccessPurchaseBills() ? 'flex' : 'none';
   }
   var faNavItem = document.getElementById('nav-item-finance-approvals');
   if (faNavItem) {
@@ -806,6 +810,7 @@ function getDivisionFocusActions(divisionKey) {
   var ctx = DIVISION_MOULD_CONTEXT[divisionKey];
   if (!ctx || !Array.isArray(ctx.actions)) return [];
   var canFinanceBom = (typeof canUserAccessFinanceBom === 'function') ? canUserAccessFinanceBom() : false;
+  var canPurchaseBills = (typeof canUserAccessPurchaseBills === 'function') ? canUserAccessPurchaseBills() : canFinanceBom;
   var seen = {};
   var out = [];
   for (var i = 0; i < ctx.actions.length; i++) {
@@ -814,6 +819,7 @@ function getDivisionFocusActions(divisionKey) {
     var actionDef = DIVISION_FOCUS_ACTIONS[actionKey];
     if (!actionDef) continue;
     if (actionDef.requiresFinanceBom && !canFinanceBom) continue;
+    if (actionDef.requiresPurchaseBills && !canPurchaseBills) continue;
     seen[actionKey] = true;
     out.push(actionDef);
   }
@@ -2586,6 +2592,12 @@ function filterDivisionSheets() {
 // ─── View 4: Policy Audit (RBAC) Landing View ──────────────────────────────
 
 function navigateToAuditView() {
+  if (!AppState.user || !AppState.user.isAdmin) {
+    showToast('Super-admin authorization required to run Policy Audit.', 'error');
+    navigateToOverview();
+    return;
+  }
+
   AppState.currentView = 'audit';
   AppState.currentDivisionKey = null;
   AppState.currentSheetName = null;
@@ -2598,42 +2610,96 @@ function navigateToAuditView() {
   document.getElementById('view-audit').style.display = 'block';
   window.scrollTo({ top: 0, behavior: 'smooth' });
 
-  if (!AppState.auditData) {
+  if (!AppState.auditData && !AppState.auditInFlight) {
     executeAuditTestSuite();
   }
 }
 
+function resetAuditSummaryStats_(totalVal, passedVal, failedVal, durationVal, tsVal) {
+  var setTxt = function(id, v) {
+    var el = document.getElementById(id);
+    if (el) el.textContent = v;
+  };
+  setTxt('audit-stat-total', totalVal !== undefined ? totalVal : '—');
+  setTxt('audit-stat-passed', passedVal !== undefined ? passedVal : '—');
+  setTxt('audit-stat-failed', failedVal !== undefined ? failedVal : '—');
+  setTxt('audit-stat-duration', durationVal !== undefined ? durationVal : '—');
+  setTxt('audit-timestamp', tsVal !== undefined ? tsVal : '—');
+}
+
 function executeAuditTestSuite() {
+  if (AppState.auditInFlight) {
+    return;
+  }
+
   var list = document.getElementById('audit-results-list');
   var btn = document.getElementById('btn-run-audit');
 
+  AppState.auditInFlight = true;
   if (btn) btn.disabled = true;
-  list.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Executing 22 server-side policy assertions across all 4 roles and 11 divisions…</span></div>';
+  if (list) {
+    list.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Running read-only policy assertions across all roles and plant divisions…</span></div>';
+  }
+
+  function finishAuditUiState() {
+    AppState.auditInFlight = false;
+    if (btn) btn.disabled = false;
+  }
+
+  function showAuditErrorState(prefix, message) {
+    resetAuditSummaryStats_('—', '—', '—', '—', 'Failed');
+    if (list) {
+      list.innerHTML = '<div class="test-badge-row test-fail"><div><strong>' + escapeHtml(prefix) + ':</strong> ' + escapeHtml(message) + '</div></div>';
+    }
+    showToast(prefix + ': ' + message, 'error');
+  }
 
   google.script.run
     .withSuccessHandler(function(report) {
-      if (btn) btn.disabled = false;
-      if (!report || !report.data) {
-        list.innerHTML = '<div class="test-badge-row test-fail">Test execution returned invalid payload.</div>';
+      finishAuditUiState();
+
+      if (!report || typeof report !== 'object') {
+        showAuditErrorState('Malformed Response', 'Server returned an empty or invalid response object.');
+        return;
+      }
+
+      if (report.ok === false) {
+        var errObj = report.error || {};
+        var errCode = (typeof errObj === 'object' && errObj.code) ? String(errObj.code) : 'SERVER_ERROR';
+        var errMsg = (typeof errObj === 'object' && errObj.message)
+          ? String(errObj.message)
+          : (typeof errObj === 'string' ? errObj : 'Policy Audit request failed on the server.');
+        showAuditErrorState('Server Error (' + errCode + ')', errMsg);
+        return;
+      }
+
+      if (report.ok !== true || !report.data || !Array.isArray(report.data.results)) {
+        showAuditErrorState('Malformed Payload', 'Server returned ok=true without a valid audit results list.');
         return;
       }
 
       AppState.auditData = report.data;
       var d = report.data;
+      var resultRows = d.results;
+      var actualTotal = resultRows.length;
+      var passedCount = resultRows.filter(function(r) { return Boolean(r && r.passed); }).length;
+      var failedCount = actualTotal - passedCount;
 
-      // Update Audit KPI Cards
-      document.getElementById('audit-stat-total').textContent = d.total;
-      document.getElementById('audit-stat-passed').textContent = d.passed;
-      document.getElementById('audit-stat-failed').textContent = d.failed;
-      document.getElementById('audit-stat-duration').textContent = d.durationMs + ' ms';
-      document.getElementById('audit-timestamp').textContent = 'Executed at: ' + d.timestamp;
+      // Update Audit KPI Cards dynamically from actual results
+      resetAuditSummaryStats_(
+        actualTotal,
+        passedCount,
+        failedCount,
+        (d.durationMs !== undefined ? d.durationMs + ' ms' : '—'),
+        'Executed at: ' + (d.timestamp || 'Just now')
+      );
 
       // Render Assertion Results List
       var html = '';
       var passSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:16px;height:16px;color:var(--success);flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg>';
       var failSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:16px;height:16px;color:var(--crimson);flex-shrink:0;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-      for (var i = 0; i < d.results.length; i++) {
-        var t = d.results[i];
+      for (var i = 0; i < resultRows.length; i++) {
+        var t = resultRows[i];
         html += '<div class="test-badge-row ' + (t.passed ? 'test-pass' : 'test-fail') + '">';
         html += '  <span style="display:inline-flex;align-items:center;padding-top:2px;">' + (t.passed ? passSvg : failSvg) + '</span>';
         html += '  <div style="flex:1;">';
@@ -2643,15 +2709,15 @@ function executeAuditTestSuite() {
         html += '</div>';
       }
 
-      list.innerHTML = html;
-      showToast('Audit complete: ' + d.passed + ' of ' + d.total + ' passed', 'info');
+      if (list) list.innerHTML = html;
+      showToast('Audit complete: ' + passedCount + ' of ' + actualTotal + ' passed', failedCount > 0 ? 'error' : 'info');
     })
     .withFailureHandler(function(err) {
-      if (btn) btn.disabled = false;
-      list.innerHTML = '<div class="test-badge-row test-fail">Execution Error: ' + escapeHtml(err.message) + '</div>';
-      showToast('Audit error: ' + err.message, 'error');
+      finishAuditUiState();
+      var msg = (err && err.message) ? String(err.message) : (err ? String(err) : 'Unknown Apps Script execution error.');
+      showAuditErrorState('Execution Failure', msg);
     })
-    .api_runAccessTests();
+    .api_runAccessTests(AppState.sessionToken);
 }
 
 // ─── View 5: System Health & Diagnostics Landing View ───────────────────────
@@ -4834,6 +4900,12 @@ function canUserAccessFinanceBom() {
   return false;
 }
 
+function canUserAccessPurchaseBills() {
+  if (canUserAccessFinanceBom()) return true;
+  var u = AppState && AppState.user;
+  return Boolean(u && u.authenticated && (u.isPurchaseDesk === true || u.canAccessPurchaseBills === true));
+}
+
 function navigateToBomCostingView() {
   if (!canUserAccessFinanceBom()) {
     showToast('Finance authorization is strictly required for BOM & Costing.', 'error');
@@ -5483,8 +5555,8 @@ var DeptPrState = {
 };
 
 function navigateToPurchaseBillsView() {
-  if (!canUserAccessFinanceBom()) {
-    showToast('Finance authorization is strictly required for Purchase Bills.', 'error');
+  if (!canUserAccessPurchaseBills()) {
+    showToast('Finance or authorized Purchase Desk permissions are required for Purchase Bills.', 'error');
     navigateToOverview();
     return;
   }
@@ -5527,8 +5599,8 @@ function hydratePurchaseWorkspaceState(data) {
 function loadPurchaseBillsView() {
   var container = document.getElementById('purchase-bills-content');
   if (!container) return;
-  if (!canUserAccessFinanceBom()) {
-    container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Access Denied</div><div class="empty-state-desc">Purchase Bills is restricted to Finance-authorized roles.</div></div>';
+  if (!canUserAccessPurchaseBills()) {
+    container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Access Denied</div><div class="empty-state-desc">Purchase Bills is restricted to Finance-authorized or Purchase Desk roles.</div></div>';
     return;
   }
   container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading Purchase Bills ledger, PO commitments, Non-PO due cycles, and PR queue…</span></div>';
@@ -5862,8 +5934,11 @@ function renderPurchaseBillsWorkspaceView(data) {
   [15, 30, 45, 60, 90, 120].forEach(function(d) { uniqueCreditDays[String(d)] = true; });
   var creditDayOptions = Object.keys(uniqueCreditDays).map(Number).sort(function(a, b) { return a - b; });
 
+  var canFinanceApprove = canUserAccessFinanceBom();
   var pbActionsHtml = '';
-  pbActionsHtml += '<button type="button" class="button button-primary button-sm" onclick="navigateToFinanceApprovalsView()">Finance Approval Queues (' + (sum.financeQueueTotalCount || 0) + ') →</button>';
+  if (canFinanceApprove) {
+    pbActionsHtml += '<button type="button" class="button button-primary button-sm" onclick="navigateToFinanceApprovalsView()">Finance Approval Queues (' + (sum.financeQueueTotalCount || 0) + ') →</button>';
+  }
   pbActionsHtml += '<button type="button" class="button button-secondary button-sm" onclick="openPurchaseBillFormModal(\'\')">+ Create Purchase Bill</button>';
   pbActionsHtml += '<button type="button" class="button button-secondary button-sm" onclick="openPurchaseBillImportModal()">Upload Excel / CSV / PDF</button>';
   pbActionsHtml += '<button type="button" class="button button-secondary button-sm" onclick="openPurchaseRequestFormModal(\'\', false)">+ New Purchase Request</button>';
@@ -6003,7 +6078,9 @@ function renderPurchaseBillsWorkspaceView(data) {
     var filteredDemo = applyPurchaseBillsFilters(demoBills, PurchaseBillsState.billFilters);
     html += '<div class="bom-review-banner" style="justify-content:space-between;align-items:center;">';
     html += '  <div><strong>' + escapeHtml(demo.banner || 'DEMO / NOT POSTED / PENDING REVIEW') + '</strong><br><span style="font-size:12px;">These 7 bundles &amp; PR #492 live in an isolated fixture dataset and are NOT posted to live Purchase_Bills, POs, or Project Spend. Supplier Payable Total: ' + formatInr(demoSum.totalBilledAmount || 0) + ' · Separate Porter RCM Tax: ' + formatInr(demoSum.reverseChargeTaxTotal || 0) + ' · Open Remainder PO KTPL/PUR/599/26-27 (Mould 3281): ' + formatInr(110000) + '.</span></div>';
-    html += '  <button class="button button-secondary button-sm" onclick="resetPurchaseDemoReviewsUi()" style="white-space:nowrap;">Reset Demo Review Notes</button>';
+    if (canFinanceApprove) {
+      html += '  <button class="button button-secondary button-sm" onclick="resetPurchaseDemoReviewsUi()" style="white-space:nowrap;">Reset Demo Review Notes</button>';
+    }
     html += '</div>';
     html += '<div class="table-card">' + renderPurchaseBillsTableHtml_(filteredDemo, { tableId: 'pb-demo-register-table', isDemo: true, deptLabelMap: deptLabelMap }) + '</div>';
 
@@ -6079,12 +6156,16 @@ function renderPurchaseBillsWorkspaceView(data) {
     var logs = data.auditLog || [];
     html += '<div class="bom-project-link-card" style="margin-bottom:16px;">';
     html += '  <h3 style="margin:0 0 8px;font-size:15px;color:var(--navy);">Porter Cycle &amp; Attachment Policy Settings</h3>';
-    html += '  <form onsubmit="event.preventDefault(); submitPurchasePolicyUpdate();" style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;">';
-    html += '    <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);">Porter Cycle Days</label><input id="pb-policy-porter" type="number" min="1" max="180" class="form-control" style="width:130px;" value="' + escapeHtml(policy.porterCycleDays || 15) + '"></div>';
-    html += '    <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);">Due-Soon Window (Days)</label><input id="pb-policy-duesoon" type="number" min="1" max="60" class="form-control" style="width:150px;" value="' + escapeHtml(policy.dueSoonWindowDays || 7) + '"></div>';
-    html += '    <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);">Drive Attachments Folder ID (Optional)</label><input id="pb-policy-folder" class="form-control" style="width:260px;" value="' + escapeHtml(policy.attachmentsFolderId || '') + '" placeholder="Google Drive Folder ID"></div>';
-    html += '    <button type="submit" class="button button-primary button-sm">Save Policy</button>';
-    html += '  </form>';
+    if (canFinanceApprove) {
+      html += '  <form onsubmit="event.preventDefault(); submitPurchasePolicyUpdate();" style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;">';
+      html += '    <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);">Porter Cycle Days</label><input id="pb-policy-porter" type="number" min="1" max="180" class="form-control" style="width:130px;" value="' + escapeHtml(policy.porterCycleDays || 15) + '"></div>';
+      html += '    <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);">Due-Soon Window (Days)</label><input id="pb-policy-duesoon" type="number" min="1" max="60" class="form-control" style="width:150px;" value="' + escapeHtml(policy.dueSoonWindowDays || 7) + '"></div>';
+      html += '    <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);">Drive Attachments Folder ID (Optional)</label><input id="pb-policy-folder" class="form-control" style="width:260px;" value="' + escapeHtml(policy.attachmentsFolderId || '') + '" placeholder="Google Drive Folder ID"></div>';
+      html += '    <button type="submit" class="button button-primary button-sm">Save Policy</button>';
+      html += '  </form>';
+    } else {
+      html += '  <div style="font-size:12px;color:var(--slate);">Porter Cycle: <strong>' + escapeHtml(policy.porterCycleDays || 15) + ' days</strong> · Due-Soon Window: <strong>' + escapeHtml(policy.dueSoonWindowDays || 7) + ' days</strong> (Finance authorization required to modify policy).</div>';
+    }
     html += '  <p style="margin:10px 0 0;font-size:11.5px;color:var(--slate);">Threshold alert trigger status: <strong>Disabled (Preserved Unchanged)</strong> — ' + escapeHtml(data.financialGovernanceNote || '') + '</p>';
     html += '</div>';
 
@@ -6317,7 +6398,7 @@ function addDaysClientIso(isoDate, days) {
 }
 
 function openPurchaseBillFormModal(billId, prefill) {
-  if (!canUserAccessFinanceBom() || !PurchaseBillsState.data) return;
+  if (!canUserAccessPurchaseBills() || !PurchaseBillsState.data) return;
   var existing = billId ? PurchaseBillsState.billById[billId] : null;
   var pre = prefill || {};
   var cats = PurchaseBillsState.data.catalogs || {};
@@ -6743,6 +6824,7 @@ function openPurchaseBillDetailModal(billId, isDemo) {
   var paySt = b.paymentStatus || 'Unpaid';
   var isApproved = appSt === 'Approved / Cleared';
   var isLocked = (isApproved || appSt === 'Reversed' || b.recordState === 'LOCKED_APPROVED' || b.recordState === 'LOCKED_PAID');
+  var canFinanceApprove = canUserAccessFinanceBom();
   var linkedPr = (b.prId && PurchaseBillsState.prById) ? PurchaseBillsState.prById[b.prId] : null;
   var blocker = b.approvalBlocker || { blocked: false };
 
@@ -6816,7 +6898,7 @@ function openPurchaseBillDetailModal(billId, isDemo) {
   if ((b.uncertainFields && b.uncertainFields.length > 0) || appSt === 'Document Review') {
     html += '<div style="margin-bottom:12px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:10px 12px;">';
     html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><strong style="font-size:12px;color:#92400e;">Step 1 · Document / OCR Review &amp; Discrepancies (Separate from Finance Approval)</strong>';
-    if (!isLocked) {
+    if (!isLocked && canFinanceApprove) {
       html += '<button class="button button-secondary button-sm" style="padding:3px 8px;font-size:11px;white-space:nowrap;" onclick="openOcrFieldCorrectionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'general\', ' + (demoFlag ? 'true' : 'false') + ')">+ Log / Correct OCR Check</button>';
     }
     html += '</div>';
@@ -6825,7 +6907,7 @@ function openPurchaseBillDetailModal(billId, isDemo) {
         var encFk = encodeURIComponent(uf.fieldKey);
         html += '<div style="border-top:1px solid #fde68a;padding-top:8px;margin-top:8px;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;font-size:11.5px;">';
         html += '  <div><strong>' + escapeHtml(uf.fieldLabel || uf.fieldKey) + '</strong> (' + escapeHtml(uf.pageRef || 'Scan') + ')<br>Extracted: <code>' + escapeHtml(uf.extractedValue) + '</code>' + (uf.conflictingValue ? ('<br>Conflict / PO: <code>' + escapeHtml(uf.conflictingValue) + '</code>') : '') + '<br>Note: ' + escapeHtml(uf.note || '') + (uf.reviewed ? ('<br><span style="color:#166534;font-weight:700;">Reviewed by ' + escapeHtml(uf.reviewedBy) + ': ' + escapeHtml(uf.reviewedValue || 'Noted') + '</span>') : '<br><span style="color:#b45309;font-weight:700;">Unreviewed — blocks clearance</span>') + '</div>';
-        if (!isLocked) {
+        if (!isLocked && canFinanceApprove) {
           html += '  <button class="button button-secondary button-sm" style="padding:3px 8px;font-size:11px;white-space:nowrap;" onclick="openOcrFieldCorrectionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), decodeURIComponent(\'' + encFk + '\'), ' + (demoFlag ? 'true' : 'false') + ')">Review / Correct OCR</button>';
         }
         html += '</div>';
@@ -6842,44 +6924,51 @@ function openPurchaseBillDetailModal(billId, isDemo) {
 
     // Section 2: Separated Document Review Completion vs Finance Approval Controls
     if (!isLocked && appSt !== 'Rejected' && appSt !== 'Reversed') {
-      html += '<div class="fa-decision-panel">';
-      html += '  <div style="font-weight:750;font-size:12.5px;color:var(--navy);margin-bottom:6px;">Step 2 · Finance Review &amp; Approval Controls</div>';
-      if (blocker.blocked) {
-        html += '<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:8px 10px;font-size:12px;color:#92400e;margin-bottom:8px;"><strong>Blocked from Clearance:</strong> ' + escapeHtml(blocker.message) + '</div>';
-      }
-      if (b.reviewStatus === 'PO_VARIANCE_REVIEW' && !b.varianceApproved) {
-        html += '<div style="margin-bottom:8px;"><button class="button button-secondary button-sm" onclick="openResolveBillVarianceUi(decodeURIComponent(\'' + enc + '\'))">Approve Over-PO Variance (with Reason)</button></div>';
-      }
-      html += '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">';
-      html += '    <button class="button button-secondary button-sm" onclick="openPurchaseBillFormModal(decodeURIComponent(\'' + enc + '\'))">Edit Bill Fields</button>';
-      if (appSt === 'Document Review' || appSt === 'Returned for Correction' || appSt === 'Draft') {
-        html += '  <button class="button button-secondary button-sm" onclick="completeBillDocumentReviewUi(decodeURIComponent(\'' + enc + '\'))">Complete Document Review → Approval Queue</button>';
-      }
-      if (appSt === 'On Hold' || appSt === 'Returned for Correction' || appSt === 'Draft') {
-        html += '  <button class="button button-secondary button-sm" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'RESUME\')">Resume to Queue</button>';
-      }
-      if (appSt === 'Pending Finance Approval' && !blocker.blocked) {
-        html += '  <button class="button button-primary button-sm" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'APPROVE\')">Approve &amp; Clear Bill</button>';
+      if (canFinanceApprove) {
+        html += '<div class="fa-decision-panel">';
+        html += '  <div style="font-weight:750;font-size:12.5px;color:var(--navy);margin-bottom:6px;">Step 2 · Finance Review &amp; Approval Controls</div>';
+        if (blocker.blocked) {
+          html += '<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:8px 10px;font-size:12px;color:#92400e;margin-bottom:8px;"><strong>Blocked from Clearance:</strong> ' + escapeHtml(blocker.message) + '</div>';
+        }
+        if (b.reviewStatus === 'PO_VARIANCE_REVIEW' && !b.varianceApproved) {
+          html += '<div style="margin-bottom:8px;"><button class="button button-secondary button-sm" onclick="openResolveBillVarianceUi(decodeURIComponent(\'' + enc + '\'))">Approve Over-PO Variance (with Reason)</button></div>';
+        }
+        html += '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">';
+        html += '    <button class="button button-secondary button-sm" onclick="openPurchaseBillFormModal(decodeURIComponent(\'' + enc + '\'))">Edit Bill Fields</button>';
+        if (appSt === 'Document Review' || appSt === 'Returned for Correction' || appSt === 'Draft') {
+          html += '  <button class="button button-secondary button-sm" onclick="completeBillDocumentReviewUi(decodeURIComponent(\'' + enc + '\'))">Complete Document Review → Approval Queue</button>';
+        }
+        if (appSt === 'On Hold' || appSt === 'Returned for Correction' || appSt === 'Draft') {
+          html += '  <button class="button button-secondary button-sm" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'RESUME\')">Resume to Queue</button>';
+        }
+        if (appSt === 'Pending Finance Approval' && !blocker.blocked) {
+          html += '  <button class="button button-primary button-sm" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'APPROVE\')">Approve &amp; Clear Bill</button>';
+        } else {
+          html += '  <button class="button button-primary button-sm" disabled title="Complete document review and clear blockers before approving">Approve &amp; Clear Bill (Blocked)</button>';
+        }
+        if (['Document Review', 'Pending Finance Approval', 'On Hold'].indexOf(appSt) !== -1) {
+          html += '  <button class="button button-secondary button-sm" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'RETURN\')">Return for Correction</button>';
+        }
+        if (['Document Review', 'Pending Finance Approval', 'Returned for Correction'].indexOf(appSt) !== -1) {
+          html += '  <button class="button button-secondary button-sm" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'HOLD\')">Place On Hold</button>';
+        }
+        html += '    <button class="button button-secondary button-sm" style="color:#b91c1c;" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'REJECT\')">Reject Bill</button>';
+        html += '  </div>';
+        html += '</div>';
       } else {
-        html += '  <button class="button button-primary button-sm" disabled title="Complete document review and clear blockers before approving">Approve &amp; Clear Bill (Blocked)</button>';
+        html += '<div class="fa-decision-panel">';
+        html += '  <div style="font-size:12px;color:var(--slate);margin-bottom:8px;">Finance / Executive authorization is required for bill approval, clearance, variance approval, and payment recording.</div>';
+        html += '  <button class="button button-secondary button-sm" onclick="openPurchaseBillFormModal(decodeURIComponent(\'' + enc + '\'))">Edit Bill Fields</button>';
+        html += '</div>';
       }
-      if (['Document Review', 'Pending Finance Approval', 'On Hold'].indexOf(appSt) !== -1) {
-        html += '  <button class="button button-secondary button-sm" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'RETURN\')">Return for Correction</button>';
-      }
-      if (['Document Review', 'Pending Finance Approval', 'Returned for Correction'].indexOf(appSt) !== -1) {
-        html += '  <button class="button button-secondary button-sm" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'HOLD\')">Place On Hold</button>';
-      }
-      html += '    <button class="button button-secondary button-sm" style="color:#b91c1c;" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'REJECT\')">Reject Bill</button>';
-      html += '  </div>';
-      html += '</div>';
     }
 
-    // Section 3: Separate Payment Recording & Reversal
+    // Section 3: Separate Payment Recording & Reversal (Finance-only)
     html += '<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">';
-    if (isApproved && b.balanceDue > 0) {
+    if (canFinanceApprove && isApproved && b.balanceDue > 0) {
       html += '  <button class="button button-primary button-sm" onclick="openRecordBillPaymentModal(decodeURIComponent(\'' + enc + '\'))">Record Payment (' + formatInr(b.balanceDue) + ' Due)</button>';
     }
-    if (isLocked && b.recordState !== 'REVERSED') {
+    if (canFinanceApprove && isLocked && b.recordState !== 'REVERSED') {
       html += '  <button class="button button-secondary button-sm" style="color:#b91c1c;" onclick="openReverseBillModal(decodeURIComponent(\'' + enc + '\'))">Reverse / Correct (Auditable)</button>';
     }
     html += '  <button class="button button-secondary button-sm" onclick="closeMouldModal()">Close</button>';
@@ -8532,9 +8621,10 @@ function openPrDetailReviewModal(prId) {
 
   html += renderEntityStatusHistoryHtml('PR', pr.prId, false);
 
-  html += '<div class="fa-decision-panel">';
-  html += '<div style="font-weight:750;font-size:12.5px;color:var(--navy);margin-bottom:8px;">Finance PR Workflow Actions</div>';
-  html += '<div style="display:flex;gap:8px;flex-wrap:wrap;">';
+  if (canUserAccessFinanceBom()) {
+    html += '<div class="fa-decision-panel">';
+    html += '<div style="font-weight:750;font-size:12.5px;color:var(--navy);margin-bottom:8px;">Finance PR Workflow Actions</div>';
+    html += '<div style="display:flex;gap:8px;flex-wrap:wrap;">';
   if (pr.status === 'Draft') {
     html += '  <span style="font-size:12px;color:var(--slate);">Draft PRs cannot be approved directly. Requester must submit it first.</span>';
   }
@@ -8572,10 +8662,13 @@ function openPrDetailReviewModal(prId) {
     html += '  <button class="button button-secondary button-sm" onclick="executePrTransitionUi(decodeURIComponent(\'' + enc + '\'), \'Partially Paid\')">Sync Partially Paid</button>';
     html += '  <button class="button button-primary button-sm" onclick="executePrTransitionUi(decodeURIComponent(\'' + enc + '\'), \'Paid\')">Sync Paid</button>';
   }
-  if (pr.status === 'Partially Paid') {
-    html += '  <button class="button button-primary button-sm" onclick="executePrTransitionUi(decodeURIComponent(\'' + enc + '\'), \'Paid\')">Sync Paid</button>';
+    if (pr.status === 'Partially Paid') {
+      html += '  <button class="button button-primary button-sm" onclick="executePrTransitionUi(decodeURIComponent(\'' + enc + '\'), \'Paid\')">Sync Paid</button>';
+    }
+    html += '</div></div>';
+  } else {
+    html += '<div class="fa-decision-panel"><div style="font-size:12px;color:var(--slate);">Finance / Executive authorization is required to approve, return, reject, or mark PRs Ordered/Paid across departments. Manage your division PRs under <strong>Purchase Requests</strong>.</div></div>';
   }
-  html += '</div></div>';
   html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">';
   html += '  <button type="button" class="button button-secondary button-sm" onclick="downloadSavedPrPdf(decodeURIComponent(\'' + enc + '\'))">Download Request (PDF)</button>';
   html += '  <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Close</button>';
@@ -9256,7 +9349,7 @@ var PURCHASE_IMPORT_TARGET_LABELS = {
 };
 
 function openPurchaseBillImportModal() {
-  if (!canUserAccessFinanceBom()) return;
+  if (!canUserAccessPurchaseBills()) return;
   PurchaseBillImportState.preview = null;
   PurchaseBillImportState.selectedInclude = {};
 

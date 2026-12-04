@@ -75,6 +75,7 @@ var PROP_KEYS = {
   USER_PASSWORD_MAP:        'USER_PASSWORD_MAP',
   COO_RESTRICTED_DIVISIONS: 'COO_RESTRICTED_DIVISIONS',
   ADMIN_EMAILS:             'ADMIN_EMAILS',
+  PURCHASE_DESK_EMAILS:     'PURCHASE_DESK_EMAILS',
   OAUTH_CLIENT_ID:          'OAUTH_CLIENT_ID',
   // SMS Alert & Utilization Configuration Keys
   SMS_PROVIDER:             'SMS_PROVIDER',             // 'SIMULATED' (In-website dry run)
@@ -128,9 +129,23 @@ var MANUFACTURING_SMS_DEPARTMENTS = [
   'IT'
 ];
 
+var DEFAULT_ADMIN_EMAILS = [
+  'sudarsandiwaghar11@gmail.com',
+  'finance.ktpl@karthigeya.com',
+  'arasu.t@karthigeya.com',
+  'parthasarathy.g@karthigeya.com',
+  'sivashankarg@karthigeya.com'
+];
+
+var DEFAULT_PURCHASE_DESK_EMAILS = [
+  'purchase@karthigeya.com'
+];
+
 /**
  * Verified default seed assignments for automotive mould plant divisions.
  * Preserved in Script Properties for server-side RBAC enforcement.
+ * Note: New @karthigeya.com accounts do not get pre-seeded or guessed passwords
+ * in DEFAULT_INITIAL_PASSWORDS; provision individually or via Google Sign-In.
  */
 var DEFAULT_INITIAL_ASSIGNMENTS = {
   'production.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', status: 'ACTIVE' },
@@ -144,7 +159,13 @@ var DEFAULT_INITIAL_ASSIGNMENTS = {
   'logistics.dispatch.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'LOGISTICS', status: 'ACTIVE' },
   'sales.marketing.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'SALES', status: 'ACTIVE' },
   'it.automation.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'IT', status: 'ACTIVE' },
-  'sudarsandiwaghar11@gmail.com': { role: 'CEO', division: null, status: 'ACTIVE' }
+  'sudarsandiwaghar11@gmail.com': { role: 'CEO', division: null, status: 'ACTIVE' },
+  'finance.ktpl@karthigeya.com': { role: 'CEO', division: null, status: 'ACTIVE' },
+  'arasu.t@karthigeya.com': { role: 'CEO', division: null, status: 'ACTIVE' },
+  'parthasarathy.g@karthigeya.com': { role: 'CEO', division: null, status: 'ACTIVE' },
+  'sivashankarg@karthigeya.com': { role: 'CEO', division: null, status: 'ACTIVE' },
+  'sales@karthigeya.com': { role: 'DEPARTMENT_HEAD', division: 'SALES', status: 'ACTIVE' },
+  'purchase@karthigeya.com': { role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', status: 'ACTIVE' }
 };
 
 /**
@@ -228,54 +249,65 @@ function getWorkbookId() {
   return (prop && prop.trim().length > 0) ? prop.trim() : '1pPHWnZLLndcGqFsA3bkf-scJ1CACS5OIp9B_Qx2bvvI';
 }
 
-function getUserRoleMap() {
-  var map = getJsonProp(PROP_KEYS.USER_ROLE_MAP, null);
-  if (!map) {
-    map = {};
-    for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-      map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].role;
+function normalizeEmailKeyMap_(rawMap) {
+  var out = {};
+  if (!rawMap || typeof rawMap !== 'object') return out;
+  for (var em in rawMap) {
+    if (!rawMap.hasOwnProperty(em)) continue;
+    var norm = String(em || '').toLowerCase().trim();
+    if (!norm) continue;
+    // Prefer exact lowercase value if both existed; otherwise take the stored value
+    if (!out.hasOwnProperty(norm) || em === norm) {
+      out[norm] = rawMap[em];
     }
-  } else {
-    for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-      if (!map.hasOwnProperty(em)) {
-        map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].role;
-      }
+  }
+  return out;
+}
+
+function normalizeEmailListDedup_(rawList, defaultsList) {
+  var out = [];
+  var seen = {};
+  var pushEmail = function(val) {
+    var s = String(val || '').toLowerCase().trim();
+    if (s && !seen[s]) {
+      seen[s] = true;
+      out.push(s);
+    }
+  };
+  if (Array.isArray(rawList)) {
+    for (var i = 0; i < rawList.length; i++) pushEmail(rawList[i]);
+  }
+  if (Array.isArray(defaultsList)) {
+    for (var j = 0; j < defaultsList.length; j++) pushEmail(defaultsList[j]);
+  }
+  return out;
+}
+
+function getUserRoleMap() {
+  var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_ROLE_MAP, null));
+  for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
+    if (!map.hasOwnProperty(em)) {
+      map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].role;
     }
   }
   return map;
 }
 
 function getUserDivisionMap() {
-  var map = getJsonProp(PROP_KEYS.USER_DIVISION_MAP, null);
-  if (!map) {
-    map = {};
-    for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-      if (DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
-        map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].division;
-      }
-    }
-  } else {
-    for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-      if (!map.hasOwnProperty(em) && DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
-        map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].division;
-      }
+  var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_DIVISION_MAP, null));
+  for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
+    if (!map.hasOwnProperty(em) && DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
+      map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].division;
     }
   }
   return map;
 }
 
 function getUserStatusMap() {
-  var map = getJsonProp(PROP_KEYS.USER_STATUS_MAP, null);
-  if (!map) {
-    map = {};
-    for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
+  var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_STATUS_MAP, null));
+  for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
+    if (!map.hasOwnProperty(em)) {
       map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].status;
-    }
-  } else {
-    for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-      if (!map.hasOwnProperty(em)) {
-        map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].status;
-      }
     }
   }
   return map;
@@ -296,11 +328,14 @@ function getCooRestrictedDivisions() {
 
 function getAdminEmails() {
   var raw = getScriptProp(PROP_KEYS.ADMIN_EMAILS);
-  var list = raw ? raw.split(',').map(function(s) { return s.trim().toLowerCase(); }).filter(function(s) { return s.length > 0; }) : [];
-  if (list.indexOf('sudarsandiwaghar11@gmail.com') === -1) {
-    list.push('sudarsandiwaghar11@gmail.com');
-  }
-  return list;
+  var stored = raw ? raw.split(',') : [];
+  return normalizeEmailListDedup_(stored, DEFAULT_ADMIN_EMAILS);
+}
+
+function getPurchaseDeskEmails() {
+  var raw = getScriptProp(PROP_KEYS.PURCHASE_DESK_EMAILS);
+  var stored = raw ? raw.split(',') : [];
+  return normalizeEmailListDedup_(stored, DEFAULT_PURCHASE_DESK_EMAILS);
 }
 
 /**
@@ -667,41 +702,43 @@ function getAllUserAssignments() {
   var divisionMap = getUserDivisionMap();
   var statusMap = getUserStatusMap();
   var adminEmails = getAdminEmails();
+  var purchaseDeskEmails = getPurchaseDeskEmails();
 
   var divisionKeys = Object.keys(DIVISIONS);
   var assignments = [];
   var mappedEmails = {};
 
-  // 1. Gather all 11 divisions
+  // 1. Gather all assigned emails across all 11 divisions (supporting multiple users per division)
   for (var i = 0; i < divisionKeys.length; i++) {
     var dKey = divisionKeys[i];
     var divObj = DIVISIONS[dKey];
-
-    // Find if any real email is assigned to this division
-    var foundEmail = null;
+    var divEmails = [];
     for (var em in divisionMap) {
       if (divisionMap[em] === dKey) {
-        foundEmail = em;
-        break;
+        divEmails.push(em);
       }
     }
 
-    if (foundEmail) {
-      mappedEmails[foundEmail] = true;
-      var roleKey = roleMap[foundEmail] || 'DEPARTMENT_HEAD';
-      var status = statusMap[foundEmail] || 'ACTIVE';
-      assignments.push({
-        email: foundEmail,
-        divisionKey: dKey,
-        divisionLabel: divObj.label,
-        divisionCode: divObj.code,
-        divisionIcon: divObj.icon,
-        role: roleKey,
-        roleLabel: ROLES[roleKey] ? ROLES[roleKey].label : roleKey,
-        status: status,
-        isAdmin: adminEmails.indexOf(foundEmail) !== -1,
-        isPlaceholder: false
-      });
+    if (divEmails.length > 0) {
+      for (var ei = 0; ei < divEmails.length; ei++) {
+        var matchedEmail = divEmails[ei];
+        mappedEmails[matchedEmail] = true;
+        var roleKey = roleMap[matchedEmail] || 'DEPARTMENT_HEAD';
+        var status = statusMap[matchedEmail] || 'ACTIVE';
+        assignments.push({
+          email: matchedEmail,
+          divisionKey: dKey,
+          divisionLabel: divObj.label,
+          divisionCode: divObj.code,
+          divisionIcon: divObj.icon,
+          role: roleKey,
+          roleLabel: ROLES[roleKey] ? ROLES[roleKey].label : roleKey,
+          status: status,
+          isAdmin: adminEmails.indexOf(matchedEmail) !== -1,
+          isPurchaseDesk: purchaseDeskEmails.indexOf(matchedEmail) !== -1,
+          isPlaceholder: false
+        });
+      }
     } else {
       // Unassigned placeholder for this division
       assignments.push({
@@ -714,6 +751,7 @@ function getAllUserAssignments() {
         roleLabel: ROLES.DEPARTMENT_HEAD.label,
         status: 'INACTIVE',
         isAdmin: false,
+        isPurchaseDesk: false,
         isPlaceholder: true
       });
     }
@@ -733,6 +771,7 @@ function getAllUserAssignments() {
         roleLabel: ROLES[rKey] ? ROLES[rKey].label : rKey,
         status: statusMap[em] || 'ACTIVE',
         isAdmin: adminEmails.indexOf(em) !== -1,
+        isPurchaseDesk: purchaseDeskEmails.indexOf(em) !== -1,
         isPlaceholder: false
       });
     }
@@ -818,8 +857,8 @@ function deleteUserAssignmentConfig(email) {
   email = email.toLowerCase().trim();
 
   // Super admin protection
-  if (email === 'sudarsandiwaghar11@gmail.com') {
-    return { ok: false, error: { code: 'FORBIDDEN', message: 'The primary super-admin account cannot be removed.' } };
+  if (DEFAULT_ADMIN_EMAILS.indexOf(email) !== -1) {
+    return { ok: false, error: { code: 'FORBIDDEN', message: 'Core super-admin accounts cannot be removed.' } };
   }
 
   var roleMap = getUserRoleMap();
@@ -874,9 +913,69 @@ function setupInitialScriptProperties() {
     'USER_DIVISION_MAP': JSON.stringify(divisionMap),
     'USER_STATUS_MAP': JSON.stringify(statusMap),
     'USER_PASSWORD_MAP': JSON.stringify(pwdMap),
-    'ADMIN_EMAILS': 'sudarsandiwaghar11@gmail.com',
+    'ADMIN_EMAILS': DEFAULT_ADMIN_EMAILS.join(','),
+    'PURCHASE_DESK_EMAILS': DEFAULT_PURCHASE_DESK_EMAILS.join(','),
     'SMS_PROVIDER': 'SIMULATED'
   });
-  Logger.log('Script Properties configured successfully with 11 division accounts, passwords, CEO, and simulated SMS engine.');
+  Logger.log('Script Properties configured successfully with default division accounts, super-admins, Purchase desk, passwords for seed test accounts, and simulated SMS engine.');
+}
+
+/**
+ * Idempotent migration helper for existing production Script Properties.
+ * Normalizes email keys to lowercase, removes duplicate list entries, adds missing
+ * default super-admin/Sales/Purchase accounts, and preserves all existing customized
+ * user assignments and password hashes unchanged. Never sets or guesses passwords.
+ */
+function migrateDefaultUserAssignments() {
+  var existingRolesRaw = getJsonProp(PROP_KEYS.USER_ROLE_MAP, {});
+  var existingDivsRaw = getJsonProp(PROP_KEYS.USER_DIVISION_MAP, {});
+  var existingStatsRaw = getJsonProp(PROP_KEYS.USER_STATUS_MAP, {});
+
+  var roleMap = normalizeEmailKeyMap_(existingRolesRaw);
+  var divisionMap = normalizeEmailKeyMap_(existingDivsRaw);
+  var statusMap = normalizeEmailKeyMap_(existingStatsRaw);
+  var existingCount = Object.keys(roleMap).length;
+
+  var addedAccounts = [];
+  for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
+    var norm = String(em || '').toLowerCase().trim();
+    if (!norm) continue;
+    var def = DEFAULT_INITIAL_ASSIGNMENTS[em];
+    var changed = false;
+    if (!roleMap.hasOwnProperty(norm)) {
+      roleMap[norm] = def.role;
+      changed = true;
+    }
+    if (!divisionMap.hasOwnProperty(norm) && def.division && roleMap[norm] === 'DEPARTMENT_HEAD') {
+      divisionMap[norm] = def.division;
+      changed = true;
+    }
+    if (!statusMap.hasOwnProperty(norm)) {
+      statusMap[norm] = def.status || 'ACTIVE';
+      changed = true;
+    }
+    if (changed) addedAccounts.push(norm);
+  }
+
+  var mergedAdmins = getAdminEmails();
+  var mergedPurchaseDesk = getPurchaseDeskEmails();
+
+  var props = PropertiesService.getScriptProperties();
+  props.setProperties({
+    'USER_ROLE_MAP': JSON.stringify(roleMap),
+    'USER_DIVISION_MAP': JSON.stringify(divisionMap),
+    'USER_STATUS_MAP': JSON.stringify(statusMap),
+    'ADMIN_EMAILS': mergedAdmins.join(','),
+    'PURCHASE_DESK_EMAILS': mergedPurchaseDesk.join(',')
+  });
+
+  Logger.log('Config: migrateDefaultUserAssignments completed. Preserved=' + existingCount + ', Added/Updated=' + addedAccounts.join(','));
+  return {
+    ok: true,
+    preservedExistingCount: existingCount,
+    addedAccounts: addedAccounts,
+    adminEmails: mergedAdmins,
+    purchaseDeskEmails: mergedPurchaseDesk
+  };
 }
 

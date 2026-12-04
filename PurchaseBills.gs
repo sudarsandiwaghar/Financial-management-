@@ -202,6 +202,23 @@ function enforcePurchaseFinanceAccess_(userProfile) {
   return enforceDivisionAccess(userProfile, 'FINANCE');
 }
 
+function canAccessPurchaseBillsDesk_(userProfile) {
+  if (canAccessPurchaseFinance_(userProfile)) return true;
+  return Boolean(userProfile && userProfile.authenticated && userProfile.isPurchaseDesk === true);
+}
+
+function enforcePurchaseBillsDeskAccess_(userProfile) {
+  if (typeof enforcePurchaseBillsAccess === 'function') {
+    return enforcePurchaseBillsAccess(userProfile);
+  }
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
+  if (!canAccessPurchaseBillsDesk_(userProfile)) {
+    return errorResponse('FORBIDDEN', 'Purchase Bills access requires Finance, Executive, or authorized Purchase Desk permissions.');
+  }
+  return null;
+}
+
 function purchaseRound2_(num) {
   var n = Number(num);
   if (!isFinite(n)) return 0;
@@ -1596,9 +1613,10 @@ function buildPurchaseDashboardSummary_(enrichedBills, enrichedPrs, payments, ca
 // ─── 5. Read APIs (Strictly Zero Writes, Zero Emails, Zero Alerts) ──────────
 
 function getPurchaseBillsWorkspaceData(userProfile) {
-  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  var authErr = enforcePurchaseBillsDeskAccess_(userProfile);
   if (authErr) return authErr;
 
+  var isFinanceApprover = canAccessPurchaseFinance_(userProfile);
   var policy = getPurchasePolicyConfig();
   var todayIso = purchaseTodayIso_();
   var rawBills = loadAllPurchaseBills_();
@@ -1612,6 +1630,9 @@ function getPurchaseBillsWorkspaceData(userProfile) {
   });
 
   var summary = buildPurchaseDashboardSummary_(enrichedBills, rawPrs, payments, catalogs, policy);
+  if (!isFinanceApprover && summary) {
+    summary.bomApprovedEstimatedTotal = 0;
+  }
   var demoSamples = (typeof loadPurchaseDemoSamplesReadOnly_ === 'function')
     ? loadPurchaseDemoSamplesReadOnly_(policy, todayIso, catalogs)
     : { banner: 'DEMO / NOT POSTED / PENDING REVIEW', bills: [], requests: [], poSources: [], auditLog: [], summary: { totalBillsCount: 0, awaitingReviewCount: 0, reverseChargeTaxTotal: 0, totalBilledAmount: 0 } };
@@ -1619,6 +1640,12 @@ function getPurchaseBillsWorkspaceData(userProfile) {
   return {
     ok: true,
     data: {
+      permissions: {
+        isFinanceApprover: isFinanceApprover,
+        isPurchaseDesk: !isFinanceApprover && Boolean(userProfile && userProfile.isPurchaseDesk),
+        canApproveOrPayBills: isFinanceApprover,
+        canManagePolicy: isFinanceApprover
+      },
       bills: enrichedBills,
       requests: rawPrs,
       payments: payments,
@@ -1632,7 +1659,7 @@ function getPurchaseBillsWorkspaceData(userProfile) {
         customers: catalogs.customers,
         projects: catalogs.projects,
         moulds: catalogs.moulds,
-        bomItems: catalogs.bomItems,
+        bomItems: isFinanceApprover ? catalogs.bomItems : [],
         legacyInvoicesCount: catalogs.legacyInvoices.length,
         departments: Object.keys(DIVISIONS).map(function(k) {
           return { key: k, label: DIVISIONS[k].label, code: DIVISIONS[k].code };
@@ -1844,10 +1871,14 @@ function syncLinkedPrTotals_(prId, allBills, allPrs, actor) {
 }
 
 function savePurchaseBillForUser(userProfile, payload) {
-  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  var authErr = enforcePurchaseBillsDeskAccess_(userProfile);
   if (authErr) return authErr;
 
+  var isFinanceApprover = canAccessPurchaseFinance_(userProfile);
   payload = payload || {};
+  if (!isFinanceApprover && (Boolean(payload.varianceApproved) || purchaseTrim_(payload.reviewStatus) === 'PO_VARIANCE_APPROVED')) {
+    return errorResponse('FORBIDDEN', 'Only Finance or Executive approvers can approve PO variances.');
+  }
   var rawEditId = purchaseTrim_(payload.billId);
   if (Boolean(payload.isDemoRecord) || (rawEditId && rawEditId.indexOf('DEMO-') === 0)) {
     return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF fixtures cannot be posted or modified as live Purchase Bills.');
@@ -3217,8 +3248,8 @@ function uploadPurchaseAttachmentForUser(userProfile, payload) {
 
   payload = payload || {};
   var scope = purchaseTrim_(payload.scope).toUpperCase() || 'BILL';
-  if (scope !== 'PR' && !canAccessPurchaseFinance_(userProfile)) {
-    return errorResponse('FORBIDDEN', 'Only Finance or Admin users can upload Purchase Bill attachments.');
+  if (scope !== 'PR' && !canAccessPurchaseBillsDesk_(userProfile)) {
+    return errorResponse('FORBIDDEN', 'Only Finance, Executive, or authorized Purchase Desk users can upload Purchase Bill attachments.');
   }
 
   var fileName = purchaseTrim_(payload.fileName);
@@ -3258,7 +3289,7 @@ function uploadPurchaseAttachmentForUser(userProfile, payload) {
 }
 
 function buildPurchaseBillsCsvForUser(userProfile) {
-  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  var authErr = enforcePurchaseBillsDeskAccess_(userProfile);
   if (authErr) return authErr;
 
   var res = getPurchaseBillsWorkspaceData(userProfile);
@@ -3506,7 +3537,7 @@ var PURCHASE_IMPORT_ALLOWED_TARGETS = [
 ];
 
 function attachPurchaseBillCertificateForUser(userProfile, payload) {
-  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  var authErr = enforcePurchaseBillsDeskAccess_(userProfile);
   if (authErr) return authErr;
 
   payload = payload || {};
@@ -4160,7 +4191,7 @@ function parsePurchasePdfToReviewPayload_(ocrText, fileName, attachmentMeta, pdf
 }
 
 function previewPurchaseBillImportForUser(userProfile, payload) {
-  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  var authErr = enforcePurchaseBillsDeskAccess_(userProfile);
   if (authErr) return authErr;
 
   payload = payload || {};
@@ -4312,8 +4343,10 @@ function previewPurchaseBillImportForUser(userProfile, payload) {
 }
 
 function confirmPurchaseBillImportForUser(userProfile, payload) {
-  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  var authErr = enforcePurchaseBillsDeskAccess_(userProfile);
   if (authErr) return authErr;
+
+  var isFinanceApprover = canAccessPurchaseFinance_(userProfile);
 
   payload = payload || {};
   if (payload.confirmImport !== true) {
@@ -4344,6 +4377,12 @@ function confirmPurchaseBillImportForUser(userProfile, payload) {
 
     var rec = entry.data || entry.mappedRecord || entry;
     var billPayload = JSON.parse(JSON.stringify(rec));
+    if (!isFinanceApprover) {
+      billPayload.varianceApproved = false;
+      if (purchaseTrim_(billPayload.reviewStatus) === 'PO_VARIANCE_APPROVED') {
+        billPayload.reviewStatus = 'PO_VARIANCE_REVIEW';
+      }
+    }
     if (Boolean(payload.fromPdfOcr) || Boolean(billPayload.fromPdfOcr)) {
       // Never treat OCR-extracted values as verified automatically
       billPayload.approvalStatus = 'Document Review';

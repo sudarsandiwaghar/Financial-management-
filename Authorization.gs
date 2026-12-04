@@ -187,3 +187,28 @@ function enforceSheetAccess(userProfile, sheetName) {
 
   return null;
 }
+
+function canAccessPurchaseBills(userProfile) {
+  if (!userProfile || !userProfile.authenticated) return false;
+  if (canAccessDivision(userProfile, 'FINANCE')) return true;
+  if (userProfile.isPurchaseDesk === true) return true;
+  return false;
+}
+
+function enforcePurchaseBillsAccess(userProfile) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
+
+  if (!canAccessPurchaseBills(userProfile)) {
+    Logger.log('Access Denied: User ' + userProfile.email + ' attempted unauthorized access to Purchase Bills workspace.');
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Purchase Bills access requires Finance, Executive, or authorized Purchase Desk permissions.'
+      }
+    };
+  }
+
+  return null;
+}

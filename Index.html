@@ -479,7 +479,7 @@
         </div>
 
         <div class="sidebar-group-title">System</div>
-        <div class="sidebar-link" id="nav-item-audit" onclick="navigateToAuditView()">
+        <div class="sidebar-link" id="nav-item-audit" style="display:none;" onclick="navigateToAuditView()">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
           <span class="sidebar-link-text">Policy Audit</span>
         </div>
@@ -779,7 +779,7 @@
               <div class="landing-badge" style="margin-bottom:12px;">Security Architecture</div>
               <h1 class="view-header-title">Role-Based Access Policy <span>Audit</span></h1>
               <p class="view-header-desc">
-                Automated server-side verification suite evaluating access policies across all 4 roles (Board, CEO, COO, Department Head) and all 11 plant divisions.
+                Read-only server-side authorization verification suite evaluating role boundaries and access policies across all 4 roles (Board, CEO, COO, Department Head) and all 11 plant divisions.
               </p>
             </div>
             <div class="view-header-actions">
@@ -794,7 +794,7 @@
           <div class="division-kpi-grid">
             <div class="division-kpi-card">
               <div class="division-kpi-label">Total Policy Assertions</div>
-              <div class="division-kpi-value" id="audit-stat-total">22</div>
+              <div class="division-kpi-value" id="audit-stat-total">—</div>
               <div class="division-kpi-sub">Across all roles &amp; boundaries</div>
             </div>
             <div class="division-kpi-card" style="border-top:4px solid var(--success);">

@@ -109,11 +109,12 @@ function resolveCurrentUser(tokenOrEmail) {
     };
   }
 
-  // Load configured role, division, and status mappings from Script Properties
+  // Load configured role, division, status, and capability mappings from Script Properties
   var roleMap = getUserRoleMap();
   var divisionMap = getUserDivisionMap();
   var statusMap = getUserStatusMap();
   var adminEmails = getAdminEmails();
+  var purchaseDeskEmails = (typeof getPurchaseDeskEmails === 'function') ? getPurchaseDeskEmails() : ['purchase@karthigeya.com'];
 
   var isAdmin = adminEmails.indexOf(email) !== -1;
   var status = statusMap[email] || (isAdmin ? 'ACTIVE' : (roleMap[email] ? 'ACTIVE' : 'INACTIVE'));
@@ -130,12 +131,14 @@ function resolveCurrentUser(tokenOrEmail) {
       divisionLabel: '',
       accessibleDivisions: [],
       isAdmin: false,
+      isPurchaseDesk: false,
       status: 'INACTIVE'
     };
   }
 
   var roleKey = roleMap[email] || null;
   var divisionKey = divisionMap[email] || null;
+  var isPurchaseDesk = purchaseDeskEmails.indexOf(email) !== -1;
 
   var roleObj = roleKey && ROLES[roleKey] ? ROLES[roleKey] : null;
   var divisionObj = divisionKey && DIVISIONS[divisionKey] ? DIVISIONS[divisionKey] : null;
@@ -153,6 +156,7 @@ function resolveCurrentUser(tokenOrEmail) {
     divisionLabel: divisionObj ? divisionObj.label : '',
     accessibleDivisions: accessibleDivisions,
     isAdmin: isAdmin,
+    isPurchaseDesk: isPurchaseDesk,
     status: status
   };
 }
@@ -333,6 +337,8 @@ function formatUserProfileForClient(user) {
     divisionLabel: user.divisionLabel,
     accessibleDivisions: mappedDivs,
     isAdmin: user.isAdmin,
+    isPurchaseDesk: Boolean(user.isPurchaseDesk),
+    canAccessPurchaseBills: (typeof canAccessPurchaseBills === 'function') ? canAccessPurchaseBills(user) : Boolean(user.isPurchaseDesk),
     canViewFullMouldAmount: canViewFullMouldAmount(user),
     status: user.status,
     isWorkbookConfigured: isWorkbookConfigured()

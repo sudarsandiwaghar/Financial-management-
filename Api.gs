@@ -223,12 +223,37 @@ function api_healthCheck(sessionToken) {
   }
 }
 
-function api_runAccessTests() {
+function api_runAccessTests(sessionToken) {
+  var phase = 'AUTH_SESSION';
   try {
-    return runAllAccessPolicyTests();
+    var caller = resolveCurrentUser(sessionToken);
+    var adminErr = enforceSuperAdmin(caller);
+    if (adminErr) {
+      Logger.log('API: api_runAccessTests unauthorized attempt at phase [' + phase + ']');
+      return adminErr;
+    }
+
+    phase = 'READ_ONLY_POLICY_AUDIT';
+    Logger.log('API: api_runAccessTests started by ' + caller.email + ' in phase [' + phase + ']');
+    var report = runAllAccessPolicyTests();
+
+    phase = 'VALIDATE_AUDIT_REPORT';
+    if (!report || typeof report !== 'object' || report.ok !== true || !report.data || !Array.isArray(report.data.results)) {
+      if (report && report.ok === false && report.error) {
+        Logger.log('API: api_runAccessTests reported suite error at phase [' + phase + ']: ' + (report.error.code || 'AUDIT_ERROR'));
+        return errorResponse(report.error.code || 'AUDIT_FAILED', report.error.message || 'Policy Audit failed.');
+      }
+      Logger.log('API: api_runAccessTests invalid result object at phase [' + phase + ']');
+      return errorResponse('AUDIT_INVALID_RESULT', 'Policy Audit did not produce a valid results list.');
+    }
+
+    return {
+      ok: true,
+      data: report.data
+    };
   } catch (e) {
-    Logger.log('API: api_runAccessTests error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Test execution error: ' + e.message);
+    Logger.log('API: api_runAccessTests failed at phase [' + phase + ']: ' + (e && e.message ? e.message : e));
+    return errorResponse('AUDIT_EXECUTION_ERROR', 'Policy Audit failed during ' + phase + '. Check Apps Script Executions logs for details.');
   }
 }
 
