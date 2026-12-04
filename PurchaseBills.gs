@@ -1400,7 +1400,8 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
   };
 }
 
-function validateExplicitRecordLinks_(payload, catalogs) {
+function validateExplicitRecordLinks_(payload, catalogs, opts) {
+  opts = opts || {};
   var projectId = purchaseTrim_(payload.projectId);
   var mouldNo = purchaseTrim_(payload.mouldNo);
   var bomStableKey = purchaseTrim_(payload.bomStableKey);
@@ -1411,7 +1412,7 @@ function validateExplicitRecordLinks_(payload, catalogs) {
       return errorResponse('INVALID_PROJECT_LINK', 'Project ID "' + projectId + '" was not found in Projects_Master. Links must use an existing Project ID.');
     }
   }
-  if (mouldNo) {
+  if (mouldNo && !opts.allowCustomMouldNo) {
     var hasMould = catalogs.moulds.some(function(m) { return m.mouldNo === mouldNo; });
     if (!hasMould) {
       return errorResponse('INVALID_MOULD_LINK', 'Mould No. "' + mouldNo + '" was not found in recognized mould records.');
@@ -2167,7 +2168,7 @@ function savePurchaseBillForUser(userProfile, payload) {
       prId: prId,
       projectId: purchaseTrim_(payload.projectId),
       jobNumber: purchaseTrim_(payload.jobNumber),
-      mouldNo: purchaseTrim_(payload.mouldNo),
+      mouldNo: category === 'MOULD_COMPONENT' ? mouldNo : '',
       bomStableKey: purchaseTrim_(payload.bomStableKey),
       billNumber: billNumber,
       customerName: customerName,
@@ -2841,9 +2842,13 @@ function savePurchaseRequestForUser(userProfile, payload) {
   var reason = purchaseTrim_(payload.reason);
   var neededByDate = parsePurchaseDateIso_(payload.neededByDate);
   var category = purchaseTrim_(payload.category).toUpperCase() || 'OTHER';
+  var mouldNo = purchaseTrim_(payload.mouldNo);
 
   if (PURCHASE_CONSTANTS.PR_CATEGORIES.indexOf(category) === -1) {
     return errorResponse('INVALID_INPUT', 'Unsupported Purchase Request category "' + category + '".');
+  }
+  if (category === 'MOULD_COMPONENT' && !mouldNo) {
+    return errorResponse('INVALID_INPUT', 'Mould Number is required when Category is MOULD_COMPONENT.');
   }
   if (!reason) return errorResponse('INVALID_INPUT', 'Business justification / reason is required.');
   if (!neededByDate) return errorResponse('INVALID_INPUT', 'Valid Need By Date (YYYY-MM-DD) is required.');
@@ -2860,7 +2865,7 @@ function savePurchaseRequestForUser(userProfile, payload) {
   try {
     var prs = loadAllPurchaseRequests_();
     var catalogs = loadPurchaseReferenceCatalogs_(loadAllPurchaseBills_(), prs);
-    var linkErr = validateExplicitRecordLinks_(payload, catalogs);
+    var linkErr = validateExplicitRecordLinks_(payload, catalogs, { allowCustomMouldNo: true });
     if (linkErr) return linkErr;
 
     var editPrId = rawEditPrId;
@@ -2904,7 +2909,7 @@ function savePurchaseRequestForUser(userProfile, payload) {
       neededByDate: neededByDate,
       projectId: purchaseTrim_(payload.projectId),
       jobNumber: purchaseTrim_(payload.jobNumber),
-      mouldNo: purchaseTrim_(payload.mouldNo),
+      mouldNo: category === 'MOULD_COMPONENT' ? mouldNo : '',
       bomStableKey: purchaseTrim_(payload.bomStableKey),
       status: newStatus,
       linkedPoRef: existing ? existing.linkedPoRef : '',

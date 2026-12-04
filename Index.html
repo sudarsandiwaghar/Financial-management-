@@ -317,7 +317,9 @@
     </div>
 
     <div class="auth-main">
-      <div class="auth-visual-slot" aria-hidden="true"></div>
+      <div class="auth-visual-slot">
+        <img class="auth-visual-photo" src="<?!= getKtplBuildingDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited facility building">
+      </div>
 
       <div class="auth-form-column">
         <div class="auth-form-center">
@@ -575,6 +577,10 @@
         </div>
       </header>
 
+      <div class="app-watermark-layer" aria-hidden="true">
+        <img class="app-watermark-img" src="<?!= getKtplWatermarkDataUri(); ?>" alt="">
+      </div>
+
       <!-- ─── DISTINCT LANDING VIEWS CONTAINER ──────────────────────────────── -->
       <div id="view-container">
 
@@ -633,7 +639,7 @@
             </div>
 
             <!-- Collapsible Schema Notes (Tucked Away to Reduce Clutter) -->
-            <details class="schema-details" id="mould-missing-fields-box" style="background:var(--white);border:1px solid var(--line);border-radius:10px;padding:12px 16px;font-size:12.5px;color:var(--slate);">
+            <details class="schema-details" id="mould-missing-fields-box" style="border:1px solid var(--line);border-radius:10px;padding:12px 16px;font-size:12.5px;color:var(--slate);">
               <summary style="cursor:pointer;font-weight:600;color:var(--navy);outline:none;">View Schema Notes &amp; Pending Workbook Fields</summary>
               <p style="margin:8px 0 10px;font-size:12px;color:var(--muted);line-height:1.5;">
                 Metrics without a valid denominator in the workbook are omitted from the percentage cards above. Pending column configurations in Google Sheets:

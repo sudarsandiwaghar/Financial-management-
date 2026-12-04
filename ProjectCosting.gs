@@ -797,6 +797,7 @@ function getProjectsDashboardData(userProfile, filters) {
   var hasEcnCount = 0;
   var mouldNumbersMap = {};
   var projectIdsMap = {};
+  var projectNamesMap = {};
   var customersMap = {};
   var statusesMap = {};
 
@@ -805,6 +806,7 @@ function getProjectsDashboardData(userProfile, filters) {
   var statusFilter = String(filters.status || 'ALL').trim().toUpperCase();
   var mouldFilter = String(filters.mouldNumber || '').trim().toLowerCase();
   var projectIdFilter = String(filters.projectId || '').trim().toLowerCase();
+  var projectNameFilter = String(filters.projectName || '').trim().toLowerCase();
   var customerFilter = String(filters.customer || '').trim().toLowerCase();
   var projectStatusFilter = String(filters.projectStatus || '').trim().toLowerCase();
 
@@ -822,6 +824,7 @@ function getProjectsDashboardData(userProfile, filters) {
     if (p.ecnCount > 0 || p.revisionCount > 0 || p.notes) hasEcnCount++;
     if (p.mouldNumber) mouldNumbersMap[String(p.mouldNumber).trim()] = true;
     if (p.projectId) projectIdsMap[String(p.projectId).trim()] = true;
+    if (p.projectName) projectNamesMap[String(p.projectName).trim()] = true;
     if (p.customer) customersMap[String(p.customer).trim()] = true;
     if (p.status) statusesMap[String(p.status).trim()] = true;
 
@@ -832,6 +835,7 @@ function getProjectsDashboardData(userProfile, filters) {
 
     if (mouldFilter && String(p.mouldNumber || '').trim().toLowerCase() !== mouldFilter) continue;
     if (projectIdFilter && String(p.projectId || '').trim().toLowerCase().indexOf(projectIdFilter) === -1) continue;
+    if (projectNameFilter && String(p.projectName || '').trim().toLowerCase().indexOf(projectNameFilter) === -1) continue;
     if (customerFilter && String(p.customer || '').trim().toLowerCase().indexOf(customerFilter) === -1) continue;
     if (projectStatusFilter && String(p.status || '').trim().toLowerCase() !== projectStatusFilter) continue;
 
@@ -845,6 +849,7 @@ function getProjectsDashboardData(userProfile, filters) {
 
   var availableMouldNumbers = Object.keys(mouldNumbersMap).sort();
   var availableProjectIds = Object.keys(projectIdsMap).sort();
+  var availableProjectNames = Object.keys(projectNamesMap).sort();
   var availableCustomers = Object.keys(customersMap).sort();
   var availableStatuses = Object.keys(statusesMap).sort();
 
@@ -867,6 +872,7 @@ function getProjectsDashboardData(userProfile, filters) {
     hasEcnCount: hasEcnCount,
     availableMouldNumbers: availableMouldNumbers,
     availableProjectIds: availableProjectIds,
+    availableProjectNames: availableProjectNames,
     availableCustomers: availableCustomers,
     availableStatuses: availableStatuses,
     thresholdsDefined: MOULD_ALERT_THRESHOLDS,
@@ -958,6 +964,10 @@ function saveProjectForUser(userProfile, payload, options) {
 
   if (!projectName) return errorResponse('INVALID_INPUT', 'Project name is required.');
   if (fullBudget <= 0) return errorResponse('INVALID_INPUT', 'Full project budget must be greater than zero.');
+  var sourcePoRefInput = String(payload.sourcePoRef || '').trim();
+  if (payload.requirePoNumber === true && !sourcePoRefInput) {
+    return errorResponse('INVALID_INPUT', 'PO Number is required.');
+  }
 
   var existing = loadAllRawProjects();
   var projectId = String(payload.projectId || '').trim();
