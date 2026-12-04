@@ -138,7 +138,7 @@ function resolveCurrentUser(tokenOrEmail) {
     };
   }
 
-  var roleKey = roleMap[email] || null;
+  var roleKey = roleMap[email] || (isAdmin ? 'CEO' : null);
   var divisionKey = divisionMap[email] || null;
   var isPurchaseDesk = purchaseDeskEmails.indexOf(email) !== -1;
   var isStrictSalesOnly = strictSalesEmails.indexOf(email) !== -1;
@@ -397,7 +397,7 @@ function loginWithPassword(email, password) {
     return { ok: false, error: { code: 'ACCOUNT_DEACTIVATED', message: 'This account (' + email + ') has been deactivated by the administrator.' } };
   }
 
-  var roleKey = roleMap[email];
+  var roleKey = roleMap[email] || (isAdmin ? 'CEO' : null);
   if (!roleKey && !isAdmin) {
     return { ok: false, error: { code: 'ROLE_NOT_ASSIGNED', message: 'This account (' + email + ') does not have an assigned manufacturing division or role.' } };
   }

@@ -215,17 +215,10 @@ function hashPassword(password) {
 }
 
 function getUserPasswordMap() {
-  var map = getJsonProp(PROP_KEYS.USER_PASSWORD_MAP, null);
-  if (!map) {
-    map = {};
-    for (var em in DEFAULT_INITIAL_PASSWORDS) {
+  var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_PASSWORD_MAP, null));
+  for (var em in DEFAULT_INITIAL_PASSWORDS) {
+    if (!map[em]) {
       map[em] = hashPassword(DEFAULT_INITIAL_PASSWORDS[em]);
-    }
-  } else {
-    for (var em in DEFAULT_INITIAL_PASSWORDS) {
-      if (!map.hasOwnProperty(em)) {
-        map[em] = hashPassword(DEFAULT_INITIAL_PASSWORDS[em]);
-      }
     }
   }
   return map;
@@ -295,8 +288,14 @@ function normalizeEmailListDedup_(rawList, defaultsList) {
 function getUserRoleMap() {
   var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_ROLE_MAP, null));
   for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-    if (!map.hasOwnProperty(em)) {
+    if (!map[em]) {
       map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].role;
+    }
+  }
+  for (var i = 0; i < DEFAULT_ADMIN_EMAILS.length; i++) {
+    var adm = DEFAULT_ADMIN_EMAILS[i];
+    if (!map[adm]) {
+      map[adm] = 'CEO';
     }
   }
   return map;
@@ -305,7 +304,7 @@ function getUserRoleMap() {
 function getUserDivisionMap() {
   var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_DIVISION_MAP, null));
   for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-    if (!map.hasOwnProperty(em) && DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
+    if (!map[em] && DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
       map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].division;
     }
   }
