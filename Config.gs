@@ -77,6 +77,7 @@ var PROP_KEYS = {
   ADMIN_EMAILS:             'ADMIN_EMAILS',
   PURCHASE_DESK_EMAILS:     'PURCHASE_DESK_EMAILS',
   STRICT_SALES_EMAILS:      'STRICT_SALES_EMAILS',
+  KTPL_ACCOUNTS_SEED_VERSION: 'KTPL_ACCOUNTS_SEED_VERSION',
   OAUTH_CLIENT_ID:          'OAUTH_CLIENT_ID',
   // SMS Alert & Utilization Configuration Keys
   SMS_PROVIDER:             'SMS_PROVIDER',             // 'SIMULATED' (In-website dry run)
@@ -214,10 +215,27 @@ function hashPassword(password) {
   return hex;
 }
 
+var KTPL_ACCOUNTS_SEED_VERSION_VALUE = '2026-12-04-ktpl-v1';
+
+var KTPL_MANAGED_ACCOUNT_EMAILS = [
+  'finance.ktpl@karthigeya.com',
+  'arasu.t@karthigeya.com',
+  'parthasarathy.g@karthigeya.com',
+  'sivashankarg@karthigeya.com',
+  'sales@karthigeya.com',
+  'purchase@karthigeya.com'
+];
+
+function isKtplSeedVersionApplied_() {
+  return getScriptProp(PROP_KEYS.KTPL_ACCOUNTS_SEED_VERSION) === KTPL_ACCOUNTS_SEED_VERSION_VALUE;
+}
+
 function getUserPasswordMap() {
   var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_PASSWORD_MAP, null));
+  var seedApplied = isKtplSeedVersionApplied_();
   for (var em in DEFAULT_INITIAL_PASSWORDS) {
-    if (!map[em]) {
+    var forceSeed = (!seedApplied && KTPL_MANAGED_ACCOUNT_EMAILS.indexOf(em) !== -1);
+    if (forceSeed || !map[em]) {
       map[em] = hashPassword(DEFAULT_INITIAL_PASSWORDS[em]);
     }
   }
@@ -287,8 +305,10 @@ function normalizeEmailListDedup_(rawList, defaultsList) {
 
 function getUserRoleMap() {
   var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_ROLE_MAP, null));
+  var seedApplied = isKtplSeedVersionApplied_();
   for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-    if (!map[em]) {
+    var forceSeed = (!seedApplied && KTPL_MANAGED_ACCOUNT_EMAILS.indexOf(em) !== -1);
+    if (forceSeed || !map[em]) {
       map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].role;
     }
   }
@@ -303,8 +323,16 @@ function getUserRoleMap() {
 
 function getUserDivisionMap() {
   var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_DIVISION_MAP, null));
+  var seedApplied = isKtplSeedVersionApplied_();
   for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-    if (!map[em] && DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
+    var forceSeed = (!seedApplied && KTPL_MANAGED_ACCOUNT_EMAILS.indexOf(em) !== -1);
+    if (forceSeed) {
+      if (DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
+        map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].division;
+      } else {
+        delete map[em];
+      }
+    } else if (!map[em] && DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
       map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].division;
     }
   }
@@ -313,8 +341,10 @@ function getUserDivisionMap() {
 
 function getUserStatusMap() {
   var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_STATUS_MAP, null));
+  var seedApplied = isKtplSeedVersionApplied_();
   for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-    if (!map.hasOwnProperty(em)) {
+    var forceSeed = (!seedApplied && KTPL_MANAGED_ACCOUNT_EMAILS.indexOf(em) !== -1);
+    if (forceSeed || !map.hasOwnProperty(em)) {
       map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].status;
     }
   }
@@ -841,12 +871,15 @@ function saveUserAssignmentConfig(email, divisionKey, roleKey, status, password)
   if (password && typeof password === 'string' && password.trim().length > 0) {
     pwdMap[email] = hashPassword(password.trim());
     props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
+  } else if (!isKtplSeedVersionApplied_()) {
+    props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
   }
 
   // Persist to Script Properties
   props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(roleMap));
   props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(divisionMap));
   props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(statusMap));
+  props.setProperty(PROP_KEYS.KTPL_ACCOUNTS_SEED_VERSION, KTPL_ACCOUNTS_SEED_VERSION_VALUE);
 
   Logger.log('Config: Successfully saved user assignment for ' + email + ' (' + roleKey + ' / ' + divisionKey + ' / ' + status + ')');
   return {
@@ -930,6 +963,7 @@ function setupInitialScriptProperties() {
     'ADMIN_EMAILS': DEFAULT_ADMIN_EMAILS.join(','),
     'PURCHASE_DESK_EMAILS': DEFAULT_PURCHASE_DESK_EMAILS.join(','),
     'STRICT_SALES_EMAILS': DEFAULT_STRICT_SALES_EMAILS.join(','),
+    'KTPL_ACCOUNTS_SEED_VERSION': KTPL_ACCOUNTS_SEED_VERSION_VALUE,
     'SMS_PROVIDER': 'SIMULATED'
   });
   Logger.log('Script Properties configured successfully with default division accounts, super-admins, Purchase desk, passwords for seed test accounts, and simulated SMS engine.');
@@ -943,39 +977,30 @@ function setupInitialScriptProperties() {
  */
 function migrateDefaultUserAssignments() {
   var existingRolesRaw = getJsonProp(PROP_KEYS.USER_ROLE_MAP, {});
-  var existingDivsRaw = getJsonProp(PROP_KEYS.USER_DIVISION_MAP, {});
-  var existingStatsRaw = getJsonProp(PROP_KEYS.USER_STATUS_MAP, {});
+  var existingCount = Object.keys(normalizeEmailKeyMap_(existingRolesRaw)).length;
+  var prevVersion = getScriptProp(PROP_KEYS.KTPL_ACCOUNTS_SEED_VERSION);
 
-  var roleMap = normalizeEmailKeyMap_(existingRolesRaw);
-  var divisionMap = normalizeEmailKeyMap_(existingDivsRaw);
-  var statusMap = normalizeEmailKeyMap_(existingStatsRaw);
-  var existingCount = Object.keys(roleMap).length;
+  var roleMap = getUserRoleMap();
+  var divisionMap = getUserDivisionMap();
+  var statusMap = getUserStatusMap();
+  var pwdMap = getUserPasswordMap();
 
   var addedAccounts = [];
-  for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-    var norm = String(em || '').toLowerCase().trim();
-    if (!norm) continue;
-    var def = DEFAULT_INITIAL_ASSIGNMENTS[em];
-    var changed = false;
-    if (!roleMap.hasOwnProperty(norm)) {
-      roleMap[norm] = def.role;
-      changed = true;
+  if (prevVersion !== KTPL_ACCOUNTS_SEED_VERSION_VALUE) {
+    addedAccounts = KTPL_MANAGED_ACCOUNT_EMAILS.slice();
+  } else {
+    var existingMap = normalizeEmailKeyMap_(existingRolesRaw);
+    for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
+      var norm = String(em || '').toLowerCase().trim();
+      if (norm && !existingMap.hasOwnProperty(norm)) {
+        addedAccounts.push(norm);
+      }
     }
-    if (!divisionMap.hasOwnProperty(norm) && def.division && roleMap[norm] === 'DEPARTMENT_HEAD') {
-      divisionMap[norm] = def.division;
-      changed = true;
-    }
-    if (!statusMap.hasOwnProperty(norm)) {
-      statusMap[norm] = def.status || 'ACTIVE';
-      changed = true;
-    }
-    if (changed) addedAccounts.push(norm);
   }
 
   var mergedAdmins = getAdminEmails();
   var mergedPurchaseDesk = getPurchaseDeskEmails();
   var mergedStrictSales = getStrictSalesEmails();
-  var pwdMap = getUserPasswordMap();
 
   var props = PropertiesService.getScriptProperties();
   props.setProperties({
@@ -985,7 +1010,8 @@ function migrateDefaultUserAssignments() {
     'USER_PASSWORD_MAP': JSON.stringify(pwdMap),
     'ADMIN_EMAILS': mergedAdmins.join(','),
     'PURCHASE_DESK_EMAILS': mergedPurchaseDesk.join(','),
-    'STRICT_SALES_EMAILS': mergedStrictSales.join(',')
+    'STRICT_SALES_EMAILS': mergedStrictSales.join(','),
+    'KTPL_ACCOUNTS_SEED_VERSION': KTPL_ACCOUNTS_SEED_VERSION_VALUE
   });
 
   Logger.log('Config: migrateDefaultUserAssignments completed. Preserved=' + existingCount + ', Added/Updated=' + addedAccounts.join(','));

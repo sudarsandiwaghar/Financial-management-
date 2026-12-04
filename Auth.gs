@@ -383,6 +383,7 @@ function loginWithPassword(email, password) {
   var expectedHash = pwdMap[email];
 
   if (!expectedHash || expectedHash !== inputHash) {
+    Logger.log('Auth: Password check failed for ' + email + ' (hasExpectedHash=' + Boolean(expectedHash) + ')');
     return { ok: false, error: { code: 'INVALID_CREDENTIALS', message: 'Incorrect username or password. Please verify and try again.' } };
   }
 
