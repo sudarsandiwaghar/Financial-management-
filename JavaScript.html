@@ -3880,11 +3880,11 @@ var ProjectCostState = {
   search: '',
   status: 'ALL',
   mouldNumber: '',
-  projectId: '',
   projectName: '',
   customer: '',
   activeInputId: null,
   data: null,
+  allProjects: [],
   detailData: null,
   detailTab: 'ALL_ENTRIES' // 'ALL_ENTRIES' | 'ACTUALS' | 'ECN_REV' | 'ALERTS'
 };
@@ -3956,19 +3956,15 @@ function loadMouldCostDashboard() {
         return;
       }
       ProjectCostState.data = response.data;
+      ProjectCostState.allProjects = Array.isArray(response.data && response.data.projects)
+        ? response.data.projects.slice()
+        : [];
       renderRealProjectsDashboard(response.data);
     })
     .withFailureHandler(function(err) {
       container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Connection Failure</div><div class="empty-state-desc">' + escapeHtml(err.message) + '</div><button class="button button-secondary" onclick="loadMouldCostDashboard()">Retry</button></div>';
     })
-    .api_getProjectsDashboard(AppState.sessionToken, {
-      search: ProjectCostState.search,
-      status: ProjectCostState.status,
-      mouldNumber: ProjectCostState.mouldNumber,
-      projectId: ProjectCostState.projectId,
-      projectName: ProjectCostState.projectName,
-      customer: ProjectCostState.customer
-    });
+    .api_getProjectsDashboard(AppState.sessionToken, {});
 }
 
 function renderRealProjectsDashboard(data) {
@@ -3976,7 +3972,10 @@ function renderRealProjectsDashboard(data) {
   if (!container || !data) return;
 
   var summary = data.summary || {};
-  var projects = data.projects || [];
+  var allProjects = Array.isArray(ProjectCostState.allProjects) && ProjectCostState.allProjects.length
+    ? ProjectCostState.allProjects
+    : (data.projects || []);
+  var projects = getFilteredPccProjectsList(allProjects);
   var alerts = data.alerts || [];
   var canSeeFull = (summary.canViewFullAmount === true);
   var budgetColLabel = canSeeFull ? 'Operational Budget (40%)' : 'Project Budget (100%)';
@@ -4057,7 +4056,7 @@ function renderRealProjectsDashboard(data) {
   html += '</div>';
 
   // Filter Toolbar & Table
-  var srcList = (data.allProjects && data.allProjects.length) ? data.allProjects : projects;
+  var srcList = allProjects;
   var mouldOptions = Array.isArray(summary.availableMouldNumbers) ? summary.availableMouldNumbers.slice() : [];
   if (mouldOptions.length === 0) {
     var seenMoulds = {};
@@ -4066,24 +4065,6 @@ function renderRealProjectsDashboard(data) {
       if (mn && !seenMoulds[mn]) { seenMoulds[mn] = true; mouldOptions.push(mn); }
     }
     mouldOptions.sort();
-  }
-  var projectNameOptions = Array.isArray(summary.availableProjectNames) ? summary.availableProjectNames.slice() : [];
-  if (projectNameOptions.length === 0) {
-    var seenPNames = {};
-    for (var pni = 0; pni < srcList.length; pni++) {
-      var pnOpt = String(srcList[pni].projectName || '').trim();
-      if (pnOpt && !seenPNames[pnOpt]) { seenPNames[pnOpt] = true; projectNameOptions.push(pnOpt); }
-    }
-    projectNameOptions.sort();
-  }
-  var projectIdOptions = Array.isArray(summary.availableProjectIds) ? summary.availableProjectIds.slice() : [];
-  if (projectIdOptions.length === 0) {
-    var seenPids = {};
-    for (var pii = 0; pii < srcList.length; pii++) {
-      var pidOpt = String(srcList[pii].projectId || '').trim();
-      if (pidOpt && !seenPids[pidOpt]) { seenPids[pidOpt] = true; projectIdOptions.push(pidOpt); }
-    }
-    projectIdOptions.sort();
   }
   var customerOptions = Array.isArray(summary.availableCustomers) ? summary.availableCustomers.slice() : [];
   if (customerOptions.length === 0) {
@@ -4095,24 +4076,17 @@ function renderRealProjectsDashboard(data) {
     customerOptions.sort();
   }
 
-  var hasActiveProjectFilters = Boolean(
-    (ProjectCostState.search && ProjectCostState.search.trim()) ||
-    (ProjectCostState.status && ProjectCostState.status !== 'ALL') ||
-    ProjectCostState.mouldNumber ||
-    (ProjectCostState.projectId && ProjectCostState.projectId.trim()) ||
-    (ProjectCostState.projectName && ProjectCostState.projectName.trim()) ||
-    (ProjectCostState.customer && ProjectCostState.customer.trim())
-  );
+  var hasActiveProjectFilters = hasActivePccFilters();
 
-  html += '<div class="table-card" style="margin-bottom:24px;">';
+  html += '<div class="table-card pcc-table-card" style="margin-bottom:24px;">';
   html += '  <div class="filter-panel">';
   html += '    <div class="filter-row" style="justify-content:space-between;align-items:center;gap:12px;">';
   html += '      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex:1;">';
   html += '        <div class="search-input-wrap" style="width:280px;">';
   html += '          <svg viewBox="0 0 24 24" fill="none" stroke="var(--slate)" stroke-width="2" style="width:14px;height:14px;flex-shrink:0;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
-  html += '          <input type="text" id="project-search-input" placeholder="Search project ID, customer, mould no…" value="' + escapeHtml(ProjectCostState.search || '') + '" onkeyup="handleProjectSearchKeyup(event)">';
+  html += '          <input type="text" id="project-search-input" placeholder="Search project ID, customer, mould no…" value="' + escapeHtml(ProjectCostState.search || '') + '" oninput="handleProjectSearchInput(this)" onkeyup="handleProjectSearchKeyup(event)">';
   html += '        </div>';
-  html += '        <div style="display:flex;gap:6px;flex-wrap:wrap;">';
+  html += '        <div style="display:flex;gap:6px;flex-wrap:wrap;" id="pcc-status-tabs-wrap">';
   var statusTabs = [
     { key: 'ALL', label: 'All (' + (summary.totalProjects || 0) + ')' },
     { key: 'NORMAL', label: 'Normal <20% (' + (summary.normalCount || 0) + ')' },
@@ -4123,7 +4097,7 @@ function renderRealProjectsDashboard(data) {
   for (var stIdx = 0; stIdx < statusTabs.length; stIdx++) {
     var tab = statusTabs[stIdx];
     var isAct = ProjectCostState.status === tab.key ? ' active' : '';
-    html += '          <button class="filter-pill-tab' + isAct + '" onclick="setProjectStatusFilter(\'' + tab.key + '\')">' + escapeHtml(tab.label) + '</button>';
+    html += '          <button type="button" class="filter-pill-tab' + isAct + '" data-pcc-status="' + tab.key + '" onclick="setProjectStatusFilter(\'' + tab.key + '\')">' + escapeHtml(tab.label) + '</button>';
   }
   html += '        </div>';
   html += '      </div>';
@@ -4136,14 +4110,6 @@ function renderRealProjectsDashboard(data) {
   html += '    </div>';
   html += '    <div class="filter-row" style="justify-content:space-between;align-items:center;gap:10px;padding-top:6px;border-top:1px dashed var(--line);">';
   html += '      <div class="filter-controls-group">';
-  html += '        <div class="search-input-wrap" style="width:190px;padding:6px 12px;">';
-  html += '          <input type="text" id="project-id-filter" list="project-id-datalist" placeholder="Filter Project ID…" value="' + escapeHtml(ProjectCostState.projectId || '') + '" oninput="handleProjectFieldFilterInput(\'projectId\', this)" style="font-size:12px;">';
-  html += '          <datalist id="project-id-datalist">';
-  for (var pi = 0; pi < projectIdOptions.length; pi++) {
-    html += '            <option value="' + escapeHtml(projectIdOptions[pi]) + '">';
-  }
-  html += '          </datalist>';
-  html += '        </div>';
   html += '        <div class="search-input-wrap" style="width:205px;padding:6px 12px;">';
   html += '          <input type="text" id="project-customer-filter" list="project-customer-datalist" placeholder="Filter Customer Name…" value="' + escapeHtml(ProjectCostState.customer || '') + '" oninput="handleProjectFieldFilterInput(\'customer\', this)" style="font-size:12px;">';
   html += '          <datalist id="project-customer-datalist">';
@@ -4163,17 +4129,15 @@ function renderRealProjectsDashboard(data) {
   html += '          </select>';
   html += '          <span class="filter-select-arrow">▼</span>';
   html += '        </div>';
-  html += '        <div class="search-input-wrap" style="width:205px;padding:6px 12px;">';
-  html += '          <input type="text" id="project-name-filter" list="project-name-datalist" placeholder="Filter Project Name…" value="' + escapeHtml(ProjectCostState.projectName || '') + '" oninput="handleProjectFieldFilterInput(\'projectName\', this)" style="font-size:12px;">';
-  html += '          <datalist id="project-name-datalist">';
-  for (var pno = 0; pno < projectNameOptions.length; pno++) {
-    html += '            <option value="' + escapeHtml(projectNameOptions[pno]) + '">';
-  }
-  html += '          </datalist>';
+  html += '        <div class="pcc-proj-picker" id="pcc-project-name-picker">';
+  html += '          <div class="pcc-proj-input-wrap">';
+  html += '            <input type="text" id="project-name-filter" autocomplete="off" placeholder="Filter Project Name…" value="' + escapeHtml(ProjectCostState.projectName || '') + '" onfocus="openPccProjectNameDropdown(false)" oninput="onPccProjectNameInput()" onkeydown="handlePccProjectNameKeydown(event)" aria-autocomplete="list" aria-controls="pcc-project-name-dropdown" aria-expanded="false">';
+  html += '            <button type="button" id="pcc-project-name-clear" class="pcc-proj-clear-btn" aria-label="Clear Project Name filter" title="Clear Project Name filter" style="display:' + ((ProjectCostState.projectName && ProjectCostState.projectName.trim()) ? 'inline-flex' : 'none') + ';" onclick="clearPccProjectNameFilter(event)">✕</button>';
+  html += '            <button type="button" class="pcc-proj-toggle-btn" tabindex="-1" aria-label="Show project options" onclick="togglePccProjectNameDropdown(event)">▾</button>';
+  html += '          </div>';
+  html += '          <div id="pcc-project-name-dropdown" class="pcc-proj-dropdown" role="listbox" style="display:none;"></div>';
   html += '        </div>';
-  if (hasActiveProjectFilters) {
-    html += '        <button type="button" class="button button-secondary button-sm" onclick="resetProjectCostFilters()" title="Reset all Project Cost Control filters">✕ Reset Filters</button>';
-  }
+  html += '        <button type="button" id="pcc-reset-filters-btn" class="button button-secondary button-sm" style="display:' + (hasActiveProjectFilters ? 'inline-flex' : 'none') + ';" onclick="resetProjectCostFilters()" title="Reset all Project Cost Control filters">✕ Reset Filters</button>';
   html += '      </div>';
   html += '      <div class="filter-count-badge" id="project-filter-result-count">Showing <strong>' + projects.length + '</strong> of <strong>' + (summary.totalProjects || 0) + '</strong> projects</div>';
   html += '    </div>';
@@ -4204,74 +4168,8 @@ function renderRealProjectsDashboard(data) {
     html += '        <th class="pcc-col-center">Hard Stop</th>';
     html += '        <th class="pcc-col-actual">Actual Cost (Separate)</th>';
     html += '        <th class="pcc-col-actions">Actions</th>';
-    html += '      </tr></thead><tbody>';
-
-    if (projects.length === 0) {
-      html += '<tr><td colspan="' + (canSeeFull ? 12 : 11) + '" style="text-align:center;padding:36px;color:var(--slate);">No projects match the current search or filter.' + (hasActiveProjectFilters ? ' <button type="button" class="button button-secondary button-sm" style="margin-left:8px;" onclick="resetProjectCostFilters()">Clear All Filters</button>' : '') + '</td></tr>';
-    } else {
-      var allThresh = [20, 40, 60, 80, 90, 92, 94];
-      for (var i = 0; i < projects.length; i++) {
-        var p = projects[i];
-        var pct = Number(p.utilizationPct || 0);
-        var fillColor = p.hardStopActive ? '#dc2626' : (pct >= 90 ? '#ea580c' : (pct >= 80 ? '#f59e0b' : (pct >= 60 ? '#eab308' : '#10b981')));
-
-        html += '<tr class="' + (p.hardStopActive ? 'row-stopped' : '') + '" style="cursor:pointer;" onclick="navigateToProjectDetail(\'' + escapeHtml(p.projectId) + '\')">';
-        html += '  <td class="pcc-col-proj">';
-        html += '    <div class="pcc-proj-cell">';
-        html += '      <span class="pcc-proj-id">' + escapeHtml(p.projectName || p.projectId) + '</span>';
-        if (p.projectName) {
-          html += '      <span class="pcc-proj-name">' + escapeHtml(p.projectId) + '</span>';
-        }
-        html += '      <span class="pcc-proj-meta">' + (p.sourcePoRef ? ('PO: <code>' + escapeHtml(p.sourcePoRef) + '</code> · ') : '') + 'Status: ' + escapeHtml(p.status) + ' · Entries: ' + (p.entryCount || 0) + '</span>';
-        html += '    </div>';
-        html += '  </td>';
-        html += '  <td><strong>' + escapeHtml(p.customer || '—') + '</strong></td>';
-        html += '  <td style="font-family:var(--font-mono);font-size:12.5px;white-space:nowrap;">' + escapeHtml(p.mouldNumber || '—') + '</td>';
-        if (canSeeFull) {
-          html += '  <td class="pcc-col-num" style="font-family:var(--font-mono);font-weight:600;color:var(--navy);">' + formatInr(p.fullAmount) + '</td>';
-        }
-        html += '  <td class="pcc-col-num" style="font-family:var(--font-mono);font-weight:600;">' + formatInr(p.budgetAmount) + '</td>';
-        html += '  <td class="pcc-col-center" style="font-family:var(--font-mono);font-weight:700;color:' + (p.hardStopActive ? '#b91c1c' : 'var(--navy)') + ';">' + formatInr(p.cumulativePoCost) + '</td>';
-        html += '  <td class="pcc-col-num" style="font-family:var(--font-mono);"><div class="pcc-rem-cell"><span>' + formatInr(p.remainingBudget) + '</span><span class="pcc-rem-sub">Before 95%: ' + formatInr(p.remainingHardStopCapacity) + '</span></div></td>';
-        html += '  <td class="pcc-col-center"><div class="pcc-util-cell"><strong class="pcc-util-pct" style="color:' + (p.hardStopActive ? '#b91c1c' : (pct >= 90 ? '#ea580c' : 'var(--navy)')) + ';">' + pct.toFixed(1) + '%</strong><div class="util-progress-wrap pcc-util-bar"><div class="util-progress-fill" style="width:' + Math.min(100, pct) + '%;background:' + fillColor + ';"></div></div></div></td>';
-        var reachedProjThresh = [];
-        var seenPThresh = {};
-        var rawCrossed = Array.isArray(p.crossedThresholds) ? p.crossedThresholds : [];
-        for (var pt = 0; pt < rawCrossed.length; pt++) {
-          var ptn = Number(rawCrossed[pt]);
-          if (isFinite(ptn) && ptn > 0 && ptn < 95 && !seenPThresh[ptn]) {
-            seenPThresh[ptn] = true;
-            reachedProjThresh.push(ptn);
-          }
-        }
-        reachedProjThresh.sort(function(a, b) { return a - b; });
-        html += '  <td class="pcc-col-thresh">';
-        if (reachedProjThresh.length === 0) {
-          html += '<span style="color:var(--slate);font-size:11.5px;">Below 20%</span>';
-        } else {
-          html += '<span class="proj-thresh-summary">';
-          for (var rt = 0; rt < reachedProjThresh.length; rt++) {
-            if (rt > 0) html += '<span aria-hidden="true" style="color:var(--slate);"> &middot; </span>';
-            var rVal = reachedProjThresh[rt];
-            html += '<span class="proj-thresh-pct' + (rVal >= 90 ? ' is-high' : '') + '">' + rVal + '%</span>';
-          }
-          html += '</span>';
-        }
-        html += '  </td>';
-        html += '  <td class="pcc-col-center" style="white-space:nowrap;">' + (p.hardStopActive ? '<span class="stop-badge stop-active">95% STOP</span>' : '<span class="stop-badge stop-normal">Open</span>') + '</td>';
-        html += '  <td class="pcc-col-actual" style="font-family:var(--font-mono);"><strong>' + formatInr(p.totalActualCost) + '</strong></td>';
-        html += '  <td class="pcc-col-actions" onclick="event.stopPropagation();">';
-        html += '    <div class="pcc-actions-group">';
-        html += '      <button class="button button-primary button-sm" onclick="navigateToProjectDetail(\'' + escapeHtml(p.projectId) + '\')">Open Page →</button>';
-        if (canSeeFull) {
-          html += '      <button class="button button-secondary button-sm" onclick="openCreateEditProjectModal(\'' + escapeHtml(p.projectId) + '\')">Edit</button>';
-          html += '      <button class="button button-secondary button-sm" style="color:var(--crimson);border-color:var(--red-border);" onclick="openDeleteProjectConfirmModal(\'' + escapeHtml(p.projectId) + '\', \'' + escapeHtml(p.projectName) + '\')">Delete</button>';
-        }
-        html += '    </div>';
-        html += '  </td>';
-        html += '</tr>';
-      }
-    }
+    html += '      </tr></thead><tbody id="pcc-projects-tbody">';
+    html += renderPccTableRowsHtml(projects, canSeeFull, hasActiveProjectFilters);
     html += '      </tbody>';
     html += '    </table>';
     html += '  </div>';
@@ -4305,6 +4203,7 @@ function renderRealProjectsDashboard(data) {
   html += '</div>';
 
   container.innerHTML = html;
+  initPccProjectNamePicker();
   if (ProjectCostState.activeInputId) {
     var focusEl = document.getElementById(ProjectCostState.activeInputId);
     if (focusEl) {
@@ -5332,50 +5231,394 @@ function submitCreateEditProject() {
     .api_saveProject(payload, AppState.sessionToken);
 }
 
-var projectSearchTimer = null;
-function handleProjectSearchKeyup(e) {
-  clearTimeout(projectSearchTimer);
-  var val = e.target.value;
-  projectSearchTimer = setTimeout(function() {
-    ProjectCostState.search = val;
-    ProjectCostState.activeInputId = 'project-search-input';
-    loadMouldCostDashboard();
-  }, 300);
+function hasActivePccFilters() {
+  return Boolean(
+    (ProjectCostState.search && ProjectCostState.search.trim()) ||
+    (ProjectCostState.status && ProjectCostState.status !== 'ALL') ||
+    ProjectCostState.mouldNumber ||
+    (ProjectCostState.projectName && ProjectCostState.projectName.trim()) ||
+    (ProjectCostState.customer && ProjectCostState.customer.trim())
+  );
 }
 
-var projectFieldFilterTimer = null;
+function getFilteredPccProjectsList(sourceList) {
+  var list = Array.isArray(sourceList)
+    ? sourceList
+    : (Array.isArray(ProjectCostState.allProjects) ? ProjectCostState.allProjects : ((ProjectCostState.data && ProjectCostState.data.projects) || []));
+  var search = String(ProjectCostState.search || '').trim().toLowerCase();
+  var statusFilter = String(ProjectCostState.status || 'ALL').trim().toUpperCase();
+  var mouldFilter = String(ProjectCostState.mouldNumber || '').trim().toLowerCase();
+  var projectNameFilter = String(ProjectCostState.projectName || '').trim().toLowerCase();
+  var customerFilter = String(ProjectCostState.customer || '').trim().toLowerCase();
+
+  var out = [];
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i];
+    if (!p) continue;
+    if (search) {
+      var hay = (String(p.projectId || '') + ' ' + String(p.projectName || '') + ' ' + String(p.customer || '') + ' ' + String(p.mouldNumber || '')).toLowerCase();
+      if (hay.indexOf(search) === -1) continue;
+    }
+    if (mouldFilter && String(p.mouldNumber || '').trim().toLowerCase() !== mouldFilter) continue;
+    if (projectNameFilter && String(p.projectName || '').trim().toLowerCase().indexOf(projectNameFilter) === -1) continue;
+    if (customerFilter && String(p.customer || '').trim().toLowerCase().indexOf(customerFilter) === -1) continue;
+    if (statusFilter === 'HARD_STOP' && !p.hardStopActive) continue;
+    if (statusFilter === 'ALERT_ACTIVE' && (p.hardStopActive || (p.crossedThresholds || []).length === 0)) continue;
+    if (statusFilter === 'NORMAL' && (p.hardStopActive || (p.crossedThresholds || []).length > 0)) continue;
+    if (statusFilter === 'HAS_ECN' && !(p.ecnCount || 0) && !(p.revisionCount || 0) && !p.notes) continue;
+    out.push(p);
+  }
+  return out;
+}
+
+function renderPccTableRowsHtml(projects, canSeeFull, hasActiveProjectFilters) {
+  var html = '';
+  if (!projects || projects.length === 0) {
+    html += '<tr><td colspan="' + (canSeeFull ? 12 : 11) + '" style="text-align:center;padding:36px;color:var(--slate);">No projects match the current search or filter.' + (hasActiveProjectFilters ? ' <button type="button" class="button button-secondary button-sm" style="margin-left:8px;" onclick="resetProjectCostFilters()">Clear All Filters</button>' : '') + '</td></tr>';
+    return html;
+  }
+  for (var i = 0; i < projects.length; i++) {
+    var p = projects[i];
+    var pct = Number(p.utilizationPct || 0);
+    var fillColor = p.hardStopActive ? '#dc2626' : (pct >= 90 ? '#ea580c' : (pct >= 80 ? '#f59e0b' : (pct >= 60 ? '#eab308' : '#10b981')));
+
+    html += '<tr class="' + (p.hardStopActive ? 'row-stopped' : '') + '" style="cursor:pointer;" onclick="navigateToProjectDetail(\'' + escapeHtml(p.projectId) + '\')">';
+    html += '  <td class="pcc-col-proj">';
+    html += '    <div class="pcc-proj-cell">';
+    html += '      <span class="pcc-proj-id">' + escapeHtml(p.projectName || p.projectId) + '</span>';
+    if (p.projectName) {
+      html += '      <span class="pcc-proj-name">' + escapeHtml(p.projectId) + '</span>';
+    }
+    html += '      <span class="pcc-proj-meta">' + (p.sourcePoRef ? ('PO: <code>' + escapeHtml(p.sourcePoRef) + '</code> · ') : '') + 'Status: ' + escapeHtml(p.status) + ' · Entries: ' + (p.entryCount || 0) + '</span>';
+    html += '    </div>';
+    html += '  </td>';
+    html += '  <td><strong>' + escapeHtml(p.customer || '—') + '</strong></td>';
+    html += '  <td style="font-family:var(--font-mono);font-size:12.5px;white-space:nowrap;">' + escapeHtml(p.mouldNumber || '—') + '</td>';
+    if (canSeeFull) {
+      html += '  <td class="pcc-col-num" style="font-family:var(--font-mono);font-weight:600;color:var(--navy);">' + formatInr(p.fullAmount) + '</td>';
+    }
+    html += '  <td class="pcc-col-num" style="font-family:var(--font-mono);font-weight:600;">' + formatInr(p.budgetAmount) + '</td>';
+    html += '  <td class="pcc-col-center" style="font-family:var(--font-mono);font-weight:700;color:' + (p.hardStopActive ? '#b91c1c' : 'var(--navy)') + ';">' + formatInr(p.cumulativePoCost) + '</td>';
+    html += '  <td class="pcc-col-num" style="font-family:var(--font-mono);"><div class="pcc-rem-cell"><span>' + formatInr(p.remainingBudget) + '</span><span class="pcc-rem-sub">Before 95%: ' + formatInr(p.remainingHardStopCapacity) + '</span></div></td>';
+    html += '  <td class="pcc-col-center"><div class="pcc-util-cell"><strong class="pcc-util-pct" style="color:' + (p.hardStopActive ? '#b91c1c' : (pct >= 90 ? '#ea580c' : 'var(--navy)')) + ';">' + pct.toFixed(1) + '%</strong><div class="util-progress-wrap pcc-util-bar"><div class="util-progress-fill" style="width:' + Math.min(100, pct) + '%;background:' + fillColor + ';"></div></div></div></td>';
+    var reachedProjThresh = [];
+    var seenPThresh = {};
+    var rawCrossed = Array.isArray(p.crossedThresholds) ? p.crossedThresholds : [];
+    for (var pt = 0; pt < rawCrossed.length; pt++) {
+      var ptn = Number(rawCrossed[pt]);
+      if (isFinite(ptn) && ptn > 0 && ptn < 95 && !seenPThresh[ptn]) {
+        seenPThresh[ptn] = true;
+        reachedProjThresh.push(ptn);
+      }
+    }
+    reachedProjThresh.sort(function(a, b) { return a - b; });
+    html += '  <td class="pcc-col-thresh">';
+    if (reachedProjThresh.length === 0) {
+      html += '<span style="color:var(--slate);font-size:11.5px;">Below 20%</span>';
+    } else {
+      html += '<span class="proj-thresh-summary">';
+      for (var rt = 0; rt < reachedProjThresh.length; rt++) {
+        if (rt > 0) html += '<span aria-hidden="true" style="color:var(--slate);"> &middot; </span>';
+        var rVal = reachedProjThresh[rt];
+        html += '<span class="proj-thresh-pct' + (rVal >= 90 ? ' is-high' : '') + '">' + rVal + '%</span>';
+      }
+      html += '</span>';
+    }
+    html += '  </td>';
+    html += '  <td class="pcc-col-center" style="white-space:nowrap;">' + (p.hardStopActive ? '<span class="stop-badge stop-active">95% STOP</span>' : '<span class="stop-badge stop-normal">Open</span>') + '</td>';
+    html += '  <td class="pcc-col-actual" style="font-family:var(--font-mono);"><strong>' + formatInr(p.totalActualCost) + '</strong></td>';
+    html += '  <td class="pcc-col-actions" onclick="event.stopPropagation();">';
+    html += '    <div class="pcc-actions-group">';
+    html += '      <button class="button button-primary button-sm" onclick="navigateToProjectDetail(\'' + escapeHtml(p.projectId) + '\')">Open Page →</button>';
+    if (canSeeFull) {
+      html += '      <button class="button button-secondary button-sm" onclick="openCreateEditProjectModal(\'' + escapeHtml(p.projectId) + '\')">Edit</button>';
+      html += '      <button class="button button-secondary button-sm" style="color:var(--crimson);border-color:var(--red-border);" onclick="openDeleteProjectConfirmModal(\'' + escapeHtml(p.projectId) + '\', \'' + escapeHtml(p.projectName) + '\')">Delete</button>';
+    }
+    html += '    </div>';
+    html += '  </td>';
+    html += '</tr>';
+  }
+  return html;
+}
+
+function applyProjectCostFiltersInPlace() {
+  var data = ProjectCostState.data || {};
+  var summary = data.summary || {};
+  var allProjects = Array.isArray(ProjectCostState.allProjects) && ProjectCostState.allProjects.length
+    ? ProjectCostState.allProjects
+    : (data.projects || []);
+  var filtered = getFilteredPccProjectsList(allProjects);
+  var hasActive = hasActivePccFilters();
+  var canSeeFull = (summary.canViewFullAmount === true);
+
+  var tbody = document.getElementById('pcc-projects-tbody');
+  if (tbody) {
+    tbody.innerHTML = renderPccTableRowsHtml(filtered, canSeeFull, hasActive);
+  }
+
+  var countEl = document.getElementById('project-filter-result-count');
+  if (countEl) {
+    countEl.innerHTML = 'Showing <strong>' + filtered.length + '</strong> of <strong>' + (summary.totalProjects || allProjects.length || 0) + '</strong> projects';
+  }
+
+  var resetBtn = document.getElementById('pcc-reset-filters-btn');
+  if (resetBtn) {
+    resetBtn.style.display = hasActive ? 'inline-flex' : 'none';
+  }
+
+  var clearNameBtn = document.getElementById('pcc-project-name-clear');
+  if (clearNameBtn) {
+    clearNameBtn.style.display = (ProjectCostState.projectName && ProjectCostState.projectName.trim()) ? 'inline-flex' : 'none';
+  }
+
+  var statusTabs = document.querySelectorAll('#pcc-status-tabs-wrap [data-pcc-status]');
+  for (var i = 0; i < statusTabs.length; i++) {
+    var btn = statusTabs[i];
+    if (btn.getAttribute('data-pcc-status') === ProjectCostState.status) {
+      btn.classList.add('active');
+    } else {
+      btn.classList.remove('active');
+    }
+  }
+}
+
+var PccProjectNamePickerState = {
+  filtered: [],
+  activeIndex: -1,
+  open: false
+};
+
+function getPccProjectNameOptions() {
+  var list = Array.isArray(ProjectCostState.allProjects) ? ProjectCostState.allProjects : [];
+  var seen = {};
+  var out = [];
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i];
+    if (!p) continue;
+    var name = String(p.projectName || '').trim();
+    if (!name) continue;
+    var key = name.toLowerCase();
+    if (!seen[key]) {
+      seen[key] = true;
+      out.push({ projectName: name, projectId: String(p.projectId || '').trim() });
+    }
+  }
+  out.sort(function(a, b) { return a.projectName.localeCompare(b.projectName); });
+  return out;
+}
+
+function getFilteredPccProjectNameOptions(query, showAllIfExact) {
+  var all = getPccProjectNameOptions();
+  var q = String(query || '').trim().toLowerCase();
+  if (!q) return all;
+  if (showAllIfExact) {
+    for (var ei = 0; ei < all.length; ei++) {
+      if (all[ei].projectName.toLowerCase() === q) return all;
+    }
+  }
+  return all.filter(function(item) {
+    return item.projectName.toLowerCase().indexOf(q) !== -1;
+  });
+}
+
+function renderPccProjectNameDropdownOptions(showAllIfExact) {
+  var input = document.getElementById('project-name-filter');
+  var dd = document.getElementById('pcc-project-name-dropdown');
+  if (!input || !dd) return;
+
+  var currentLower = String(input.value || '').trim().toLowerCase();
+  var matches = getFilteredPccProjectNameOptions(input.value, Boolean(showAllIfExact));
+  PccProjectNamePickerState.filtered = matches;
+  if (PccProjectNamePickerState.activeIndex >= matches.length) {
+    PccProjectNamePickerState.activeIndex = matches.length > 0 ? 0 : -1;
+  }
+
+  if (matches.length === 0) {
+    dd.innerHTML = '<div class="pcc-proj-empty">No matching projects</div>';
+    return;
+  }
+
+  var html = '';
+  for (var i = 0; i < matches.length; i++) {
+    var it = matches[i];
+    var isSel = Boolean(currentLower && it.projectName.toLowerCase() === currentLower);
+    var isAct = i === PccProjectNamePickerState.activeIndex;
+    html += '<button type="button" role="option" class="pcc-proj-option' +
+      (isSel ? ' is-selected' : '') +
+      (isAct ? ' is-active' : '') +
+      '" aria-selected="' + (isSel ? 'true' : 'false') +
+      '" onmousedown="event.preventDefault(); selectPccProjectNameOption(' + i + ');">';
+    html += '<span>' + escapeHtml(it.projectName) + '</span>';
+    if (it.projectId) {
+      html += '<span class="pcc-proj-opt-id">' + escapeHtml(it.projectId) + '</span>';
+    }
+    html += '</button>';
+  }
+  dd.innerHTML = html;
+}
+
+function openPccProjectNameDropdown(showAllIfExact) {
+  var input = document.getElementById('project-name-filter');
+  var dd = document.getElementById('pcc-project-name-dropdown');
+  if (!input || !dd) return;
+  PccProjectNamePickerState.open = true;
+  renderPccProjectNameDropdownOptions(showAllIfExact);
+  dd.style.display = 'block';
+  input.setAttribute('aria-expanded', 'true');
+}
+
+function closePccProjectNameDropdown() {
+  var input = document.getElementById('project-name-filter');
+  var dd = document.getElementById('pcc-project-name-dropdown');
+  PccProjectNamePickerState.open = false;
+  PccProjectNamePickerState.activeIndex = -1;
+  if (dd) dd.style.display = 'none';
+  if (input) input.setAttribute('aria-expanded', 'false');
+}
+
+function togglePccProjectNameDropdown(ev) {
+  if (ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+  }
+  var input = document.getElementById('project-name-filter');
+  if (PccProjectNamePickerState.open) {
+    closePccProjectNameDropdown();
+  } else {
+    if (input) input.focus();
+    openPccProjectNameDropdown(true);
+  }
+}
+
+function onPccProjectNameInput() {
+  var input = document.getElementById('project-name-filter');
+  ProjectCostState.projectName = input ? input.value : '';
+  PccProjectNamePickerState.activeIndex = -1;
+  openPccProjectNameDropdown(false);
+  applyProjectCostFiltersInPlace();
+}
+
+function selectPccProjectNameOption(idx) {
+  var item = PccProjectNamePickerState.filtered[idx];
+  if (!item) return;
+  var input = document.getElementById('project-name-filter');
+  if (input) input.value = item.projectName;
+  ProjectCostState.projectName = item.projectName;
+  closePccProjectNameDropdown();
+  applyProjectCostFiltersInPlace();
+}
+
+function clearPccProjectNameFilter(ev) {
+  if (ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+  }
+  var input = document.getElementById('project-name-filter');
+  if (input) {
+    input.value = '';
+    input.focus();
+  }
+  ProjectCostState.projectName = '';
+  closePccProjectNameDropdown();
+  applyProjectCostFiltersInPlace();
+}
+
+function handlePccProjectNameKeydown(ev) {
+  if (!ev) return;
+  if (ev.key === 'Escape') {
+    if (PccProjectNamePickerState.open) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closePccProjectNameDropdown();
+    }
+    return;
+  }
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    if (!PccProjectNamePickerState.open) {
+      openPccProjectNameDropdown(true);
+    }
+    var len = PccProjectNamePickerState.filtered.length;
+    if (len === 0) return;
+    if (ev.key === 'ArrowDown') {
+      PccProjectNamePickerState.activeIndex = (PccProjectNamePickerState.activeIndex + 1) % len;
+    } else {
+      PccProjectNamePickerState.activeIndex = PccProjectNamePickerState.activeIndex <= 0 ? (len - 1) : (PccProjectNamePickerState.activeIndex - 1);
+    }
+    renderPccProjectNameDropdownOptions(false);
+    var dd = document.getElementById('pcc-project-name-dropdown');
+    var activeBtn = dd ? dd.querySelectorAll('.pcc-proj-option')[PccProjectNamePickerState.activeIndex] : null;
+    if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+      activeBtn.scrollIntoView({ block: 'nearest' });
+    }
+    return;
+  }
+  if (ev.key === 'Enter' && PccProjectNamePickerState.open) {
+    if (PccProjectNamePickerState.activeIndex >= 0 && PccProjectNamePickerState.filtered[PccProjectNamePickerState.activeIndex]) {
+      ev.preventDefault();
+      selectPccProjectNameOption(PccProjectNamePickerState.activeIndex);
+    }
+  }
+}
+
+function initPccProjectNamePicker() {
+  PccProjectNamePickerState.filtered = [];
+  PccProjectNamePickerState.activeIndex = -1;
+  PccProjectNamePickerState.open = false;
+  if (!window._pccProjectNameDocClickBound) {
+    window._pccProjectNameDocClickBound = true;
+    document.addEventListener('click', function(ev) {
+      var picker = document.getElementById('pcc-project-name-picker');
+      if (picker && !picker.contains(ev.target)) {
+        closePccProjectNameDropdown();
+      }
+    });
+  }
+}
+
+function handleProjectSearchInput(inputEl) {
+  ProjectCostState.search = inputEl ? inputEl.value : '';
+  applyProjectCostFiltersInPlace();
+}
+
+function handleProjectSearchKeyup(e) {
+  ProjectCostState.search = (e && e.target) ? e.target.value : '';
+  applyProjectCostFiltersInPlace();
+}
+
 function handleProjectFieldFilterInput(fieldKey, inputEl) {
-  clearTimeout(projectFieldFilterTimer);
-  var val = inputEl ? inputEl.value : '';
-  var inputId = inputEl ? inputEl.id : null;
-  projectFieldFilterTimer = setTimeout(function() {
-    ProjectCostState[fieldKey] = val;
-    ProjectCostState.activeInputId = inputId;
-    loadMouldCostDashboard();
-  }, 250);
+  ProjectCostState[fieldKey] = inputEl ? inputEl.value : '';
+  applyProjectCostFiltersInPlace();
 }
 
 function setProjectStatusFilter(statusKey) {
   ProjectCostState.status = statusKey;
-  loadMouldCostDashboard();
+  applyProjectCostFiltersInPlace();
 }
 
 function setProjectMouldFilter(mouldNo) {
   ProjectCostState.mouldNumber = String(mouldNo || '').trim();
-  loadMouldCostDashboard();
+  applyProjectCostFiltersInPlace();
 }
 
 function resetProjectCostFilters() {
-  clearTimeout(projectSearchTimer);
-  clearTimeout(projectFieldFilterTimer);
   ProjectCostState.search = '';
   ProjectCostState.status = 'ALL';
   ProjectCostState.mouldNumber = '';
-  ProjectCostState.projectId = '';
   ProjectCostState.projectName = '';
   ProjectCostState.customer = '';
   ProjectCostState.activeInputId = null;
-  loadMouldCostDashboard();
+
+  var sEl = document.getElementById('project-search-input');
+  var cEl = document.getElementById('project-customer-filter');
+  var mEl = document.getElementById('project-mould-filter');
+  var nEl = document.getElementById('project-name-filter');
+  if (sEl) sEl.value = '';
+  if (cEl) cEl.value = '';
+  if (mEl) mEl.value = '';
+  if (nEl) nEl.value = '';
+  closePccProjectNameDropdown();
+  applyProjectCostFiltersInPlace();
 }
 
 function runProjectBatchThresholdCheck() {
@@ -7462,6 +7705,15 @@ function openPurchaseBillFormModal(billId, prefill) {
   var defPoAmt = existing ? existing.poApprovedAmount : (pre.poApprovedAmount || '');
   var defPrId = existing ? existing.prId : (pre.prId || '');
   var defProjId = existing ? existing.projectId : (pre.projectId || '');
+  var defProjName = existing ? (existing.projectName || '') : (pre.projectName || '');
+  if (!defProjName && defProjId && Array.isArray(cats.projects)) {
+    for (var pjMatch = 0; pjMatch < cats.projects.length; pjMatch++) {
+      if (String(cats.projects[pjMatch].projectId || '') === String(defProjId)) {
+        defProjName = cats.projects[pjMatch].projectName || '';
+        break;
+      }
+    }
+  }
   var defMouldNo = existing ? existing.mouldNo : (pre.mouldNo || '');
   var defBomKey = existing ? existing.bomStableKey : (pre.bomStableKey || '');
 
@@ -7491,7 +7743,6 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '<div id="pb-form-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
   html += '<form id="pb-create-edit-form" onsubmit="event.preventDefault(); submitPurchaseBillForm(\'' + escapeHtml(billId || '') + '\');">';
   html += '  <input id="pbf-paid-readonly" type="hidden" value="' + defPaidAmt + '">';
-  html += '  <input id="pbf-prjid" type="hidden" value="' + escapeHtml(defProjId) + '">';
   html += '  <input id="pbf-mouldno" type="hidden" value="' + escapeHtml(defMouldNo) + '">';
   html += '  <input id="pbf-bomkey" type="hidden" value="' + escapeHtml(defBomKey) + '">';
   html += '  <input id="pbf-notes" type="hidden" value="' + escapeHtml(existing ? existing.notes : (pre.notes || '')) + '">';
@@ -7577,7 +7828,7 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '      <div class="pb-attr-title"><span>9. PO / PR Link</span></div>';
   html += '      <div id="pbf-po-section">';
   html += '        <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));gap:8px;">';
-  html += '          <div class="form-group" style="margin-bottom:0;"><label>PO Reference *</label><input id="pbf-poref" list="pb-po-datalist" class="form-control" value="' + escapeHtml(defPoRef) + '" placeholder="e.g. PO-STL-101"><datalist id="pb-po-datalist">' + poSources.map(function(p) { return '<option value="' + escapeHtml(p.poRef) + '">PO Amt: ' + p.poAmount + ' | Billed: ' + p.billedToDate + '</option>'; }).join('') + '</datalist></div>';
+  html += '          <div class="form-group" style="margin-bottom:0;"><label for="pbf-poref">PO Reference *</label><div class="pb-po-picker" id="pbf-po-picker"><div class="pb-po-input-wrap"><input id="pbf-poref" type="text" class="form-control" autocomplete="off" value="' + escapeHtml(defPoRef) + '" placeholder="Search PO no., Project ID, or Name" onfocus="openPbPoDropdown(false)" oninput="onPbPoSearchInput()" onkeydown="handlePbPoKeydown(event)" aria-autocomplete="list" aria-controls="pbf-po-dropdown" aria-expanded="false"><button type="button" class="pb-po-toggle-btn" tabindex="-1" aria-label="Toggle purchase order options" onclick="togglePbPoDropdown(event)">▾</button></div><div id="pbf-po-dropdown" class="pb-po-dropdown" role="listbox" style="display:none;"></div></div></div>';
   html += '          <div class="form-group" style="margin-bottom:0;"><label>PO Approved Amt (if external PO)</label><input id="pbf-poamt" type="number" step="0.01" min="0" class="form-control" value="' + escapeHtml(defPoAmt) + '"></div>';
   html += '          <div class="form-group" style="margin-bottom:0;"><label>Linked Purchase Request</label><select id="pbf-prid-po" class="form-control" onchange="syncPrLinkSelect(this.value)"><option value="">-- None --</option>' + prs.map(function(r) { return '<option value="' + escapeHtml(r.prId) + '"' + (defPrId === r.prId ? ' selected' : '') + '>' + escapeHtml(r.prId + ' — ' + r.itemTitle + ' (' + r.status + ')') + '</option>'; }).join('') + '</select></div>';
   html += '        </div>';
@@ -7591,6 +7842,10 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '          <div class="form-group" style="margin-bottom:0;"><label>Credit / Settlement Ref</label><input id="pbf-credit-ref" class="form-control" value="' + escapeHtml(existing ? existing.creditSettlementRef : '') + '" placeholder="Courier consignment ref"></div>';
   html += '          <div class="form-group" style="margin-bottom:0;"><label>Linked Purchase Request</label><select id="pbf-prid-nonpo" class="form-control" onchange="syncPrLinkSelect(this.value)"><option value="">-- None --</option>' + prs.map(function(r) { return '<option value="' + escapeHtml(r.prId) + '"' + (defPrId === r.prId ? ' selected' : '') + '>' + escapeHtml(r.prId + ' — ' + r.itemTitle + ' (' + r.status + ')') + '</option>'; }).join('') + '</select></div>';
   html += '        </div>';
+  html += '      </div>';
+  html += '      <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));gap:8px;margin-top:8px;">';
+  html += '        <div class="form-group" style="margin-bottom:0;"><label for="pbf-prjid">Project ID</label><input id="pbf-prjid" class="form-control" value="' + escapeHtml(defProjId) + '" placeholder="Populated from selected PO" oninput="onPbProjectIdManualInput()"></div>';
+  html += '        <div class="form-group" style="margin-bottom:0;"><label for="pbf-prjname">Project Name</label><input id="pbf-prjname" class="form-control" value="' + escapeHtml(defProjName) + '" placeholder="Populated from selected PO" readonly style="background:var(--surface-muted);color:var(--navy);"></div>';
   html += '      </div>';
   html += '      <input id="pbf-prid" type="hidden" value="' + escapeHtml(defPrId) + '">';
   html += '    </div>';
@@ -7655,8 +7910,225 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '</form>';
 
   openMouldModalShell(html, '940px');
+  initPbPoPicker();
   togglePurchaseBillModeFields();
   updatePurchaseBillFormPreviews();
+}
+
+var PbPoPickerState = {
+  filtered: [],
+  activeIndex: -1,
+  open: false
+};
+
+function getPbPoCatalogEntries() {
+  var cats = (PurchaseBillsState.data && PurchaseBillsState.data.catalogs) || {};
+  var rawPoList = Array.isArray(cats.poSources) ? cats.poSources : [];
+  var projects = Array.isArray(cats.projects) ? cats.projects : [];
+  var projMap = {};
+  for (var i = 0; i < projects.length; i++) {
+    if (projects[i] && projects[i].projectId) {
+      projMap[String(projects[i].projectId).trim()] = String(projects[i].projectName || projects[i].projectId).trim();
+    }
+  }
+  return rawPoList.map(function(p) {
+    var ref = String((p && p.poRef) || '').trim();
+    var pid = String((p && p.projectId) || '').trim();
+    var pname = String((p && p.projectName) || '').trim() || (pid && projMap[pid] ? projMap[pid] : '');
+    return {
+      poRef: ref,
+      projectId: pid,
+      projectName: pname
+    };
+  }).filter(function(item) { return Boolean(item.poRef); });
+}
+
+function formatPbPoLabelPrefix(poRef) {
+  var clean = String(poRef || '').trim();
+  if (!clean) return '';
+  return /^PO\b/i.test(clean) ? clean : ('PO ' + clean);
+}
+
+function getFilteredPbPoEntries(query, showAllIfExact) {
+  var all = getPbPoCatalogEntries();
+  var q = String(query || '').trim().toLowerCase();
+  if (!q) return all;
+  if (showAllIfExact) {
+    for (var ei = 0; ei < all.length; ei++) {
+      if (all[ei].poRef.toLowerCase() === q) return all;
+    }
+  }
+  var tokens = q.split(/\s+/).filter(Boolean);
+  return all.filter(function(item) {
+    var poDisplay = formatPbPoLabelPrefix(item.poRef);
+    var hay = (item.poRef + ' ' + poDisplay + ' ' + item.projectId + ' ' + item.projectName).toLowerCase();
+    if (hay.indexOf(q) !== -1) return true;
+    return tokens.length > 1 && tokens.every(function(tok) { return hay.indexOf(tok) !== -1; });
+  });
+}
+
+function renderPbPoDropdownOptions(showAllIfExact) {
+  var input = document.getElementById('pbf-poref');
+  var dd = document.getElementById('pbf-po-dropdown');
+  if (!input || !dd) return;
+
+  var currentVal = String(input.value || '').trim().toLowerCase();
+  var matches = getFilteredPbPoEntries(input.value, Boolean(showAllIfExact));
+  PbPoPickerState.filtered = matches;
+  if (PbPoPickerState.activeIndex >= matches.length) {
+    PbPoPickerState.activeIndex = matches.length > 0 ? 0 : -1;
+  }
+
+  if (matches.length === 0) {
+    dd.innerHTML = '<div class="pb-po-empty">No matching purchase orders</div>';
+    return;
+  }
+
+  var html = '';
+  for (var i = 0; i < matches.length; i++) {
+    var it = matches[i];
+    var isSelected = currentVal && it.poRef.toLowerCase() === currentVal;
+    var isActive = i === PbPoPickerState.activeIndex;
+    html += '<button type="button" role="option" class="pb-po-option' +
+      (isSelected ? ' is-selected' : '') +
+      (isActive ? ' is-active' : '') +
+      '" aria-selected="' + (isSelected ? 'true' : 'false') +
+      '" onmousedown="event.preventDefault(); selectPbPoOption(' + i + ');">';
+    html += '<span class="pb-po-opt-ref">' + escapeHtml(formatPbPoLabelPrefix(it.poRef)) + '</span>';
+    if (it.projectId) {
+      html += '<span class="pb-po-opt-sep">&middot;</span>';
+      html += '<span class="pb-po-opt-pid">' + escapeHtml(it.projectId) + '</span>';
+    }
+    if (it.projectName) {
+      html += '<span class="pb-po-opt-sep">&middot;</span>';
+      html += '<span class="pb-po-opt-pname">' + escapeHtml(it.projectName) + '</span>';
+    }
+    html += '</button>';
+  }
+  dd.innerHTML = html;
+}
+
+function openPbPoDropdown(showAllIfExact) {
+  var input = document.getElementById('pbf-poref');
+  var dd = document.getElementById('pbf-po-dropdown');
+  if (!input || !dd) return;
+  PbPoPickerState.open = true;
+  renderPbPoDropdownOptions(showAllIfExact);
+  dd.style.display = 'block';
+  input.setAttribute('aria-expanded', 'true');
+}
+
+function closePbPoDropdown() {
+  var input = document.getElementById('pbf-poref');
+  var dd = document.getElementById('pbf-po-dropdown');
+  PbPoPickerState.open = false;
+  PbPoPickerState.activeIndex = -1;
+  if (dd) dd.style.display = 'none';
+  if (input) input.setAttribute('aria-expanded', 'false');
+}
+
+function togglePbPoDropdown(ev) {
+  if (ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+  }
+  var input = document.getElementById('pbf-poref');
+  if (PbPoPickerState.open) {
+    closePbPoDropdown();
+  } else {
+    if (input) input.focus();
+    openPbPoDropdown(true);
+  }
+}
+
+function onPbPoSearchInput() {
+  PbPoPickerState.activeIndex = -1;
+  openPbPoDropdown(false);
+}
+
+function selectPbPoOption(idx) {
+  var item = PbPoPickerState.filtered[idx];
+  if (!item) return;
+  var poInput = document.getElementById('pbf-poref');
+  var projIdEl = document.getElementById('pbf-prjid');
+  var projNameEl = document.getElementById('pbf-prjname');
+  if (poInput) poInput.value = item.poRef;
+  if (projIdEl) projIdEl.value = item.projectId || '';
+  if (projNameEl) projNameEl.value = item.projectName || '';
+  closePbPoDropdown();
+}
+
+function handlePbPoKeydown(ev) {
+  if (!ev) return;
+  if (ev.key === 'Escape') {
+    if (PbPoPickerState.open) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closePbPoDropdown();
+    }
+    return;
+  }
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    if (!PbPoPickerState.open) {
+      openPbPoDropdown(true);
+    }
+    var len = PbPoPickerState.filtered.length;
+    if (len === 0) return;
+    if (ev.key === 'ArrowDown') {
+      PbPoPickerState.activeIndex = (PbPoPickerState.activeIndex + 1) % len;
+    } else {
+      PbPoPickerState.activeIndex = PbPoPickerState.activeIndex <= 0 ? (len - 1) : (PbPoPickerState.activeIndex - 1);
+    }
+    renderPbPoDropdownOptions(false);
+    var dd = document.getElementById('pbf-po-dropdown');
+    var activeBtn = dd ? dd.querySelectorAll('.pb-po-option')[PbPoPickerState.activeIndex] : null;
+    if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+      activeBtn.scrollIntoView({ block: 'nearest' });
+    }
+    return;
+  }
+  if (ev.key === 'Enter' && PbPoPickerState.open) {
+    if (PbPoPickerState.activeIndex >= 0 && PbPoPickerState.filtered[PbPoPickerState.activeIndex]) {
+      ev.preventDefault();
+      selectPbPoOption(PbPoPickerState.activeIndex);
+    }
+  }
+}
+
+function onPbProjectIdManualInput() {
+  var projIdEl = document.getElementById('pbf-prjid');
+  var projNameEl = document.getElementById('pbf-prjname');
+  if (!projIdEl || !projNameEl) return;
+  var typed = String(projIdEl.value || '').trim().toLowerCase();
+  if (!typed) {
+    projNameEl.value = '';
+    return;
+  }
+  var cats = (PurchaseBillsState.data && PurchaseBillsState.data.catalogs) || {};
+  var projects = Array.isArray(cats.projects) ? cats.projects : [];
+  for (var i = 0; i < projects.length; i++) {
+    if (String(projects[i].projectId || '').trim().toLowerCase() === typed) {
+      projNameEl.value = String(projects[i].projectName || projects[i].projectId || '').trim();
+      return;
+    }
+  }
+  projNameEl.value = '';
+}
+
+function initPbPoPicker() {
+  PbPoPickerState.filtered = [];
+  PbPoPickerState.activeIndex = -1;
+  PbPoPickerState.open = false;
+  if (!window._pbPoDocClickBound) {
+    window._pbPoDocClickBound = true;
+    document.addEventListener('click', function(ev) {
+      var picker = document.getElementById('pbf-po-picker');
+      if (picker && !picker.contains(ev.target)) {
+        closePbPoDropdown();
+      }
+    });
+  }
 }
 
 function syncPrLinkSelect(val) {
@@ -7812,6 +8284,7 @@ function submitPurchaseBillForm(billId) {
     creditSettlementRef: g('pbf-credit-ref'),
     prId: g('pbf-prid'),
     projectId: g('pbf-prjid'),
+    projectName: g('pbf-prjname'),
     mouldNo: g('pbf-mouldno'),
     bomStableKey: g('pbf-bomkey'),
     purchaseDate: purchaseDt,
@@ -7896,7 +8369,7 @@ function openPurchaseBillDetailModal(billId, isDemo) {
   html += '  <div><div class="bom-readonly-label">6. Supplier GST &amp; Certificate</div>' + (b.supplierGstNumber ? ('<code>' + escapeHtml(b.supplierGstNumber) + '</code>' + (b.supplierGstSourceRef ? ('<br><span style="font-size:10.5px;color:var(--slate);">Src: ' + escapeHtml(b.supplierGstSourceRef) + '</span>') : '')) : '<span class="bom-status-pill bom-pill-uncosted">GST Verification Needed</span><br><span style="font-size:10.5px;color:var(--slate);">No verified GST doc</span>') + (b.gstCertificateUrl ? ('<br><a href="' + escapeHtml(b.gstCertificateUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(b.gstCertificateName || 'View GST Certificate PDF ↗') + '</a>') : '') + '</div>';
   html += '  <div><div class="bom-readonly-label">7. MSME Certificate</div>' + (b.msmeCertificateUrl ? ('<a href="' + escapeHtml(b.msmeCertificateUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(b.msmeCertificateName || 'View MSME Certificate PDF ↗') + '</a>') : '—') + '</div>';
   html += '  <div><div class="bom-readonly-label">8. Web Link</div>' + (linkHref ? ('<a href="' + escapeHtml(linkHref) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(b.attachmentName || 'Open Link ↗') + '</a>') : '—') + '</div>';
-  html += '  <div><div class="bom-readonly-label">9. PO / PR Link</div>' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(b.poBilledToDate) + ' / ' + formatInr(b.poApprovedAmountLive) + ')') : escapeHtml(b.nonPoReason || 'Non-PO')) + (linkedPr ? ('<br>PR: <code>' + escapeHtml(linkedPr.prId) + '</code> (' + escapeHtml(linkedPr.status) + ')') : (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '')) + '</div>';
+  html += '  <div><div class="bom-readonly-label">9. PO / PR Link</div>' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(b.poBilledToDate) + ' / ' + formatInr(b.poApprovedAmountLive) + ')') : escapeHtml(b.nonPoReason || 'Non-PO')) + (b.projectId ? ('<br>Project: <code>' + escapeHtml(b.projectId) + '</code>' + (b.projectName ? (' · ' + escapeHtml(b.projectName)) : '')) : '') + (linkedPr ? ('<br>PR: <code>' + escapeHtml(linkedPr.prId) + '</code> (' + escapeHtml(linkedPr.status) + ')') : (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '')) + '</div>';
   html += '  <div><div class="bom-readonly-label">10. Bill Dates</div>Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: <strong>' + escapeHtml(b.creditDueDate || b.dueDate || '—') + '</strong></div>';
   html += '  <div><div class="bom-readonly-label">11. Total / Balance Due</div>Payable: <strong>' + formatInr(b.totalAmount) + '</strong> · Paid: ' + formatInr(b.paidAmount) + '<br><strong>Bal Due: ' + formatInr(b.balanceDue) + '</strong><br><span style="font-size:10.5px;color:var(--slate);">Taxable ' + formatInr(b.baseAmount) + ' + GST ' + formatInr(b.taxAmount || 0) + '</span>' + (b.reverseChargeTaxAmount > 0 ? ('<br><strong style="color:#b45309;">RCM Tax: ' + formatInr(b.reverseChargeTaxAmount) + '</strong>') : '') + '</div>';
   html += '  <div><div class="bom-readonly-label">12. Approval / Payment</div><span class="bom-status-pill ' + getPurchaseApprovalPillClass(appSt) + '">' + escapeHtml(appSt) + '</span><br><span class="bom-status-pill ' + getPurchaseBillStatusPillClass(b) + '" style="margin-top:3px;">Pay: ' + escapeHtml(paySt) + '</span></div>';

@@ -44,7 +44,7 @@ var PURCHASE_BILL_HEADERS = [
   'Customer_Name', 'Supplier_GST_Number', 'GST_Certificate_File_ID', 'GST_Certificate_URL',
   'GST_Certificate_Name', 'MSME_Certificate_File_ID', 'MSME_Certificate_URL',
   'MSME_Certificate_Name', 'Web_Link', 'Purchase_Date', 'Finance_Date',
-  'Credit_Period_Days', 'Supplier_Bill_Status', 'Due_Date_Source'
+  'Credit_Period_Days', 'Supplier_Bill_Status', 'Due_Date_Source', 'Project_Name'
 ];
 
 var PURCHASE_REQUEST_HEADERS = [
@@ -700,6 +700,7 @@ function loadAllPurchaseBills_() {
       poApprovedAmount: parseMouldNum(r.PO_Approved_Amount),
       prId: purchaseTrim_(r.PR_ID),
       projectId: purchaseTrim_(r.Project_ID),
+      projectName: purchaseTrim_(r.Project_Name),
       jobNumber: purchaseTrim_(r.Job_Number),
       mouldNo: purchaseTrim_(r.Mould_No),
       bomStableKey: purchaseTrim_(r.BOM_Stable_Key),
@@ -1017,7 +1018,7 @@ function billToSheetRow_(b) {
     nb.msmeCertificateFileId || '', nb.msmeCertificateUrl || '', nb.msmeCertificateName || '',
     nb.webLink || '', nb.purchaseDate || '', nb.financeDate || '',
     nb.creditPeriodDays || 0, nb.supplierBillStatus || computeSupplierBillStatus_(nb),
-    nb.dueDateSource || ''
+    nb.dueDateSource || '', nb.projectName || ''
   ];
 }
 
@@ -1188,12 +1189,35 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     }
   }
 
+  // Projects (Projects_Master) loaded first so all PO sources inherit linked Project Name
+  var projects = [];
+  var projectById = {};
+  try {
+    if (typeof loadAllRawProjects === 'function') {
+      (loadAllRawProjects() || []).forEach(function(p) {
+        if (!p || !p.projectId) return;
+        var pObj = {
+          projectId: String(p.projectId),
+          projectName: String(p.projectName || p.projectId),
+          customer: String(p.customer || ''),
+          mouldNumber: String(p.mouldNumber || ''),
+          sourcePoRef: String(p.sourcePoRef || ''),
+          fullBudget: Math.max(0, parseMouldNum(p.fullBudget))
+        };
+        projects.push(pObj);
+        projectById[pObj.projectId] = pObj;
+      });
+    }
+  } catch (eProj) {}
+
   var poMap = {};
   var poList = [];
   var upsertPo = function(rec) {
     var ref = purchaseTrim_(rec.poRef);
     if (!ref) return;
     var norm = normalizePurchaseMatchKey_(ref);
+    var recPid = purchaseTrim_(rec.projectId);
+    var recPname = purchaseTrim_(rec.projectName) || ((recPid && projectById[recPid]) ? projectById[recPid].projectName : '');
     if (!poMap[norm]) {
       var billedToDate = billedByPoNorm[norm] || 0;
       var approvedVar = approvedVarByPoNorm[norm] || 0;
@@ -1204,7 +1228,8 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         sourceType: rec.sourceType || 'SCPS_3',
         supplier: purchaseTrim_(rec.supplier),
         department: rec.department || '',
-        projectId: purchaseTrim_(rec.projectId),
+        projectId: recPid,
+        projectName: recPname,
         mouldNo: purchaseTrim_(rec.mouldNo),
         poDate: parsePurchaseDateIso_(rec.poDate),
         poAmount: poAmt,
@@ -1214,9 +1239,16 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         remainingPoBalance: purchaseRound2_(poAmt - billedToDate)
       };
       poList.push(poMap[norm]);
-    } else if (Number(rec.poAmount) > poMap[norm].poAmount) {
-      poMap[norm].poAmount = purchaseRound2_(rec.poAmount);
-      poMap[norm].remainingPoBalance = purchaseRound2_(poMap[norm].poAmount - poMap[norm].billedToDate);
+    } else {
+      if (!poMap[norm].projectId && recPid) poMap[norm].projectId = recPid;
+      if (!poMap[norm].projectName && recPname) poMap[norm].projectName = recPname;
+      if (!poMap[norm].mouldNo && rec.mouldNo) poMap[norm].mouldNo = purchaseTrim_(rec.mouldNo);
+      if (!poMap[norm].supplier && rec.supplier) poMap[norm].supplier = purchaseTrim_(rec.supplier);
+      if (!poMap[norm].description && rec.description) poMap[norm].description = purchaseTrim_(rec.description);
+      if (Number(rec.poAmount) > poMap[norm].poAmount) {
+        poMap[norm].poAmount = purchaseRound2_(rec.poAmount);
+        poMap[norm].remainingPoBalance = purchaseRound2_(poMap[norm].poAmount - poMap[norm].billedToDate);
+      }
     }
   };
 
@@ -1302,6 +1334,42 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     }
   }
 
+  // 5. Project Source POs directly from Projects_Master / Customer_POs
+  for (var pjIdx = 0; pjIdx < projects.length; pjIdx++) {
+    var projSrc = projects[pjIdx];
+    if (!projSrc || !projSrc.sourcePoRef) continue;
+    var splitRefs = String(projSrc.sourcePoRef).split(',');
+    for (var sri = 0; sri < splitRefs.length; sri++) {
+      var singlePoRef = purchaseTrim_(splitRefs[sri]);
+      if (!singlePoRef) continue;
+      upsertPo({
+        poRef: singlePoRef,
+        sourceType: 'PROJECTS_MASTER',
+        department: 'PRODUCTION',
+        projectId: projSrc.projectId,
+        projectName: projSrc.projectName,
+        mouldNo: projSrc.mouldNumber,
+        poAmount: projSrc.fullBudget,
+        description: projSrc.projectName
+      });
+    }
+  }
+
+  // Final pass: guarantee projectName enrichment and surface project-linked POs first cleanly
+  for (var pLi = 0; pLi < poList.length; pLi++) {
+    if (poList[pLi].projectId && !poList[pLi].projectName && projectById[poList[pLi].projectId]) {
+      poList[pLi].projectName = projectById[poList[pLi].projectId].projectName;
+    }
+  }
+  poList.sort(function(a, b) {
+    var aHas = a.projectId ? 0 : 1;
+    var bHas = b.projectId ? 0 : 1;
+    if (aHas !== bHas) return aHas - bHas;
+    var pCmp = String(a.projectId || '').localeCompare(String(b.projectId || ''));
+    if (pCmp !== 0) return pCmp;
+    return String(a.poRef || '').localeCompare(String(b.poRef || ''));
+  });
+
   // Suppliers from SCPS_2_Supplier Register + verified KTPL Supplier image catalog (exact dedupe)
   var suppliers = [];
   var seenSupplierExact = {};
@@ -1354,16 +1422,6 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     }
   } catch (eFa3) {}
 
-  // Projects (Projects_Master)
-  var projects = [];
-  try {
-    if (typeof loadAllRawProjects === 'function') {
-      projects = (loadAllRawProjects() || []).map(function(p) {
-        return { projectId: String(p.projectId), projectName: String(p.projectName || p.projectId), customer: String(p.customer || '') };
-      });
-    }
-  } catch (eProj) {}
-
   // Moulds
   var moulds = [];
   try {
@@ -1394,6 +1452,7 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     customers: customers,
     legacyInvoices: legacyInvoices,
     projects: projects,
+    projectById: projectById,
     moulds: moulds,
     bomItems: bomInfo.items,
     bomApprovedEstimatedTotal: bomInfo.approvedEstimatedTotal
@@ -1429,9 +1488,12 @@ function validateExplicitRecordLinks_(payload, catalogs, opts) {
 
 // ─── 4. Bill Lifecycle Enrichment, Summary Metrics & Re-Sync Helpers ──────────
 
-function enrichBillForView_(bill, poMap, policy, todayIso) {
+function enrichBillForView_(bill, poMap, policy, todayIso, projectById) {
   var clone = JSON.parse(JSON.stringify(bill));
   normalizeBillLifecycleFields_(clone);
+  if (clone.projectId && !clone.projectName && projectById && projectById[clone.projectId]) {
+    clone.projectName = projectById[clone.projectId].projectName || '';
+  }
   var total = clone.totalAmount;
   var paid = clone.paidAmount;
   var balance = clone.balanceDue;
@@ -1605,6 +1667,7 @@ function buildPurchaseDashboardSummary_(enrichedBills, enrichedPrs, payments, ca
   sum.financeQueueTotalCount = sum.prAwaitingReviewCount + sum.billsDocReviewCount + sum.billsPendingApprovalCount;
 
   for (var poIdx = 0; poIdx < catalogs.poSources.length; poIdx++) {
+    if (catalogs.poSources[poIdx].sourceType === 'PROJECTS_MASTER') continue;
     sum.poCommittedTotalAmount = purchaseRound2_(sum.poCommittedTotalAmount + (Number(catalogs.poSources[poIdx].poAmount) || 0));
   }
 
@@ -1627,7 +1690,7 @@ function getPurchaseBillsWorkspaceData(userProfile) {
   var catalogs = loadPurchaseReferenceCatalogs_(rawBills, rawPrs);
 
   var enrichedBills = rawBills.map(function(b) {
-    return enrichBillForView_(b, catalogs.poMap, policy, todayIso);
+    return enrichBillForView_(b, catalogs.poMap, policy, todayIso, catalogs.projectById);
   });
 
   var summary = buildPurchaseDashboardSummary_(enrichedBills, rawPrs, payments, catalogs, policy);
@@ -2019,7 +2082,10 @@ function savePurchaseBillForUser(userProfile, payload) {
       var catalogPo = catalogs.poMap[poNorm];
       if (catalogPo) {
         poSourceType = catalogPo.sourceType;
-        poApprovedAmount = catalogPo.poAmount;
+        var explicitPoAmt = purchaseRound2_(Number(payload.poApprovedAmount));
+        poApprovedAmount = (poSourceType === 'PROJECTS_MASTER' && isFinite(explicitPoAmt) && explicitPoAmt > 0)
+          ? explicitPoAmt
+          : catalogPo.poAmount;
       } else {
         poSourceType = 'VERIFIED_EXTERNAL_PO';
         poApprovedAmount = purchaseRound2_(Number(payload.poApprovedAmount));
@@ -2167,6 +2233,13 @@ function savePurchaseBillForUser(userProfile, payload) {
       poApprovedAmount: poApprovedAmount,
       prId: prId,
       projectId: purchaseTrim_(payload.projectId),
+      projectName: (function() {
+        var pidTrim = purchaseTrim_(payload.projectId);
+        if (!pidTrim) return '';
+        var pNameTrim = purchaseTrim_(payload.projectName);
+        if (pNameTrim) return pNameTrim;
+        return (catalogs.projectById && catalogs.projectById[pidTrim]) ? (catalogs.projectById[pidTrim].projectName || '') : '';
+      })(),
       jobNumber: purchaseTrim_(payload.jobNumber),
       mouldNo: category === 'MOULD_COMPONENT' ? mouldNo : '',
       bomStableKey: purchaseTrim_(payload.bomStableKey),
