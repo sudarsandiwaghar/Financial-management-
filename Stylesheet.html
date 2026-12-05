@@ -2825,8 +2825,9 @@
   /* ─── Health & Telemetry View Specific Styles ──────────────────────── */
   .telemetry-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 20px;
+    align-items: stretch;
     margin-bottom: 28px;
   }
 
@@ -2834,8 +2835,11 @@
     background: var(--white);
     border: 1px solid var(--line);
     border-radius: 16px;
-    padding: 24px;
+    padding: 22px 24px;
     box-shadow: var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
   }
 
   .telemetry-card-title {
@@ -2844,7 +2848,7 @@
     color: var(--slate);
     text-transform: uppercase;
     letter-spacing: 0.08em;
-    margin-bottom: 12px;
+    margin-bottom: 14px;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -2853,27 +2857,57 @@
   .telemetry-card-body {
     font-size: 14px;
     color: var(--navy);
+    flex: 1;
   }
 
   .telemetry-row {
-    display: flex;
-    justify-content: space-between;
-    padding: 8px 0;
+    display: grid;
+    grid-template-columns: minmax(125px, 38%) minmax(0, 1fr);
+    align-items: start;
+    column-gap: 16px;
+    row-gap: 4px;
+    padding: 10px 0;
     border-bottom: 1px solid var(--soft-blue);
     font-size: 13px;
+    line-height: 1.45;
   }
 
   .telemetry-row:last-child {
     border-bottom: none;
+    padding-bottom: 2px;
   }
 
   .telemetry-label {
     color: var(--muted);
+    min-width: 0;
   }
 
   .telemetry-val {
     font-weight: 600;
     font-family: var(--font-mono);
+    min-width: 0;
+    text-align: right;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  @media (max-width: 820px) {
+    .telemetry-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @media (max-width: 480px) {
+    .telemetry-card {
+      padding: 18px 16px;
+    }
+    .telemetry-row {
+      grid-template-columns: 1fr;
+      gap: 3px;
+    }
+    .telemetry-val {
+      text-align: left;
+    }
   }
 
   /* ─── Responsive Adjustments for Mobile Sidebar ────────────────────── */
