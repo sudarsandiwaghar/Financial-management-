@@ -8806,9 +8806,8 @@ function renderDeptPrView(data) {
       html += '  <td><code>' + escapeHtml(r.prId) + '</code></td>';
       var isMultiItem = Array.isArray(r.items) && r.items.length > 1;
       var deptItemTitle = r.itemTitle || (isMultiItem ? (String(r.items[0].itemName || 'Item') + ' (+' + (r.items.length - 1) + ' more)') : '');
-      var deptItemBadge = isMultiItem ? (' <span class="pr-uom-badge">' + r.items.length + ' items</span>') : '';
       if (isMultiItem) {
-        html += '  <td><strong>' + escapeHtml(deptItemTitle) + '</strong>' + deptItemBadge + '</td>';
+        html += '  <td><strong>' + escapeHtml(deptItemTitle) + '</strong></td>';
       } else {
         html += '  <td><strong>' + escapeHtml(deptItemTitle) + '</strong><br><span style="font-size:11px;color:var(--slate);">' + escapeHtml(r.category) + (r.mouldNo ? (' · Mould: <code>' + escapeHtml(r.mouldNo) + '</code>') : '') + ' · ' + escapeHtml(r.specification || r.reason) + '</span></td>';
       }
@@ -10709,17 +10708,19 @@ function renderFinanceApprovalsWorkspaceView(data) {
   if (filteredItems.length === 0) {
     html += '<div class="empty-state-box" style="margin:24px auto;max-width:min(540px, calc(100% - 32px));"><div class="empty-state-title">Queue Empty</div><div class="empty-state-desc">No live records in this queue match your filters. Demo Sample PDFs are isolated in the Purchase Bills Demo tab.</div></div>';
   } else if (qKey === 'pr-review') {
-    html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>PR ID / Need By Date</th><th>Department / Requester</th><th>Item &amp; Spec</th><th>PO / Links</th><th style="text-align:right;">Estimate</th><th>Current Status</th><th>Next Action</th><th style="text-align:right;">Review / Actions</th></tr></thead><tbody>';
+    html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>PR ID / Need By Date</th><th>Department / Requester</th><th style="text-align:center;">Number of Items</th><th>PO / Links</th><th style="text-align:right;">Estimate</th><th>Current Status</th><th style="text-align:right;">Review / Actions</th></tr></thead><tbody>';
     filteredItems.forEach(function(pr) {
       var encPr = encodeURIComponent(pr.prId);
+      var numItems = (Array.isArray(pr.items) && pr.items.length > 0)
+        ? pr.items.length
+        : (Number(pr.itemCount) || (pr.itemTitle ? 1 : 0));
       html += '<tr>';
       html += '  <td><code>' + escapeHtml(pr.prId) + '</code><br><span style="font-size:11px;color:var(--slate);">Need: ' + escapeHtml(pr.neededByDate || '—') + '</span></td>';
       html += '  <td><strong>' + escapeHtml(pr.department) + '</strong><br><span style="font-size:11px;color:var(--slate);">' + escapeHtml(pr.requesterEmail) + '</span></td>';
-      html += '  <td><strong>' + escapeHtml(pr.itemTitle) + '</strong><br><span style="font-size:11px;color:var(--slate);">' + escapeHtml(pr.specification || pr.reason || '') + '</span></td>';
+      html += '  <td style="text-align:center;font-family:var(--font-mono);font-weight:700;">' + escapeHtml(String(numItems)) + '</td>';
       html += '  <td style="font-size:11px;">' + (pr.linkedPoRef ? ('PO: <code>' + escapeHtml(pr.linkedPoRef) + '</code>') : 'No PO yet') + (pr.mouldNo ? ('<br>Mould: <code>' + escapeHtml(pr.mouldNo) + '</code>') : '') + ((pr.linkedBillIds && pr.linkedBillIds.length) ? ('<br>Bills: ' + escapeHtml(pr.linkedBillIds.join(', '))) : '') + '</td>';
       html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + formatInr(pr.estimatedTotal || 0) + '</td>';
       html += '  <td><span class="bom-status-pill ' + getPrStatusPillClass(pr.status) + '">' + escapeHtml(pr.status) + '</span></td>';
-      html += '  <td style="font-size:11.5px;color:var(--slate);">' + escapeHtml(getFinancePrNextActionLabel(pr)) + '</td>';
       html += '  <td style="text-align:right;white-space:nowrap;">';
       if (pr.status === 'Submitted' || pr.status === 'Finance Review') {
         html += '    <button class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" onclick="openFinanceDecisionModal(\'PR\', decodeURIComponent(\'' + encPr + '\'), \'Approved\')">Approve</button> ';
