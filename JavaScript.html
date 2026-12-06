@@ -109,7 +109,7 @@ function renderAutoRefreshNoticeHtml(viewKey, retryFnName) {
     return '<div class="ktpl-refresh-bar is-loading" role="status"><div class="ktpl-refresh-spinner"></div><span>Refreshing latest records…</span></div>';
   }
   if (meta.lastError) {
-    return '<div class="ktpl-refresh-bar is-error" role="alert"><span><strong>Refresh failed:</strong> ' + escapeHtml(meta.lastError) + ' Showing last loaded records.</span><button type="button" class="button button-secondary button-sm" style="padding:3px 10px;font-size:11.5px;" onclick="' + escapeHtml(retryFnName) + '()">Retry</button></div>';
+    return '<div class="ktpl-refresh-bar is-error" role="alert"><span><strong>Refresh failed:</strong> ' + escapeHtml(meta.lastError) + ' Showing last loaded records.</span><button type="button" class="button button-secondary button-sm" style="padding:3px 10px;font-size:11.5px;" ' + ktplDataActionAttrs('retry-refresh', retryFnName) + '>Retry</button></div>';
   }
   return '';
 }
@@ -862,6 +862,12 @@ function showSignInError(code, message) {
 }
 
 function signOutToLanding() {
+  var tokenToRevoke = AppState.sessionToken;
+  if (tokenToRevoke && typeof google !== 'undefined' && google.script && google.script.run && typeof google.script.run.api_logout === 'function') {
+    try {
+      google.script.run.api_logout(tokenToRevoke);
+    } catch (e) {}
+  }
   AppState.user = null;
   AppState.overviewData = null;
   AppState.sessionToken = null;
@@ -1089,15 +1095,17 @@ function renderStyledFileUploadHtml(opts) {
   var initialName = String(opts.initialFileName || '').trim();
   var ariaLabel = String(opts.ariaLabel || buttonLabel);
   var styleAttr = opts.style ? (' style="' + escapeHtml(opts.style) + '"') : '';
-  var onChangeCode = 'syncKtplFileControlDisplay(this);' + (opts.onChange ? (' ' + opts.onChange) : '');
-  var displayText = initialName || emptyLabel;
-
   var html = '<label class="ktpl-file-control' + (initialName ? ' has-file' : '') + (opts.disabled ? ' is-disabled' : '') + '" for="' + escapeHtml(id) + '"' + styleAttr + '>';
   html += '<input type="file" id="' + escapeHtml(id) + '" class="ktpl-file-native"';
   if (accept) html += ' accept="' + escapeHtml(accept) + '"';
   if (opts.disabled) html += ' disabled';
   html += ' aria-label="' + escapeHtml(ariaLabel) + '"';
-  html += ' onchange="' + escapeHtml(onChangeCode) + '">';
+  if (opts.changeAction) {
+    html += ' ' + ktplDataEventAttrs('change', opts.changeAction, opts.arg0, opts.arg1, opts.arg2);
+  } else {
+    html += ' ' + ktplDataEventAttrs('change', 'sync-file-display');
+  }
+  html += '>';
   html += '<span class="ktpl-file-btn">' + KTPL_UPLOAD_ICON_SVG + '<span>' + escapeHtml(buttonLabel) + '</span></span>';
   html += '<span class="ktpl-file-name" id="' + escapeHtml(id + '-filename') + '" data-empty-label="' + escapeHtml(emptyLabel) + '" title="' + escapeHtml(initialName) + '">' + escapeHtml(displayText) + '</span>';
   html += '</label>';
@@ -1110,11 +1118,13 @@ function renderInlineFileUploadLabelHtml(opts) {
   var styleAttr = opts.style ? (' style="' + escapeHtml(opts.style) + '"') : '';
   var accept = String(opts.accept || '.pdf');
   var label = String(opts.label || 'Upload PDF');
-  var onChange = String(opts.onChange || '');
+  var changeAttrs = opts.changeAction
+    ? (' ' + ktplDataEventAttrs('change', opts.changeAction, opts.arg0, opts.arg1, opts.arg2))
+    : '';
   return '<label class="pb-inline-upload-label' + (opts.disabled ? ' is-disabled' : '') + '"' + styleAttr + '>' +
     KTPL_UPLOAD_ICON_SVG +
     '<span>' + escapeHtml(label) + '</span>' +
-    '<input' + idAttr + ' type="file" accept="' + escapeHtml(accept) + '" class="ktpl-file-native"' + (opts.disabled ? ' disabled' : '') + ' onchange="' + escapeHtml(onChange) + '">' +
+    '<input' + idAttr + ' type="file" accept="' + escapeHtml(accept) + '" class="ktpl-file-native"' + (opts.disabled ? ' disabled' : '') + changeAttrs + '>' +
     '</label>';
 }
 
@@ -1200,7 +1210,7 @@ function renderSidebarNav(accessibleDivisions) {
     var fullLabel = stripDivisionOrdinal(rawFullLabel);
     var displayLabel = stripDivisionOrdinal(SIDEBAR_DIVISION_LABELS[divKey] || fullLabel);
 
-    html += '<div class="sidebar-link" id="nav-item-' + divKey + '" onclick="navigateToDivision(\'' + divKey + '\')" title="' + escapeHtml(fullLabel) + '">';
+    html += '<div class="sidebar-link" id="nav-item-' + escapeHtml(divKey) + '" ' + ktplDataActionAttrs('nav-division', divKey) + ' title="' + escapeHtml(fullLabel) + '">';
     html += '  <span class="sidebar-link-icon">' + iconSvg + '</span>';
     html += '  <span class="sidebar-link-text">' + escapeHtml(displayLabel) + '</span>';
     html += '</div>';
@@ -1570,14 +1580,14 @@ function renderOverview(data) {
       ? rawDivLabel
       : (DIVISION_ORDER_NUMBERS[d.divisionKey] ? (DIVISION_ORDER_NUMBERS[d.divisionKey] + '. ' + stripDivisionOrdinal(rawDivLabel)) : rawDivLabel);
 
-    html += '<article class="service-card" data-division-key="' + escapeHtml(d.divisionKey) + '" onclick="navigateToDivision(\'' + escapeHtml(d.divisionKey) + '\')">';
+    html += '<article class="service-card" data-division-key="' + escapeHtml(d.divisionKey) + '" ' + ktplDataActionAttrs('nav-division', d.divisionKey) + '>';
     html += '  <div class="service-card-main">';
     html += '    <span class="service-icon" aria-hidden="true">' + iconSvg + '</span>';
     html += '    <div class="service-card-text">';
     html += '      <h3 class="service-card-title">' + escapeHtml(divTitle) + '</h3>';
     html += '    </div>';
     html += '  </div>';
-    html += '  <button type="button" class="service-action-link" onclick="event.stopPropagation(); navigateToDivision(\'' + escapeHtml(d.divisionKey) + '\')" aria-label="View ' + escapeHtml(divTitle) + '">View &rarr;</button>';
+    html += '  <button type="button" class="service-action-link" ' + ktplDataActionAttrs('nav-division', d.divisionKey, 'stop') + ' aria-label="View ' + escapeHtml(divTitle) + '">View &rarr;</button>';
     html += '</article>';
   }
 
@@ -1732,7 +1742,7 @@ function navigateToDivision(divisionKey) {
       renderDivisionLandingView(response.data);
     })
     .withFailureHandler(function(err) {
-      container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" style="width:36px;height:36px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 1 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div><div class="empty-state-title">Connection Failure</div><div class="empty-state-desc">' + escapeHtml(err.message) + '</div><button class="button button-secondary" onclick="navigateToDivision(\'' + divisionKey + '\')">Retry</button></div>';
+      container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" style="width:36px;height:36px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 1 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div><div class="empty-state-title">Connection Failure</div><div class="empty-state-desc">' + escapeHtml(err.message) + '</div><button type="button" class="button button-secondary" ' + ktplDataActionAttrs('nav-division', divisionKey) + '>Retry</button></div>';
       showToast('Error: ' + err.message, 'error');
     })
     .api_getDivisionFullView(divisionKey, AppState.sessionToken);
@@ -1809,7 +1819,7 @@ function renderDivisionLandingView(data) {
       for (var ai = 0; ai < focusActions.length; ai++) {
         var act = focusActions[ai];
         var btnCls = act.variant === 'primary' ? 'button button-primary button-sm division-focus-btn' : 'button button-secondary button-sm division-focus-btn';
-        html += '          <button type="button" class="' + btnCls + '" onclick="' + escapeHtml(act.onClick) + '">' + escapeHtml(act.label) + '</button>';
+        html += '          <button type="button" class="' + btnCls + '" ' + ktplDataActionAttrs('division-focus-action', act.id) + '>' + escapeHtml(act.label) + '</button>';
       }
       html += '        </div>';
     }
@@ -1859,7 +1869,7 @@ function renderDivisionLandingView(data) {
       var s = sheets[i];
       var colCount = Object.keys(s.columns || {}).length;
 
-      html += '<div class="sheet-card" data-sheet-name="' + escapeHtml(s.sheetName).toLowerCase() + '" onclick="navigateToSheet(\'' + escapeHtml(s.sheetName) + '\')">';
+      html += '<div class="sheet-card" data-sheet-name="' + escapeHtml(s.sheetName).toLowerCase() + '" ' + ktplDataActionAttrs('nav-sheet', s.sheetName) + '>';
       html += '  <div class="sheet-card-title">';
       html += '    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:16px;height:16px;display:inline-flex;vertical-align:-2px;margin-right:6px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>' + escapeHtml(s.sheetName);
       html += '  </div>';
@@ -2063,7 +2073,7 @@ function renderSalesProjectTracker(data) {
       html += '  <td><span class="bom-status-pill ' + (r.currentStatus === 'Hold' ? 'bom-pill-uncosted' : (r.currentStatus === 'Completed' || r.currentStatus === 'Closed' ? 'bom-pill-verified' : 'bom-pill-costed')) + '">' + escapeHtml(r.currentStatus) + '</span></td>';
       html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + escapeHtml(r.receivedInAdvancePct) + '</td>';
       html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + escapeHtml(r.balancePct) + '</td>';
-      html += '  <td style="text-align:right;white-space:nowrap;"><button type="button" class="button button-secondary button-sm" onclick="openSalesProjectTrackerModal(decodeURIComponent(\'' + encId + '\'))">Edit</button></td>';
+      html += '  <td style="text-align:right;white-space:nowrap;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-sales-tracker', r.trackerId) + '>Edit</button></td>';
       html += '</tr>';
     });
   }
@@ -2437,7 +2447,7 @@ function loadFinanceUtilizationAlerts(divisionKey, divisionLabel) {
     if (!isCompleted && container && !AppState.financeAlertsCache[divKey]) {
       container.innerHTML = '<div style="padding:14px 18px;background:var(--surface-subtle);border:1px solid var(--line);border-radius:10px;font-size:13px;color:var(--slate);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">' +
         '<div><strong>Alert Status:</strong> Taking longer than expected to sync live sheet data.</div>' +
-        '<button class="button button-secondary button-sm" onclick="loadFinanceUtilizationAlerts(\'' + escapeHtml(divKey) + '\', \'' + escapeHtml(divLabel) + '\')">Retry</button>' +
+        '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('load-alerts', divKey, divLabel) + '>Retry</button>' +
       '</div>';
     }
   }, 7000);
@@ -2669,7 +2679,7 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
         } else {
           var pctCls = highestReached >= 95 ? 'alert-thresh-pct is-stop' : 'alert-thresh-pct';
           html += '<div class="alert-thresh-summary">';
-          html += '<button type="button" class="' + pctCls + '" title="Highest reached threshold: ' + highestReached + '%" onclick="openSmsPreviewModal(\'' + escapeHtml(o.orderRef) + '\', ' + highestReached + ')">' + highestReached + '%</button>';
+          html += '<button type="button" class="' + pctCls + '" title="Highest reached threshold: ' + highestReached + '%" ' + ktplDataActionAttrs('open-sms-preview', o.orderRef, highestReached) + '>' + highestReached + '%</button>';
           html += '</div>';
         }
         html += '  </td>';
@@ -2684,7 +2694,7 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
 
         html += '  <td>';
         var highestThresh = (o.thresholdsReached && o.thresholdsReached.length > 0) ? o.thresholdsReached[o.thresholdsReached.length - 1] : 20;
-        html += '    <button class="button button-sm button-secondary" onclick="openSmsPreviewModal(\'' + escapeHtml(o.orderRef) + '\', ' + highestThresh + ')" style="padding:3px 8px;font-size:11px;display:inline-flex;align-items:center;gap:4px;" title="View in-app alert message for this order">';
+        html += '    <button type="button" class="button button-sm button-secondary" ' + ktplDataActionAttrs('open-sms-preview', o.orderRef, highestThresh) + ' style="padding:3px 8px;font-size:11px;display:inline-flex;align-items:center;gap:4px;" title="View in-app alert message for this order">';
         html += '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:11px;height:11px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
         html += '      <span>View Alert</span>';
         html += '    </button>';
@@ -3094,7 +3104,7 @@ function renderSheetTable(sheetName, data) {
     var labelText = colName.replace(/_/g, ' ');
 
     html += '<div class="filter-select-wrap">';
-    html += '  <select class="filter-select" onchange="handleCategoryFilterChange(\'' + escapeHtml(colName) + '\', this.value)" title="Filter by ' + escapeHtml(labelText) + '">';
+    html += '  <select class="filter-select" ' + ktplDataEventAttrs('change', 'category-filter', colName) + ' title="Filter by ' + escapeHtml(labelText) + '">';
     html += '    <option value="">All ' + escapeHtml(labelText) + '</option>';
     for (var o = 0; o < options.length; o++) {
       var optVal = options[o];
@@ -3111,9 +3121,9 @@ function renderSheetTable(sheetName, data) {
     var dateCol = data.detectedDateColumn;
     html += '<div class="filter-date-box" title="Filter by ' + escapeHtml(dateCol) + '">';
     html += '  <span style="color:var(--muted);font-weight:600;">' + escapeHtml(dateCol) + ':</span>';
-    html += '  <input type="date" class="filter-date-input" id="filter-date-from" value="' + escapeHtml(AppState.tableParams.dateFrom || '') + '" onchange="handleDateChange(\'' + escapeHtml(dateCol) + '\')" title="Start Date">';
+    html += '  <input type="date" class="filter-date-input" id="filter-date-from" value="' + escapeHtml(AppState.tableParams.dateFrom || '') + '" ' + ktplDataEventAttrs('change', 'date-filter', dateCol) + ' title="Start Date">';
     html += '  <span style="color:var(--muted);">to</span>';
-    html += '  <input type="date" class="filter-date-input" id="filter-date-to" value="' + escapeHtml(AppState.tableParams.dateTo || '') + '" onchange="handleDateChange(\'' + escapeHtml(dateCol) + '\')" title="End Date">';
+    html += '  <input type="date" class="filter-date-input" id="filter-date-to" value="' + escapeHtml(AppState.tableParams.dateTo || '') + '" ' + ktplDataEventAttrs('change', 'date-filter', dateCol) + ' title="End Date">';
     html += '</div>';
   }
 
@@ -3136,7 +3146,7 @@ function renderSheetTable(sheetName, data) {
       var aVal = AppState.tableParams.filters[aCol];
       if (aVal && String(aVal).trim().length > 0) {
         activeFiltersCount++;
-        chipsHtml += '<span class="filter-chip">' + escapeHtml(aCol.replace(/_/g, ' ')) + ': <strong>' + escapeHtml(aVal) + '</strong> <span class="filter-chip-remove" onclick="removeCategoryFilter(\'' + escapeHtml(aCol) + '\')" title="Remove filter">✕</span></span>';
+        chipsHtml += '<span class="filter-chip">' + escapeHtml(aCol.replace(/_/g, ' ')) + ': <strong>' + escapeHtml(aVal) + '</strong> <span class="filter-chip-remove" ' + ktplDataActionAttrs('remove-category-filter', aCol) + ' title="Remove filter">✕</span></span>';
       }
     }
   }
@@ -3166,7 +3176,7 @@ function renderSheetTable(sheetName, data) {
   for (var h = 0; h < headers.length; h++) {
     var isSorted = (AppState.tableParams.sortBy === headers[h]);
     var sortIcon = isSorted ? (AppState.tableParams.sortDir === 'desc' ? ' ▼' : ' ▲') : '';
-    html += '<th onclick="handleSort(\'' + escapeHtml(headers[h]) + '\')">' + escapeHtml(headers[h]) + sortIcon + '</th>';
+    html += '<th ' + ktplDataActionAttrs('sort-col', headers[h]) + '>' + escapeHtml(headers[h]) + sortIcon + '</th>';
   }
   html += '    </tr></thead>';
   html += '    <tbody>';
@@ -3749,12 +3759,12 @@ function renderAdminUserAssignments(response) {
     html += '  <td>' + statusDisplay + '</td>';
     html += '  <td style="text-align:right;white-space:nowrap;">';
     if (!isPlaceholder) {
-      html += '    <button class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;margin-right:6px;" onclick="editAdminUser(\'' + escapeHtml(u.email) + '\', \'' + escapeHtml(u.divisionKey || '') + '\', \'' + escapeHtml(u.role || 'DEPARTMENT_HEAD') + '\', \'' + escapeHtml(u.status || 'ACTIVE') + '\')">Edit</button>';
+      html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;margin-right:6px;" ' + ktplDataActionAttrs('edit-admin-user', u.email, u.divisionKey || '', u.role || 'DEPARTMENT_HEAD', u.status || 'ACTIVE') + '>Edit</button>';
       if (!isSuperAdmin) {
-        html += '    <button class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;color:var(--crimson);border-color:var(--red-border);" onclick="deleteAdminUser(\'' + escapeHtml(u.email) + '\')">✕ Remove</button>';
+        html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;color:var(--crimson);border-color:var(--red-border);" ' + ktplDataActionAttrs('delete-admin-user', u.email) + '>✕ Remove</button>';
       }
     } else {
-      html += '    <button class="button button-primary button-sm" style="padding:4px 10px;font-size:11.5px;" onclick="assignPlaceholderDivision(\'' + escapeHtml(u.divisionKey || '') + '\')">+ Assign Email</button>';
+      html += '    <button type="button" class="button button-primary button-sm" style="padding:4px 10px;font-size:11.5px;" ' + ktplDataActionAttrs('assign-placeholder-div', u.divisionKey || '') + '>+ Assign Email</button>';
     }
     html += '  </td>';
     html += '</tr>';
@@ -4097,7 +4107,7 @@ function renderRealProjectsDashboard(data) {
   for (var stIdx = 0; stIdx < statusTabs.length; stIdx++) {
     var tab = statusTabs[stIdx];
     var isAct = ProjectCostState.status === tab.key ? ' active' : '';
-    html += '          <button type="button" class="filter-pill-tab' + isAct + '" data-pcc-status="' + tab.key + '" onclick="setProjectStatusFilter(\'' + tab.key + '\')">' + escapeHtml(tab.label) + '</button>';
+    html += '          <button type="button" class="filter-pill-tab' + isAct + '" data-pcc-status="' + escapeHtml(tab.key) + '" ' + ktplDataActionAttrs('set-project-status', tab.key) + '>' + escapeHtml(tab.label) + '</button>';
   }
   html += '        </div>';
   html += '      </div>';
@@ -4318,13 +4328,13 @@ function renderProjectDetailPage(p) {
   html += '  </div>';
   html += '  <div class="view-header-actions" style="display:flex;gap:8px;flex-wrap:wrap;">';
   if (canSeeFull) {
-    html += '    <button class="button button-secondary button-sm" onclick="openCreateEditProjectModal(\'' + escapeHtml(p.projectId) + '\')">Edit Details</button>';
+    html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-create-edit-project', p.projectId) + '>Edit Details</button>';
   }
-  html += '    <button class="button button-secondary button-sm" onclick="exportProjectCostCsv(\'' + escapeHtml(p.projectId) + '\', \'SHARE_SAFE\')">Export Share-Safe CSV</button>';
+  html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('export-project-csv', p.projectId, 'SHARE_SAFE') + '>Export Share-Safe CSV</button>';
   if (canSeeFull) {
-    html += '    <button class="button button-secondary button-sm" onclick="exportProjectCostCsv(\'' + escapeHtml(p.projectId) + '\', \'FINANCE_INTERNAL\')" title="Finance &amp; Admin only: includes Full Budget">Export Finance Internal CSV</button>';
-    html += '    <button class="button button-secondary button-sm" onclick="openCreateManualAlertModal(\'' + escapeHtml(p.projectId) + '\')">+ Manual Alert</button>';
-    html += '    <button class="button button-secondary button-sm" style="color:var(--crimson);border-color:var(--red-border);" onclick="openDeleteProjectConfirmModal(\'' + escapeHtml(p.projectId) + '\', \'' + escapeHtml(p.projectName) + '\')">Delete Project</button>';
+    html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('export-project-csv', p.projectId, 'FINANCE_INTERNAL') + ' title="Finance &amp; Admin only: includes Full Budget">Export Finance Internal CSV</button>';
+    html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-manual-alert', p.projectId) + '>+ Manual Alert</button>';
+    html += '    <button type="button" class="button button-secondary button-sm" style="color:var(--crimson);border-color:var(--red-border);" ' + ktplDataActionAttrs('open-delete-project', p.projectId, p.projectName) + '>Delete Project</button>';
   }
   html += '  </div>';
   html += '</div>';
@@ -4427,7 +4437,7 @@ function renderProjectDetailPage(p) {
   if (dTab === 'ALERTS') {
     html += '<div style="padding:18px;">';
     if (canSeeFull) {
-      html += '<div style="display:flex;justify-content:flex-end;margin-bottom:12px;"><button class="button button-primary button-sm" onclick="openCreateManualAlertModal(\'' + escapeHtml(p.projectId) + '\')">+ Create Manual Alert for ' + escapeHtml(p.projectId) + '</button></div>';
+      html += '<div style="display:flex;justify-content:flex-end;margin-bottom:12px;"><button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-manual-alert', p.projectId) + '>+ Create Manual Alert for ' + escapeHtml(p.projectId) + '</button></div>';
     }
     if (!p.alerts || p.alerts.length === 0) {
       html += '<div class="alerts-empty-state"><div class="alerts-empty-title">No Alerts for ' + escapeHtml(p.projectId) + '</div><div class="alerts-empty-desc">No PO thresholds have been crossed and no manual alerts posted on this project yet.</div></div>';
@@ -4612,7 +4622,7 @@ function openUploadProjectsModal() {
   html += '  Upload a <strong>CSV</strong>, <strong>Excel (.xlsx / .xls)</strong>, or <strong>PDF</strong> file. Records are matched by <strong>Project ID</strong>. Nothing is changed in the table until you review and confirm.';
   html += '</p>';
   html += '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px;">';
-  html += '  ' + renderStyledFileUploadHtml({ id: 'proj-upload-input', accept: '.csv,.xlsx,.xls,.pdf', style: 'flex:1;min-width:240px;max-width:400px;', ariaLabel: 'Upload Projects File (.csv, .xlsx, .xls, or .pdf)', emptyLabel: 'No file chosen (.csv, .xlsx, .xls, .pdf)', onChange: 'handleProjectFileSelected(event)' });
+  html += '  ' + renderStyledFileUploadHtml({ id: 'proj-upload-input', accept: '.csv,.xlsx,.xls,.pdf', style: 'flex:1;min-width:240px;max-width:400px;', ariaLabel: 'Upload Projects File (.csv, .xlsx, .xls, or .pdf)', emptyLabel: 'No file chosen (.csv, .xlsx, .xls, .pdf)', changeAction: 'proj-upload-select' });
   html += '  <button type="button" id="btn-review-import" class="button button-primary button-sm" style="min-height:42px;" onclick="reviewProjectImport()" disabled>Review Import</button>';
   html += '</div>';
   html += '<div id="proj-upload-status" style="display:none;font-size:12.5px;margin-bottom:12px;padding:10px 12px;border-radius:8px;"></div>';
@@ -4639,11 +4649,27 @@ function setProjectUploadStatus(msg, type) {
   box.innerHTML = msg;
 }
 
+var KTPL_TRUSTED_SCRIPT_PREFIXES = [
+  'https://cdn.jsdelivr.net/',
+  'https://cdnjs.cloudflare.com/'
+];
+var KTPL_TRUSTED_CDN_INTEGRITY_MAP = {};
+
 function loadExternalScriptOnce(src, globalCheckFn) {
   return new Promise(function(resolve, reject) {
     if (globalCheckFn()) { resolve(); return; }
+    var trusted = KTPL_TRUSTED_SCRIPT_PREFIXES.some(function(p) { return String(src || '').indexOf(p) === 0; });
+    if (!trusted) {
+      reject(new Error('Untrusted external script origin blocked: ' + src));
+      return;
+    }
     var s = document.createElement('script');
     s.src = src;
+    s.crossOrigin = 'anonymous';
+    s.referrerPolicy = 'no-referrer';
+    if (KTPL_TRUSTED_CDN_INTEGRITY_MAP[src]) {
+      s.integrity = KTPL_TRUSTED_CDN_INTEGRITY_MAP[src];
+    }
     s.onload = function() { resolve(); };
     s.onerror = function() { reject(new Error('Failed to load parser library: ' + src)); };
     document.head.appendChild(s);
@@ -5282,7 +5308,7 @@ function renderPccTableRowsHtml(projects, canSeeFull, hasActiveProjectFilters) {
     var pct = Number(p.utilizationPct || 0);
     var fillColor = p.hardStopActive ? '#dc2626' : (pct >= 90 ? '#ea580c' : (pct >= 80 ? '#f59e0b' : (pct >= 60 ? '#eab308' : '#10b981')));
 
-    html += '<tr class="' + (p.hardStopActive ? 'row-stopped' : '') + '" style="cursor:pointer;" onclick="navigateToProjectDetail(\'' + escapeHtml(p.projectId) + '\')">';
+    html += '<tr class="' + (p.hardStopActive ? 'row-stopped' : '') + '" style="cursor:pointer;" ' + ktplDataActionAttrs('nav-project-detail', p.projectId) + '>';
     html += '  <td class="pcc-col-proj">';
     html += '    <div class="pcc-proj-cell">';
     html += '      <span class="pcc-proj-id">' + escapeHtml(p.projectName || p.projectId) + '</span>';
@@ -5327,12 +5353,12 @@ function renderPccTableRowsHtml(projects, canSeeFull, hasActiveProjectFilters) {
     html += '  </td>';
     html += '  <td class="pcc-col-center" style="white-space:nowrap;">' + (p.hardStopActive ? '<span class="stop-badge stop-active">95% STOP</span>' : '<span class="stop-badge stop-normal">Open</span>') + '</td>';
     html += '  <td class="pcc-col-actual" style="font-family:var(--font-mono);"><strong>' + formatInr(p.totalActualCost) + '</strong></td>';
-    html += '  <td class="pcc-col-actions" onclick="event.stopPropagation();">';
+    html += '  <td class="pcc-col-actions" data-ktpl-stop="1">';
     html += '    <div class="pcc-actions-group">';
-    html += '      <button class="button button-primary button-sm" onclick="navigateToProjectDetail(\'' + escapeHtml(p.projectId) + '\')">Open Page →</button>';
+    html += '      <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('nav-project-detail', p.projectId) + '>Open Page →</button>';
     if (canSeeFull) {
-      html += '      <button class="button button-secondary button-sm" onclick="openCreateEditProjectModal(\'' + escapeHtml(p.projectId) + '\')">Edit</button>';
-      html += '      <button class="button button-secondary button-sm" style="color:var(--crimson);border-color:var(--red-border);" onclick="openDeleteProjectConfirmModal(\'' + escapeHtml(p.projectId) + '\', \'' + escapeHtml(p.projectName) + '\')">Delete</button>';
+      html += '      <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-create-edit-project', p.projectId) + '>Edit</button>';
+      html += '      <button type="button" class="button button-secondary button-sm" style="color:var(--crimson);border-color:var(--red-border);" ' + ktplDataActionAttrs('open-delete-project', p.projectId, p.projectName) + '>Delete</button>';
     }
     html += '    </div>';
     html += '  </td>';
@@ -5909,7 +5935,7 @@ function openDeleteProjectConfirmModal(projectId, projectName) {
   html += '<div id="del-proj-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
   html += '<div style="display:flex;justify-content:flex-end;gap:8px;">';
   html += '  <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Cancel</button>';
-  html += '  <button type="button" id="btn-confirm-del-proj" class="button button-primary button-sm" style="background:#dc2626;border-color:#dc2626;" onclick="submitDeleteProject(\'' + escapeHtml(projectId) + '\')">Yes, Delete Project</button>';
+  html += '  <button type="button" id="btn-confirm-del-proj" class="button button-primary button-sm" style="background:#dc2626;border-color:#dc2626;" ' + ktplDataActionAttrs('submit-delete-project', projectId) + '>Yes, Delete Project</button>';
   html += '</div>';
   openMouldModalShell(html, '520px');
 }
@@ -6216,7 +6242,7 @@ function renderBomCostingView(data) {
   var bomMetaHtml = bomMetaParts.join(' · ');
   var bomActionsHtml = '';
   if (wb.spreadsheetUrl) {
-    bomActionsHtml += '<a href="' + escapeHtml(wb.spreadsheetUrl) + '" target="_blank" rel="noopener noreferrer" class="button button-secondary button-sm">Open Source Workbook ↗</a>';
+    bomActionsHtml += renderSafeExternalLinkHtml(wb.spreadsheetUrl, 'Open Source Workbook ↗', 'button button-secondary button-sm');
   }
   bomActionsHtml += '<button type="button" class="button button-primary button-sm" onclick="openAddBomValidationOptionModal()">+ Add Approved List Option</button>';
   html += renderCompactExpandHeaderHtml({
@@ -6342,7 +6368,7 @@ function renderBomCostingView(data) {
       html += '  <td><span class="bom-status-pill ' + costPillClass + '">' + escapeHtml(row.costingStatus || 'UNCOSTED') + '</span></td>';
       html += '  <td><span class="bom-status-pill ' + appPillClass + '">' + escapeHtml(row.approvalStatus || 'Pending') + '</span></td>';
       html += '  <td><span class="bom-status-pill ' + ocrPillClass + '">' + escapeHtml(row.ocrStatus || '—') + '</span></td>';
-      html += '  <td style="text-align:right;white-space:nowrap;"><button class="button button-secondary button-sm" style="padding:4px 10px;font-size:11px;" onclick="openBomItemEditModal(decodeURIComponent(\'' + encodedKey + '\'))">Cost / Details</button></td>';
+      html += '  <td style="text-align:right;white-space:nowrap;"><button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11px;" ' + ktplDataActionAttrs('open-bom-edit', row.stableKey) + '>Cost / Details</button></td>';
       html += '</tr>';
     }
     html += '      </tbody></table>';
@@ -6469,12 +6495,12 @@ function openBomItemEditModal(stableKey) {
 
   // Editable Finance fields
   html += '<div id="bom-edit-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
-  html += '<form onsubmit="event.preventDefault(); submitBomItemCostingEdit(decodeURIComponent(\'' + encodedKey + '\'));">';
+  html += '<form ' + ktplDataEventAttrs('submit', 'submit-bom-edit', row.stableKey) + '>';
   html += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:12px;">';
-  html += '    <div class="form-group"><label>Finance Unit Rate</label><input id="bom-edit-rate" type="number" step="0.01" min="0" class="form-control" value="' + (row.unitRate !== null && row.unitRate !== undefined ? escapeHtml(row.unitRate) : '') + '" oninput="updateBomEditModalCostPreview(decodeURIComponent(\'' + encodedKey + '\'))"></div>';
+  html += '    <div class="form-group"><label>Finance Unit Rate</label><input id="bom-edit-rate" type="number" step="0.01" min="0" class="form-control" value="' + (row.unitRate !== null && row.unitRate !== undefined ? escapeHtml(row.unitRate) : '') + '" ' + ktplDataEventAttrs('input', 'bom-cost-preview', row.stableKey) + '></div>';
   html += '    <div class="form-group"><label>Currency</label><select id="bom-edit-currency" class="form-control">' + buildBomSelectOptionsHtml(dd.currencies || [], row.currency || 'INR', '-- Currency --') + '</select></div>';
-  html += '    <div class="form-group"><label>Pricing Basis / UOM</label><select id="bom-edit-uom" class="form-control" onchange="updateBomEditModalCostPreview(decodeURIComponent(\'' + encodedKey + '\'))">' + buildBomSelectOptionsHtml(dd.pricingUoms || [], row.pricingUom || '', '-- Select UOM --') + '</select></div>';
-  html += '    <div class="form-group"><label>Conversion Factor (UOM per Qty)</label><input id="bom-edit-conv" type="number" step="0.0001" min="0.0001" class="form-control" value="' + (row.conversionFactor !== null && row.conversionFactor !== undefined ? escapeHtml(row.conversionFactor) : '') + '" placeholder="Required for PER_KG / PER_MM / etc." oninput="updateBomEditModalCostPreview(decodeURIComponent(\'' + encodedKey + '\'))"></div>';
+  html += '    <div class="form-group"><label>Pricing Basis / UOM</label><select id="bom-edit-uom" class="form-control" ' + ktplDataEventAttrs('change', 'bom-cost-preview', row.stableKey) + '>' + buildBomSelectOptionsHtml(dd.pricingUoms || [], row.pricingUom || '', '-- Select UOM --') + '</select></div>';
+  html += '    <div class="form-group"><label>Conversion Factor (UOM per Qty)</label><input id="bom-edit-conv" type="number" step="0.0001" min="0.0001" class="form-control" value="' + (row.conversionFactor !== null && row.conversionFactor !== undefined ? escapeHtml(row.conversionFactor) : '') + '" placeholder="Required for PER_KG / PER_MM / etc." ' + ktplDataEventAttrs('input', 'bom-cost-preview', row.stableKey) + '></div>';
   html += '    <div class="form-group"><label>Supplier or Quote Reference</label><input id="bom-edit-supplier" class="form-control" value="' + escapeHtml(row.supplierRef || '') + '" placeholder="Supplier / RFQ / Quote #"></div>';
   html += '    <div class="form-group"><label>Approval Status</label><select id="bom-edit-approval" class="form-control">' + buildBomSelectOptionsHtml(dd.approvalStatuses || [], row.approvalStatus || 'Pending', '-- Status --') + '</select></div>';
   html += '    <div class="form-group"><label>Approved By</label><input id="bom-edit-approved-by" class="form-control" value="' + escapeHtml(row.approvedBy || '') + '" placeholder="Finance approver email/name"></div>';
@@ -6986,21 +7012,23 @@ function renderPurchaseBillsTableHtml_(rows, opts) {
       html += '<div style="font-size:10px;color:var(--slate);">No verified GST doc</div>';
     }
     if (b.gstCertificateUrl) {
-      html += '<div><a href="' + escapeHtml(b.gstCertificateUrl) + '" target="_blank" rel="noopener noreferrer">GST PDF ↗</a></div>';
+      html += '<div>' + renderSafeExternalLinkHtml(b.gstCertificateUrl, 'GST PDF ↗') + '</div>';
     }
     if (!isLocked) {
       html += renderInlineFileUploadLabelHtml({
         style: 'margin-top:3px;',
         label: b.gstCertificateUrl ? 'Replace GST PDF' : 'Upload GST PDF',
         accept: '.pdf',
-        onChange: 'handleRegisterBillCertUpload(this, decodeURIComponent(\'' + encId + '\'), \'GST\')'
+        changeAction: 'register-bill-cert-upload',
+        arg0: b.billId,
+        arg1: 'GST'
       });
     }
     html += '  </td>';
     // 7. MSME Certificate
     html += '  <td style="font-size:11px;">';
     if (b.msmeCertificateUrl) {
-      html += '<div><a href="' + escapeHtml(b.msmeCertificateUrl) + '" target="_blank" rel="noopener noreferrer">MSME PDF ↗</a></div>';
+      html += '<div>' + renderSafeExternalLinkHtml(b.msmeCertificateUrl, 'MSME PDF ↗') + '</div>';
     } else {
       html += '<span style="color:var(--slate);">—</span>';
     }
@@ -7009,12 +7037,14 @@ function renderPurchaseBillsTableHtml_(rows, opts) {
         style: 'margin-top:3px;',
         label: b.msmeCertificateUrl ? 'Replace MSME PDF' : 'Upload MSME PDF',
         accept: '.pdf',
-        onChange: 'handleRegisterBillCertUpload(this, decodeURIComponent(\'' + encId + '\'), \'MSME\')'
+        changeAction: 'register-bill-cert-upload',
+        arg0: b.billId,
+        arg1: 'MSME'
       }) + '</div>';
     }
     html += '  </td>';
     // 8. Web Link
-    html += '  <td style="font-size:11px;">' + (linkHref ? ('<a href="' + escapeHtml(linkHref) + '" target="_blank" rel="noopener noreferrer">Open Link ↗</a>') : '—') + '</td>';
+    html += '  <td style="font-size:11px;">' + (linkHref ? renderSafeExternalLinkHtml(linkHref, 'Open Link ↗') : '—') + '</td>';
     // 9. PO / PR Link
     var poLiveRefAmt = b.poApprovedAmountLive !== undefined ? b.poApprovedAmountLive : (b.poApprovedAmount || 0);
     var poBilledAmt = b.poBilledToDate !== undefined ? b.poBilledToDate : (b.totalAmount || 0);
@@ -7030,7 +7060,7 @@ function renderPurchaseBillsTableHtml_(rows, opts) {
     // 14. Review Status
     html += '  <td>' + renderPurchaseBillReviewBadgeHtml(b) + '</td>';
     // Row-level Review action control (not a 15th attribute)
-    html += '  <td style="text-align:right;white-space:nowrap;"><button class="button button-primary button-sm" style="padding:4px 10px;font-size:11px;" onclick="openPurchaseBillDetailModal(decodeURIComponent(\'' + encId + '\'), ' + (isDemo ? 'true' : 'false') + ')">Review</button></td>';
+    html += '  <td style="text-align:right;white-space:nowrap;"><button type="button" class="button button-primary button-sm" style="padding:4px 10px;font-size:11px;" ' + ktplDataActionAttrs('open-pb-detail', b.billId, isDemo ? '1' : '0') + '>Review</button></td>';
     html += '</tr>';
   });
   html += '</tbody></table></div>';
@@ -7223,7 +7253,7 @@ function renderPurchaseBillsWorkspaceView(data) {
       html += '<div class="bom-project-link-card" style="margin-top:14px;">';
       html += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">';
       html += '    <div><span class="bom-status-pill bom-pill-uncosted">DEMO PR / NOT POSTED</span> <strong>' + escapeHtml(dpr.prId + ' (' + dpr.prNumberDisplay + ') — ' + dpr.itemTitle) + '</strong><br><span style="font-size:12px;color:var(--slate);">Source: ' + escapeHtml(dpr.sourceFileName + ' ' + dpr.sourcePageRefs) + ' · Dept OCR Candidate: <code>' + escapeHtml(dpr.departmentOcrCandidate || '?') + '</code> · Resolved Dept: <strong>' + escapeHtml(dpr.department || 'Unconfirmed — Requires Finance Review') + '</strong> · PO Status: ' + escapeHtml(dpr.poStatusNote) + '</span></div>';
-      html += '    <button class="button button-secondary button-sm" onclick="openOcrFieldCorrectionModal(\'PR\', decodeURIComponent(\'' + encPr + '\'), \'department\', true)">Confirm PR Department</button>';
+      html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-ocr-correction', 'PR', dpr.prId, 'department', '1') + '>Confirm PR Department</button>';
       html += '  </div>';
       html += '</div>';
     });
@@ -7255,7 +7285,7 @@ function renderPurchaseBillsWorkspaceView(data) {
         html += '  <td style="text-align:right;font-family:var(--font-mono);">' + formatInr(r.estimatedTotal || 0) + '</td>';
         html += '  <td style="font-size:11px;">' + (r.linkedPoRef ? ('PO: <code>' + escapeHtml(r.linkedPoRef) + '</code> (' + formatInr(r.poCommittedAmount || 0) + ')') : 'No PO yet') + ((r.linkedBillIds && r.linkedBillIds.length) ? ('<br>Bills: ' + escapeHtml(r.linkedBillIds.join(', ')) + ' (' + formatInr(r.billedAmountTotal || 0) + ')') : '') + '</td>';
         html += '  <td><span class="bom-status-pill ' + getPrStatusPillClass(r.status) + '">' + escapeHtml(r.status) + '</span>' + (r.returnNote ? ('<br><span style="font-size:10.5px;color:#9a3412;">' + escapeHtml(r.returnNote) + '</span>') : '') + '</td>';
-        html += '  <td style="text-align:right;white-space:nowrap;"><button class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" onclick="openPrDetailReviewModal(decodeURIComponent(\'' + encPr + '\'))">Review / Workflow</button></td>';
+        html += '  <td style="text-align:right;white-space:nowrap;"><button type="button" class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" ' + ktplDataActionAttrs('open-pr-detail-review', r.prId) + '>Review / Workflow</button></td>';
         html += '</tr>';
       });
       html += '  </tbody></table></div>';
@@ -7657,7 +7687,7 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '  <button onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   html += '</div>';
   html += '<div id="pb-form-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
-  html += '<form id="pb-create-edit-form" onsubmit="event.preventDefault(); submitPurchaseBillForm(\'' + escapeHtml(billId || '') + '\');">';
+  html += '<form id="pb-create-edit-form" ' + ktplDataEventAttrs('submit', 'submit-pb-form', billId || '') + '>';
   html += '  <input id="pbf-paid-readonly" type="hidden" value="' + defPaidAmt + '">';
   html += '  <input id="pbf-mouldno" type="hidden" value="' + escapeHtml(defMouldNo) + '">';
   html += '  <input id="pbf-bomkey" type="hidden" value="' + escapeHtml(defBomKey) + '">';
@@ -7710,9 +7740,9 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '        <input id="pbf-gst-url" class="form-control" style="flex:1;min-width:140px;font-size:11.5px;" value="' + escapeHtml(defGstUrl) + '" placeholder="GST Certificate PDF Drive URL" oninput="refreshPurchaseCertPreview(\'pbf-gst\', \'GST PDF\')">';
   html += '        <input id="pbf-gst-id" type="hidden" value="' + escapeHtml(defGstId) + '">';
   html += '        <input id="pbf-gst-name" type="hidden" value="' + escapeHtml(defGstName) + '">';
-  html += '        ' + renderInlineFileUploadLabelHtml({ id: 'pbf-gst-file', label: 'Upload GST PDF', accept: '.pdf', onChange: 'handlePurchaseFileUpload(this, \'pbf-gst\', \'BILL\')' });
+  html += '        ' + renderInlineFileUploadLabelHtml({ id: 'pbf-gst-file', label: 'Upload GST PDF', accept: '.pdf', changeAction: 'purchase-file-upload', arg0: 'pbf-gst', arg1: 'BILL' });
   html += '      </div>';
-  html += '      <div id="pbf-gst-preview" style="font-size:11px;margin-top:4px;">' + (defGstUrl ? ('<a href="' + escapeHtml(defGstUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(defGstName || 'View GST PDF ↗') + '</a>') : '<span style="color:var(--slate);">No GST PDF attached</span>') + '</div>';
+  html += '      <div id="pbf-gst-preview" style="font-size:11px;margin-top:4px;">' + (defGstUrl ? renderSafeExternalLinkHtml(defGstUrl, defGstName || 'View GST PDF ↗') : '<span style="color:var(--slate);">No GST PDF attached</span>') + '</div>';
   html += '    </div>';
 
   // 7. MSME Certificate
@@ -7722,9 +7752,9 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '        <input id="pbf-msme-url" class="form-control" style="flex:1;min-width:140px;font-size:11.5px;" value="' + escapeHtml(defMsmeUrl) + '" placeholder="MSME Certificate PDF Drive URL" oninput="refreshPurchaseCertPreview(\'pbf-msme\', \'MSME PDF\')">';
   html += '        <input id="pbf-msme-id" type="hidden" value="' + escapeHtml(defMsmeId) + '">';
   html += '        <input id="pbf-msme-name" type="hidden" value="' + escapeHtml(defMsmeName) + '">';
-  html += '        ' + renderInlineFileUploadLabelHtml({ id: 'pbf-msme-file', label: 'Upload MSME PDF', accept: '.pdf', onChange: 'handlePurchaseFileUpload(this, \'pbf-msme\', \'BILL\')' });
+  html += '        ' + renderInlineFileUploadLabelHtml({ id: 'pbf-msme-file', label: 'Upload MSME PDF', accept: '.pdf', changeAction: 'purchase-file-upload', arg0: 'pbf-msme', arg1: 'BILL' });
   html += '      </div>';
-  html += '      <div id="pbf-msme-preview" style="font-size:11px;margin-top:4px;">' + (defMsmeUrl ? ('<a href="' + escapeHtml(defMsmeUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(defMsmeName || 'View MSME PDF ↗') + '</a>') : '<span style="color:var(--slate);">No MSME PDF attached</span>') + '</div>';
+  html += '      <div id="pbf-msme-preview" style="font-size:11px;margin-top:4px;">' + (defMsmeUrl ? renderSafeExternalLinkHtml(defMsmeUrl, defMsmeName || 'View MSME PDF ↗') : '<span style="color:var(--slate);">No MSME PDF attached</span>') + '</div>';
   html += '    </div>';
 
   // 8. Web Link
@@ -7735,7 +7765,7 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '        <input id="pbf-att-url" type="hidden" value="' + escapeHtml(defWebLink) + '">';
   html += '        <input id="pbf-att-id" type="hidden" value="' + escapeHtml(defAttId) + '">';
   html += '        <input id="pbf-att-name" type="hidden" value="' + escapeHtml(defAttName) + '">';
-  html += '        ' + renderInlineFileUploadLabelHtml({ id: 'pbf-att-file', label: 'Upload Bill PDF', accept: '.pdf,.png,.jpg,.jpeg', onChange: 'handlePurchaseFileUpload(this, \'pbf-att\', \'BILL\')' });
+  html += '        ' + renderInlineFileUploadLabelHtml({ id: 'pbf-att-file', label: 'Upload Bill PDF', accept: '.pdf,.png,.jpg,.jpeg', changeAction: 'purchase-file-upload', arg0: 'pbf-att', arg1: 'BILL' });
   html += '      </div>';
   html += '    </div>';
 
@@ -8064,7 +8094,7 @@ function refreshPurchaseCertPreview(prefix, labelText) {
   var url = uEl ? uEl.value.trim() : '';
   var nm = nEl ? nEl.value.trim() : '';
   if (url) {
-    pEl.innerHTML = '<a href="' + escapeHtml(url) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(nm || ('View ' + labelText + ' ↗')) + '</a>';
+    pEl.innerHTML = renderSafeExternalLinkHtml(url, nm || ('View ' + labelText + ' ↗'));
   } else {
     pEl.innerHTML = '<span style="color:var(--slate);">No ' + escapeHtml(labelText) + ' attached</span>';
   }
@@ -8282,9 +8312,9 @@ function openPurchaseBillDetailModal(billId, isDemo) {
   html += '  <div><div class="bom-readonly-label">3. Mode / Category</div>' + escapeHtml((b.billMode === 'PO_BACKED' ? 'PO-Backed' : 'Non-PO') + ' · ' + b.category) + '</div>';
   html += '  <div><div class="bom-readonly-label">4. Department</div>' + escapeHtml(b.department || (b.departmentOcrCandidate ? ('Unconfirmed (' + b.departmentOcrCandidate + ')') : 'Pending Confirmation')) + '</div>';
   html += '  <div><div class="bom-readonly-label">5. Supplier Name</div>' + escapeHtml(b.supplierName) + '</div>';
-  html += '  <div><div class="bom-readonly-label">6. Supplier GST &amp; Certificate</div>' + (b.supplierGstNumber ? ('<code>' + escapeHtml(b.supplierGstNumber) + '</code>' + (b.supplierGstSourceRef ? ('<br><span style="font-size:10.5px;color:var(--slate);">Src: ' + escapeHtml(b.supplierGstSourceRef) + '</span>') : '')) : '<span class="bom-status-pill bom-pill-uncosted">GST Verification Needed</span><br><span style="font-size:10.5px;color:var(--slate);">No verified GST doc</span>') + (b.gstCertificateUrl ? ('<br><a href="' + escapeHtml(b.gstCertificateUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(b.gstCertificateName || 'View GST Certificate PDF ↗') + '</a>') : '') + '</div>';
-  html += '  <div><div class="bom-readonly-label">7. MSME Certificate</div>' + (b.msmeCertificateUrl ? ('<a href="' + escapeHtml(b.msmeCertificateUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(b.msmeCertificateName || 'View MSME Certificate PDF ↗') + '</a>') : '—') + '</div>';
-  html += '  <div><div class="bom-readonly-label">8. Web Link</div>' + (linkHref ? ('<a href="' + escapeHtml(linkHref) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(b.attachmentName || 'Open Link ↗') + '</a>') : '—') + '</div>';
+  html += '  <div><div class="bom-readonly-label">6. Supplier GST &amp; Certificate</div>' + (b.supplierGstNumber ? ('<code>' + escapeHtml(b.supplierGstNumber) + '</code>' + (b.supplierGstSourceRef ? ('<br><span style="font-size:10.5px;color:var(--slate);">Src: ' + escapeHtml(b.supplierGstSourceRef) + '</span>') : '')) : '<span class="bom-status-pill bom-pill-uncosted">GST Verification Needed</span><br><span style="font-size:10.5px;color:var(--slate);">No verified GST doc</span>') + (b.gstCertificateUrl ? ('<br>' + renderSafeExternalLinkHtml(b.gstCertificateUrl, b.gstCertificateName || 'View GST Certificate PDF ↗')) : '') + '</div>';
+  html += '  <div><div class="bom-readonly-label">7. MSME Certificate</div>' + (b.msmeCertificateUrl ? renderSafeExternalLinkHtml(b.msmeCertificateUrl, b.msmeCertificateName || 'View MSME Certificate PDF ↗') : '—') + '</div>';
+  html += '  <div><div class="bom-readonly-label">8. Web Link</div>' + (linkHref ? renderSafeExternalLinkHtml(linkHref, b.attachmentName || 'Open Link ↗') : '—') + '</div>';
   html += '  <div><div class="bom-readonly-label">9. PO / PR Link</div>' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(b.poBilledToDate) + ' / ' + formatInr(b.poApprovedAmountLive) + ')') : escapeHtml(b.nonPoReason || 'Non-PO')) + (b.projectId ? ('<br>Project: <code>' + escapeHtml(b.projectId) + '</code>' + (b.projectName ? (' · ' + escapeHtml(b.projectName)) : '')) : '') + (linkedPr ? ('<br>PR: <code>' + escapeHtml(linkedPr.prId) + '</code> (' + escapeHtml(linkedPr.status) + ')') : (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '')) + '</div>';
   html += '  <div><div class="bom-readonly-label">10. Bill Dates</div>Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: <strong>' + escapeHtml(b.creditDueDate || b.dueDate || '—') + '</strong></div>';
   html += '  <div><div class="bom-readonly-label">11. Total / Balance Due</div>Payable: <strong>' + formatInr(b.totalAmount) + '</strong> · Paid: ' + formatInr(b.paidAmount) + '<br><strong>Bal Due: ' + formatInr(b.balanceDue) + '</strong><br><span style="font-size:10.5px;color:var(--slate);">Taxable ' + formatInr(b.baseAmount) + ' + GST ' + formatInr(b.taxAmount || 0) + '</span>' + (b.reverseChargeTaxAmount > 0 ? ('<br><strong style="color:#b45309;">RCM Tax: ' + formatInr(b.reverseChargeTaxAmount) + '</strong>') : '') + '</div>';
@@ -8322,16 +8352,15 @@ function openPurchaseBillDetailModal(billId, isDemo) {
     html += '<div style="margin-bottom:12px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:10px 12px;">';
     html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><strong style="font-size:12px;color:#92400e;">Step 1 · Document / OCR Review &amp; Discrepancies (Separate from Finance Approval)</strong>';
     if (!isLocked && canFinanceApprove) {
-      html += '<button class="button button-secondary button-sm" style="padding:3px 8px;font-size:11px;white-space:nowrap;" onclick="openOcrFieldCorrectionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'general\', ' + (demoFlag ? 'true' : 'false') + ')">+ Log / Correct OCR Check</button>';
+      html += '<button type="button" class="button button-secondary button-sm" style="padding:3px 8px;font-size:11px;white-space:nowrap;" ' + ktplDataActionAttrs('open-ocr-correction', 'BILL', b.billId, 'general', demoFlag ? '1' : '0') + '>+ Log / Correct OCR Check</button>';
     }
     html += '</div>';
     if (b.uncertainFields && b.uncertainFields.length > 0) {
       b.uncertainFields.forEach(function(uf) {
-        var encFk = encodeURIComponent(uf.fieldKey);
         html += '<div style="border-top:1px solid #fde68a;padding-top:8px;margin-top:8px;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;font-size:11.5px;">';
         html += '  <div><strong>' + escapeHtml(uf.fieldLabel || uf.fieldKey) + '</strong> (' + escapeHtml(uf.pageRef || 'Scan') + ')<br>Extracted: <code>' + escapeHtml(uf.extractedValue) + '</code>' + (uf.conflictingValue ? ('<br>Conflict / PO: <code>' + escapeHtml(uf.conflictingValue) + '</code>') : '') + '<br>Note: ' + escapeHtml(uf.note || '') + (uf.reviewed ? ('<br><span style="color:#166534;font-weight:700;">Reviewed by ' + escapeHtml(uf.reviewedBy) + ': ' + escapeHtml(uf.reviewedValue || 'Noted') + '</span>') : '<br><span style="color:#b45309;font-weight:700;">Unreviewed — blocks clearance</span>') + '</div>';
         if (!isLocked && canFinanceApprove) {
-          html += '  <button class="button button-secondary button-sm" style="padding:3px 8px;font-size:11px;white-space:nowrap;" onclick="openOcrFieldCorrectionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), decodeURIComponent(\'' + encFk + '\'), ' + (demoFlag ? 'true' : 'false') + ')">Review / Correct OCR</button>';
+          html += '  <button type="button" class="button button-secondary button-sm" style="padding:3px 8px;font-size:11px;white-space:nowrap;" ' + ktplDataActionAttrs('open-ocr-correction', 'BILL', b.billId, uf.fieldKey, demoFlag ? '1' : '0') + '>Review / Correct OCR</button>';
         }
         html += '</div>';
       });
@@ -8354,34 +8383,34 @@ function openPurchaseBillDetailModal(billId, isDemo) {
           html += '<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:8px 10px;font-size:12px;color:#92400e;margin-bottom:8px;"><strong>Blocked from Clearance:</strong> ' + escapeHtml(blocker.message) + '</div>';
         }
         if (b.reviewStatus === 'PO_VARIANCE_REVIEW' && !b.varianceApproved) {
-          html += '<div style="margin-bottom:8px;"><button class="button button-secondary button-sm" onclick="openResolveBillVarianceUi(decodeURIComponent(\'' + enc + '\'))">Approve Over-PO Variance (with Reason)</button></div>';
+          html += '<div style="margin-bottom:8px;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-resolve-bill-variance', b.billId) + '>Approve Over-PO Variance (with Reason)</button></div>';
         }
         html += '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">';
-        html += '    <button class="button button-secondary button-sm" onclick="openPurchaseBillFormModal(decodeURIComponent(\'' + enc + '\'))">Edit Bill Fields</button>';
+        html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pb-form', b.billId) + '>Edit Bill Fields</button>';
         if (appSt === 'Document Review' || appSt === 'Returned for Correction' || appSt === 'Draft') {
-          html += '  <button class="button button-secondary button-sm" onclick="completeBillDocumentReviewUi(decodeURIComponent(\'' + enc + '\'))">Complete Document Review → Approval Queue</button>';
+          html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('complete-bill-doc-review', b.billId) + '>Complete Document Review → Approval Queue</button>';
         }
         if (appSt === 'On Hold' || appSt === 'Returned for Correction' || appSt === 'Draft') {
-          html += '  <button class="button button-secondary button-sm" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'RESUME\')">Resume to Queue</button>';
+          html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'RESUME') + '>Resume to Queue</button>';
         }
         if (appSt === 'Pending Finance Approval' && !blocker.blocked) {
-          html += '  <button class="button button-primary button-sm" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'APPROVE\')">Approve &amp; Clear Bill</button>';
+          html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'APPROVE') + '>Approve &amp; Clear Bill</button>';
         } else {
-          html += '  <button class="button button-primary button-sm" disabled title="Complete document review and clear blockers before approving">Approve &amp; Clear Bill (Blocked)</button>';
+          html += '  <button type="button" class="button button-primary button-sm" disabled title="Complete document review and clear blockers before approving">Approve &amp; Clear Bill (Blocked)</button>';
         }
         if (['Document Review', 'Pending Finance Approval', 'On Hold'].indexOf(appSt) !== -1) {
-          html += '  <button class="button button-secondary button-sm" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'RETURN\')">Return for Correction</button>';
+          html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'RETURN') + '>Return for Correction</button>';
         }
         if (['Document Review', 'Pending Finance Approval', 'Returned for Correction'].indexOf(appSt) !== -1) {
-          html += '  <button class="button button-secondary button-sm" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'HOLD\')">Place On Hold</button>';
+          html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'HOLD') + '>Place On Hold</button>';
         }
-        html += '    <button class="button button-secondary button-sm" style="color:#b91c1c;" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + enc + '\'), \'REJECT\')">Reject Bill</button>';
+        html += '    <button type="button" class="button button-secondary button-sm" style="color:#b91c1c;" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'REJECT') + '>Reject Bill</button>';
         html += '  </div>';
         html += '</div>';
       } else {
         html += '<div class="fa-decision-panel">';
         html += '  <div style="font-size:12px;color:var(--slate);margin-bottom:8px;">Finance / Executive authorization is required for bill approval, clearance, variance approval, and payment recording.</div>';
-        html += '  <button class="button button-secondary button-sm" onclick="openPurchaseBillFormModal(decodeURIComponent(\'' + enc + '\'))">Edit Bill Fields</button>';
+        html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pb-form', b.billId) + '>Edit Bill Fields</button>';
         html += '</div>';
       }
     }
@@ -8389,10 +8418,10 @@ function openPurchaseBillDetailModal(billId, isDemo) {
     // Section 3: Separate Payment Recording & Reversal (Finance-only)
     html += '<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">';
     if (canFinanceApprove && isApproved && b.balanceDue > 0) {
-      html += '  <button class="button button-primary button-sm" onclick="openRecordBillPaymentModal(decodeURIComponent(\'' + enc + '\'))">Record Payment (' + formatInr(b.balanceDue) + ' Due)</button>';
+      html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-record-bill-payment', b.billId) + '>Record Payment (' + formatInr(b.balanceDue) + ' Due)</button>';
     }
     if (canFinanceApprove && isLocked && b.recordState !== 'REVERSED') {
-      html += '  <button class="button button-secondary button-sm" style="color:#b91c1c;" onclick="openReverseBillModal(decodeURIComponent(\'' + enc + '\'))">Reverse / Correct (Auditable)</button>';
+      html += '  <button type="button" class="button button-secondary button-sm" style="color:#b91c1c;" ' + ktplDataActionAttrs('open-reverse-bill', b.billId) + '>Reverse / Correct (Auditable)</button>';
     }
     html += '  <button class="button button-secondary button-sm" onclick="closeMouldModal()">Close</button>';
     html += '</div>';
@@ -8414,7 +8443,7 @@ function openResolveBillVarianceUi(billId) {
   html += '</div>';
   html += '<div id="pb-var-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px;margin-bottom:10px;color:#991b1b;font-size:12px;"></div>';
   html += '<div class="bom-readonly-box">PO: <code>' + escapeHtml(b.poRef || '—') + '</code> · PO Approved: ' + formatInr(b.poApprovedAmountLive || b.poApprovedAmount || 0) + ' · Billed-to-Date: ' + formatInr(b.poBilledToDate || b.totalAmount) + '<br><span style="font-size:11.5px;color:var(--slate);">Approving the variance logs an audit entry and allows document review completion; the bill itself still requires explicit Finance Approval afterward.</span></div>';
-  html += '<form onsubmit="event.preventDefault(); submitResolveBillVariance(decodeURIComponent(\'' + enc + '\'));">';
+  html += '<form ' + ktplDataEventAttrs('submit', 'submit-resolve-variance', billId) + '>';
   html += '  <div class="form-group"><label>Mandatory Variance Approval Reason *</label><textarea id="pb-var-note" class="form-control" rows="3" required placeholder="Explain why billing exceeding PO ceiling is approved (e.g., approved rate revision / extra weight)"></textarea></div>';
   html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;"><button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Cancel</button><button type="submit" class="button button-primary button-sm">Approve Variance</button></div>';
   html += '</form>';
@@ -8487,7 +8516,7 @@ function openFinanceDecisionModal(entityType, entityId, decision) {
   html += '</div>';
   html += '<div id="fa-dec-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px;margin-bottom:10px;color:#991b1b;font-size:12px;"></div>';
   html += '<div class="bom-readonly-box">Record: <code>' + escapeHtml(entityType + ' ' + entityId) + '</code> · Action: <strong>' + escapeHtml(decision) + '</strong>' + (isApproveOrReject ? '<br><span style="font-size:11.5px;color:var(--slate);">Please review carefully and confirm below. This action updates status and writes an immutable audit log entry.</span>' : '') + '</div>';
-  html += '<form onsubmit="event.preventDefault(); submitFinanceDecisionModal(decodeURIComponent(\'' + encType + '\'), decodeURIComponent(\'' + encId + '\'), decodeURIComponent(\'' + encDec + '\'));">';
+  html += '<form ' + ktplDataEventAttrs('submit', 'submit-finance-decision', entityType, entityId, decision) + '>';
   html += '  <div class="form-group"><label>' + (needsMandatoryNote ? 'Mandatory Reason / Note *' : 'Approval / Queue Note (Optional)') + '</label><textarea id="fa-dec-note" class="form-control" rows="3"' + (needsMandatoryNote ? ' required' : '') + ' placeholder="' + (needsMandatoryNote ? 'Enter clear Finance reason or correction instructions' : 'Optional audit note') + '"></textarea></div>';
   if (isApproveOrReject) {
     html += '<div style="margin-top:8px;"><label style="font-size:12px;font-weight:600;color:var(--navy);"><input id="fa-dec-confirm" type="checkbox" required> I confirm this Finance ' + escapeHtml(decision.toLowerCase()) + ' decision and understand it will be audited.</label></div>';
@@ -8572,7 +8601,7 @@ function openOcrFieldCorrectionModal(entityType, entityId, fieldKey, isDemo) {
   html += '  <button onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   html += '</div>';
   html += '<div class="fa-action-banner fa-banner-info" style="font-size:11.5px;padding:8px 10px;margin-bottom:10px;">Note: Saving an OCR correction logs document verification only — it never approves the bill or marks it paid.</div>';
-  html += '<form onsubmit="event.preventDefault(); submitOcrFieldCorrection(\'' + escapeHtml(entityType) + '\', decodeURIComponent(\'' + encId + '\'), decodeURIComponent(\'' + encFk + '\'), ' + (isDemo ? 'true' : 'false') + ');">';
+  html += '<form ' + ktplDataEventAttrs('submit', 'submit-ocr-correction', entityType, entityId, fieldKey, isDemo ? '1' : '0') + '>';
   if (fieldKey === 'department') {
     var depts = (PurchaseBillsState.data && PurchaseBillsState.data.catalogs && PurchaseBillsState.data.catalogs.departments) || [];
     html += '  <div class="form-group"><label>Confirmed Plant Department *</label><select id="ocr-rev-val" class="form-control">' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '">' + escapeHtml(stripDivisionOrdinal(d.label)) + '</option>'; }).join('') + '</select></div>';
@@ -8633,7 +8662,7 @@ function openRecordBillPaymentModal(billId) {
   html += '  <button onclick="closeMouldModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   html += '</div>';
   html += '<div class="bom-readonly-box">Approval Status: <strong>' + escapeHtml(b.approvalStatus || 'Approved / Cleared') + '</strong> · Current Payment Status: <strong>' + escapeHtml(b.paymentStatus || 'Unpaid') + '</strong> · Remaining Balance: <strong>' + formatInr(b.balanceDue) + '</strong></div>';
-  html += '<form onsubmit="event.preventDefault(); submitBillPaymentForm(decodeURIComponent(\'' + enc + '\'));">';
+  html += '<form ' + ktplDataEventAttrs('submit', 'submit-bill-payment', b.billId) + '>';
   html += '  <div class="admin-form-grid" style="grid-template-columns:1fr 1fr;gap:10px;">';
   html += '    <div class="form-group"><label>Payment Date *</label><input id="pbp-date" type="date" class="form-control" required value="' + todayStr + '"></div>';
   html += '    <div class="form-group"><label>Amount (Balance: ' + b.balanceDue + ') *</label><input id="pbp-amt" type="number" step="0.01" min="0.01" max="' + b.balanceDue + '" class="form-control" required value="' + b.balanceDue + '"></div>';
@@ -8820,9 +8849,9 @@ function renderDeptPrView(data) {
         (r.approvedAt ? ('<br><span style="font-size:10.5px;color:#166534;">Approved ' + escapeHtml(String(r.approvedAt).split('T')[0]) + '</span>') : '') + '</td>';
       html += '  <td style="text-align:right;white-space:nowrap;width:116px;">';
       html += '    <div class="pr-actions-cell">';
-      html += '      <button type="button" class="button button-secondary button-sm pr-history-btn" onclick="openDeptPrDetailModal(decodeURIComponent(\'' + encPr + '\'))">History</button>';
+      html += '      <button type="button" class="button button-secondary button-sm pr-history-btn" ' + ktplDataActionAttrs('open-dept-pr-detail', r.prId) + '>History</button>';
       if (canManageDraft) {
-        html += '      <button type="button" class="button button-secondary button-sm pr-more-btn" aria-label="More actions for ' + escapeHtml(r.prId) + '" aria-haspopup="true" aria-expanded="false" onclick="togglePrActionMenu(event, decodeURIComponent(\'' + encPr + '\'), this)">';
+        html += '      <button type="button" class="button button-secondary button-sm pr-more-btn" aria-label="More actions for ' + escapeHtml(r.prId) + '" aria-haspopup="true" aria-expanded="false" ' + ktplDataActionAttrs('toggle-pr-menu', r.prId) + '>';
         html += '        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="8" cy="3" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="8" cy="13" r="1.4"/></svg>';
         html += '      </button>';
       } else {
@@ -8899,8 +8928,8 @@ function togglePrActionMenu(ev, prId, btnEl) {
   var delIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
 
   menu.innerHTML =
-    '<button type="button" class="pr-overflow-item" role="menuitem" onclick="closePrActionMenu(); openPurchaseRequestFormModal(decodeURIComponent(\'' + enc + '\'), true)">' + editIcon + '<span>Edit</span></button>' +
-    '<button type="button" class="pr-overflow-item is-danger" role="menuitem" onclick="closePrActionMenu(); openDeletePrConfirmModal(decodeURIComponent(\'' + enc + '\'))">' + delIcon + '<span>Delete</span></button>';
+    '<button type="button" class="pr-overflow-item" role="menuitem" ' + ktplDataActionAttrs('pr-menu-edit', pr.prId) + '>' + editIcon + '<span>Edit</span></button>' +
+    '<button type="button" class="pr-overflow-item is-danger" role="menuitem" ' + ktplDataActionAttrs('pr-menu-delete', pr.prId) + '>' + delIcon + '<span>Delete</span></button>';
 
   menu.classList.add('is-open');
   activePrActionTrigger = btnEl;
@@ -8933,7 +8962,7 @@ function openDeletePrConfirmModal(prId) {
   html += '<div id="del-pr-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
   html += '<div style="display:flex;justify-content:flex-end;gap:8px;">';
   html += '  <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Cancel</button>';
-  html += '  <button type="button" id="btn-confirm-del-pr" class="button button-primary button-sm" style="background:#dc2626;border-color:#dc2626;" onclick="submitDeletePurchaseRequest(decodeURIComponent(\'' + enc + '\'))">Yes, Delete Request</button>';
+  html += '  <button type="button" id="btn-confirm-del-pr" class="button button-primary button-sm" style="background:#dc2626;border-color:#dc2626;" ' + ktplDataActionAttrs('submit-delete-pr', pr.prId) + '>Yes, Delete Request</button>';
   html += '</div>';
   openMouldModalShell(html, '500px');
 }
@@ -9021,7 +9050,7 @@ function openDeptPrDetailModal(prId) {
   }
   html += '  <div><div class="bom-readonly-label">Linked PO</div><code>' + escapeHtml(pr.linkedPoRef || '—') + '</code></div>';
   if (pr.attachmentName || pr.attachmentUrl) {
-    html += '  <div><div class="bom-readonly-label">Supporting Attachment</div>' + (pr.attachmentUrl ? ('<a href="' + escapeHtml(pr.attachmentUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(pr.attachmentName || 'View Attachment ↗') + '</a>') : escapeHtml(pr.attachmentName)) + '</div>';
+    html += '  <div><div class="bom-readonly-label">Supporting Attachment</div>' + (pr.attachmentUrl ? renderSafeExternalLinkHtml(pr.attachmentUrl, pr.attachmentName || 'View Attachment ↗') : escapeHtml(pr.attachmentName)) + '</div>';
   }
   html += '</div><div style="margin-top:8px;font-size:12px;"><strong>Justification:</strong> ' + escapeHtml(pr.reason || '—') + '</div></div>';
 
@@ -9047,7 +9076,7 @@ function openDeptPrDetailModal(prId) {
   }
   html += '</div>';
   html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">';
-  html += '  <button type="button" class="button button-secondary button-sm" onclick="downloadSavedPrPdf(decodeURIComponent(\'' + enc + '\'))">Download Request (PDF)</button>';
+  html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('download-saved-pr-pdf', pr.prId) + '>Download Request (PDF)</button>';
   html += '  <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Close</button>';
   html += '</div>';
   openMouldModalShell(html, '780px');
@@ -9236,7 +9265,7 @@ function openPurchaseRequestFormModal(prId, fromDeptView) {
   html += '      <input id="prf-att-url" class="form-control" style="flex:1;min-width:220px;" value="' + escapeHtml(existing ? existing.attachmentUrl : '') + '" placeholder="Google Drive URL or upload a supporting quote/spec file">';
   html += '      <input id="prf-att-id" type="hidden" value="' + escapeHtml(existing ? existing.attachmentFileId : '') + '">';
   html += '      <input id="prf-att-name" type="hidden" value="' + escapeHtml(existing ? existing.attachmentName : '') + '">';
-  html += '      ' + renderStyledFileUploadHtml({ id: 'prf-att-file', accept: '.pdf,.png,.jpg,.jpeg,.csv,.xlsx,.xls', style: 'flex:0 1 320px;min-width:240px;', ariaLabel: 'Upload supporting quote or spec file', emptyLabel: 'No file chosen', initialFileName: (existing && existing.attachmentName) ? existing.attachmentName : '', onChange: 'handlePrAttachmentSelect(this)' });
+  html += '      ' + renderStyledFileUploadHtml({ id: 'prf-att-file', accept: '.pdf,.png,.jpg,.jpeg,.csv,.xlsx,.xls', style: 'flex:0 1 320px;min-width:240px;', ariaLabel: 'Upload supporting quote or spec file', emptyLabel: 'No file chosen', initialFileName: (existing && existing.attachmentName) ? existing.attachmentName : '', changeAction: 'pr-attachment-select' });
   html += '    </div>';
   html += '  </div>';
 
@@ -9514,7 +9543,7 @@ function openPrItemDropdown(idx) {
   for (var m = 0; m < matches.length; m++) {
     var item = matches[m];
     var encName = encodeURIComponent(item.name);
-    html += '<div class="pr-item-opt" role="option" onmousedown="event.preventDefault(); selectPrCatalogItem(' + idx + ', decodeURIComponent(\'' + encName + '\'))" onclick="selectPrCatalogItem(' + idx + ', decodeURIComponent(\'' + encName + '\'))">';
+    html += '<div class="pr-item-opt" role="option" ' + ktplDataActionAttrs('select-pr-catalog-item', String(idx), item.name) + '>';
     html += '  <div style="min-width:0;flex:1;word-break:break-word;"><strong>' + escapeHtml(item.name) + '</strong>' + (item.spec ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(item.spec) + '</span>') : '') + '</div>';
     html += '  <div style="text-align:right;flex-shrink:0;"><span class="pr-uom-badge">' + escapeHtml(item.uom) + '</span>' + (item.defaultRate > 0 ? ('<div style="font-size:10.5px;color:var(--slate);font-family:var(--font-mono);margin-top:2px;">' + formatInr(item.defaultRate) + '</div>') : '') + '</div>';
     html += '</div>';
@@ -9867,6 +9896,11 @@ function generatePurchaseRequestPdf(prData) {
     return new Promise(function(resolve, reject) {
       var s = document.createElement('script');
       s.src = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js';
+      s.crossOrigin = 'anonymous';
+      s.referrerPolicy = 'no-referrer';
+      if (KTPL_TRUSTED_CDN_INTEGRITY_MAP[s.src]) {
+        s.integrity = KTPL_TRUSTED_CDN_INTEGRITY_MAP[s.src];
+      }
       s.onload = function() {
         if (window.jspdf && window.jspdf.jsPDF) resolve(window.jspdf.jsPDF);
         else reject(new Error('jsPDF unavailable'));
@@ -10120,8 +10154,9 @@ function generatePurchaseRequestPdf(prData) {
     var rowsHtml = (prData.items || []).filter(function(it) { return it && it.itemName; }).map(function(it, idx) {
       return '<tr><td>' + (idx + 1) + '</td><td><strong>' + escapeHtml(it.itemName) + '</strong>' + (it.specification ? ('<br><small>' + escapeHtml(it.specification) + '</small>') : '') + '</td><td>' + escapeHtml(it.uom || 'Nos') + '</td><td style="text-align:right;">' + Math.round(Number(it.quantity || 0)).toLocaleString('en-IN', { maximumFractionDigits: 0 }) + '</td><td style="text-align:right;white-space:nowrap;">' + formatInr(it.rate) + ' &times; ' + Math.round(Number(it.quantity || 0)).toLocaleString('en-IN', { maximumFractionDigits: 0 }) + '</td><td style="text-align:right;"><strong>' + formatInr(it.amount) + '</strong></td></tr>';
     }).join('');
-    var win = window.open('', '_blank', 'width=860,height=720');
+    var win = window.open('', '_blank', 'width=860,height=720,noopener');
     if (!win) { showToast('Pop-up blocked. Allow pop-ups to print/save PDF.', 'error'); return; }
+    try { win.opener = null; } catch (e) {}
     var authBlockHtml = '<div style="margin-top:18px;border:1px solid #d7e0da;break-inside:avoid;page-break-inside:avoid;">' +
       '<div style="padding:7px 10px;border-bottom:1px solid #d7e0da;font-size:11px;font-weight:700;">APPROVAL &amp; AUTHORIZATION DETAILS</div>' +
       '<div style="display:grid;grid-template-columns:repeat(4,1fr);">' +
@@ -10165,7 +10200,7 @@ function openPrDetailReviewModal(prId) {
   html += '  <div><div class="bom-readonly-label">Current Status</div><span class="bom-status-pill ' + getPrStatusPillClass(pr.status) + '">' + escapeHtml(pr.status) + '</span></div>';
   if (pr.linkedPoRef) html += '  <div><div class="bom-readonly-label">Linked PO</div><code>' + escapeHtml(pr.linkedPoRef) + '</code> (' + formatInr(pr.poCommittedAmount || 0) + ')</div>';
   if (pr.linkedBillIds && pr.linkedBillIds.length > 0) html += '  <div><div class="bom-readonly-label">Linked Bills</div>' + escapeHtml(pr.linkedBillIds.join(', ')) + ' (Billed: ' + formatInr(pr.billedAmountTotal || 0) + ', Paid: ' + formatInr(pr.paidAmountTotal || 0) + ')</div>';
-  if (pr.attachmentUrl || pr.attachmentName) html += '  <div><div class="bom-readonly-label">Supporting Document</div>' + (pr.attachmentUrl ? ('<a href="' + escapeHtml(pr.attachmentUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(pr.attachmentName || 'View Quote / Spec ↗') + '</a>') : escapeHtml(pr.attachmentName)) + '</div>';
+  if (pr.attachmentUrl || pr.attachmentName) html += '  <div><div class="bom-readonly-label">Supporting Document</div>' + (pr.attachmentUrl ? renderSafeExternalLinkHtml(pr.attachmentUrl, pr.attachmentName || 'View Quote / Spec ↗') : escapeHtml(pr.attachmentName)) + '</div>';
   html += '</div><div style="margin-top:8px;font-size:12px;"><strong>Justification:</strong> ' + escapeHtml(pr.reason || '—') + (pr.financeReviewNotes ? ('<br><strong>Finance Notes:</strong> ' + escapeHtml(pr.financeReviewNotes)) : '') + '</div></div>';
 
   html += renderPrItemsBreakdownHtml(pr);
@@ -10180,12 +10215,12 @@ function openPrDetailReviewModal(prId) {
     html += '  <span style="font-size:12px;color:var(--slate);">Draft PRs cannot be approved directly. Requester must submit it first.</span>';
   }
   if (pr.status === 'Submitted') {
-    html += '  <button class="button button-secondary button-sm" onclick="executePrTransitionUi(decodeURIComponent(\'' + enc + '\'), \'Finance Review\')">Send to Finance Review</button>';
+    html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('pr-transition', pr.prId, 'Finance Review') + '>Send to Finance Review</button>';
   }
   if (pr.status === 'Submitted' || pr.status === 'Finance Review') {
-    html += '  <button class="button button-primary button-sm" onclick="openFinanceDecisionModal(\'PR\', decodeURIComponent(\'' + enc + '\'), \'Approved\')">Approve PR</button>';
-    html += '  <button class="button button-secondary button-sm" onclick="openFinanceDecisionModal(\'PR\', decodeURIComponent(\'' + enc + '\'), \'Returned for Correction\')">Return for Correction</button>';
-    html += '  <button class="button button-secondary button-sm" style="color:#b91c1c;" onclick="openFinanceDecisionModal(\'PR\', decodeURIComponent(\'' + enc + '\'), \'Rejected\')">Reject PR</button>';
+    html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'PR', pr.prId, 'Approved') + '>Approve PR</button>';
+    html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'PR', pr.prId, 'Returned for Correction') + '>Return for Correction</button>';
+    html += '  <button type="button" class="button button-secondary button-sm" style="color:#b91c1c;" ' + ktplDataActionAttrs('open-finance-decision', 'PR', pr.prId, 'Rejected') + '>Reject PR</button>';
   }
   if (pr.status === 'Approved') {
     html += '  <div style="width:100%;border-top:1px solid var(--line);padding-top:10px;margin-top:6px;">';
@@ -10196,32 +10231,32 @@ function openPrDetailReviewModal(prId) {
     html += '      <input id="prt-posup" list="pb-pr-sup-datalist" class="form-control" placeholder="Supplier Name">';
     html += '      <datalist id="pb-pr-sup-datalist">' + ((PurchaseBillsState.data && PurchaseBillsState.data.catalogs && PurchaseBillsState.data.catalogs.suppliers) || []).map(function(s) { return '<option value="' + escapeHtml(s.supplierName) + '">'; }).join('') + '</datalist>';
     html += '    </div>';
-    html += '    <button class="button button-primary button-sm" style="margin-top:8px;" onclick="executePrOrderUi(decodeURIComponent(\'' + enc + '\'))">Mark Ordered &amp; Create PO</button>';
+    html += '    <button type="button" class="button button-primary button-sm" style="margin-top:8px;" ' + ktplDataActionAttrs('pr-order', pr.prId) + '>Mark Ordered &amp; Create PO</button>';
     html += '  </div>';
   }
   if (pr.status === 'Ordered') {
     html += '  <div style="width:100%;border-top:1px solid var(--line);padding-top:10px;margin-top:6px;">';
     html += '    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">';
-    html += '      <button class="button button-primary button-sm" onclick="openBillFormFromPr(decodeURIComponent(\'' + enc + '\'))">+ Record New Bill for PR / PO</button>';
+    html += '      <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-bill-form-from-pr', pr.prId) + '>+ Record New Bill for PR / PO</button>';
     html += '      <span style="font-size:11.5px;color:var(--slate);">or link an existing active bill below to advance PR to Bill Received:</span>';
     html += '    </div>';
     html += '    <select id="prt-billid" class="form-control"><option value="">-- Select Existing Bill to Link --</option>' + bills.map(function(b) { return '<option value="' + escapeHtml(b.billId) + '">' + escapeHtml(b.billId + ' — ' + b.supplierName + ' (' + b.billNumber + ')') + '</option>'; }).join('') + '</select>';
-    html += '    <button class="button button-secondary button-sm" style="margin-top:8px;" onclick="executePrLinkBillUi(decodeURIComponent(\'' + enc + '\'))">Link Selected Bill → Mark Bill Received</button>';
+    html += '    <button type="button" class="button button-secondary button-sm" style="margin-top:8px;" ' + ktplDataActionAttrs('pr-link-bill', pr.prId) + '>Link Selected Bill → Mark Bill Received</button>';
     html += '  </div>';
   }
   if (pr.status === 'Bill Received') {
-    html += '  <button class="button button-secondary button-sm" onclick="executePrTransitionUi(decodeURIComponent(\'' + enc + '\'), \'Partially Paid\')">Sync Partially Paid</button>';
-    html += '  <button class="button button-primary button-sm" onclick="executePrTransitionUi(decodeURIComponent(\'' + enc + '\'), \'Paid\')">Sync Paid</button>';
+    html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('pr-transition', pr.prId, 'Partially Paid') + '>Sync Partially Paid</button>';
+    html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('pr-transition', pr.prId, 'Paid') + '>Sync Paid</button>';
   }
     if (pr.status === 'Partially Paid') {
-      html += '  <button class="button button-primary button-sm" onclick="executePrTransitionUi(decodeURIComponent(\'' + enc + '\'), \'Paid\')">Sync Paid</button>';
+      html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('pr-transition', pr.prId, 'Paid') + '>Sync Paid</button>';
     }
     html += '</div></div>';
   } else {
     html += '<div class="fa-decision-panel"><div style="font-size:12px;color:var(--slate);">Finance / Executive authorization is required to approve, return, reject, or mark PRs Ordered/Paid across departments. Manage your division PRs under <strong>Purchase Requests</strong>.</div></div>';
   }
   html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">';
-  html += '  <button type="button" class="button button-secondary button-sm" onclick="downloadSavedPrPdf(decodeURIComponent(\'' + enc + '\'))">Download Request (PDF)</button>';
+  html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('download-saved-pr-pdf', pr.prId) + '>Download Request (PDF)</button>';
   html += '  <button type="button" class="button button-secondary button-sm" onclick="closeMouldModal()">Close</button>';
   html += '</div>';
   openMouldModalShell(html, '780px');
@@ -10723,10 +10758,10 @@ function renderFinanceApprovalsWorkspaceView(data) {
       html += '  <td><span class="bom-status-pill ' + getPrStatusPillClass(pr.status) + '">' + escapeHtml(pr.status) + '</span></td>';
       html += '  <td style="text-align:right;white-space:nowrap;">';
       if (pr.status === 'Submitted' || pr.status === 'Finance Review') {
-        html += '    <button class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" onclick="openFinanceDecisionModal(\'PR\', decodeURIComponent(\'' + encPr + '\'), \'Approved\')">Approve</button> ';
-        html += '    <button class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;" onclick="openFinanceDecisionModal(\'PR\', decodeURIComponent(\'' + encPr + '\'), \'Returned for Correction\')">Return</button> ';
+        html += '    <button type="button" class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" ' + ktplDataActionAttrs('open-finance-decision', 'PR', pr.prId, 'Approved') + '>Approve</button> ';
+        html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;" ' + ktplDataActionAttrs('open-finance-decision', 'PR', pr.prId, 'Returned for Correction') + '>Return</button> ';
       }
-      html += '    <button class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" onclick="openPrDetailReviewModal(decodeURIComponent(\'' + encPr + '\'))">Review</button>';
+      html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" ' + ktplDataActionAttrs('open-pr-detail-review', pr.prId) + '>Review</button>';
       html += '  </td>';
       html += '</tr>';
     });
@@ -10734,7 +10769,6 @@ function renderFinanceApprovalsWorkspaceView(data) {
   } else if (qKey === 'bill-doc-review') {
     html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>Bill ID / No.</th><th>Department / Supplier</th><th>PO / PR Ref</th><th>Bill / Due Date</th><th style="text-align:right;">Total / Tax</th><th>Doc &amp; Payment Status</th><th>Next Action</th><th style="text-align:right;">Document Review Actions</th></tr></thead><tbody>';
     filteredItems.forEach(function(b) {
-      var encId = encodeURIComponent(b.billId);
       var appSt = b.approvalStatus || 'Document Review';
       var paySt = b.paymentStatus || 'Unpaid';
       var blocker = b.approvalBlocker || { blocked: false };
@@ -10747,8 +10781,8 @@ function renderFinanceApprovalsWorkspaceView(data) {
       html += '  <td><span class="bom-status-pill ' + getPurchaseApprovalPillClass(appSt) + '">' + escapeHtml(appSt) + '</span><br><span class="bom-status-pill ' + getPurchaseBillStatusPillClass(b) + '" style="margin-top:3px;">Pay: ' + escapeHtml(paySt) + '</span></td>';
       html += '  <td style="font-size:11.5px;color:var(--slate);">' + escapeHtml(blocker.blocked && blocker.message ? blocker.message : getFinanceBillNextActionLabel(b)) + '</td>';
       html += '  <td style="text-align:right;white-space:nowrap;">';
-      html += '    <button class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" onclick="completeBillDocumentReviewUi(decodeURIComponent(\'' + encId + '\'))">Complete Document Review → Approval Queue</button> ';
-      html += '    <button class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" onclick="openPurchaseBillDetailModal(decodeURIComponent(\'' + encId + '\'), false)">Review</button>';
+      html += '    <button type="button" class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" ' + ktplDataActionAttrs('complete-bill-doc-review', b.billId) + '>Complete Document Review → Approval Queue</button> ';
+      html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" ' + ktplDataActionAttrs('open-pb-detail', b.billId, '0') + '>Review</button>';
       html += '  </td>';
       html += '</tr>';
     });
@@ -10756,7 +10790,6 @@ function renderFinanceApprovalsWorkspaceView(data) {
   } else if (qKey === 'bill-approval') {
     html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>Bill ID / No.</th><th>Department / Supplier</th><th>PO / PR Ref</th><th>Bill / Due Date</th><th style="text-align:right;">Total / Bal</th><th>Approval &amp; Payment Status</th><th>Next Action</th><th style="text-align:right;">Review / Decide</th></tr></thead><tbody>';
     filteredItems.forEach(function(b) {
-      var encId = encodeURIComponent(b.billId);
       var appSt = b.approvalStatus || 'Pending Finance Approval';
       var paySt = b.paymentStatus || 'Unpaid';
       var blocker = b.approvalBlocker || { blocked: false };
@@ -10770,12 +10803,12 @@ function renderFinanceApprovalsWorkspaceView(data) {
       html += '  <td style="font-size:11.5px;color:var(--slate);">' + escapeHtml(getFinanceBillNextActionLabel(b)) + '</td>';
       html += '  <td style="text-align:right;white-space:nowrap;">';
       if (!blocker.blocked) {
-        html += '    <button class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + encId + '\'), \'APPROVE\')">Approve &amp; Clear</button> ';
+        html += '    <button type="button" class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'APPROVE') + '>Approve &amp; Clear</button> ';
       }
-      html += '    <button class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + encId + '\'), \'RETURN\')">Return</button> ';
-      html += '    <button class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + encId + '\'), \'HOLD\')">Hold</button> ';
-      html += '    <button class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;color:#b91c1c;" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + encId + '\'), \'REJECT\')">Reject</button> ';
-      html += '    <button class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" onclick="openPurchaseBillDetailModal(decodeURIComponent(\'' + encId + '\'), false)">Review</button>';
+      html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'RETURN') + '>Return</button> ';
+      html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'HOLD') + '>Hold</button> ';
+      html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;color:#b91c1c;" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'REJECT') + '>Reject</button> ';
+      html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" ' + ktplDataActionAttrs('open-pb-detail', b.billId, '0') + '>Review</button>';
       html += '  </td>';
       html += '</tr>';
     });
@@ -10783,7 +10816,6 @@ function renderFinanceApprovalsWorkspaceView(data) {
   } else if (qKey === 'approved-bills') {
     html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>Bill ID / No.</th><th>Department / Supplier</th><th>PO / PR Ref</th><th>Cleared By &amp; Date</th><th style="text-align:right;">Total / Bal Due</th><th>Payment Status</th><th>Next Action</th><th style="text-align:right;">Payment / Review</th></tr></thead><tbody>';
     filteredItems.forEach(function(b) {
-      var encId = encodeURIComponent(b.billId);
       var appDate = b.approvedAt ? String(b.approvedAt).split('T')[0] : '—';
       var paySt = b.paymentStatus || 'Unpaid';
       html += '<tr>';
@@ -10796,9 +10828,9 @@ function renderFinanceApprovalsWorkspaceView(data) {
       html += '  <td style="font-size:11.5px;color:var(--slate);">' + escapeHtml(getFinanceBillNextActionLabel(b)) + '</td>';
       html += '  <td style="text-align:right;white-space:nowrap;">';
       if (b.balanceDue > 0) {
-        html += '    <button class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" onclick="openRecordBillPaymentModal(decodeURIComponent(\'' + encId + '\'))">Record Payment</button> ';
+        html += '    <button type="button" class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" ' + ktplDataActionAttrs('open-record-bill-payment', b.billId) + '>Record Payment</button> ';
       }
-      html += '    <button class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" onclick="openPurchaseBillDetailModal(decodeURIComponent(\'' + encId + '\'), false)">Review</button>';
+      html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" ' + ktplDataActionAttrs('open-pb-detail', b.billId, '0') + '>Review</button>';
       html += '  </td>';
       html += '</tr>';
     });
@@ -10806,7 +10838,6 @@ function renderFinanceApprovalsWorkspaceView(data) {
   } else {
     html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>Type / ID</th><th>Department / Party</th><th>PO / PR Ref</th><th style="text-align:right;">Amount</th><th>Current Status</th><th>Reason / Return Note</th><th>Next Action</th><th style="text-align:right;">Action</th></tr></thead><tbody>';
     filteredItems.forEach(function(it) {
-      var encId = encodeURIComponent(it._entityId);
       var isBill = it._entityType === 'BILL';
       var stCls = isBill ? getPurchaseApprovalPillClass(it._queueStatus) : getPrStatusPillClass(it._queueStatus);
       html += '<tr>';
@@ -10819,12 +10850,12 @@ function renderFinanceApprovalsWorkspaceView(data) {
       html += '  <td style="font-size:11.5px;color:var(--slate);">' + escapeHtml(isBill ? getFinanceBillNextActionLabel(it) : getFinancePrNextActionLabel(it)) + '</td>';
       html += '  <td style="text-align:right;white-space:nowrap;">';
       if (isBill && (it._queueStatus === 'On Hold' || it._queueStatus === 'Returned for Correction')) {
-        html += '    <button class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" onclick="openFinanceDecisionModal(\'BILL\', decodeURIComponent(\'' + encId + '\'), \'RESUME\')">Resume</button> ';
+        html += '    <button type="button" class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', it._entityId, 'RESUME') + '>Resume</button> ';
       }
       if (isBill) {
-        html += '    <button class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" onclick="openPurchaseBillDetailModal(decodeURIComponent(\'' + encId + '\'), false)">Review</button>';
+        html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" ' + ktplDataActionAttrs('open-pb-detail', it._entityId, '0') + '>Review</button>';
       } else {
-        html += '    <button class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" onclick="openPrDetailReviewModal(decodeURIComponent(\'' + encId + '\'))">Review</button>';
+        html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" ' + ktplDataActionAttrs('open-pr-detail-review', it._entityId) + '>Review</button>';
       }
       html += '  </td>';
       html += '</tr>';
@@ -11075,8 +11106,8 @@ function renderPurchaseBillImportPreviewBody(data) {
       html += '  <div class="form-group" style="margin-top:8px;"><label>Attach to Existing Editable Bill (Optional)</label><select id="pbi-cert-billid" class="form-control"><option value="">-- Open Create Purchase Bill Form Instead --</option>' + editableBills.map(function(eb) { return '<option value="' + escapeHtml(eb.billId) + '">' + escapeHtml(eb.billNumber + ' — ' + eb.supplierName) + '</option>'; }).join('') + '</select></div>';
       html += '  <div style="margin-top:8px;"><label style="font-size:12px;font-weight:600;"><input id="pbi-cert-confirm" type="checkbox"> I have verified the PDF and want to map it to ' + (isGst ? 'Attribute 6 (GST Certificate)' : 'Attribute 7 (MSME Certificate)') + '.</label></div>';
       html += '  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px;">';
-      html += '    <button type="button" class="button button-secondary button-sm" onclick="openPdfCertInCreateFormUi(\'' + escapeHtml(pp.detectedRole) + '\')">Open in Create Form (Pre-filled)</button>';
-      html += '    <button type="button" class="button button-primary button-sm" onclick="attachPdfCertFromImportUi(\'' + escapeHtml(pp.detectedRole) + '\')">Confirm &amp; Attach to Selected Bill</button>';
+      html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pdf-cert-create', pp.detectedRole) + '>Open in Create Form (Pre-filled)</button>';
+      html += '    <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('attach-pdf-cert-import', pp.detectedRole) + '>Confirm &amp; Attach to Selected Bill</button>';
       html += '  </div>';
       html += '</div>';
     } else {
@@ -11415,6 +11446,179 @@ function showToast(message, type) {
     toast.remove();
   }, 3500);
 }
+
+function safeExternalUrl(rawUrl) {
+  var u = String(rawUrl === null || rawUrl === undefined ? '' : rawUrl).trim();
+  if (!u || /[\s\u0000-\u001f]/.test(u)) return '';
+  if (u.indexOf('/__drive/') === 0) return u;
+  var lower = u.toLowerCase();
+  if (lower.indexOf('https://') === 0 || lower.indexOf('http://') === 0) return u;
+  return '';
+}
+
+function renderSafeExternalLinkHtml(url, label, className) {
+  var safe = safeExternalUrl(url);
+  var text = escapeHtml(label || safe || 'Open Link ↗');
+  if (!safe) {
+    return '<span style="color:var(--slate);" title="Blocked unsafe link protocol">' + text + '</span>';
+  }
+  var clsAttr = className ? (' class="' + escapeHtml(className) + '"') : '';
+  return '<a href="' + escapeHtml(safe) + '" target="_blank" rel="noopener noreferrer"' + clsAttr + '>' + text + '</a>';
+}
+
+function ktplDataEventAttrs(evType, actionName, a0, a1, a2, a3) {
+  var attrKey = (evType === 'click' || !evType) ? 'data-ktpl-action' : ('data-ktpl-' + evType);
+  var out = attrKey + '="' + escapeHtml(actionName) + '"';
+  if (a0 !== undefined && a0 !== null) out += ' data-arg0="' + escapeHtml(String(a0)) + '"';
+  if (a1 !== undefined && a1 !== null) out += ' data-arg1="' + escapeHtml(String(a1)) + '"';
+  if (a2 !== undefined && a2 !== null) out += ' data-arg2="' + escapeHtml(String(a2)) + '"';
+  if (a3 !== undefined && a3 !== null) out += ' data-arg3="' + escapeHtml(String(a3)) + '"';
+  return out;
+}
+
+function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
+  return ktplDataEventAttrs('click', actionName, a0, a1, a2, a3);
+}
+
+(function bindKtplDelegatedHandlers() {
+  var dispatchClickAction = function(el, ev) {
+    if (!el || !el.dataset) return;
+    var act = el.dataset.ktplAction;
+    var a0 = el.dataset.arg0;
+    var a1 = el.dataset.arg1;
+    var a2 = el.dataset.arg2;
+    var a3 = el.dataset.arg3;
+    if (a1 === 'stop' && ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+
+    switch (act) {
+      case 'retry-refresh': {
+        var retryMap = {
+          loadBomCostingView: typeof loadBomCostingView === 'function' ? loadBomCostingView : null,
+          loadPurchaseBillsView: typeof loadPurchaseBillsView === 'function' ? loadPurchaseBillsView : null,
+          loadFinanceApprovalsView: typeof loadFinanceApprovalsView === 'function' ? loadFinanceApprovalsView : null,
+          loadDeptPrView: typeof loadDeptPrView === 'function' ? loadDeptPrView : null
+        };
+        if (retryMap[a0]) retryMap[a0]();
+        break;
+      }
+      case 'division-focus-action': {
+        var divActMap = {
+          FINANCE_APPROVALS: typeof navigateToFinanceApprovalsView === 'function' ? navigateToFinanceApprovalsView : null,
+          PURCHASE_BILLS: typeof navigateToPurchaseBillsView === 'function' ? navigateToPurchaseBillsView : null,
+          BOM_COSTING: typeof navigateToBomCostingView === 'function' ? navigateToBomCostingView : null,
+          DEPT_PR: typeof navigateToDeptPrView === 'function' ? navigateToDeptPrView : null,
+          MOULD_COSTING: typeof navigateToMouldCostingView === 'function' ? navigateToMouldCostingView : null
+        };
+        if (divActMap[a0]) divActMap[a0]();
+        break;
+      }
+      case 'nav-division': navigateToDivision(a0); break;
+      case 'nav-sheet': navigateToSheet(a0); break;
+      case 'open-sales-tracker': openSalesProjectTrackerModal(a0); break;
+      case 'load-alerts': loadFinanceUtilizationAlerts(a0, a1); break;
+      case 'open-sms-preview': openSmsPreviewModal(a0, Number(a1)); break;
+      case 'remove-category-filter': removeCategoryFilter(a0); break;
+      case 'sort-col': handleSort(a0); break;
+      case 'edit-admin-user': editAdminUser(a0, a1, a2, a3); break;
+      case 'delete-admin-user': deleteAdminUser(a0); break;
+      case 'assign-placeholder-div': assignPlaceholderDivision(a0); break;
+      case 'set-project-status': setProjectStatusFilter(a0); break;
+      case 'nav-project-detail': navigateToProjectDetail(a0); break;
+      case 'open-create-edit-project': openCreateEditProjectModal(a0); break;
+      case 'export-project-csv': exportProjectCostCsv(a0, a1); break;
+      case 'open-manual-alert': openCreateManualAlertModal(a0); break;
+      case 'open-delete-project': openDeleteProjectConfirmModal(a0, a1); break;
+      case 'submit-delete-project': submitDeleteProject(a0); break;
+      case 'open-bom-edit': openBomItemEditModal(a0); break;
+      case 'open-pb-detail': openPurchaseBillDetailModal(a0, a1 === '1'); break;
+      case 'open-pb-form': openPurchaseBillFormModal(a0); break;
+      case 'open-ocr-correction': openOcrFieldCorrectionModal(a0, a1, a2, a3 === '1'); break;
+      case 'open-resolve-bill-variance': openResolveBillVarianceUi(a0); break;
+      case 'complete-bill-doc-review': completeBillDocumentReviewUi(a0); break;
+      case 'open-finance-decision': openFinanceDecisionModal(a0, a1, a2); break;
+      case 'open-record-bill-payment': openRecordBillPaymentModal(a0); break;
+      case 'open-reverse-bill': openReverseBillModal(a0); break;
+      case 'open-pr-detail-review': openPrDetailReviewModal(a0); break;
+      case 'open-dept-pr-detail': openDeptPrDetailModal(a0); break;
+      case 'toggle-pr-menu': togglePrActionMenu(ev, a0, el); break;
+      case 'pr-menu-edit': closePrActionMenu(); openPurchaseRequestFormModal(a0, true); break;
+      case 'pr-menu-delete': closePrActionMenu(); openDeletePrConfirmModal(a0); break;
+      case 'submit-delete-pr': submitDeletePurchaseRequest(a0); break;
+      case 'download-saved-pr-pdf': downloadSavedPrPdf(a0); break;
+      case 'select-pr-catalog-item': selectPrCatalogItem(Number(a0), a1); break;
+      case 'pr-transition': executePrTransitionUi(a0, a1); break;
+      case 'pr-order': executePrOrderUi(a0); break;
+      case 'open-bill-form-from-pr': openBillFormFromPr(a0); break;
+      case 'pr-link-bill': executePrLinkBillUi(a0); break;
+      case 'open-pdf-cert-create': openPdfCertInCreateFormUi(a0); break;
+      case 'attach-pdf-cert-import': attachPdfCertFromImportUi(a0); break;
+    }
+  };
+
+  document.addEventListener('click', function(ev) {
+    var stopEl = ev.target && ev.target.closest ? ev.target.closest('[data-ktpl-stop]') : null;
+    if (stopEl && !(ev.target.closest && ev.target.closest('[data-ktpl-action]'))) {
+      ev.stopPropagation();
+      return;
+    }
+    var actionEl = ev.target && ev.target.closest ? ev.target.closest('[data-ktpl-action]') : null;
+    if (!actionEl) return;
+    if (stopEl && stopEl.contains(actionEl)) ev.stopPropagation();
+    dispatchClickAction(actionEl, ev);
+  });
+
+  document.addEventListener('mousedown', function(ev) {
+    var el = ev.target && ev.target.closest ? ev.target.closest('[data-ktpl-action="select-pr-catalog-item"]') : null;
+    if (!el) return;
+    ev.preventDefault();
+    dispatchClickAction(el, ev);
+  });
+
+  document.addEventListener('change', function(ev) {
+    var el = ev.target && ev.target.closest ? ev.target.closest('[data-ktpl-change]') : null;
+    if (!el) return;
+    var act = el.dataset.ktplChange;
+    var a0 = el.dataset.arg0;
+    var a1 = el.dataset.arg1;
+    switch (act) {
+      case 'sync-file-display': syncKtplFileControlDisplay(el); break;
+      case 'proj-upload-select': syncKtplFileControlDisplay(el); handleProjectFileSelected({ target: el }); break;
+      case 'pr-attachment-select': syncKtplFileControlDisplay(el); handlePrAttachmentSelect(el); break;
+      case 'register-bill-cert-upload': handleRegisterBillCertUpload(el, a0, a1); break;
+      case 'purchase-file-upload': handlePurchaseFileUpload(el, a0, a1); break;
+      case 'category-filter': handleCategoryFilterChange(a0, el.value); break;
+      case 'date-filter': handleDateChange(a0); break;
+      case 'bom-cost-preview': updateBomEditModalCostPreview(a0); break;
+    }
+  });
+
+  document.addEventListener('input', function(ev) {
+    var el = ev.target && ev.target.closest ? ev.target.closest('[data-ktpl-input]') : null;
+    if (!el) return;
+    if (el.dataset.ktplInput === 'bom-cost-preview') {
+      updateBomEditModalCostPreview(el.dataset.arg0);
+    }
+  });
+
+  document.addEventListener('submit', function(ev) {
+    var el = ev.target && ev.target.closest ? ev.target.closest('[data-ktpl-submit]') : null;
+    if (!el) return;
+    ev.preventDefault();
+    var act = el.dataset.ktplSubmit;
+    var a0 = el.dataset.arg0;
+    var a1 = el.dataset.arg1;
+    var a2 = el.dataset.arg2;
+    var a3 = el.dataset.arg3;
+    switch (act) {
+      case 'submit-bom-edit': submitBomItemCostingEdit(a0); break;
+      case 'submit-pb-form': submitPurchaseBillForm(a0 || ''); break;
+      case 'submit-resolve-variance': submitResolveBillVariance(a0); break;
+      case 'submit-finance-decision': submitFinanceDecisionModal(a0, a1, a2); break;
+      case 'submit-ocr-correction': submitOcrFieldCorrection(a0, a1, a2, a3 === '1'); break;
+      case 'submit-bill-payment': submitBillPaymentForm(a0); break;
+    }
+  });
+})();
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return '';

@@ -149,13 +149,19 @@ function runAllAccessPolicyTests() {
     record('Security: enforceSheetAccess() permits authorized division sheet (Prod Head -> PM sheet)',
       permittedSheetResult === null, 'Own division sheet authorized successfully');
 
-    // 12. Session Token Fail-Closed (Read-only cache lookup)
+    // 12. Session Token Fail-Closed (Rejects invalid tokens AND email-as-token bypass attempts)
     var invalidSessionProfile = resolveCurrentUser('invalid-uuid-session-token-999');
-    record('Security: resolveCurrentUser() fails closed on non-existent or expired session token',
-      invalidSessionProfile.authenticated === false,
-      'Authenticated: ' + invalidSessionProfile.authenticated + ', Status: ' + invalidSessionProfile.status);
+    var emailBypassCeo = resolveCurrentUser('sudarsandiwaghar11@gmail.com');
+    var emailBypassFin = resolveCurrentUser('finance.accounts.div@gmail.com');
+    var emptySessionProfile = resolveCurrentUser('');
+    record('Security: resolveCurrentUser() fails closed on invalid, empty, or email-string session tokens',
+      invalidSessionProfile.authenticated === false &&
+      emailBypassCeo.authenticated === false &&
+      emailBypassFin.authenticated === false &&
+      emptySessionProfile.authenticated === false,
+      'Invalid=' + invalidSessionProfile.authenticated + ', EmailBypass=' + emailBypassCeo.authenticated + ', Empty=' + emptySessionProfile.authenticated);
 
-    // 13. Read-Only Account Role & Scope Resolution
+    // 13. Read-Only Account Role & Scope Resolution (via non-API internal helper buildUserProfileForEmail_)
     var expectedDivisionAccounts = {
       'production.div@gmail.com': 'PRODUCTION',
       'qa.qc.div@gmail.com': 'QAQC',
@@ -172,7 +178,7 @@ function runAllAccessPolicyTests() {
     var divAccountsPassed = true;
     var divAccKeys = Object.keys(expectedDivisionAccounts);
     for (var da = 0; da < divAccKeys.length; da++) {
-      var acctProfile = resolveCurrentUser(divAccKeys[da]);
+      var acctProfile = buildUserProfileForEmail_(divAccKeys[da]);
       if (!acctProfile.authenticated || acctProfile.role !== 'DEPARTMENT_HEAD' || acctProfile.division !== expectedDivisionAccounts[divAccKeys[da]]) {
         divAccountsPassed = false;
         break;
@@ -189,16 +195,16 @@ function runAllAccessPolicyTests() {
       'parthasarathy.g@karthigeya.com',
       'sivashankarg@karthigeya.com'
     ];
-    var ceoProfile = resolveCurrentUser('sudarsandiwaghar11@gmail.com');
+    var ceoProfile = buildUserProfileForEmail_('sudarsandiwaghar11@gmail.com');
     var allSuperAdminsResolved = expectedAdminAccounts.every(function(admEmail) {
-      var p = resolveCurrentUser(admEmail);
+      var p = buildUserProfileForEmail_(admEmail);
       return p.authenticated && p.role === 'CEO' && p.isAdmin === true && p.accessibleDivisions.length === 11 && enforceSuperAdmin(p) === null;
     });
     record('Configuration: All 5 Super-Admin accounts resolve CEO role with admin access and all 11 divisions (read-only)',
       allSuperAdminsResolved, 'Verified: ' + expectedAdminAccounts.join(', '));
 
     // 14b. Dedicated Sales Account Scoped Isolation (Read-only, strictly Sales Division ONLY)
-    var salesProfile = resolveCurrentUser('sales@karthigeya.com');
+    var salesProfile = buildUserProfileForEmail_('sales@karthigeya.com');
     var salesAllowedOwn = salesProfile.authenticated && salesProfile.role === 'DEPARTMENT_HEAD' &&
       salesProfile.division === 'SALES' && salesProfile.accessibleDivisions.length === 1 &&
       salesProfile.accessibleDivisions[0] === 'SALES' &&
@@ -231,7 +237,7 @@ function runAllAccessPolicyTests() {
       'SalesAllowed=' + salesAllowedOwn + ', RestrictedBlocked=' + salesBlockedOther);
 
     // 14c. Purchase Account Scoped Access (Strictly Purchase Bills & Purchase Requests ONLY)
-    var purchaseProfile = resolveCurrentUser('purchase@karthigeya.com');
+    var purchaseProfile = buildUserProfileForEmail_('purchase@karthigeya.com');
     var purchaseAllowedDesk = purchaseProfile.authenticated && purchaseProfile.role === 'DEPARTMENT_HEAD' &&
       purchaseProfile.division === 'SUPPLY_CHAIN' && purchaseProfile.accessibleDivisions.length === 0 &&
       purchaseProfile.isAdmin === false && purchaseProfile.isPurchaseDesk === true &&
@@ -268,13 +274,53 @@ function runAllAccessPolicyTests() {
       (nonAdminGate !== null && nonAdminGate.error && nonAdminGate.error.code === 'FORBIDDEN') && (adminGate === null),
       'Non-admin blocked: ' + Boolean(nonAdminGate) + ', Super-admin allowed: ' + (adminGate === null));
 
-    // 16. SHA-256 Password Cryptographic Hashing (In-Memory)
+    // 16. Salted PBKDF2-HMAC-SHA256 Password Hashing & No Hardcoded Defaults (In-Memory)
     var hash1 = hashPassword('SampleSecret#1');
     var hash2 = hashPassword('SampleSecret#1');
-    var hash3 = hashPassword('SampleSecret#2');
-    record('Security: hashPassword() generates valid 64-char hex SHA-256 digests',
-      (hash1.length === 64) && (hash1 === hash2) && (hash1 !== hash3),
-      'SHA-256 hex length: ' + hash1.length + ' chars');
+    var pbkdf2Valid = (hash1.indexOf('pbkdf2_sha256$') === 0) &&
+      (hash1 !== hash2) &&
+      verifyPasswordHash_('SampleSecret#1', hash1) &&
+      !verifyPasswordHash_('SampleSecret#2', hash1) &&
+      !verifyPasswordHash_('SampleSecret#1', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
+    var noDefaultSeeds = (typeof DEFAULT_INITIAL_PASSWORDS === 'undefined');
+    record('Security: Salted PBKDF2-HMAC-SHA256 hashing works and hardcoded default passwords are removed',
+      pbkdf2Valid && noDefaultSeeds,
+      'SaltedPBKDF2=' + pbkdf2Valid + ', NoDefaultConstants=' + noDefaultSeeds);
+
+    // 16b. Mould Costing Read & Write RBAC + Health Check Fail-Closed Gates
+    var hrProfile = buildUserProfileForEmail_('hr.admin.div@gmail.com');
+    var itProfile = buildUserProfileForEmail_('it.automation.div@gmail.com');
+    var finProfile = buildUserProfileForEmail_('finance.accounts.div@gmail.com');
+    var hrMouldErr = enforceMouldCostingAccess(hrProfile);
+    var prodMouldWriteErr = (typeof enforceMouldCostingWriteAccess === 'function')
+      ? enforceMouldCostingWriteAccess(prodHeadProfile)
+      : addMouldPoEntryForUser(prodHeadProfile, {});
+    var finMouldWriteOk = (typeof enforceMouldCostingWriteAccess === 'function')
+      ? enforceMouldCostingWriteAccess(finProfile)
+      : null;
+    var healthUnauth = (typeof api_healthCheck === 'function') ? api_healthCheck(null) : null;
+    var healthBypass = (typeof api_healthCheck === 'function') ? api_healthCheck('sudarsandiwaghar11@gmail.com') : null;
+    var healthProdErr = enforceSystemHealthAccess(prodHeadProfile);
+    var healthItOk = enforceSystemHealthAccess(itProfile);
+    record('Security: Mould Costing write/read isolation and fail-closed Health Check gates',
+      Boolean(hrMouldErr && hrMouldErr.error.code === 'FORBIDDEN' &&
+        prodMouldWriteErr && prodMouldWriteErr.error.code === 'FORBIDDEN' &&
+        finMouldWriteOk === null &&
+        healthUnauth && !healthUnauth.ok && healthUnauth.error.code === 'UNAUTHENTICATED' &&
+        healthBypass && !healthBypass.ok && healthBypass.error.code === 'UNAUTHENTICATED' &&
+        healthProdErr && healthProdErr.error.code === 'FORBIDDEN' &&
+        healthItOk === null),
+      'HrBlocked=' + Boolean(hrMouldErr) + ', ProdWriteBlocked=' + Boolean(prodMouldWriteErr) + ', HealthFailClosed=' + Boolean(healthUnauth && !healthUnauth.ok && healthBypass && !healthBypass.ok));
+
+    // 16c. CSV & Spreadsheet Formula Injection Neutralization (Read-Only)
+    var fiFormula = sanitizeSpreadsheetCell_('=1+1');
+    var fiPlus = sanitizeSpreadsheetCell_('+SUM(A1:A2)');
+    var fiLeadSpace = sanitizeSpreadsheetCell_(' =CMD()');
+    var fiNum = sanitizeSpreadsheetCell_(-125.5);
+    var fiCsv = escapeCsvCell_('@IMPORTXML("http://x")');
+    var fiOk = (fiFormula === "'=1+1") && (fiPlus === "'+SUM(A1:A2)") && (fiLeadSpace === "' =CMD()") && (fiNum === -125.5) && (fiCsv.indexOf("\"'@IMPORTXML") === 0);
+    record('Security: Spreadsheet and CSV formula-injection payloads are neutralized while preserving numbers',
+      fiOk, 'Formula=' + fiFormula + ', NumPreserved=' + (fiNum === -125.5));
 
     currentPhase = 'PHASE_3_FINANCE_AND_BOUNDARY_RULES';
     Logger.log('PolicyAudit: Starting ' + currentPhase);
@@ -575,8 +621,8 @@ function runAllAccessPolicyTests() {
     demoIsolationBlocked, 'Checked 7 Demo / Not Posted fixtures');
 
   // 41. Sales Project Tracker Schema, Calculations & RBAC (Read-Only, Zero Sheet Calls)
-  var salesUser = resolveCurrentUser('sales@karthigeya.com');
-  var purUser = resolveCurrentUser('purchase@karthigeya.com');
+  var salesUser = buildUserProfileForEmail_('sales@karthigeya.com');
+  var purUser = buildUserProfileForEmail_('purchase@karthigeya.com');
   var sptPctZero = (typeof computeSalesTrackerPercentages_ === 'function') ? computeSalesTrackerPercentages_(0, 50000, 10000) : null;
   var sptPctCheck = (typeof computeSalesTrackerPercentages_ === 'function') ? computeSalesTrackerPercentages_(1700000, 510000, 1190000) : null;
   var sptPurErr = enforceDivisionAccess(purUser, 'SALES');
@@ -657,18 +703,97 @@ function runFullIntegrationTestSuiteForHarness() {
     nonceGenerated && nonceFirstUse && (nonceSecondUse === false),
     'First use: ' + nonceFirstUse + ', Replay attempt: ' + nonceSecondUse);
 
-  // 17. Direct Password Login with Valid Credentials (writes session to cache)
-  var loginRes = loginWithPassword('production.div@gmail.com', 'Prod@1234');
-  record('Authentication: loginWithPassword() successfully validates credentials and issues session',
-    loginRes.ok === true && !!loginRes.sessionToken && loginRes.data.division === 'PRODUCTION',
-    'Session token issued: ' + (loginRes.sessionToken ? 'yes' : 'no'));
+  // 17. Disposable Mock Password Login, Session Expiry, Brute-Force Throttling & Fail-Closed OAuth
+  var propsHarness = PropertiesService.getScriptProperties();
+  var prevPwdRaw = propsHarness.getProperty(PROP_KEYS.USER_PASSWORD_MAP);
+  var prevRolesRaw = propsHarness.getProperty(PROP_KEYS.USER_ROLE_MAP);
+  var prevDivsRaw = propsHarness.getProperty(PROP_KEYS.USER_DIVISION_MAP);
+  var prevStatusRaw = propsHarness.getProperty(PROP_KEYS.USER_STATUS_MAP);
+  var prevOauthClientId = propsHarness.getProperty(PROP_KEYS.OAUTH_CLIENT_ID);
+  var mockEmail = 'mock.security.test@example.test';
+  var mockSecret = 'MockPwd#' + Utilities.getUuid().substring(0, 12);
+  try {
+    var rMap = getJsonProp(PROP_KEYS.USER_ROLE_MAP, {});
+    var dMap = getJsonProp(PROP_KEYS.USER_DIVISION_MAP, {});
+    var sMap = getJsonProp(PROP_KEYS.USER_STATUS_MAP, {});
+    var pMap = getJsonProp(PROP_KEYS.USER_PASSWORD_MAP, {});
+    rMap[mockEmail] = 'DEPARTMENT_HEAD';
+    dMap[mockEmail] = 'PRODUCTION';
+    sMap[mockEmail] = 'ACTIVE';
+    pMap[mockEmail] = hashPassword(mockSecret);
+    propsHarness.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(rMap));
+    propsHarness.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(dMap));
+    propsHarness.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(sMap));
+    propsHarness.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pMap));
 
-  // 26. Server-Side 95% Financial Stop Guard (reads live sheet records)
-  var stopGuardResult = enforceFinancialActionAllowed('PO-2026-PM-06', 'PRODUCTION');
-  var normalGuardResult = enforceFinancialActionAllowed('PO-2026-HSE-07', 'HSE');
-  record('Server Enforcement: enforceFinancialActionAllowed() strictly blocks >=95% orders and permits normal orders',
-    (stopGuardResult !== null) && (stopGuardResult.ok === false) && (stopGuardResult.error.code === 'FINANCIAL_STOP_ACTIVE') && (normalGuardResult === null),
-    'Blocked: ' + Boolean(stopGuardResult) + ', Allowed: ' + (normalGuardResult === null));
+    var loginRes = loginWithPassword(mockEmail, mockSecret);
+    var resolvedSess = (loginRes && loginRes.sessionToken) ? resolveCurrentUser(loginRes.sessionToken) : { authenticated: false };
+
+    // Verify expired session token fails closed
+    var expToken = 'expired-' + Utilities.getUuid();
+    CacheService.getScriptCache().put('sess_' + expToken, JSON.stringify({
+      email: mockEmail, role: 'DEPARTMENT_HEAD', issuedAt: 1000, expiresAt: 2000
+    }), 60);
+    var expResolved = resolveCurrentUser(expToken);
+
+    // Verify brute-force lockout after 5 wrong attempts
+    var wrongAttemptsOk = true;
+    for (var wa = 0; wa < 5; wa++) {
+      var badAttempt = loginWithPassword(mockEmail, 'WrongPassword#999');
+      if (!badAttempt || badAttempt.ok || badAttempt.error.code !== 'INVALID_CREDENTIALS') {
+        wrongAttemptsOk = false;
+      }
+    }
+    var lockedAttempt = loginWithPassword(mockEmail, mockSecret);
+    var rateLimitedOk = Boolean(lockedAttempt && !lockedAttempt.ok && lockedAttempt.error.code === 'RATE_LIMITED');
+    if (typeof clearFailedLoginAttempts_ === 'function') clearFailedLoginAttempts_(mockEmail);
+
+    // Verify fail-closed OAuth when OAUTH_CLIENT_ID is empty (fails closed before tokeninfo fetch)
+    propsHarness.deleteProperty(PROP_KEYS.OAUTH_CLIENT_ID);
+    var oauthChallenge = createAuthChallengeNonce();
+    var oauthEmptyClientRes = verifyGoogleIdToken('dummy.header.sig', oauthChallenge.nonce);
+    var oauthFailClosed = Boolean(oauthEmptyClientRes && !oauthEmptyClientRes.ok && oauthEmptyClientRes.error.code === 'OAUTH_NOT_CONFIGURED');
+
+    var logoutRes = (loginRes && loginRes.sessionToken && typeof api_logout === 'function') ? api_logout(loginRes.sessionToken) : { ok: true };
+    var postLogoutResolved = (loginRes && loginRes.sessionToken) ? resolveCurrentUser(loginRes.sessionToken) : { authenticated: true };
+
+    record('Authentication: Salted loginWithPassword(), session expiry, logout revocation, rate limiting, and fail-closed OAuth',
+      Boolean(loginRes.ok === true && resolvedSess.authenticated === true && resolvedSess.email === mockEmail &&
+        logoutRes.ok === true && postLogoutResolved.authenticated === false &&
+        expResolved.authenticated === false && wrongAttemptsOk && rateLimitedOk && oauthFailClosed),
+      'Session=' + resolvedSess.authenticated + ', LogoutRevoked=' + (!postLogoutResolved.authenticated) + ', ExpiredBlocked=' + (!expResolved.authenticated) + ', RateLimited=' + rateLimitedOk + ', OAuthFailClosed=' + oauthFailClosed);
+  } finally {
+    if (prevPwdRaw === null) propsHarness.deleteProperty(PROP_KEYS.USER_PASSWORD_MAP);
+    else propsHarness.setProperty(PROP_KEYS.USER_PASSWORD_MAP, prevPwdRaw);
+    if (prevRolesRaw === null) propsHarness.deleteProperty(PROP_KEYS.USER_ROLE_MAP);
+    else propsHarness.setProperty(PROP_KEYS.USER_ROLE_MAP, prevRolesRaw);
+    if (prevDivsRaw === null) propsHarness.deleteProperty(PROP_KEYS.USER_DIVISION_MAP);
+    else propsHarness.setProperty(PROP_KEYS.USER_DIVISION_MAP, prevDivsRaw);
+    if (prevStatusRaw === null) propsHarness.deleteProperty(PROP_KEYS.USER_STATUS_MAP);
+    else propsHarness.setProperty(PROP_KEYS.USER_STATUS_MAP, prevStatusRaw);
+    if (prevOauthClientId === null) propsHarness.deleteProperty(PROP_KEYS.OAUTH_CLIENT_ID);
+    else propsHarness.setProperty(PROP_KEYS.OAUTH_CLIENT_ID, prevOauthClientId);
+  }
+
+  // 26. Server-Side 95% Financial Stop Guard (uses deterministic sample fixture in cache, restores afterward)
+  var stopCache = CacheService.getScriptCache();
+  var stopCacheKey = 'mfg_finance_order_records_v4';
+  var prevStopCache = stopCache ? stopCache.get(stopCacheKey) : null;
+  try {
+    if (stopCache) {
+      stopCache.put(stopCacheKey, JSON.stringify(getSampleFinanceOrderUtilizationRecords()), 60);
+    }
+    var stopGuardResult = enforceFinancialActionAllowed('PO-2026-PM-06', 'PRODUCTION');
+    var normalGuardResult = enforceFinancialActionAllowed('PO-2026-HSE-07', 'HSE');
+    record('Server Enforcement: enforceFinancialActionAllowed() strictly blocks >=95% orders and permits normal orders',
+      (stopGuardResult !== null) && (stopGuardResult.ok === false) && (stopGuardResult.error.code === 'FINANCIAL_STOP_ACTIVE') && (normalGuardResult === null),
+      'Blocked: ' + Boolean(stopGuardResult) + ', Allowed: ' + (normalGuardResult === null));
+  } finally {
+    if (stopCache) {
+      if (prevStopCache !== null && prevStopCache !== undefined) stopCache.put(stopCacheKey, prevStopCache, 300);
+      else stopCache.remove(stopCacheKey);
+    }
+  }
 
   // 34. Duplicate Prevention Enforcement (mutates ScriptProperties alert stores)
   var simRun1 = checkAndProcessUtilizationAlerts({ dryRun: true });

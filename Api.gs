@@ -14,7 +14,7 @@ function doGet(e) {
   var output = template.evaluate()
     .setTitle('Manufacturing Strategic Reporting Portal')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
   return output;
 }
 
@@ -74,7 +74,16 @@ function api_login(email, password) {
     return loginWithPassword(email, password);
   } catch (e) {
     Logger.log('API: api_login error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Login processing error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Authentication processing failed.');
+  }
+}
+
+function api_logout(sessionToken) {
+  try {
+    return logoutSession(sessionToken);
+  } catch (e) {
+    Logger.log('API: api_logout error: ' + e.message);
+    return { ok: true };
   }
 }
 
@@ -195,9 +204,9 @@ function api_getDivisionFullView(divisionKey, sessionToken) {
 function api_healthCheck(sessionToken) {
   try {
     var user = resolveCurrentUser(sessionToken);
-    if (user && user.authenticated && typeof canAccessSystemHealth === 'function' && !canAccessSystemHealth(user)) {
-      return errorResponse('FORBIDDEN', 'System Health & Diagnostics is not enabled for your account scope.');
-    }
+    var healthErr = enforceSystemHealthAccess(user);
+    if (healthErr) return healthErr;
+
     var wbConfigured = isWorkbookConfigured();
     var wbAccessible = false;
 
@@ -275,7 +284,7 @@ function api_getUserAssignments(sessionToken) {
     };
   } catch (e) {
     Logger.log('API: api_getUserAssignments error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to retrieve user assignments: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to retrieve user assignments.');
   }
 }
 
@@ -298,7 +307,7 @@ function api_saveUserAssignment(assignmentPayload, sessionToken) {
     );
   } catch (e) {
     Logger.log('API: api_saveUserAssignment error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to save user assignment: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save user assignment.');
   }
 }
 
@@ -311,7 +320,7 @@ function api_deleteUserAssignment(email, sessionToken) {
     return deleteUserAssignmentConfig(email);
   } catch (e) {
     Logger.log('API: api_deleteUserAssignment error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to remove user assignment: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to remove user assignment.');
   }
 }
 
@@ -434,7 +443,7 @@ function api_getFinanceUtilizationAlerts(sessionToken, divisionKey) {
     };
   } catch (e) {
     Logger.log('API: api_getFinanceUtilizationAlerts error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to retrieve Finance utilization alerts: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to retrieve Finance utilization alerts.');
   }
 }
 
@@ -451,7 +460,7 @@ function api_runFinanceUtilizationCheck(sessionToken) {
     return checkAndProcessUtilizationAlerts({ dryRun: true });
   } catch (e) {
     Logger.log('API: api_runFinanceUtilizationCheck error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to execute utilization check: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to execute utilization check.');
   }
 }
 
@@ -506,7 +515,7 @@ function api_getDivisionAlerts(sessionToken, divisionKey) {
     };
   } catch (e) {
     Logger.log('API: api_getDivisionAlerts error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to retrieve division alerts: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to retrieve division alerts.');
   }
 }
 
@@ -531,7 +540,7 @@ function api_attemptFinancialWriteAction(orderRef, sessionToken) {
     };
   } catch (e) {
     Logger.log('API: api_attemptFinancialWriteAction error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Financial write action verification failed: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Financial write action verification failed.');
   }
 }
 
@@ -545,14 +554,14 @@ function api_previewOrderSmsAlert(orderRef, threshold, sessionToken) {
     var authErr = enforceAuth(user);
     if (authErr) return authErr;
 
-    // Dept Heads can preview alerts for orders belonging to their division
-    if (user.role !== 'CEO' && user.division !== 'FINANCE') {
+    // Dept Heads can preview alerts ONLY for orders belonging to their assigned division
+    if (user.role !== 'CEO' && user.role !== 'BOARD' && user.division !== 'FINANCE') {
       if (!canAccessDivision(user, user.division)) {
         return errorResponse('ACCESS_DENIED', 'You are not authorized to preview division budget alerts.');
       }
       var allOrders = getFinanceOrderUtilizationRecords();
       var targetOrder = allOrders.find(function(o) { return o.orderRef === orderRef; });
-      if (targetOrder && targetOrder.department !== user.division) {
+      if (!targetOrder || targetOrder.department !== user.division) {
         return errorResponse('ACCESS_DENIED', 'You can only preview alerts for your assigned division.');
       }
     }
@@ -560,7 +569,7 @@ function api_previewOrderSmsAlert(orderRef, threshold, sessionToken) {
     return getOrderInAppAlertPreview(orderRef, threshold);
   } catch (e) {
     Logger.log('API: api_previewOrderSmsAlert error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to preview alert: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to preview alert.');
   }
 }
 
@@ -585,7 +594,7 @@ function api_clearSimulatedAlertsRecord(sessionToken) {
     };
   } catch (e) {
     Logger.log('API: api_clearSimulatedAlertsRecord error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to clear simulated alerts: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to clear simulated alerts.');
   }
 }
 
@@ -597,7 +606,7 @@ function api_getMouldCostDashboard(sessionToken, filters) {
     return getMouldCostDashboardData(user, filters || {});
   } catch (e) {
     Logger.log('API: api_getMouldCostDashboard error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to load mould cost dashboard: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load mould cost dashboard.');
   }
 }
 
@@ -607,7 +616,7 @@ function api_getMouldDetail(mouldNo, sessionToken) {
     return getMouldDetailForUser(user, mouldNo);
   } catch (e) {
     Logger.log('API: api_getMouldDetail error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to load mould detail: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load mould detail.');
   }
 }
 
@@ -617,7 +626,7 @@ function api_addMouldPoEntry(payload, sessionToken) {
     return addMouldPoEntryForUser(user, payload);
   } catch (e) {
     Logger.log('API: api_addMouldPoEntry error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to submit mould PO entry: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to submit mould PO entry.');
   }
 }
 
@@ -627,7 +636,7 @@ function api_addMouldActualCostEntry(payload, sessionToken) {
     return addMouldActualCostEntryForUser(user, payload);
   } catch (e) {
     Logger.log('API: api_addMouldActualCostEntry error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to record actual cost: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to record actual cost.');
   }
 }
 
@@ -637,7 +646,7 @@ function api_runMouldThresholdCheck(sessionToken) {
     return runAllMouldThresholdChecksForUser(user, {});
   } catch (e) {
     Logger.log('API: api_runMouldThresholdCheck error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to run mould threshold check: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to run mould threshold check.');
   }
 }
 
@@ -657,7 +666,7 @@ function api_clearMouldAlertHistory(sessionToken) {
     };
   } catch (e) {
     Logger.log('API: api_clearMouldAlertHistory error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to clear mould alert history: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to clear mould alert history.');
   }
 }
 
@@ -667,7 +676,7 @@ function api_exportMouldCostCsv(sessionToken, mouldNo) {
     return buildMouldCostCsvForUser(user, mouldNo);
   } catch (e) {
     Logger.log('API: api_exportMouldCostCsv error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to export mould CSV report: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to export mould CSV report.');
   }
 }
 
@@ -717,7 +726,7 @@ function api_getProjectsDashboard(sessionToken, filters) {
     return getProjectsDashboardData(user, filters || {});
   } catch (e) {
     Logger.log('API: api_getProjectsDashboard error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to load projects dashboard: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load projects dashboard.');
   }
 }
 
@@ -727,7 +736,7 @@ function api_getProjectDetail(projectId, sessionToken) {
     return getProjectDetailForUser(user, projectId);
   } catch (e) {
     Logger.log('API: api_getProjectDetail error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to load project details: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load project details.');
   }
 }
 
@@ -737,7 +746,7 @@ function api_saveProject(payload, sessionToken) {
     return saveProjectForUser(user, payload, {});
   } catch (e) {
     Logger.log('API: api_saveProject error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to save project: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save project.');
   }
 }
 
@@ -747,7 +756,7 @@ function api_runProjectThresholdCheck(sessionToken) {
     return runAllProjectThresholdChecksForUser(user, {});
   } catch (e) {
     Logger.log('API: api_runProjectThresholdCheck error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to run project threshold check: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to run project threshold check.');
   }
 }
 
@@ -764,7 +773,7 @@ function api_clearProjectAlertHistory(sessionToken) {
     return { ok: true, message: 'Project threshold alert history cleared.' };
   } catch (e) {
     Logger.log('API: api_clearProjectAlertHistory error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to clear project alert history: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to clear project alert history.');
   }
 }
 
@@ -774,7 +783,7 @@ function api_exportProjectCostCsv(sessionToken, projectId, exportMode) {
     return buildProjectCostCsvForUser(user, projectId, exportMode);
   } catch (e) {
     Logger.log('API: api_exportProjectCostCsv error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to export project CSV report: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to export project CSV report.');
   }
 }
 
@@ -784,7 +793,7 @@ function api_getAvailablePoSources(sessionToken) {
     return getAvailablePoSourcesForUser(user);
   } catch (e) {
     Logger.log('API: api_getAvailablePoSources error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to load PO sources: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load PO sources.');
   }
 }
 
@@ -794,7 +803,7 @@ function api_extractProjectFromPo(payload, sessionToken) {
     return createProjectFromPoSourceForUser(user, payload, {});
   } catch (e) {
     Logger.log('API: api_extractProjectFromPo error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to extract project from PO: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to extract project from PO.');
   }
 }
 
@@ -804,7 +813,7 @@ function api_syncProjectsFromPoSheet(sessionToken) {
     return syncProjectsFromPoSheetForUser(user, {});
   } catch (e) {
     Logger.log('API: api_syncProjectsFromPoSheet error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to sync projects from PO sheet: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to sync projects from PO sheet.');
   }
 }
 
@@ -814,7 +823,7 @@ function api_createManualProjectAlert(payload, sessionToken) {
     return createManualProjectAlertForUser(user, payload);
   } catch (e) {
     Logger.log('API: api_createManualProjectAlert error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to create manual project alert: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to create manual project alert.');
   }
 }
 
@@ -824,7 +833,7 @@ function api_deleteProject(projectId, sessionToken) {
     return deleteProjectForUser(user, projectId);
   } catch (e) {
     Logger.log('API: api_deleteProject error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to delete project: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to delete project.');
   }
 }
 

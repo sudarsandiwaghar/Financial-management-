@@ -292,22 +292,23 @@ function normalizeSalesTrackerRow_(raw, idx) {
 }
 
 function salesTrackerRowToSheetValues_(row) {
+  var safe = (typeof sanitizeSpreadsheetCell_ === 'function') ? sanitizeSpreadsheetCell_ : function(v) { return v; };
   return [
-    row.customerName,
-    row.toolNumber,
-    row.projectName,
+    safe(row.customerName),
+    safe(row.toolNumber),
+    safe(row.projectName),
     row.quantity,
     row.mouldCost,
-    row.mouldStatus,
+    safe(row.mouldStatus),
     row.receivedCost,
     row.pendingCost,
-    row.advanceTrial,
-    row.beforeDispatch,
-    row.sop,
-    row.advancePaymentProgress,
-    row.currentStatus,
-    row.receivedInAdvancePct,
-    row.balancePct
+    safe(row.advanceTrial),
+    safe(row.beforeDispatch),
+    safe(row.sop),
+    safe(row.advancePaymentProgress),
+    safe(row.currentStatus),
+    safe(row.receivedInAdvancePct),
+    safe(row.balancePct)
   ];
 }
 

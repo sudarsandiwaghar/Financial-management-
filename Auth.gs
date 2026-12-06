@@ -57,43 +57,10 @@ function verifyAndConsumeNonce(nonce) {
  * Resolves the active user identity from a verified session token or native Google session.
  * Fails closed if session is expired, missing, or unauthorized.
  */
-function resolveCurrentUser(tokenOrEmail) {
-  var email = '';
+function buildUserProfileForEmail_(rawEmail) {
+  var email = (rawEmail && typeof rawEmail === 'string') ? rawEmail.toLowerCase().trim() : '';
 
-  // 1. Resolve from server-managed CacheService session token
-  if (tokenOrEmail && typeof tokenOrEmail === 'string') {
-    tokenOrEmail = tokenOrEmail.trim();
-    try {
-      var cache = CacheService.getScriptCache();
-      var cachedJson = cache.get('sess_' + tokenOrEmail);
-      if (cachedJson) {
-        var sess = JSON.parse(cachedJson);
-        if (sess && sess.email) {
-          // Check session TTL expiration
-          if (sess.expiresAt && new Date().getTime() > sess.expiresAt) {
-            cache.remove('sess_' + tokenOrEmail);
-            email = '';
-          } else {
-            email = sess.email.toLowerCase().trim();
-          }
-        }
-      }
-    } catch (e) {
-      Logger.log('Auth: Error reading session cache: ' + e.message);
-    }
-
-    // 2. Allow direct email resolution ONLY for internal access test suite execution
-    if (!email && tokenOrEmail.indexOf('@') !== -1) {
-      email = tokenOrEmail.toLowerCase().trim();
-    }
-  }
-
-  // 3. Fallback to native Google Session identity ONLY if no token was provided (native user-execution mode)
-  if (!email && !tokenOrEmail) {
-    email = getCurrentUserEmail();
-  }
-
-  // 4. If identity could not be verified, strictly fail closed
+  // If identity could not be verified, strictly fail closed
   if (!email) {
     return {
       authenticated: false,
@@ -105,6 +72,8 @@ function resolveCurrentUser(tokenOrEmail) {
       divisionLabel: '',
       accessibleDivisions: [],
       isAdmin: false,
+      isPurchaseDesk: false,
+      isStrictSalesOnly: false,
       status: 'UNAUTHENTICATED'
     };
   }
@@ -166,6 +135,44 @@ function resolveCurrentUser(tokenOrEmail) {
   };
 }
 
+function resolveCurrentUser(sessionToken) {
+  var email = '';
+  var tokenProvided = (sessionToken !== undefined && sessionToken !== null && String(sessionToken).trim().length > 0);
+
+  // 1. Resolve from server-managed CacheService session token ONLY
+  if (tokenProvided) {
+    if (typeof sessionToken === 'string') {
+      var cleanToken = sessionToken.trim();
+      if (/^[A-Za-z0-9_-]{8,128}$/.test(cleanToken) && cleanToken.indexOf('@') === -1) {
+        try {
+          var cache = CacheService.getScriptCache();
+          var cachedJson = cache ? cache.get('sess_' + cleanToken) : null;
+          if (cachedJson) {
+            var sess = JSON.parse(cachedJson);
+            if (sess && typeof sess.email === 'string' && sess.email.trim()) {
+              var nowMs = new Date().getTime();
+              if (sess.expiresAt && nowMs > Number(sess.expiresAt)) {
+                cache.remove('sess_' + cleanToken);
+                email = '';
+              } else {
+                email = sess.email.toLowerCase().trim();
+              }
+            }
+          }
+        } catch (e) {
+          Logger.log('Auth: Error reading session cache: ' + e.message);
+        }
+      }
+    }
+    // Never accept raw emails or fall back when a session token was passed and failed validation
+    return buildUserProfileForEmail_(email);
+  }
+
+  // 2. Fallback to native Google Session identity ONLY when no session token was passed
+  email = getCurrentUserEmail();
+  return buildUserProfileForEmail_(email);
+}
+
 /**
  * Returns native Google active user email if available.
  * STRICT SECURITY INVARIANT: Never falls back to getEffectiveUser().
@@ -190,7 +197,7 @@ function getCurrentUserEmail() {
  * Security Constraints Enforced:
  * - Single-use nonce consumed atomically to prevent token replay.
  * - ID token verified over HTTPS against Google's tokeninfo endpoint.
- * - Audience (aud) checked against configured OAUTH_CLIENT_ID if set.
+ * - Audience (aud) strictly verified against required OAUTH_CLIENT_ID (fails closed if missing).
  * - Token is ephemeral; never logged or saved to persistent storage.
  * - Issues a 30-minute UUID session token in CacheService.
  */
@@ -202,13 +209,20 @@ function verifyGoogleIdToken(idToken, nonce) {
     return { ok: false, error: { code: 'INVALID_INPUT', message: 'Authentication challenge nonce is required.' } };
   }
 
-  // 1. One-time login protection: verify and consume challenge nonce atomically
+  // 1. Fail closed immediately if OAuth Client ID is not configured
+  var expectedClientId = getOAuthClientId();
+  if (!expectedClientId) {
+    Logger.log('Auth: OAUTH_CLIENT_ID is missing in Script Properties; rejecting Google ID token.');
+    return { ok: false, error: { code: 'OAUTH_NOT_CONFIGURED', message: 'Google Sign-In is not configured on the server.' } };
+  }
+
+  // 2. One-time login protection: verify and consume challenge nonce atomically
   var nonceValid = verifyAndConsumeNonce(nonce);
   if (!nonceValid) {
     return { ok: false, error: { code: 'INVALID_CHALLENGE', message: 'Security challenge is invalid or has already been used. Please refresh and sign in again.' } };
   }
 
-  // 2. Query Google's token verification service over HTTPS
+  // 3. Query Google's token verification service over HTTPS
   var verifiedEmail = '';
   try {
     var url = 'https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(idToken.trim());
@@ -240,9 +254,8 @@ function verifyGoogleIdToken(idToken, nonce) {
       return { ok: false, error: { code: 'INVALID_ISSUER', message: 'Invalid token issuer.' } };
     }
 
-    // C. Audience check (if OAUTH_CLIENT_ID is configured)
-    var expectedClientId = getOAuthClientId();
-    if (expectedClientId && payload.aud !== expectedClientId) {
+    // C. Audience check (matches verified configured OAUTH_CLIENT_ID unconditionally)
+    if (payload.aud !== expectedClientId) {
       return { ok: false, error: { code: 'INVALID_AUDIENCE', message: 'Token audience does not match configured Google Cloud Client ID.' } };
     }
 
@@ -262,7 +275,7 @@ function verifyGoogleIdToken(idToken, nonce) {
     verifiedEmail = payload.email.toLowerCase().trim();
   } catch (e) {
     Logger.log('Auth: Network/validation exception during token verification: ' + e.message);
-    return { ok: false, error: { code: 'VERIFICATION_ERROR', message: 'Error verifying Google identity token: ' + e.message } };
+    return { ok: false, error: { code: 'VERIFICATION_ERROR', message: 'Error verifying Google identity token.' } };
   }
 
   if (!verifiedEmail) {
@@ -296,11 +309,18 @@ function verifyGoogleIdToken(idToken, nonce) {
     expiresAt: now + (30 * 60 * 1000) // 30 minutes
   };
 
+  var cacheStored = false;
   try {
     var cache = CacheService.getScriptCache();
-    cache.put('sess_' + sessionToken, JSON.stringify(sessionData), 1800); // 1800 seconds = 30 minutes
+    if (cache) {
+      cache.put('sess_' + sessionToken, JSON.stringify(sessionData), 1800); // 1800 seconds = 30 minutes
+      cacheStored = true;
+    }
   } catch (e) {
-    Logger.log('Auth: CacheService warning: ' + e.message);
+    Logger.log('Auth: CacheService error: ' + e.message);
+  }
+  if (!cacheStored) {
+    return { ok: false, error: { code: 'SESSION_STORE_ERROR', message: 'Unable to initialize server session. Please try again.' } };
   }
 
   var userProfile = resolveCurrentUser(sessionToken);
@@ -309,6 +329,24 @@ function verifyGoogleIdToken(idToken, nonce) {
     sessionToken: sessionToken,
     data: formatUserProfileForClient(userProfile)
   };
+}
+
+/**
+ * Revokes an active server-side session token in CacheService upon user sign-out.
+ */
+function logoutSession(sessionToken) {
+  if (sessionToken && typeof sessionToken === 'string') {
+    var cleanToken = sessionToken.trim();
+    if (/^[A-Za-z0-9_-]{8,128}$/.test(cleanToken) && cleanToken.indexOf('@') === -1) {
+      try {
+        var cache = CacheService.getScriptCache();
+        if (cache) cache.remove('sess_' + cleanToken);
+      } catch (e) {
+        Logger.log('Auth: Logout cache removal warning: ' + e.message);
+      }
+    }
+  }
+  return { ok: true };
 }
 
 /**
@@ -355,10 +393,56 @@ function formatUserProfileForClient(user) {
   };
 }
 
+function checkLoginRateLimit_(email) {
+  try {
+    var cache = CacheService.getScriptCache();
+    if (!cache) return null;
+    var raw = cache.get('login_fail_' + email);
+    if (!raw) return null;
+    var state = JSON.parse(raw);
+    if (state && state.count >= 5 && (!state.lockedUntil || new Date().getTime() < state.lockedUntil)) {
+      return {
+        ok: false,
+        error: {
+          code: 'RATE_LIMITED',
+          message: 'Too many failed sign-in attempts. Please wait 15 minutes before trying again.'
+        }
+      };
+    }
+  } catch (e) {
+    Logger.log('Auth: Rate limit check warning: ' + e.message);
+  }
+  return null;
+}
+
+function recordFailedLoginAttempt_(email) {
+  try {
+    var cache = CacheService.getScriptCache();
+    if (!cache) return;
+    var key = 'login_fail_' + email;
+    var raw = cache.get(key);
+    var state = raw ? JSON.parse(raw) : { count: 0, lockedUntil: 0 };
+    state.count = (Number(state.count) || 0) + 1;
+    if (state.count >= 5) {
+      state.lockedUntil = new Date().getTime() + (15 * 60 * 1000);
+    }
+    cache.put(key, JSON.stringify(state), 900);
+  } catch (e) {
+    Logger.log('Auth: Failed login counter warning: ' + e.message);
+  }
+}
+
+function clearFailedLoginAttempts_(email) {
+  try {
+    var cache = CacheService.getScriptCache();
+    if (cache) cache.remove('login_fail_' + email);
+  } catch (e) {}
+}
+
 /**
  * Direct typing form authentication using Email ID and Password.
- * Validates against cryptographic SHA-256 hash stored in Script Properties.
- * On success, generates a 30-minute session token in CacheService and returns the user profile.
+ * Validates against salted PBKDF2-HMAC-SHA256 hash stored in Script Properties.
+ * Enforces brute-force lockout and issues a 30-minute session token in CacheService.
  */
 function loginWithPassword(email, password) {
   if (!email || typeof email !== 'string' || email.trim().length === 0) {
@@ -369,7 +453,6 @@ function loginWithPassword(email, password) {
   }
 
   email = email.toLowerCase().trim();
-  var inputHash = hashPassword(password.trim());
   var pwdMap = getUserPasswordMap();
 
   // Support direct email as well as username handle (e.g. "sudarsandiwaghar11" or "production.div")
@@ -380,12 +463,21 @@ function loginWithPassword(email, password) {
     }
   }
 
-  var expectedHash = pwdMap[email];
+  var rateErr = checkLoginRateLimit_(email);
+  if (rateErr) return rateErr;
 
-  if (!expectedHash || expectedHash !== inputHash) {
+  var expectedHash = pwdMap[email];
+  var passwordValid = (typeof verifyPasswordHash_ === 'function')
+    ? verifyPasswordHash_(password.trim(), expectedHash)
+    : false;
+
+  if (!expectedHash || !passwordValid) {
+    recordFailedLoginAttempt_(email);
     Logger.log('Auth: Password check failed for ' + email + ' (hasExpectedHash=' + Boolean(expectedHash) + ')');
     return { ok: false, error: { code: 'INVALID_CREDENTIALS', message: 'Incorrect username or password. Please verify and try again.' } };
   }
+
+  clearFailedLoginAttempts_(email);
 
   var roleMap = getUserRoleMap();
   var statusMap = getUserStatusMap();
@@ -413,11 +505,19 @@ function loginWithPassword(email, password) {
     expiresAt: now + (30 * 60 * 1000) // 30 minutes
   };
 
+  var cacheStored = false;
   try {
     var cache = CacheService.getScriptCache();
-    cache.put('sess_' + sessionToken, JSON.stringify(sessionData), 1800); // 1800 seconds = 30 minutes
+    if (cache) {
+      cache.put('sess_' + sessionToken, JSON.stringify(sessionData), 1800); // 1800 seconds = 30 minutes
+      cacheStored = true;
+    }
   } catch (e) {
-    Logger.log('Auth: CacheService warning in loginWithPassword: ' + e.message);
+    Logger.log('Auth: CacheService error in loginWithPassword: ' + e.message);
+  }
+
+  if (!cacheStored) {
+    return { ok: false, error: { code: 'SESSION_STORE_ERROR', message: 'Unable to initialize server session. Please try again.' } };
   }
 
   var userProfile = resolveCurrentUser(sessionToken);
@@ -426,6 +526,24 @@ function loginWithPassword(email, password) {
     sessionToken: sessionToken,
     data: formatUserProfileForClient(userProfile)
   };
+}
+
+/**
+ * Revokes an active server-side session token in CacheService upon user sign-out.
+ */
+function logoutSession(sessionToken) {
+  if (sessionToken && typeof sessionToken === 'string') {
+    var cleanToken = sessionToken.trim();
+    if (/^[A-Za-z0-9_-]{8,128}$/.test(cleanToken) && cleanToken.indexOf('@') === -1) {
+      try {
+        var cache = CacheService.getScriptCache();
+        if (cache) cache.remove('sess_' + cleanToken);
+      } catch (e) {
+        Logger.log('Auth: Logout cache removal warning: ' + e.message);
+      }
+    }
+  }
+  return { ok: true };
 }
 
 

@@ -174,40 +174,39 @@ var DEFAULT_INITIAL_ASSIGNMENTS = {
 };
 
 /**
- * Verified default passwords for plant accounts (hashed with SHA-256 upon verification).
+ * Password Hashing & Verification (RFC 8018 PBKDF2-HMAC-SHA256)
+ *
+ * SECURITY POLICY & STAGING VALIDATION REQUIRED:
+ * - No plaintext default passwords or runtime password auto-seeding exist in source code.
+ * - Passwords are salted (16 random bytes) and stretched with PBKDF2-HMAC-SHA256 using
+ *   Apps Script's built-in Utilities.computeHmacSha256Signature primitive.
+ * - IMPORTANT: PASSWORD_HASH_ITERATIONS = 2000 is an unbenchmarked interim baseline,
+ *   well below OWASP's PBKDF2-HMAC-SHA256 guidance (600,000 iterations for native runtimes).
+ *   Because Apps Script executes Utilities.computeHmacSha256Signature across the V8-to-Java
+ *   bridge rather than native C, 2000 iterations is NOT validated as production-ready.
+ *   Before enabling password-based login in production, benchmark iteration latency and
+ *   execution quotas in an Apps Script staging environment, raise iterations to a justified
+ *   target, or disable password login entirely in favor of Google OAuth (verifyGoogleIdToken).
+ * - Authentication credentials live strictly in Script Properties (USER_PASSWORD_MAP)
+ *   or are verified via Google OAuth ID tokens (verifyGoogleIdToken).
  */
-var DEFAULT_INITIAL_PASSWORDS = {
-  'sudarsandiwaghar11@gmail.com': 'Admin@1234',
-  'production.div@gmail.com': 'Prod@1234',
-  'qa.qc.div@gmail.com': 'Qaqc@1234',
-  'maintenance.engineering.div@gmail.com': 'Maint@1234',
-  'supplychain.stores.div@gmail.com': 'Supply@1234',
-  'rnd.div@gmail.com': 'Rnd@1234',
-  'hse.div@gmail.com': 'Hse@1234',
-  'finance.accounts.div@gmail.com': 'Finance@1234',
-  'hr.admin.div@gmail.com': 'Hr@1234',
-  'logistics.dispatch.div@gmail.com': 'Logistics@1234',
-  'sales.marketing.div@gmail.com': 'Sales@1234',
-  'it.automation.div@gmail.com': 'It@1234',
-  'finance.ktpl@karthigeya.com': 'KTPL@1234',
-  'arasu.t@karthigeya.com': 'KTPL@1234',
-  'parthasarathy.g@karthigeya.com': 'KTPL@1234',
-  'sivashankarg@karthigeya.com': 'KTPL@1234',
-  'sales@karthigeya.com': 'KTPL@1234',
-  'purchase@karthigeya.com': 'KTPL@1234'
-};
 
-// ─── 7. Password Cryptographic Hashing & Accessors ──────────────────────────
+var PASSWORD_HASH_ITERATIONS = 2000;
 
-/**
- * Computes a standard SHA-256 hexadecimal digest for password storage and validation.
- */
-function hashPassword(password) {
-  if (!password || typeof password !== 'string') return '';
-  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, password, Utilities.Charset.UTF_8);
+function utf8ToSignedBytes_(str) {
+  var utf8 = unescape(encodeURIComponent(String(str || '')));
+  var bytes = new Array(utf8.length);
+  for (var i = 0; i < utf8.length; i++) {
+    var code = utf8.charCodeAt(i) & 0xff;
+    bytes[i] = code > 127 ? code - 256 : code;
+  }
+  return bytes;
+}
+
+function bytesToHex_(bytes) {
   var hex = '';
-  for (var i = 0; i < digest.length; i++) {
-    var b = digest[i];
+  for (var i = 0; i < bytes.length; i++) {
+    var b = bytes[i];
     if (b < 0) b += 256;
     var byteHex = b.toString(16);
     if (byteHex.length === 1) byteHex = '0' + byteHex;
@@ -216,31 +215,124 @@ function hashPassword(password) {
   return hex;
 }
 
-var KTPL_ACCOUNTS_SEED_VERSION_VALUE = '2026-12-04-ktpl-v1';
-
-var KTPL_MANAGED_ACCOUNT_EMAILS = [
-  'finance.ktpl@karthigeya.com',
-  'arasu.t@karthigeya.com',
-  'parthasarathy.g@karthigeya.com',
-  'sivashankarg@karthigeya.com',
-  'sales@karthigeya.com',
-  'purchase@karthigeya.com'
-];
-
-function isKtplSeedVersionApplied_() {
-  return getScriptProp(PROP_KEYS.KTPL_ACCOUNTS_SEED_VERSION) === KTPL_ACCOUNTS_SEED_VERSION_VALUE;
+function hexToSignedBytes_(hex) {
+  var clean = String(hex || '').trim();
+  if (!clean || clean.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(clean)) return null;
+  var out = new Array(clean.length / 2);
+  for (var i = 0; i < out.length; i++) {
+    var b = parseInt(clean.substr(i * 2, 2), 16);
+    out[i] = b > 127 ? b - 256 : b;
+  }
+  return out;
 }
 
-function getUserPasswordMap() {
-  var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_PASSWORD_MAP, null));
-  var seedApplied = isKtplSeedVersionApplied_();
-  for (var em in DEFAULT_INITIAL_PASSWORDS) {
-    var forceSeed = (!seedApplied && KTPL_MANAGED_ACCOUNT_EMAILS.indexOf(em) !== -1);
-    if (forceSeed || !map[em]) {
-      map[em] = hashPassword(DEFAULT_INITIAL_PASSWORDS[em]);
+function generateRandomSaltHex_() {
+  var entropy = Utilities.getUuid() + ':' + new Date().getTime() + ':' + Math.random();
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, entropy, Utilities.Charset.UTF_8);
+  return bytesToHex_(digest).substring(0, 32); // 16 random bytes (128-bit salt)
+}
+
+function derivePbkdf2Sha256_(password, saltBytes, iterations) {
+  var pwdBytes = utf8ToSignedBytes_(password);
+  var blockInput = saltBytes.slice();
+  blockInput.push(0, 0, 0, 1); // INT_32_BE(1)
+  var u = Utilities.computeHmacSha256Signature(blockInput, pwdBytes);
+  var t = u.slice();
+  for (var iter = 2; iter <= iterations; iter++) {
+    u = Utilities.computeHmacSha256Signature(u, pwdBytes);
+    for (var j = 0; j < t.length; j++) {
+      var tb = t[j] < 0 ? t[j] + 256 : t[j];
+      var ub = u[j] < 0 ? u[j] + 256 : u[j];
+      var x = tb ^ ub;
+      t[j] = x > 127 ? x - 256 : x;
     }
   }
-  return map;
+  return bytesToHex_(t);
+}
+
+function constantTimeEqual_(a, b) {
+  var sa = String(a || '');
+  var sb = String(b || '');
+  var diff = sa.length ^ sb.length;
+  var maxLen = Math.max(sa.length, sb.length);
+  for (var i = 0; i < maxLen; i++) {
+    var ca = i < sa.length ? sa.charCodeAt(i) : 0;
+    var cb = i < sb.length ? sb.charCodeAt(i) : 0;
+    diff |= (ca ^ cb);
+  }
+  return diff === 0;
+}
+
+/**
+ * Computes a salted PBKDF2-HMAC-SHA256 credential string:
+ *   pbkdf2_sha256$<iterations>$<saltHex>$<derivedHex>
+ */
+function hashPassword(password, optionalSaltHex, optionalIterations) {
+  if (!password || typeof password !== 'string') return '';
+  var saltHex = (optionalSaltHex && /^[0-9a-fA-F]{16,64}$/.test(String(optionalSaltHex)))
+    ? String(optionalSaltHex).toLowerCase()
+    : generateRandomSaltHex_();
+  var saltBytes = hexToSignedBytes_(saltHex);
+  var iterations = (optionalIterations && Number(optionalIterations) >= 1000)
+    ? Math.floor(Number(optionalIterations))
+    : PASSWORD_HASH_ITERATIONS;
+  var derivedHex = derivePbkdf2Sha256_(password, saltBytes, iterations);
+  return 'pbkdf2_sha256$' + iterations + '$' + saltHex + '$' + derivedHex;
+}
+
+/**
+ * Verifies a plaintext password against a stored salted PBKDF2-HMAC-SHA256 hash.
+ * Legacy unsalted hashes are rejected so rotated/re-provisioned credentials are required.
+ * Upper bound (100000) is an interim verifier guard; adjust after Apps Script staging benchmarks.
+ */
+function verifyPasswordHash_(password, storedHash) {
+  if (!password || typeof password !== 'string') return false;
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  var parts = storedHash.trim().split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2_sha256') return false;
+  var iterations = parseInt(parts[1], 10);
+  var saltHex = parts[2];
+  var expectedHex = parts[3];
+  if (!isFinite(iterations) || iterations < 1000 || iterations > 100000) return false;
+  var saltBytes = hexToSignedBytes_(saltHex);
+  if (!saltBytes || !/^[0-9a-fA-F]{64}$/.test(expectedHex)) return false;
+  var actualHex = derivePbkdf2Sha256_(password, saltBytes, iterations);
+  return constantTimeEqual_(actualHex, expectedHex.toLowerCase());
+}
+
+/**
+ * Reads stored password hashes ONLY from Script Properties (no hardcoded defaults or runtime seeding).
+ */
+function getUserPasswordMap() {
+  return normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_PASSWORD_MAP, null));
+}
+
+/**
+ * Neutralizes spreadsheet formula injection (DDE / Excel / Sheets formulas) on text values
+ * beginning with =, +, -, @, tab, or CR (including after leading whitespace) while preserving
+ * numeric and boolean primitives.
+ */
+function sanitizeSpreadsheetCell_(val) {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number' || typeof val === 'boolean' || val instanceof Date) return val;
+  var s = String(val);
+  if (/^[\s]*[=+\-@\t\r]/.test(s)) {
+    return "'" + s;
+  }
+  return s;
+}
+
+/**
+ * Escapes and formula-neutralizes a single CSV cell value per RFC 4180 + OWASP CSV injection rules.
+ */
+function escapeCsvCell_(val) {
+  var safe = sanitizeSpreadsheetCell_(val);
+  if (safe instanceof Date) safe = safe.toISOString();
+  var s = String(safe);
+  if (s.indexOf(',') !== -1 || s.indexOf('"') !== -1 || s.indexOf('\n') !== -1 || s.indexOf('\r') !== -1) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
 }
 
 // ─── 8. Script Property Accessors ───────────────────────────────────────────
@@ -306,10 +398,8 @@ function normalizeEmailListDedup_(rawList, defaultsList) {
 
 function getUserRoleMap() {
   var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_ROLE_MAP, null));
-  var seedApplied = isKtplSeedVersionApplied_();
   for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-    var forceSeed = (!seedApplied && KTPL_MANAGED_ACCOUNT_EMAILS.indexOf(em) !== -1);
-    if (forceSeed || !map[em]) {
+    if (!map.hasOwnProperty(em)) {
       map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].role;
     }
   }
@@ -324,16 +414,8 @@ function getUserRoleMap() {
 
 function getUserDivisionMap() {
   var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_DIVISION_MAP, null));
-  var seedApplied = isKtplSeedVersionApplied_();
   for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-    var forceSeed = (!seedApplied && KTPL_MANAGED_ACCOUNT_EMAILS.indexOf(em) !== -1);
-    if (forceSeed) {
-      if (DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
-        map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].division;
-      } else {
-        delete map[em];
-      }
-    } else if (!map[em] && DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
+    if (!map.hasOwnProperty(em) && DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
       map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].division;
     }
   }
@@ -342,10 +424,8 @@ function getUserDivisionMap() {
 
 function getUserStatusMap() {
   var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_STATUS_MAP, null));
-  var seedApplied = isKtplSeedVersionApplied_();
   for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-    var forceSeed = (!seedApplied && KTPL_MANAGED_ACCOUNT_EMAILS.indexOf(em) !== -1);
-    if (forceSeed || !map.hasOwnProperty(em)) {
+    if (!map.hasOwnProperty(em)) {
       map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].status;
     }
   }
@@ -868,11 +948,13 @@ function saveUserAssignmentConfig(email, divisionKey, roleKey, status, password)
 
   var props = PropertiesService.getScriptProperties();
 
-  // If a password was provided, hash and save it
+  // If a password was provided, validate minimum strength and store salted PBKDF2 hash
   if (password && typeof password === 'string' && password.trim().length > 0) {
-    pwdMap[email] = hashPassword(password.trim());
-    props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
-  } else if (!isKtplSeedVersionApplied_()) {
+    var trimmedPwd = password.trim();
+    if (trimmedPwd.length < 8) {
+      return { ok: false, error: { code: 'WEAK_PASSWORD', message: 'Password must be at least 8 characters long.' } };
+    }
+    pwdMap[email] = hashPassword(trimmedPwd);
     props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
   }
 
@@ -880,7 +962,6 @@ function saveUserAssignmentConfig(email, divisionKey, roleKey, status, password)
   props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(roleMap));
   props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(divisionMap));
   props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(statusMap));
-  props.setProperty(PROP_KEYS.KTPL_ACCOUNTS_SEED_VERSION, KTPL_ACCOUNTS_SEED_VERSION_VALUE);
 
   Logger.log('Config: Successfully saved user assignment for ' + email + ' (' + roleKey + ' / ' + divisionKey + ' / ' + status + ')');
   return {
@@ -933,14 +1014,13 @@ function deleteUserAssignmentConfig(email) {
 }
 
 /**
- * Convenience setup function to initialize Script Properties with the 11 division users,
- * the super-admin CEO account, and the real workbook ID.
+ * Convenience setup function to initialize Script Properties with role/division maps
+ * and the workbook ID. Never seeds hardcoded passwords.
  */
 function setupInitialScriptProperties() {
   var roleMap = {};
   var divisionMap = {};
   var statusMap = {};
-  var pwdMap = {};
 
   for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
     roleMap[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].role;
@@ -950,52 +1030,41 @@ function setupInitialScriptProperties() {
     statusMap[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].status;
   }
 
-  for (var em in DEFAULT_INITIAL_PASSWORDS) {
-    pwdMap[em] = hashPassword(DEFAULT_INITIAL_PASSWORDS[em]);
-  }
-
+  var existingPwdMap = getUserPasswordMap();
   var props = PropertiesService.getScriptProperties();
   props.setProperties({
     'WORKBOOK_ID': '1pPHWnZLLndcGqFsA3bkf-scJ1CACS5OIp9B_Qx2bvvI',
     'USER_ROLE_MAP': JSON.stringify(roleMap),
     'USER_DIVISION_MAP': JSON.stringify(divisionMap),
     'USER_STATUS_MAP': JSON.stringify(statusMap),
-    'USER_PASSWORD_MAP': JSON.stringify(pwdMap),
+    'USER_PASSWORD_MAP': JSON.stringify(existingPwdMap),
     'ADMIN_EMAILS': DEFAULT_ADMIN_EMAILS.join(','),
     'PURCHASE_DESK_EMAILS': DEFAULT_PURCHASE_DESK_EMAILS.join(','),
     'STRICT_SALES_EMAILS': DEFAULT_STRICT_SALES_EMAILS.join(','),
-    'KTPL_ACCOUNTS_SEED_VERSION': KTPL_ACCOUNTS_SEED_VERSION_VALUE,
     'SMS_PROVIDER': 'SIMULATED'
   });
-  Logger.log('Script Properties configured successfully with default division accounts, super-admins, Purchase desk, passwords for seed test accounts, and simulated SMS engine.');
+  Logger.log('Script Properties configured with role/division maps (no default passwords seeded; configure OAUTH_CLIENT_ID and USER_PASSWORD_MAP separately).');
 }
 
 /**
  * Idempotent migration helper for existing production Script Properties.
- * Normalizes email keys to lowercase, removes duplicate list entries, adds missing
- * default super-admin/Sales/Purchase accounts and seed passwords, and preserves all
- * existing customized user assignments and password hashes unchanged.
+ * Normalizes email keys to lowercase, preserves customized assignments and password
+ * hashes unchanged, and adds missing default role/division/status entries without seeding passwords.
  */
 function migrateDefaultUserAssignments() {
   var existingRolesRaw = getJsonProp(PROP_KEYS.USER_ROLE_MAP, {});
-  var existingCount = Object.keys(normalizeEmailKeyMap_(existingRolesRaw)).length;
-  var prevVersion = getScriptProp(PROP_KEYS.KTPL_ACCOUNTS_SEED_VERSION);
+  var existingMap = normalizeEmailKeyMap_(existingRolesRaw);
+  var existingCount = Object.keys(existingMap).length;
 
   var roleMap = getUserRoleMap();
   var divisionMap = getUserDivisionMap();
   var statusMap = getUserStatusMap();
-  var pwdMap = getUserPasswordMap();
 
   var addedAccounts = [];
-  if (prevVersion !== KTPL_ACCOUNTS_SEED_VERSION_VALUE) {
-    addedAccounts = KTPL_MANAGED_ACCOUNT_EMAILS.slice();
-  } else {
-    var existingMap = normalizeEmailKeyMap_(existingRolesRaw);
-    for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-      var norm = String(em || '').toLowerCase().trim();
-      if (norm && !existingMap.hasOwnProperty(norm)) {
-        addedAccounts.push(norm);
-      }
+  for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
+    var norm = String(em || '').toLowerCase().trim();
+    if (norm && !existingMap.hasOwnProperty(norm)) {
+      addedAccounts.push(norm);
     }
   }
 
@@ -1008,14 +1077,12 @@ function migrateDefaultUserAssignments() {
     'USER_ROLE_MAP': JSON.stringify(roleMap),
     'USER_DIVISION_MAP': JSON.stringify(divisionMap),
     'USER_STATUS_MAP': JSON.stringify(statusMap),
-    'USER_PASSWORD_MAP': JSON.stringify(pwdMap),
     'ADMIN_EMAILS': mergedAdmins.join(','),
     'PURCHASE_DESK_EMAILS': mergedPurchaseDesk.join(','),
-    'STRICT_SALES_EMAILS': mergedStrictSales.join(','),
-    'KTPL_ACCOUNTS_SEED_VERSION': KTPL_ACCOUNTS_SEED_VERSION_VALUE
+    'STRICT_SALES_EMAILS': mergedStrictSales.join(',')
   });
 
-  Logger.log('Config: migrateDefaultUserAssignments completed. Preserved=' + existingCount + ', Added/Updated=' + addedAccounts.join(','));
+  Logger.log('Config: migrateDefaultUserAssignments completed. Preserved=' + existingCount + ', Added=' + addedAccounts.join(','));
   return {
     ok: true,
     preservedExistingCount: existingCount,

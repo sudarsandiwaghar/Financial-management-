@@ -1,0 +1,19 @@
+# Local environment, secrets & Apps Script auth tokens
+.env
+.env.*
+.clasprc.json
+
+# Local preview server disposable state & test artifacts
+ktpl-local-backend-state.json
+*.local.json
+
+# Node dependencies & logs
+node_modules/
+npm-debug.log*
+*.log
+
+# Temporary / OS files
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
