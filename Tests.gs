@@ -698,6 +698,24 @@ function runAllAccessPolicyTests() {
       sptPctCheck && sptPctCheck.receivedInAdvancePct === '30%' && sptPctCheck.balancePct === '70%'),
     'Headers=' + (typeof SALES_PROJECT_TRACKER_HEADERS !== 'undefined' ? SALES_PROJECT_TRACKER_HEADERS.length : 0));
 
+  // 42. Finance Admin Policy Boundary & Segregation-of-Duties Anti-Self-Approval Guard (Read-Only)
+  var cooPolErr = (typeof enforceFinancePolicyAdminAccess === 'function') ? enforceFinancePolicyAdminAccess(cooNonAdmin, 'policy update') : null;
+  var prodPolErr = (typeof enforceFinancePolicyAdminAccess === 'function') ? enforceFinancePolicyAdminAccess(prodUser, 'policy update') : null;
+  var finPolOk = (typeof enforceFinancePolicyAdminAccess === 'function') ? (enforceFinancePolicyAdminAccess(finUser, 'policy update') === null) : true;
+  var adminSelfErr = (typeof enforcePurchaseSelfApprovalCheck_ === 'function')
+    ? enforcePurchaseSelfApprovalCheck_({ authenticated: true, email: 'Admin.One@example.invalid', role: 'CEO', isAdmin: true }, ['admin.one@example.invalid'], 'Purchase Bill')
+    : null;
+  var otherApproverOk = (typeof enforcePurchaseSelfApprovalCheck_ === 'function')
+    ? (enforcePurchaseSelfApprovalCheck_({ authenticated: true, email: 'fin.two@example.invalid', role: 'DEPARTMENT_HEAD', division: 'FINANCE' }, ['admin.one@example.invalid'], 'Purchase Bill') === null)
+    : true;
+  record('Phase 2B Policy & Anti-Self-Approval: Non-admin COO blocked from Finance policy actions and all roles blocked from self-approval',
+    Boolean(cooPolErr && cooPolErr.error && cooPolErr.error.code === 'FORBIDDEN' &&
+      prodPolErr && prodPolErr.error && prodPolErr.error.code === 'FORBIDDEN' &&
+      finPolOk &&
+      adminSelfErr && adminSelfErr.error && adminSelfErr.error.code === 'SELF_APPROVAL_FORBIDDEN' &&
+      otherApproverOk),
+    'CooPolicy=' + (cooPolErr && cooPolErr.error && cooPolErr.error.code) + ', AdminSelf=' + (adminSelfErr && adminSelfErr.error && adminSelfErr.error.code));
+
     var auditTotalCount = results.length;
     var auditPassedCount = results.filter(function(r) { return r.passed; }).length;
     var auditFailedCount = auditTotalCount - auditPassedCount;
@@ -2401,4 +2419,2868 @@ function runStagingLiveVerificationSuite() {
   };
   Logger.log('=== STAGING LIVE VERIFICATION SUMMARY === ' + JSON.stringify({ ok: summary.ok, total: total, passed: passed, failed: failed, durationMs: summary.durationMs }));
   return summary;
+}
+
+/**
+ * Isolated Phase 2E test suite verifying LockService protection, re-entrancy/deadlock
+ * safety, duplicate-submission prevention, total consistency, and failure-path cleanup
+ * across ProjectCosting.gs. Must run in an isolated sandbox mock environment.
+ */
+function runProjectCostingConcurrencyTests(isolatedControl) {
+  if (!isolatedControl || isolatedControl.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runProjectCostingConcurrencyTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var results = [];
+  var startTime = new Date().getTime();
+  function record(name, passed, details) {
+    results.push({
+      testName: name,
+      passed: Boolean(passed),
+      details: details || (passed ? 'Passed assertion' : 'Failed assertion')
+    });
+  }
+
+  var finUser = {
+    authenticated: true,
+    email: 'test.finance@example.invalid',
+    role: 'DEPARTMENT_HEAD',
+    division: 'FINANCE',
+    accessibleDivisions: ['FINANCE']
+  };
+
+  var props = PropertiesService.getScriptProperties();
+  var prevProjStore = getProjectsMasterStore();
+  var prevEntriesStore = getProjectCostEntriesStore();
+  var prevHistStore = getProjectAlertHistory();
+  var prevAlertsStore = getProjectInAppAlerts();
+  var prevDelIdsStore = getDeletedProjectIdsStore();
+  var origGetScriptLock = LockService.getScriptLock;
+  var origGetScriptProperties = PropertiesService.getScriptProperties;
+  var createdExtProjId = '';
+
+  try {
+    // Start with clean ProjectCosting stores inside isolated sandbox
+    saveProjectsMasterStore([]);
+    saveProjectCostEntriesStore([]);
+    saveProjectAlertHistory({});
+    saveProjectInAppAlerts([]);
+    saveDeletedProjectIdsStore([]);
+
+    // 1. Strict non-reentrant ScriptLock spy verifies single outer lock, no nested tryLock deadlock, and release in finally
+    var lockHeld = false;
+    var tryCalls = 0;
+    var releaseCalls = 0;
+    var nestedAttempted = false;
+    var lastWaitMs = -1;
+
+    LockService.getScriptLock = function() {
+      return {
+        tryLock: function(ms) {
+          tryCalls++;
+          lastWaitMs = ms;
+          if (lockHeld) {
+            nestedAttempted = true;
+            throw new Error('NESTED_LOCK_DEADLOCK');
+          }
+          lockHeld = true;
+          return true;
+        },
+        waitLock: function() {
+          nestedAttempted = true;
+          throw new Error('UNEXPECTED_WAITLOCK');
+        },
+        releaseLock: function() {
+          releaseCalls++;
+          lockHeld = false;
+        }
+      };
+    };
+
+    var p1Res = saveProjectForUser(finUser, {
+      projectName: 'Phase2E Lock Project Alpha',
+      customer: 'Acme OEM',
+      fullBudget: 1000000,
+      sourcePoRef: 'PO-2E-001'
+    });
+    var p2Res = saveProjectForUser(finUser, {
+      projectName: 'Phase2E Lock Project Beta',
+      customer: 'Beta OEM',
+      fullBudget: 500000,
+      sourcePoRef: 'PO-2E-002'
+    });
+    var lockLifecycleOk = Boolean(
+      p1Res && p1Res.ok && p1Res.data.projectId === 'PRJ-001' &&
+      p2Res && p2Res.ok && p2Res.data.projectId === 'PRJ-002' &&
+      tryCalls === 2 && releaseCalls === 2 && !lockHeld && !nestedAttempted &&
+      lastWaitMs === PROJECT_COSTING_LOCK_TIMEOUT_MS && projectCostingLockDepth_ === 0
+    );
+    record('1. ScriptLock wraps saveProjectForUser without nested tryLock deadlocks and assigns sequential IDs',
+      lockLifecycleOk,
+      'P1=' + (p1Res.data && p1Res.data.projectId) + ', P2=' + (p2Res.data && p2Res.data.projectId) +
+      ', tryCalls=' + tryCalls + ', releaseCalls=' + releaseCalls + ', depth=' + projectCostingLockDepth_);
+
+    // 2. Duplicate project creation by sourcePoRef blocked when projectId omitted; optimistic edit check blocks stale updatedAt
+    var dupPoProjRes = saveProjectForUser(finUser, {
+      projectName: 'Duplicate Alpha Attempt',
+      customer: 'Acme OEM',
+      fullBudget: 1000000,
+      sourcePoRef: 'po-2e-001'
+    });
+    var staleEditRes = saveProjectForUser(finUser, {
+      projectId: 'PRJ-001',
+      projectName: 'Stale Edit Attempt',
+      customer: 'Acme OEM',
+      fullBudget: 1200000,
+      sourcePoRef: 'PO-2E-001',
+      expectedUpdatedAt: '1999-01-01T00:00:00.000Z'
+    });
+    record('2. Duplicate sourcePoRef creation blocked and stale optimistic edit rejected cleanly',
+      Boolean(dupPoProjRes && !dupPoProjRes.ok && dupPoProjRes.error.code === 'DUPLICATE_PROJECT' &&
+        staleEditRes && !staleEditRes.ok && staleEditRes.error.code === 'CONCURRENT_MODIFICATION' &&
+        tryCalls === 4 && releaseCalls === 4 && !lockHeld && projectCostingLockDepth_ === 0),
+      'DupErr=' + (dupPoProjRes.error && dupPoProjRes.error.code) + ', StaleErr=' + (staleEditRes.error && staleEditRes.error.code));
+
+    // 3. Cost-entry locking, duplicate entryId/PO rejection, negative validation, consistent totals & 95% hard stop
+    // PRJ-001 fullBudget=1,000,000 => operationalBudget=400,000 => 95% hardStopLimit=380,000
+    var ent1Res = persistProjectCostEntry({
+      entryId: 'ENT-2E-1',
+      projectId: 'PRJ-001',
+      entryType: 'PO',
+      section: 'PURCHASE_COST',
+      description: 'Core Steel Block',
+      poNumber: 'PO-STL-2E-1',
+      poDate: '2026-12-06',
+      poCost: 200000,
+      actualCost: 10000
+    }, { enforceHardStop: true });
+
+    var entDupIdRes = persistProjectCostEntry({
+      entryId: 'ENT-2E-1',
+      projectId: 'PRJ-001',
+      entryType: 'PO',
+      section: 'PURCHASE_COST',
+      description: 'Different Desc Retry',
+      poNumber: 'PO-STL-2E-OTHER',
+      poDate: '2026-12-06',
+      poCost: 50000,
+      actualCost: 0
+    }, { enforceHardStop: true });
+
+    var entDupPoFingerprintRes = persistProjectCostEntry({
+      projectId: 'PRJ-001',
+      entryType: 'PO',
+      section: 'PURCHASE_COST',
+      description: 'Core Steel Block',
+      poNumber: 'po-stl-2e-1',
+      poDate: '2026-12-06',
+      poCost: 200000,
+      actualCost: 10000
+    }, { enforceHardStop: true });
+
+    var entHardStopRes = persistProjectCostEntry({
+      entryId: 'ENT-2E-2',
+      projectId: 'PRJ-001',
+      entryType: 'PO',
+      section: 'PURCHASE_COST',
+      description: 'Second Heavy Tooling PO',
+      poNumber: 'PO-STL-2E-2',
+      poDate: '2026-12-06',
+      poCost: 200000,
+      actualCost: 0
+    }, { enforceHardStop: true });
+
+    var entNegRes = persistProjectCostEntry({
+      entryId: 'ENT-2E-NEG',
+      projectId: 'PRJ-001',
+      poCost: -100,
+      actualCost: 0
+    });
+
+    var entValidSecondRes = persistProjectCostEntry({
+      projectId: 'PRJ-001',
+      entryType: 'PO',
+      section: 'JOB_WORK',
+      description: 'CNC Roughing',
+      poNumber: 'PO-CNC-2E-3',
+      poDate: '2026-12-06',
+      poCost: 100000,
+      actualCost: 25000
+    }, { enforceHardStop: true });
+
+    var storedEntriesNow = getProjectCostEntriesStore().filter(function(e) { return e.projectId === 'PRJ-001'; });
+    var totalsOk = Boolean(
+      ent1Res && ent1Res.ok &&
+      entDupIdRes && !entDupIdRes.ok && entDupIdRes.error.code === 'DUPLICATE_ENTRY' &&
+      entDupPoFingerprintRes && !entDupPoFingerprintRes.ok && entDupPoFingerprintRes.error.code === 'DUPLICATE_ENTRY' &&
+      entHardStopRes && !entHardStopRes.ok && entHardStopRes.error.code === 'PROJECT_HARD_STOP_95' &&
+      entNegRes && !entNegRes.ok && entNegRes.error.code === 'INVALID_INPUT' &&
+      entValidSecondRes && entValidSecondRes.ok &&
+      entValidSecondRes.data.project.cumulativePoCost === 300000 &&
+      entValidSecondRes.data.project.totalActualCost === 35000 &&
+      entValidSecondRes.data.project.utilizationPct === 75 &&
+      storedEntriesNow.length === 2
+    );
+    record('3. Cost-entry writes deduplicate retries, enforce atomic 95% hard stop, and preserve consistent totals',
+      totalsOk,
+      'Entries=' + storedEntriesNow.length + ', CumPO=' + (entValidSecondRes.data && entValidSecondRes.data.project.cumulativePoCost) +
+      ', HardStopErr=' + (entHardStopRes.error && entHardStopRes.error.code));
+
+    // 4. Nested calls across PO sync / threshold scans / manual alert / clear history acquire lock once and release cleanly
+    var tryBeforeNested = tryCalls;
+    var relBeforeNested = releaseCalls;
+    var scanRes = runAllProjectThresholdChecksForUser(finUser, {});
+    var scanDupRes = runAllProjectThresholdChecksForUser(finUser, {});
+    var manAlertRes = createManualProjectAlertForUser(finUser, {
+      projectId: 'PRJ-001',
+      severity: 'WARNING',
+      customMessage: 'Concurrency verification alert'
+    });
+    var syncRes = syncProjectsFromPoSheetForUser(finUser, { skipEmail: true });
+    var poSrcRes = getAvailablePoSourcesForUser(finUser);
+    var firstPo = (poSrcRes && poSrcRes.ok && poSrcRes.data.sources.length > 0) ? poSrcRes.data.sources[0] : null;
+    var ext1Res = firstPo ? createProjectFromPoSourceForUser(finUser, {
+      poRef: firstPo.poRef,
+      sourceSheet: firstPo.sourceSheet
+    }, { skipEmail: true }) : { ok: false };
+    if (ext1Res && ext1Res.ok && ext1Res.data && ext1Res.data.projectId) {
+      createdExtProjId = ext1Res.data.projectId;
+    }
+    var extDupStrictRes = firstPo ? createProjectFromPoSourceForUser(finUser, {
+      poRef: firstPo.poRef,
+      sourceSheet: firstPo.sourceSheet
+    }, { skipEmail: true, rejectDuplicate: true }) : { ok: false };
+    var clrRes = clearProjectAlertHistoryForUser(finUser);
+
+    var nestedOk = Boolean(
+      scanRes && scanRes.ok && scanRes.data.totalNewlyTriggered === 3 &&
+      scanDupRes && scanDupRes.ok && scanDupRes.data.totalNewlyTriggered === 0 &&
+      manAlertRes && manAlertRes.ok &&
+      syncRes && syncRes.ok &&
+      (!firstPo || (ext1Res && ext1Res.ok && extDupStrictRes && !extDupStrictRes.ok && extDupStrictRes.error.code === 'DUPLICATE_PROJECT')) &&
+      clrRes && clrRes.ok &&
+      !nestedAttempted && !lockHeld && projectCostingLockDepth_ === 0 &&
+      (tryCalls - tryBeforeNested) === (releaseCalls - relBeforeNested)
+    );
+    record('4. Nested calls (threshold scan, manual alert, PO sync/extract, clear history) never deadlock or leak locks',
+      nestedOk,
+      'Scan1=' + (scanRes.data && scanRes.data.totalNewlyTriggered) + ', Scan2=' + (scanDupRes.data && scanDupRes.data.totalNewlyTriggered) +
+      ', NestedDeadlock=' + nestedAttempted + ', Depth=' + projectCostingLockDepth_);
+
+    // 5. Lock contention (tryLock=false & tryLock throws) fails closed without modifying state
+    LockService.getScriptLock = function() {
+      return {
+        tryLock: function() { return false; },
+        releaseLock: function() { throw new Error('SHOULD_NOT_RELEASE_UNACQUIRED_LOCK'); }
+      };
+    };
+
+    var countBeforeContention = getProjectsMasterStore().length;
+    var entriesBeforeContention = getProjectCostEntriesStore().length;
+    var cSave = saveProjectForUser(finUser, { projectName: 'Blocked Save', fullBudget: 100000, sourcePoRef: 'PO-BLK-1' });
+    var cEntry = persistProjectCostEntry({ projectId: 'PRJ-001', poCost: 1000, poNumber: 'PO-BLK-E1' });
+    var cDel = deleteProjectForUser(finUser, 'PRJ-001');
+    var cAlert = createManualProjectAlertForUser(finUser, { projectId: 'PRJ-001', customMessage: 'Blocked' });
+    var cScan = runAllProjectThresholdChecksForUser(finUser, {});
+    var cClr = clearProjectAlertHistoryForUser(finUser);
+
+    LockService.getScriptLock = function() {
+      return {
+        tryLock: function() { throw new Error('LOCK_SERVICE_FAILURE'); },
+        releaseLock: function() {}
+      };
+    };
+    var cThrow = saveProjectForUser(finUser, { projectName: 'Blocked Throw', fullBudget: 100000, sourcePoRef: 'PO-BLK-2' });
+
+    var contentionOk = Boolean(
+      cSave && !cSave.ok && cSave.error.code === 'CONCURRENT_LOCKED' &&
+      cEntry && !cEntry.ok && cEntry.error.code === 'CONCURRENT_LOCKED' &&
+      cDel && !cDel.ok && cDel.error.code === 'CONCURRENT_LOCKED' &&
+      cAlert && !cAlert.ok && cAlert.error.code === 'CONCURRENT_LOCKED' &&
+      cScan && !cScan.ok && cScan.error.code === 'CONCURRENT_LOCKED' &&
+      cClr && !cClr.ok && cClr.error.code === 'CONCURRENT_LOCKED' &&
+      cThrow && !cThrow.ok && cThrow.error.code === 'CONCURRENT_LOCKED' &&
+      getProjectsMasterStore().length === countBeforeContention &&
+      getProjectCostEntriesStore().length === entriesBeforeContention &&
+      projectCostingLockDepth_ === 0
+    );
+    record('5. Lock contention and LockService errors fail closed with CONCURRENT_LOCKED and zero partial writes',
+      contentionOk,
+      'ProjectsUnchanged=' + (getProjectsMasterStore().length === countBeforeContention) +
+      ', EntriesUnchanged=' + (getProjectCostEntriesStore().length === entriesBeforeContention));
+
+    // 6. Failure paths inside critical section still release lock in finally, roll back failed delete, and block writes to deleted projects
+    var failReleaseCount = 0;
+    var failLockHeld = false;
+    LockService.getScriptLock = function() {
+      return {
+        tryLock: function() { failLockHeld = true; return true; },
+        releaseLock: function() { failReleaseCount++; failLockHeld = false; }
+      };
+    };
+
+    // 6a. Simulate persistence failure (setProperty failure -> PERSISTENCE_FAILED) AND uncaught exception inside withProjectCostingLock_
+    var realPropsObj = origGetScriptProperties();
+    PropertiesService.getScriptProperties = function() {
+      return {
+        getProperty: function(k) { return realPropsObj.getProperty(k); },
+        setProperty: function(k, v) {
+          if (k === PROP_KEYS.PROJECTS_MASTER_STORE) {
+            throw new Error('SIMULATED_STORAGE_WRITE_FAIL');
+          }
+          return realPropsObj.setProperty(k, v);
+        },
+        deleteProperty: function(k) { return realPropsObj.deleteProperty(k); },
+        getProperties: function() { return realPropsObj.getProperties(); },
+        setProperties: function(o) { return realPropsObj.setProperties(o); }
+      };
+    };
+    var persistFailRes = saveProjectForUser(finUser, { projectName: 'Write Fail Project', fullBudget: 100000, sourcePoRef: 'PO-WF-1' });
+    PropertiesService.getScriptProperties = origGetScriptProperties;
+    var persistFailLockOk = Boolean(persistFailRes && !persistFailRes.ok && persistFailRes.error.code === 'PERSISTENCE_FAILED' && !failLockHeld && projectCostingLockDepth_ === 0);
+
+    var thrownCaught = false;
+    try {
+      withProjectCostingLock_(function() {
+        throw new Error('SIMULATED_UNCAUGHT_CRITICAL_EXCEPTION');
+      });
+    } catch (eSim) {
+      thrownCaught = String(eSim.message || '').indexOf('SIMULATED_UNCAUGHT_CRITICAL_EXCEPTION') !== -1;
+    }
+    var lockReleasedAfterException = persistFailLockOk && thrownCaught && !failLockHeld && failReleaseCount === 2 && projectCostingLockDepth_ === 0;
+
+    // 6b. Simulate persistence failure mid-delete and verify rollback keeps project intact
+    PropertiesService.getScriptProperties = function() {
+      return {
+        getProperty: function(k) { return realPropsObj.getProperty(k); },
+        setProperty: function(k, v) {
+          if (k === PROP_KEYS.PROJECT_DELETED_IDS) {
+            throw new Error('SIMULATED_DEL_IDS_WRITE_FAIL');
+          }
+          return realPropsObj.setProperty(k, v);
+        },
+        deleteProperty: function(k) { return realPropsObj.deleteProperty(k); },
+        getProperties: function() { return realPropsObj.getProperties(); },
+        setProperties: function(o) { return realPropsObj.setProperties(o); }
+      };
+    };
+    var delFailRes = deleteProjectForUser(finUser, 'PRJ-001');
+    PropertiesService.getScriptProperties = origGetScriptProperties;
+    var projectStillIntactAfterRollback = getProjectsMasterStore().some(function(p) { return p.projectId === 'PRJ-001'; }) &&
+      getProjectCostEntriesStore().some(function(e) { return e.projectId === 'PRJ-001'; });
+
+    // 6c. Normal deleteProjectForUser removes project + entries and rejects subsequent cost entry & repeat delete
+    var delOkRes = deleteProjectForUser(finUser, 'PRJ-001');
+    var delAgainRes = deleteProjectForUser(finUser, 'PRJ-001');
+    var entryToDeletedRes = persistProjectCostEntry({
+      entryId: 'ENT-AFTER-DEL',
+      projectId: 'PRJ-001',
+      poCost: 5000,
+      poNumber: 'PO-AFTER-DEL'
+    });
+
+    var failurePathsOk = Boolean(
+      lockReleasedAfterException &&
+      delFailRes && !delFailRes.ok && delFailRes.error.code === 'PERSISTENCE_FAILED' &&
+      projectStillIntactAfterRollback &&
+      delOkRes && delOkRes.ok &&
+      delAgainRes && !delAgainRes.ok && delAgainRes.error.code === 'PROJECT_NOT_FOUND' &&
+      entryToDeletedRes && !entryToDeletedRes.ok && entryToDeletedRes.error.code === 'PROJECT_NOT_FOUND' &&
+      !failLockHeld && failReleaseCount === 6 && projectCostingLockDepth_ === 0
+    );
+    record('6. Failure paths release lock in finally, roll back partial delete failures, and block stale writes to deleted projects',
+      failurePathsOk,
+      'ExReleased=' + lockReleasedAfterException + ', RollbackIntact=' + projectStillIntactAfterRollback +
+      ', DelOk=' + Boolean(delOkRes && delOkRes.ok) + ', PostDelEntryErr=' + (entryToDeletedRes.error && entryToDeletedRes.error.code) +
+      ', releaseCount=' + failReleaseCount);
+  } finally {
+    PropertiesService.getScriptProperties = origGetScriptProperties;
+    LockService.getScriptLock = origGetScriptLock;
+    projectCostingLockDepth_ = 0;
+    try { deleteProjectForUser(finUser, 'PRJ-001'); } catch (eClnP1) {}
+    try { deleteProjectForUser(finUser, 'PRJ-002'); } catch (eClnP2) {}
+    if (createdExtProjId) {
+      try { deleteProjectForUser(finUser, createdExtProjId); } catch (eClnExt) {}
+    }
+    saveProjectsMasterStore(prevProjStore);
+    saveProjectCostEntriesStore(prevEntriesStore);
+    saveProjectAlertHistory(prevHistStore);
+    saveProjectInAppAlerts(prevAlertsStore);
+    saveDeletedProjectIdsStore(prevDelIdsStore);
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+
+
+/**
+ * Isolated Phase 2A test suite verifying inspectStoredPasswordFormats() and
+ * reportStagingPasswordFormatAndPbkdf2Summary() log and return aggregate counts
+ * and PBKDF2 timing only, with zero email/hash/salt/secret exposure.
+ */
+function runPhase2APasswordReportingTests(isolatedControl) {
+  if (!isolatedControl || isolatedControl.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPhase2APasswordReportingTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var results = [];
+  var startTime = new Date().getTime();
+  function record(name, passed, details) {
+    results.push({
+      testName: name,
+      passed: Boolean(passed),
+      details: details || (passed ? 'Passed assertion' : 'Failed assertion')
+    });
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var prevPwdRaw = props.getProperty(PROP_KEYS.USER_PASSWORD_MAP);
+  var prevSafeRaw = props.getProperty(PROP_KEYS.STAGING_SAFE_MODE);
+  var prevDisableEmailRaw = props.getProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS);
+  var origLoggerLog = Logger.log;
+  var capturedLogs = [];
+
+  try {
+    var sentinelEmail1 = 'sentinel.pbkdf2@example.invalid';
+    var sentinelEmail2 = 'sentinel.legacy@example.invalid';
+    var sentinelEmail3 = 'sentinel.unknown@example.invalid';
+    var sentinelSecret = 'SentinelSecret#2026!';
+    var sentinelPbkdf2Hash = hashPassword(sentinelSecret, { iterations: 2000 });
+    var sentinelLegacyHash = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    var sentinelUnknownVal = 'MALFORMED_SENTINEL_TOKEN';
+    var sentinelSalt = sentinelPbkdf2Hash.split('$')[2];
+
+    props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify({
+      'sentinel.pbkdf2@example.invalid': sentinelPbkdf2Hash,
+      'sentinel.legacy@example.invalid': sentinelLegacyHash,
+      'sentinel.unknown@example.invalid': sentinelUnknownVal
+    }));
+
+    Logger.log = function(msg) {
+      capturedLogs.push(String(msg || ''));
+    };
+
+    // 1. Fail-closed outside staging isolation
+    props.deleteProperty(PROP_KEYS.STAGING_SAFE_MODE);
+    props.deleteProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS);
+    var nonStagingRes = reportStagingPasswordFormatAndPbkdf2Summary();
+    record('1. reportStagingPasswordFormatAndPbkdf2Summary fails closed when staging guards are absent',
+      Boolean(nonStagingRes && !nonStagingRes.ok && nonStagingRes.error && nonStagingRes.error.code === 'STAGING_GUARD_REQUIRED'),
+      'Code=' + (nonStagingRes.error && nonStagingRes.error.code));
+
+    // 2. inspectStoredPasswordFormats preserves full summary return shape while logging ONLY aggregate counts
+    capturedLogs = [];
+    var fmtSummary = inspectStoredPasswordFormats();
+    var fmtLogJoined = capturedLogs.join('\n');
+    var fmtLeaksSensitive = (
+      fmtLogJoined.indexOf(sentinelEmail1) !== -1 ||
+      fmtLogJoined.indexOf(sentinelEmail2) !== -1 ||
+      fmtLogJoined.indexOf(sentinelEmail3) !== -1 ||
+      fmtLogJoined.indexOf(sentinelSalt) !== -1 ||
+      fmtLogJoined.indexOf(sentinelPbkdf2Hash) !== -1 ||
+      fmtLogJoined.indexOf(sentinelLegacyHash) !== -1 ||
+      fmtLogJoined.indexOf(sentinelUnknownVal) !== -1 ||
+      fmtLogJoined.indexOf(sentinelSecret) !== -1 ||
+      fmtLogJoined.indexOf('accountFormats') !== -1 ||
+      fmtLogJoined.indexOf('@') !== -1
+    );
+    var fmtStructurePreserved = Boolean(
+      fmtSummary &&
+      fmtSummary.total === 3 &&
+      fmtSummary.pbkdf2 === 1 &&
+      fmtSummary.legacySha256 === 1 &&
+      fmtSummary.unknownOrMalformed === 1 &&
+      fmtSummary.securityClassification === PBKDF2_SECURITY_STATUS &&
+      fmtSummary.configuredDefaultIterations === DEFAULT_PBKDF2_ITERATIONS &&
+      fmtSummary.owaspBaselineIterations === 600000 &&
+      fmtSummary.accountFormats &&
+      fmtSummary.accountFormats[sentinelEmail1] === 'PBKDF2_SHA256' &&
+      fmtSummary.accountFormats[sentinelEmail2] === 'LEGACY_UNSALTED_SHA256' &&
+      fmtSummary.accountFormats[sentinelEmail3] === 'UNKNOWN'
+    );
+    record('2. inspectStoredPasswordFormats logs aggregate-only counts without emails/hashes/salts and preserves return shape',
+      Boolean(fmtStructurePreserved && !fmtLeaksSensitive && fmtLogJoined.indexOf('"total":3') !== -1 && fmtLogJoined.indexOf('"pbkdf2":1') !== -1),
+      'ShapeOk=' + fmtStructurePreserved + ', Leaks=' + fmtLeaksSensitive);
+
+    // 3. reportStagingPasswordFormatAndPbkdf2Summary returns and logs aggregate counts + PBKDF2 timing with zero PII/secrets
+    capturedLogs = [];
+    props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, 'true');
+    props.setProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS, 'true');
+    var report = reportStagingPasswordFormatAndPbkdf2Summary();
+    var reportSerialized = JSON.stringify(report) + '\n' + capturedLogs.join('\n');
+    var reportLeaksSensitive = (
+      reportSerialized.indexOf(sentinelEmail1) !== -1 ||
+      reportSerialized.indexOf(sentinelEmail2) !== -1 ||
+      reportSerialized.indexOf(sentinelEmail3) !== -1 ||
+      reportSerialized.indexOf(sentinelSalt) !== -1 ||
+      reportSerialized.indexOf(sentinelPbkdf2Hash) !== -1 ||
+      reportSerialized.indexOf(sentinelLegacyHash) !== -1 ||
+      reportSerialized.indexOf(sentinelUnknownVal) !== -1 ||
+      reportSerialized.indexOf(sentinelSecret) !== -1 ||
+      reportSerialized.indexOf('accountFormats') !== -1 ||
+      reportSerialized.indexOf('@') !== -1
+    );
+    var reportValid = Boolean(
+      report && report.ok === true &&
+      report.counts &&
+      report.counts.total === 3 &&
+      report.counts.pbkdf2 === 1 &&
+      report.counts.legacySha256 === 1 &&
+      report.counts.unknownOrMalformed === 1 &&
+      report.pbkdf2Timing &&
+      report.pbkdf2Timing.iterations === DEFAULT_PBKDF2_ITERATIONS &&
+      typeof report.pbkdf2Timing.hashMs === 'number' && report.pbkdf2Timing.hashMs >= 0 &&
+      typeof report.pbkdf2Timing.verifyValidMs === 'number' && report.pbkdf2Timing.verifyValidMs >= 0 &&
+      typeof report.pbkdf2Timing.verifyInvalidMs === 'number' && report.pbkdf2Timing.verifyInvalidMs >= 0 &&
+      typeof report.pbkdf2Timing.verifyMs === 'number' && report.pbkdf2Timing.verifyMs >= 0 &&
+      typeof report.pbkdf2Timing.totalMs === 'number' && report.pbkdf2Timing.totalMs >= 0 &&
+      !reportLeaksSensitive
+    );
+    record('3. reportStagingPasswordFormatAndPbkdf2Summary logs & returns aggregate counts and PBKDF2 timing with zero sensitive leakage',
+      reportValid,
+      'Counts=' + (report.counts ? (report.counts.pbkdf2 + '/' + report.counts.legacySha256 + '/' + report.counts.unknownOrMalformed) : 'none') +
+      ', TotalMs=' + (report.pbkdf2Timing && report.pbkdf2Timing.totalMs) + ', Leaks=' + reportLeaksSensitive);
+  } finally {
+    Logger.log = origLoggerLog;
+    if (prevPwdRaw !== null) props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, prevPwdRaw); else props.deleteProperty(PROP_KEYS.USER_PASSWORD_MAP);
+    if (prevSafeRaw !== null) props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, prevSafeRaw); else props.deleteProperty(PROP_KEYS.STAGING_SAFE_MODE);
+    if (prevDisableEmailRaw !== null) props.setProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS, prevDisableEmailRaw); else props.deleteProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS);
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+
+
+/**
+ * Isolated Phase 2B RBAC test suite verifying backend permission enforcement,
+ * Purchase Desk redacted/department-scoped workspace & CSV exports, record/creator
+ * edit/delete ownership, and strict anti-self-approval across all roles (including Admin).
+ */
+function runPhase2BRbacTests(isolatedControl) {
+  if (!isolatedControl || isolatedControl.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPhase2BRbacTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var results = [];
+  var startTime = new Date().getTime();
+  function record(name, passed, details) {
+    results.push({
+      testName: name,
+      passed: Boolean(passed),
+      details: details || (passed ? 'Passed assertion' : 'Failed assertion')
+    });
+  }
+
+  var all11Keys = [
+    'PRODUCTION', 'QAQC', 'MAINTENANCE', 'SUPPLY_CHAIN', 'RND',
+    'HSE', 'FINANCE', 'HR', 'LOGISTICS', 'SALES', 'IT'
+  ];
+  var adminUser = { authenticated: true, email: 'admin.exec@example.invalid', role: 'CEO', isAdmin: true, division: null, accessibleDivisions: all11Keys };
+  var finUserA = { authenticated: true, email: 'fin.alpha@example.invalid', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+  var finUserB = { authenticated: true, email: 'fin.beta@example.invalid', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+  var cooNonAdmin = { authenticated: true, email: 'coo.user@example.invalid', role: 'COO', isAdmin: false, division: null, accessibleDivisions: all11Keys };
+  var salesStrict = { authenticated: true, email: 'sales.strict@example.invalid', role: 'DEPARTMENT_HEAD', division: 'SALES', accessibleDivisions: ['SALES'], isStrictSalesOnly: true, isAdmin: false };
+  var prodHead = { authenticated: true, email: 'prod.head@example.invalid', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+  var purchDeskA = { authenticated: true, email: 'purch.a@example.invalid', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
+  var purchDeskB = { authenticated: true, email: 'purch.b@example.invalid', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
+  var purchDeskUnassigned = { authenticated: true, email: 'purch.none@example.invalid', role: 'DEPARTMENT_HEAD', division: '', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
+
+  var props = PropertiesService.getScriptProperties();
+  var propKeysToBackup = [
+    PROP_KEYS.PURCHASE_BILLS_STORE,
+    PROP_KEYS.PURCHASE_REQUESTS_STORE,
+    PROP_KEYS.PURCHASE_PAYMENTS_STORE,
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE,
+    PROP_KEYS.PURCHASE_POLICY_CONFIG,
+    PROP_KEYS.PURCHASE_DEMO_OVERRIDES,
+    PROP_KEYS.PROJECTS_MASTER_STORE,
+    PROP_KEYS.PROJECT_DELETED_IDS
+  ];
+  var backup = {};
+  for (var bi = 0; bi < propKeysToBackup.length; bi++) {
+    backup[propKeysToBackup[bi]] = props.getProperty(propKeysToBackup[bi]);
+  }
+
+  try {
+    // Seed clean isolated Purchase stores
+    savePurchaseJsonProp_(PROP_KEYS.PURCHASE_BILLS_STORE, []);
+    savePurchaseJsonProp_(PROP_KEYS.PURCHASE_REQUESTS_STORE, []);
+    savePurchaseJsonProp_(PROP_KEYS.PURCHASE_PAYMENTS_STORE, []);
+    savePurchaseJsonProp_(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE, []);
+
+    // 1. Cross-role policy, schema, alert reset, Sales/BOM/Mould/Project gates
+    var polCooErr = updatePurchasePolicyConfigForUser(cooNonAdmin, { porterCycleDays: 15, dueSoonWindowDays: 7 });
+    var migCooErr = migratePurchaseWorkflowSchemaForUser(cooNonAdmin);
+    var rstCooErr = resetPurchaseDemoOverridesForUser(cooNonAdmin);
+    var polPurchErr = updatePurchasePolicyConfigForUser(purchDeskA, { porterCycleDays: 15, dueSoonWindowDays: 7 });
+    var polSalesErr = updatePurchasePolicyConfigForUser(salesStrict, { porterCycleDays: 15, dueSoonWindowDays: 7 });
+    var sptProdErr = saveSalesProjectTrackerRowForUser(prodHead, { customerName: 'X', toolNumber: 'T-1', projectName: 'P-1', mouldCost: 1000 });
+    var sptPurchErr = saveSalesProjectTrackerRowForUser(purchDeskA, { customerName: 'X', toolNumber: 'T-1', projectName: 'P-1', mouldCost: 1000 });
+    var projSalesErr = saveProjectForUser(salesStrict, { projectName: 'Blocked', fullBudget: 100000 });
+    var mouldPurchErr = addMouldPoEntryForUser(purchDeskA, { mouldNo: '3251', poNumber: 'PO-1', poCost: 1000, description: 'X' });
+    var unassignedDeskWs = getPurchaseBillsWorkspaceData(purchDeskUnassigned);
+    var unassignedDeskCsv = buildPurchaseBillsCsvForUser(purchDeskUnassigned);
+
+    var roleBoundariesOk = Boolean(
+      polCooErr && !polCooErr.ok && polCooErr.error.code === 'FORBIDDEN' &&
+      migCooErr && !migCooErr.ok && migCooErr.error.code === 'FORBIDDEN' &&
+      rstCooErr && !rstCooErr.ok && rstCooErr.error.code === 'FORBIDDEN' &&
+      polPurchErr && !polPurchErr.ok && polPurchErr.error.code === 'FORBIDDEN' &&
+      polSalesErr && !polSalesErr.ok && polSalesErr.error.code === 'FORBIDDEN' &&
+      sptProdErr && !sptProdErr.ok && sptProdErr.error.code === 'FORBIDDEN' &&
+      sptPurchErr && !sptPurchErr.ok && sptPurchErr.error.code === 'FORBIDDEN' &&
+      projSalesErr && !projSalesErr.ok && projSalesErr.error.code === 'FORBIDDEN' &&
+      mouldPurchErr && !mouldPurchErr.ok && mouldPurchErr.error.code === 'FORBIDDEN' &&
+      unassignedDeskWs && !unassignedDeskWs.ok && unassignedDeskWs.error.code === 'FORBIDDEN' &&
+      unassignedDeskCsv && !unassignedDeskCsv.ok && unassignedDeskCsv.error.code === 'FORBIDDEN'
+    );
+    record('1. Backend RBAC blocks non-admin COO policy changes and cross-role writes across Finance/Sales/Purchase/Project/Mould',
+      roleBoundariesOk,
+      'CooPol=' + (polCooErr.error && polCooErr.error.code) + ', UnassignedDesk=' + (unassignedDeskCsv.error && unassignedDeskCsv.error.code));
+
+    // 2. Seed multi-department bills, PRs, payments, bank refs, and audit trail
+    var scBillRes = savePurchaseBillForUser(purchDeskA, {
+      billMode: 'NON_PO', category: 'CONSUMABLES', department: 'SUPPLY_CHAIN',
+      supplierName: 'Supply Vendor Co', billNumber: 'SC-BILL-2B-1',
+      billDate: '2026-12-06', nonPoReason: 'Tooling consumables', baseAmount: 10000
+    });
+    var prodBillRes = savePurchaseBillForUser(finUserA, {
+      billMode: 'NON_PO', category: 'COURIER_CHARGES', department: 'PRODUCTION',
+      supplierName: 'Prod Freight Co', billNumber: 'PROD-BILL-2B-2',
+      billDate: '2026-12-06', financeDate: '2026-12-06', servicePeriodStart: '2026-12-01',
+      creditDueDate: '2026-12-20', creditSettlementRef: 'SETTLE-SECRET-888',
+      creditTransferBankRef: 'UTR-BANK-SECRET-999',
+      nonPoReason: 'Courier freight for Production', baseAmount: 25000
+    });
+    var prodPrRes = savePurchaseRequestForUser(prodHead, {
+      department: 'PRODUCTION', itemTitle: 'Mould Die Insert', quantity: 2,
+      estimatedUnitPrice: 12000, reason: 'Line maintenance', neededByDate: '2099-12-20'
+    });
+    var scPrARes = savePurchaseRequestForUser(purchDeskA, {
+      department: 'SUPPLY_CHAIN', itemTitle: 'Carbide Endmills', quantity: 5,
+      estimatedUnitPrice: 2000, reason: 'Stock replenishment', neededByDate: '2099-12-20'
+    });
+    // Approve & pay PROD bill by finUserB (separate approver) so payment + bank refs + audit trail exist
+    var approveProdRes = approveOrRejectPurchaseBillForUser(finUserB, prodBillRes.data.billId, 'APPROVE', 'Verified by Finance B');
+    var payProdRes = recordPurchaseBillPaymentForUser(finUserB, {
+      billId: prodBillRes.data.billId, paymentDate: '2026-12-06',
+      amount: 10000, paymentMethod: 'CREDIT_TRANSFER', paymentReference: 'BANK-UTR-777'
+    });
+
+    // 3. Purchase Desk workspace & CSV export: redacted & strictly department-scoped
+    var deskWs = getPurchaseBillsWorkspaceData(purchDeskA);
+    var deskCsv = buildPurchaseBillsCsvForUser(purchDeskA);
+    var finCsv = buildPurchaseBillsCsvForUser(finUserA);
+    var deskBill0 = (deskWs && deskWs.ok && deskWs.data.bills.length === 1) ? deskWs.data.bills[0] : null;
+    var deskCsvText = (deskCsv && deskCsv.ok && deskCsv.data && deskCsv.data.csvContent) || '';
+    var finCsvText = (finCsv && finCsv.ok && finCsv.data && finCsv.data.csvContent) || '';
+
+    var deskRedactedOk = Boolean(
+      scBillRes.ok && prodBillRes.ok && prodPrRes.ok && scPrARes.ok && approveProdRes.ok && payProdRes.ok &&
+      deskWs && deskWs.ok &&
+      deskWs.data.permissions.departmentScope === 'SUPPLY_CHAIN' &&
+      deskWs.data.bills.length === 1 && deskBill0.billNumber === 'SC-BILL-2B-1' &&
+      deskWs.data.requests.length === 1 && deskWs.data.requests[0].department === 'SUPPLY_CHAIN' &&
+      deskWs.data.payments.length === 0 &&
+      deskWs.data.auditLog.length === 0 &&
+      deskWs.data.catalogs.bomItems.length === 0 &&
+      deskBill0.isRedactedForDesk === true &&
+      deskBill0.paidAmount === undefined &&
+      deskBill0.balanceDue === undefined &&
+      deskBill0.paymentStatus === undefined &&
+      deskBill0.settlementMode === undefined &&
+      deskBill0.creditTransferBankRef === undefined &&
+      deskBill0.creditSettlementRef === undefined &&
+      deskBill0.approvedBy === undefined &&
+      deskCsv && deskCsv.ok &&
+      deskCsv.data.exportMode === 'PURCHASE_DESK_OPERATIONAL_REDACTED' &&
+      deskCsv.data.departmentScope === 'SUPPLY_CHAIN' &&
+      deskCsvText.indexOf('SC-BILL-2B-1') !== -1 &&
+      deskCsvText.indexOf('PROD-BILL-2B-2') === -1 &&
+      deskCsvText.indexOf('UTR-BANK-SECRET-999') === -1 &&
+      deskCsvText.indexOf('BANK-UTR-777') === -1 &&
+      deskCsvText.indexOf('SETTLE-SECRET-888') === -1 &&
+      deskCsvText.indexOf('Paid_Amount') === -1 &&
+      deskCsvText.indexOf('Balance_Due') === -1 &&
+      deskCsvText.indexOf('Payment_Status') === -1 &&
+      deskCsvText.indexOf('Settlement_Mode') === -1 &&
+      deskCsvText.indexOf('Settlement_Ref') === -1 &&
+      deskCsvText.indexOf('Variance_Approved') === -1 &&
+      finCsv && finCsv.ok && finCsv.data.exportMode === 'FINANCE_LEDGER' &&
+      finCsvText.indexOf('PROD-BILL-2B-2') !== -1 && finCsvText.indexOf('Paid_Amount') !== -1
+    );
+    record('2. Purchase Desk workspace & CSV export exclude Finance payment/settlement fields, bank refs, audit logs, and other departments',
+      deskRedactedOk,
+      'DeskBills=' + (deskWs.data && deskWs.data.bills.length) + ', DeskPrs=' + (deskWs.data && deskWs.data.requests.length) +
+      ', ExportMode=' + (deskCsv.data && deskCsv.data.exportMode));
+
+    // 4. Record-level & department-level mutation isolation (bills, PRs, certs, imports)
+    var crossDeptBillSave = savePurchaseBillForUser(purchDeskA, {
+      billMode: 'NON_PO', category: 'CONSUMABLES', department: 'PRODUCTION',
+      supplierName: 'Cross Dept Co', billNumber: 'XDEPT-1', billDate: '2026-12-06',
+      nonPoReason: 'Blocked cross-dept', baseAmount: 1000
+    });
+    var crossCreatorBillEdit = savePurchaseBillForUser(purchDeskB, {
+      billId: scBillRes.data.billId, billMode: 'NON_PO', category: 'CONSUMABLES', department: 'SUPPLY_CHAIN',
+      supplierName: 'Supply Vendor Co', billNumber: 'SC-BILL-2B-1', billDate: '2026-12-06',
+      nonPoReason: 'Unauthorized peer edit', baseAmount: 9999
+    });
+    var crossCreatorCertErr = attachPurchaseBillCertificateForUser(purchDeskB, {
+      billId: scBillRes.data.billId, certKind: 'GST', attachmentUrl: 'https://drive.google.com/file/d/1234567890abcdef/view'
+    });
+    var crossCreatorPrEdit = savePurchaseRequestForUser(purchDeskB, {
+      prId: scPrARes.data.prId, department: 'SUPPLY_CHAIN', itemTitle: 'Tamper', quantity: 1,
+      estimatedUnitPrice: 100, reason: 'Tamper', neededByDate: '2099-12-20'
+    });
+    var crossCreatorPrDel = deletePurchaseRequestForUser(purchDeskB, scPrARes.data.prId);
+    var crossDeptImportPrev = previewPurchaseBillImportForUser(purchDeskA, {
+      fileKind: 'CSV', fileName: 'desk.csv',
+      matrix: [
+        ['billNumber', 'billMode', 'category', 'department', 'supplierName', 'purchaseDate', 'baseAmount', 'nonPoReason'],
+        ['IMP-PROD-1', 'NON_PO', 'CONSUMABLES', 'PRODUCTION', 'Other Supplier', '2026-12-06', '5000', 'Cross dept attempt']
+      ]
+    });
+    var crossDeptImportConf = confirmPurchaseBillImportForUser(purchDeskA, {
+      confirmImport: true,
+      sourceFileName: 'desk.csv',
+      rows: [{ rowNumber: 2, include: true, data: { billNumber: 'IMP-PROD-1', billMode: 'NON_PO', category: 'CONSUMABLES', department: 'PRODUCTION', supplierName: 'Other Supplier', billDate: '2026-12-06', baseAmount: 5000, nonPoReason: 'Cross dept attempt' } }]
+    });
+
+    var recordIsolationOk = Boolean(
+      crossDeptBillSave && !crossDeptBillSave.ok && crossDeptBillSave.error.code === 'FORBIDDEN' &&
+      crossCreatorBillEdit && !crossCreatorBillEdit.ok && crossCreatorBillEdit.error.code === 'FORBIDDEN' &&
+      crossCreatorCertErr && !crossCreatorCertErr.ok && crossCreatorCertErr.error.code === 'FORBIDDEN' &&
+      crossCreatorPrEdit && !crossCreatorPrEdit.ok && crossCreatorPrEdit.error.code === 'FORBIDDEN' &&
+      crossCreatorPrDel && !crossCreatorPrDel.ok && crossCreatorPrDel.error.code === 'FORBIDDEN' &&
+      crossDeptImportPrev && crossDeptImportPrev.ok && crossDeptImportPrev.data.counts.failedCount === 1 &&
+      crossDeptImportConf && crossDeptImportConf.ok && crossDeptImportConf.data.failedCount === 1 && crossDeptImportConf.data.importedCount === 0
+    );
+    record('3. Department and creator record-level checks block cross-department/peer edits, deletions, certificates, and imports',
+      recordIsolationOk,
+      'CrossDeptBill=' + (crossDeptBillSave.error && crossDeptBillSave.error.code) +
+      ', PeerPrDel=' + (crossCreatorPrDel.error && crossCreatorPrDel.error.code) +
+      ', ImportFailed=' + (crossDeptImportConf.data && crossDeptImportConf.data.failedCount));
+
+    // 5. Strict anti-self-approval across EVERY role (including Finance and Admin) with zero overrides
+    var finSelfBill = savePurchaseBillForUser(finUserA, {
+      billMode: 'NON_PO', category: 'CONSUMABLES', department: 'PRODUCTION',
+      supplierName: 'Fin Vendor', billNumber: 'FIN-SELF-1', billDate: '2026-12-06',
+      nonPoReason: 'Self test', baseAmount: 4000
+    });
+    var finSelfBillApproveErr = approveOrRejectPurchaseBillForUser(finUserA, finSelfBill.data.billId, 'APPROVE', 'Self approve attempt');
+
+    var adminSelfBill = savePurchaseBillForUser(adminUser, {
+      billMode: 'NON_PO', category: 'CONSUMABLES', department: 'FINANCE',
+      supplierName: 'Admin Vendor', billNumber: 'ADM-SELF-1', billDate: '2026-12-06',
+      nonPoReason: 'Admin bill', baseAmount: 7000
+    });
+    var adminSelfBillApproveErr = approveOrRejectPurchaseBillForUser(adminUser, adminSelfBill.data.billId, 'APPROVE', 'Admin self approve');
+
+    var adminSelfVarianceErr = resolvePurchaseBillVarianceForUser(adminUser, {
+      billId: adminSelfBill.data.billId, varianceReason: 'Admin self variance approve'
+    });
+    var selfVarianceCreateErr = savePurchaseBillForUser(adminUser, {
+      billMode: 'PO_BACKED', category: 'STEEL_RAW_MATERIAL', department: 'FINANCE',
+      supplierName: 'Steel Co', billNumber: 'ADM-VAR-SELF', billDate: '2026-12-06',
+      poRef: 'PO-SELF-VAR-1', poApprovedAmount: 1000, baseAmount: 1500,
+      varianceApproved: true, varianceReason: 'Inline self variance'
+    });
+
+    var adminSelfPr = savePurchaseRequestForUser(adminUser, {
+      department: 'FINANCE', itemTitle: 'Admin Self PR', quantity: 1,
+      estimatedUnitPrice: 5000, reason: 'Audit test', neededByDate: '2099-12-20', submitNow: true
+    });
+    var adminSelfPrApproveErr = transitionPurchaseRequestForUser(adminUser, {
+      prId: adminSelfPr.data.prId, targetStatus: 'Approved'
+    });
+
+    // Creator vs requester linkage: finUserB requested PR; finUserA creates bill linked to that PR; finUserB cannot approve bill linked to own PR
+    var reqByFinB = savePurchaseRequestForUser(finUserB, {
+      department: 'FINANCE', itemTitle: 'Req by FinB', quantity: 1,
+      estimatedUnitPrice: 3000, reason: 'Segregation test', neededByDate: '2099-12-20', submitNow: true
+    });
+    var finAApproveReqByB = transitionPurchaseRequestForUser(finUserA, {
+      prId: reqByFinB.data.prId, targetStatus: 'Approved'
+    });
+    var billFromFinBPr = savePurchaseBillForUser(finUserA, {
+      billMode: 'NON_PO', category: 'CONSUMABLES', department: 'FINANCE',
+      prId: reqByFinB.data.prId, supplierName: 'Req Vendor', billNumber: 'PR-LINK-SELF-1',
+      billDate: '2026-12-06', nonPoReason: 'Linked to PR', baseAmount: 3000
+    });
+    var requesterSelfBillApproveErr = approveOrRejectPurchaseBillForUser(finUserB, billFromFinBPr.data.billId, 'APPROVE', 'PR requester trying to approve bill');
+    var independentAdminApproveOk = approveOrRejectPurchaseBillForUser(adminUser, billFromFinBPr.data.billId, 'APPROVE', 'Independent Admin approval');
+
+    var antiSelfOk = Boolean(
+      finSelfBill.ok && finSelfBillApproveErr && !finSelfBillApproveErr.ok && finSelfBillApproveErr.error.code === 'SELF_APPROVAL_FORBIDDEN' &&
+      adminSelfBill.ok && adminSelfBillApproveErr && !adminSelfBillApproveErr.ok && adminSelfBillApproveErr.error.code === 'SELF_APPROVAL_FORBIDDEN' &&
+      adminSelfVarianceErr && !adminSelfVarianceErr.ok && adminSelfVarianceErr.error.code === 'SELF_APPROVAL_FORBIDDEN' &&
+      selfVarianceCreateErr && !selfVarianceCreateErr.ok && selfVarianceCreateErr.error.code === 'SELF_APPROVAL_FORBIDDEN' &&
+      adminSelfPr.ok && adminSelfPrApproveErr && !adminSelfPrApproveErr.ok && adminSelfPrApproveErr.error.code === 'SELF_APPROVAL_FORBIDDEN' &&
+      reqByFinB.ok && finAApproveReqByB.ok && billFromFinBPr.ok &&
+      requesterSelfBillApproveErr && !requesterSelfBillApproveErr.ok && requesterSelfBillApproveErr.error.code === 'SELF_APPROVAL_FORBIDDEN' &&
+      independentAdminApproveOk && independentAdminApproveOk.ok
+    );
+    record('4. Anti-self-approval blocks creators and requesters on bills, variances, and PRs across all roles including Admin',
+      antiSelfOk,
+      'FinSelf=' + (finSelfBillApproveErr.error && finSelfBillApproveErr.error.code) +
+      ', AdminBillSelf=' + (adminSelfBillApproveErr.error && adminSelfBillApproveErr.error.code) +
+      ', AdminPrSelf=' + (adminSelfPrApproveErr.error && adminSelfPrApproveErr.error.code) +
+      ', ReqBillSelf=' + (requesterSelfBillApproveErr.error && requesterSelfBillApproveErr.error.code));
+  } finally {
+    for (var ri = 0; ri < propKeysToBackup.length; ri++) {
+      var rk = propKeysToBackup[ri];
+      if (backup[rk] !== null && backup[rk] !== undefined) props.setProperty(rk, backup[rk]);
+      else props.deleteProperty(rk);
+    }
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+
+
+/**
+ * Automated Phase 2C Financial Data Protection Test Suite (100% mocked/local;
+ * zero real Drive calls, zero Script Property leftovers).
+ */
+function runPhase2CFinancialProtectionTests(isolatedControl) {
+  if (!isolatedControl || isolatedControl.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPhase2CFinancialProtectionTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  };
+
+  var props = PropertiesService.getScriptProperties();
+  var propKeysToBackup = [
+    PROP_KEYS.PURCHASE_BILLS_STORE,
+    PROP_KEYS.PURCHASE_REQUESTS_STORE,
+    PROP_KEYS.PURCHASE_PAYMENTS_STORE,
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE,
+    PROP_KEYS.PURCHASE_POLICY_CONFIG,
+    PROP_KEYS.PURCHASE_ATTACHMENT_META_STORE,
+    PROP_KEYS.SENT_UTILIZATION_ALERTS,
+    PROP_KEYS.IN_APP_ALERT_EVENTS,
+    PROP_KEYS.MOULD_PO_ENTRIES
+  ];
+  var backup = {};
+  for (var bi = 0; bi < propKeysToBackup.length; bi++) {
+    backup[propKeysToBackup[bi]] = props.getProperty(propKeysToBackup[bi]);
+  }
+
+  var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : this;
+  var origDriveApp = rootGlobal.DriveApp;
+  var origResolveUser = (typeof resolveCurrentUser === 'function') ? resolveCurrentUser : null;
+  var origOpenMouldWb = (typeof openMouldWorkbook === 'function') ? openMouldWorkbook : null;
+
+  try {
+    // Prevent isolated tests from writing rows into any local/staging workbook tabs
+    rootGlobal.openMouldWorkbook = function() { return null; };
+    props.setProperty(PROP_KEYS.PURCHASE_BILLS_STORE, '[]');
+    props.setProperty(PROP_KEYS.PURCHASE_REQUESTS_STORE, JSON.stringify([{
+      prId: 'PR-2C-PO-SEED',
+      department: 'PRODUCTION',
+      requesterEmail: 'seed@karthigeya.com',
+      itemTitle: 'Seeded PO Source PR',
+      status: 'Ordered',
+      linkedPoRef: 'PO-2C-SRC-101',
+      poCommittedAmount: 75000,
+      poSupplier: 'Seed Vendor'
+    }]));
+    props.setProperty(PROP_KEYS.PURCHASE_PAYMENTS_STORE, '[]');
+    props.setProperty(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE, '[]');
+    props.deleteProperty(PROP_KEYS.PURCHASE_ATTACHMENT_META_STORE);
+
+    // Mock DriveApp entirely in-memory (zero real Drive calls)
+    var mockFilesById = {};
+    var mockSeq = 1;
+    var makeMockFile = function(id, name, mime, bytes, folderId) {
+      var sharingState = { access: 'UNSET', permission: 'UNSET' };
+      var fObj = {
+        getId: function() { return id; },
+        getName: function() { return name; },
+        getUrl: function() { return 'https://drive.google.com/file/d/' + id + '/view'; },
+        getBlob: function() {
+          return {
+            getBytes: function() { return bytes.slice(); },
+            getContentType: function() { return mime; }
+          };
+        },
+        setSharing: function(access, perm) {
+          sharingState.access = access;
+          sharingState.permission = perm;
+        },
+        getParents: function() {
+          var idx = 0;
+          var arr = folderId ? [{ getId: function() { return folderId; } }] : [];
+          return {
+            hasNext: function() { return idx < arr.length; },
+            next: function() { return arr[idx++]; }
+          };
+        },
+        _sharing: sharingState
+      };
+      mockFilesById[id] = fObj;
+      return fObj;
+    };
+
+    var makeFolder = function(folderId) {
+      return {
+        getId: function() { return folderId; },
+        createFile: function(blob) {
+          var fid = '1MockPrivFile_' + String(mockSeq++) + '_abcdefghij';
+          var bData = blob && typeof blob.getBytes === 'function' ? blob.getBytes() : [];
+          var mime = blob && typeof blob.getContentType === 'function' ? blob.getContentType() : 'application/pdf';
+          var nm = blob && typeof blob.getName === 'function' ? blob.getName() : 'upload.pdf';
+          return makeMockFile(fid, nm, mime, bData, folderId);
+        }
+      };
+    };
+
+    var mockFolderId = '1MockPrivateAttachFolder_XYZ123';
+    makeMockFile('1MockOutsideFolder_9999999999', 'outside.pdf', 'application/pdf', [37, 80, 68, 70], '1OtherRogueFolder');
+
+    rootGlobal.DriveApp = {
+      Access: { PRIVATE: 'PRIVATE', ANYONE_WITH_LINK: 'ANYONE_WITH_LINK' },
+      Permission: { NONE: 'NONE', VIEW: 'VIEW' },
+      getFolderById: function(fid) {
+        if (fid === mockFolderId) return makeFolder(fid);
+        throw new Error('Folder not found: ' + fid);
+      },
+      getFileById: function(fid) {
+        if (mockFilesById[fid]) return mockFilesById[fid];
+        throw new Error('File not found: ' + fid);
+      },
+      createFile: function() {
+        throw new Error('Root DriveApp.createFile should never be called when attachmentsFolderId is required.');
+      }
+    };
+
+    var all11Keys2C = [
+      'PRODUCTION', 'QAQC', 'MAINTENANCE', 'SUPPLY_CHAIN', 'RND',
+      'HSE', 'FINANCE', 'HR', 'LOGISTICS', 'SALES', 'IT'
+    ];
+    var scDesk = {
+      authenticated: true,
+      email: 'purchase.sc2c@karthigeya.com',
+      role: 'DEPARTMENT_HEAD',
+      division: 'SUPPLY_CHAIN',
+      accessibleDivisions: [],
+      isPurchaseDesk: true,
+      isAdmin: false,
+      purchaseDepartmentScope: 'SUPPLY_CHAIN'
+    };
+    var prodDesk = {
+      authenticated: true,
+      email: 'purchase.prod2c@karthigeya.com',
+      role: 'DEPARTMENT_HEAD',
+      division: 'PRODUCTION',
+      accessibleDivisions: [],
+      isPurchaseDesk: true,
+      isAdmin: false,
+      purchaseDepartmentScope: 'PRODUCTION'
+    };
+    var finUser = {
+      authenticated: true,
+      email: 'finance.2c@karthigeya.com',
+      role: 'DEPARTMENT_HEAD',
+      division: 'FINANCE',
+      accessibleDivisions: ['FINANCE'],
+      isAdmin: false
+    };
+    var cooUser = {
+      authenticated: true,
+      email: 'coo.2c@karthigeya.com',
+      role: 'COO',
+      division: null,
+      accessibleDivisions: all11Keys2C,
+      isAdmin: false
+    };
+    var adminUser = {
+      authenticated: true,
+      email: 'admin.2c@karthigeya.com',
+      role: 'CEO',
+      division: null,
+      accessibleDivisions: all11Keys2C,
+      isAdmin: true
+    };
+
+    var sampleB64 = Utilities.base64Encode([37, 80, 68, 70, 45, 49, 46, 52]); // %PDF-1.4
+
+    // Test 1: Upload fails closed when attachmentsFolderId is unset; PRIVATE + no raw URLs when configured
+    props.setProperty(PROP_KEYS.PURCHASE_POLICY_CONFIG, JSON.stringify({
+      porterCycleDays: 15,
+      dueSoonWindowDays: 5,
+      defaultCurrency: 'INR',
+      attachmentsFolderId: ''
+    }));
+    var failClosedUp = uploadPurchaseAttachmentForUser(scDesk, {
+      scope: 'BILL',
+      fileName: 'sc-bill.pdf',
+      mimeType: 'application/pdf',
+      base64Data: sampleB64
+    });
+    var zeroFilesWhenUnset = Object.keys(mockFilesById).length === 1; // only pre-seeded outside file
+
+    props.setProperty(PROP_KEYS.PURCHASE_POLICY_CONFIG, JSON.stringify({
+      porterCycleDays: 15,
+      dueSoonWindowDays: 5,
+      defaultCurrency: 'INR',
+      attachmentsFolderId: mockFolderId
+    }));
+    var okUpBill = uploadPurchaseAttachmentForUser(scDesk, {
+      scope: 'BILL',
+      fileName: 'sc-bill.pdf',
+      mimeType: 'application/pdf',
+      base64Data: sampleB64
+    });
+    var okUpGst = uploadPurchaseAttachmentForUser(scDesk, {
+      scope: 'BILL',
+      fileName: 'sc-gst.pdf',
+      mimeType: 'application/pdf',
+      base64Data: sampleB64
+    });
+    var okUpPr = uploadPurchaseAttachmentForUser(scDesk, {
+      scope: 'PR',
+      fileName: 'sc-quote.pdf',
+      mimeType: 'application/pdf',
+      base64Data: sampleB64
+    });
+    var scBillFid = okUpBill.ok ? okUpBill.data.attachmentFileId : '';
+    var scGstFid = okUpGst.ok ? okUpGst.data.attachmentFileId : '';
+    var scPrFid = okUpPr.ok ? okUpPr.data.attachmentFileId : '';
+    var mockSavedBillFile = mockFilesById[scBillFid];
+
+    var scSavedBill = savePurchaseBillForUser(scDesk, {
+      billNumber: 'PB-2C-SC-01',
+      billMode: 'NON_PO',
+      category: 'COURIER_CHARGES',
+      department: 'SUPPLY_CHAIN',
+      supplierName: 'BlueDart Logistics',
+      servicePeriodStart: '2026-10-01',
+      dueDate: '2026-10-20',
+      creditSettlementRef: 'CRD-2C-01',
+      nonPoReason: 'Urgent parcel shipment',
+      purchaseDate: '2026-10-01',
+      baseAmount: 2000,
+      taxAmount: 360,
+      cgstAmount: 180,
+      sgstAmount: 180,
+      totalAmount: 2360,
+      attachmentFileId: scBillFid,
+      attachmentName: 'sc-bill.pdf',
+      gstCertificateFileId: scGstFid,
+      gstCertificateName: 'sc-gst.pdf'
+    });
+    var scSavedPr = savePurchaseRequestForUser(scDesk, {
+      department: 'SUPPLY_CHAIN',
+      category: 'OTHER',
+      itemTitle: 'Calibration Weights',
+      quantity: 2,
+      estimatedUnitPrice: 1500,
+      estimatedTotal: 3000,
+      reason: 'Annual lab QA',
+      neededByDate: '2099-12-20',
+      attachmentFileId: scPrFid,
+      attachmentName: 'sc-quote.pdf'
+    });
+
+    var finWs = getPurchaseBillsWorkspaceData(finUser);
+    var deskWs = getPurchaseBillsWorkspaceData(scDesk);
+    var finCsv = buildPurchaseBillsCsvForUser(finUser);
+    var deskCsv = buildPurchaseBillsCsvForUser(scDesk);
+
+    var noDriveLeakInJson = (JSON.stringify({
+      up: okUpBill,
+      bill: scSavedBill,
+      pr: scSavedPr,
+      finWs: finWs,
+      deskWs: deskWs
+    }).indexOf('drive.google.com') === -1);
+    var noDriveLeakInCsv = (finCsv.ok && finCsv.data.csvContent.indexOf('drive.google.com') === -1 &&
+      deskCsv.ok && deskCsv.data.csvContent.indexOf('drive.google.com') === -1);
+
+    record('1. Upload fails closed when attachmentsFolderId is unset; PRIVATE sharing & no raw Drive URLs exposed',
+      Boolean(!failClosedUp.ok && failClosedUp.error && failClosedUp.error.code === 'ATTACHMENT_FOLDER_NOT_CONFIGURED' &&
+        zeroFilesWhenUnset &&
+        okUpBill.ok && !okUpBill.data.attachmentUrl && okUpBill.data.privacyMode === 'PRIVATE_AUTHENTICATED' &&
+        mockSavedBillFile && mockSavedBillFile._sharing.access === 'PRIVATE' && mockSavedBillFile._sharing.permission === 'NONE' &&
+        scSavedBill.ok && scSavedBill.data.hasAttachment && scSavedBill.data.hasGstCertificate &&
+        scSavedPr.ok && scSavedPr.data.hasAttachment &&
+        noDriveLeakInJson && noDriveLeakInCsv),
+      'UnsetCode=' + (failClosedUp.error && failClosedUp.error.code) +
+      ', Sharing=' + (mockSavedBillFile && mockSavedBillFile._sharing.access) + '/' + (mockSavedBillFile && mockSavedBillFile._sharing.permission) +
+      ', NoDriveUrlJson=' + noDriveLeakInJson + ', NoDriveUrlCsv=' + noDriveLeakInCsv);
+
+    // Test 2: Record-linked attachment proxy & cross-dept / ID-hijacking checks
+    var bareFileIdDeny = getPurchaseAttachmentForUser(scDesk, { fileId: scBillFid });
+    var demoAttDeny = getPurchaseAttachmentForUser(finUser, { entityType: 'BILL', entityId: 'DEMO-BILL-01', attachmentKind: 'BILL' });
+    var crossDeptAttDeny = scSavedBill.ok
+      ? getPurchaseAttachmentForUser(prodDesk, { entityType: 'BILL', entityId: scSavedBill.data.billId, attachmentKind: 'BILL' })
+      : { ok: false };
+    var mismatchFidDeny = scSavedBill.ok
+      ? getPurchaseAttachmentForUser(finUser, { entityType: 'BILL', entityId: scSavedBill.data.billId, attachmentKind: 'GST', fileId: scBillFid })
+      : { ok: false };
+    var crossDeptLinkHijack = savePurchaseBillForUser(prodDesk, {
+      billNumber: 'PB-2C-PROD-HIJACK',
+      billMode: 'NON_PO',
+      category: 'COURIER_CHARGES',
+      department: 'PRODUCTION',
+      supplierName: 'FedEx',
+      servicePeriodStart: '2026-10-02',
+      dueDate: '2026-10-20',
+      creditSettlementRef: 'CRD-HIJ',
+      nonPoReason: 'Test',
+      purchaseDate: '2026-10-02',
+      baseAmount: 500,
+      taxAmount: 0,
+      attachmentFileId: scBillFid
+    });
+    var outsideFolderBill = savePurchaseBillForUser(finUser, {
+      billNumber: 'PB-2C-FIN-OUTSIDE',
+      billMode: 'NON_PO',
+      category: 'OTHER',
+      department: 'FINANCE',
+      supplierName: 'Rogue Vendor',
+      nonPoReason: 'Test outside folder',
+      purchaseDate: '2026-10-02',
+      baseAmount: 500,
+      taxAmount: 0,
+      attachmentFileId: '1MockOutsideFolder_9999999999'
+    });
+    var outsideFolderDeny = outsideFolderBill.ok
+      ? getPurchaseAttachmentForUser(finUser, { entityType: 'BILL', entityId: outsideFolderBill.data.billId, attachmentKind: 'BILL' })
+      : { ok: false };
+    var authDownloadBillOk = scSavedBill.ok
+      ? getPurchaseAttachmentForUser(scDesk, { entityType: 'BILL', entityId: scSavedBill.data.billId, attachmentKind: 'BILL' })
+      : { ok: false };
+    var authDownloadPrFinOk = scSavedPr.ok
+      ? getPurchaseAttachmentForUser(finUser, { entityType: 'PR', entityId: scSavedPr.data.prId, attachmentKind: 'PR' })
+      : { ok: false };
+
+    record('2. Authenticated record-linked attachment proxy blocks raw IDs, cross-dept, mismatched IDs & outside-folder files',
+      Boolean(!bareFileIdDeny.ok && bareFileIdDeny.error.code === 'INVALID_INPUT' &&
+        !demoAttDeny.ok && demoAttDeny.error.code === 'DEMO_ISOLATED' &&
+        !crossDeptAttDeny.ok && crossDeptAttDeny.error.code === 'FORBIDDEN' &&
+        !mismatchFidDeny.ok && mismatchFidDeny.error.code === 'FORBIDDEN' &&
+        !crossDeptLinkHijack.ok && (crossDeptLinkHijack.error.code === 'FORBIDDEN' || crossDeptLinkHijack.error.code === 'ATTACHMENT_ALREADY_LINKED') &&
+        !outsideFolderDeny.ok && outsideFolderDeny.error.code === 'FORBIDDEN' &&
+        authDownloadBillOk.ok && authDownloadBillOk.data.base64Data === sampleB64 &&
+        authDownloadPrFinOk.ok && authDownloadPrFinOk.data.base64Data === sampleB64),
+      'Bare=' + (bareFileIdDeny.error && bareFileIdDeny.error.code) +
+      ', CrossDept=' + (crossDeptAttDeny.error && crossDeptAttDeny.error.code) +
+      ', Mismatch=' + (mismatchFidDeny.error && mismatchFidDeny.error.code) +
+      ', Hijack=' + (crossDeptLinkHijack.error && crossDeptLinkHijack.error.code) +
+      ', Outside=' + (outsideFolderDeny.error && outsideFolderDeny.error.code) +
+      ', AuthDl=' + authDownloadBillOk.ok + '/' + authDownloadPrFinOk.ok);
+
+    // Test 3: Financial payload tampering, approval spoofing, GST/total mismatch & OCR whitelist
+    var baseBillPayload = {
+      billNumber: 'PB-2C-TAMP-1',
+      billMode: 'NON_PO',
+      category: 'OTHER',
+      department: 'SUPPLY_CHAIN',
+      supplierName: 'Tamper Supplier',
+      nonPoReason: 'Maintenance',
+      purchaseDate: '2026-10-03',
+      baseAmount: 1000,
+      taxAmount: 180
+    };
+    var spoofApproverErr = savePurchaseBillForUser(scDesk, Object.assign({}, baseBillPayload, { approvedBy: 'finance@karthigeya.com' }));
+    var spoofPaidErr = savePurchaseBillForUser(scDesk, Object.assign({}, baseBillPayload, { billNumber: 'PB-2C-TAMP-2', paidAmount: 500 }));
+    var spoofLockedErr = savePurchaseBillForUser(finUser, Object.assign({}, baseBillPayload, { billNumber: 'PB-2C-TAMP-3', recordState: 'LOCKED_APPROVED' }));
+    var badTotalErr = savePurchaseBillForUser(scDesk, Object.assign({}, baseBillPayload, { billNumber: 'PB-2C-TAMP-4', totalAmount: 9999 }));
+    var badGstSplitErr = savePurchaseBillForUser(scDesk, Object.assign({}, baseBillPayload, { billNumber: 'PB-2C-TAMP-5', cgstAmount: 150, sgstAmount: 150 }));
+    var badNegRcmErr = savePurchaseBillForUser(scDesk, Object.assign({}, baseBillPayload, { billNumber: 'PB-2C-TAMP-6', reverseChargeTaxAmount: -50 }));
+
+    var spoofPrApproverErr = savePurchaseRequestForUser(scDesk, {
+      department: 'SUPPLY_CHAIN',
+      category: 'OTHER',
+      itemTitle: 'Gloves',
+      quantity: 5,
+      estimatedUnitPrice: 100,
+      reason: 'Safety',
+      neededByDate: '2099-12-20',
+      approvedBy: 'admin@karthigeya.com'
+    });
+    var spoofPrReqEmailErr = savePurchaseRequestForUser(scDesk, {
+      department: 'SUPPLY_CHAIN',
+      category: 'OTHER',
+      itemTitle: 'Gloves',
+      quantity: 5,
+      estimatedUnitPrice: 100,
+      reason: 'Safety',
+      neededByDate: '2099-12-20',
+      requesterEmail: 'someone.else@karthigeya.com'
+    });
+    var badPrTotalErr = savePurchaseRequestForUser(scDesk, {
+      department: 'SUPPLY_CHAIN',
+      category: 'OTHER',
+      items: [{ itemName: 'Gloves', quantity: 5, rate: 100, amount: 999 }],
+      reason: 'Safety',
+      neededByDate: '2099-12-20'
+    });
+    var ocrTamperErr = scSavedBill.ok
+      ? correctPurchaseBillOcrFieldForUser(finUser, { entityType: 'BILL', entityId: scSavedBill.data.billId, fieldKey: 'approvedBy', correctedValue: 'admin', reviewNote: 'Attempt' })
+      : { ok: false };
+    var mouldSpoofErr = addMouldPoEntryForUser(finUser, {
+      mouldNo: '3251',
+      description: 'Steel plate',
+      poNumber: 'PO-2C-1',
+      poCost: 'not-a-number'
+    });
+    var mouldEnteredByErr = addMouldPoEntryForUser(finUser, {
+      mouldNo: '3251',
+      description: 'Steel plate',
+      poNumber: 'PO-2C-2',
+      poCost: 100,
+      enteredBy: 'spoof@karthigeya.com'
+    });
+
+    record('3. Financial tampering, approval spoofing, GST/total mismatches, and OCR field abuse blocked',
+      Boolean(!spoofApproverErr.ok && spoofApproverErr.error.code === 'PAYLOAD_TAMPERING_DETECTED' &&
+        !spoofPaidErr.ok && spoofPaidErr.error.code === 'PAYLOAD_TAMPERING_DETECTED' &&
+        !spoofLockedErr.ok && spoofLockedErr.error.code === 'PAYLOAD_TAMPERING_DETECTED' &&
+        !badTotalErr.ok && badTotalErr.error.code === 'INVALID_INPUT' &&
+        !badGstSplitErr.ok && badGstSplitErr.error.code === 'INVALID_INPUT' &&
+        !badNegRcmErr.ok && badNegRcmErr.error.code === 'INVALID_INPUT' &&
+        !spoofPrApproverErr.ok && spoofPrApproverErr.error.code === 'PAYLOAD_TAMPERING_DETECTED' &&
+        !spoofPrReqEmailErr.ok && spoofPrReqEmailErr.error.code === 'PAYLOAD_TAMPERING_DETECTED' &&
+        !badPrTotalErr.ok && badPrTotalErr.error.code === 'INVALID_INPUT' &&
+        !ocrTamperErr.ok && ocrTamperErr.error.code === 'PAYLOAD_TAMPERING_DETECTED' &&
+        !mouldSpoofErr.ok && mouldSpoofErr.error.code === 'INVALID_INPUT' &&
+        !mouldEnteredByErr.ok && mouldEnteredByErr.error.code === 'PAYLOAD_TAMPERING_DETECTED'),
+      'BillSpoof=' + (spoofApproverErr.error && spoofApproverErr.error.code) +
+      ', TotalErr=' + (badTotalErr.error && badTotalErr.error.code) +
+      ', GstErr=' + (badGstSplitErr.error && badGstSplitErr.error.code) +
+      ', PrEmailErr=' + (spoofPrReqEmailErr.error && spoofPrReqEmailErr.error.code) +
+      ', OcrErr=' + (ocrTamperErr.error && ocrTamperErr.error.code) +
+      ', MouldErr=' + (mouldSpoofErr.error && mouldSpoofErr.error.code));
+
+    // Test 4: Department poSources amount redaction + Admin-only api_clearSimulatedAlertsRecord
+    var deskPoSources = (deskWs.ok && deskWs.data && deskWs.data.catalogs) ? (deskWs.data.catalogs.poSources || []) : [];
+    var finPoSources = (finWs.ok && finWs.data && finWs.data.catalogs) ? (finWs.data.catalogs.poSources || []) : [];
+    var deskPoAmountsRedacted = deskPoSources.every(function(p) {
+      return p && p.poAmount === undefined && p.billedToDate === undefined && p.isAmountRedactedForDesk === true;
+    });
+    var finPoHasAmounts = finPoSources.length === 0 || finPoSources.some(function(p) {
+      return p && p.poAmount !== undefined;
+    });
+
+    rootGlobal.resolveCurrentUser = function(tok) {
+      if (tok === 'tok-coo-2c') return cooUser;
+      if (tok === 'tok-admin-2c') return adminUser;
+      return origResolveUser ? origResolveUser(tok) : null;
+    };
+    var cooClearErr = api_clearSimulatedAlertsRecord('tok-coo-2c');
+    var adminClearOk = api_clearSimulatedAlertsRecord('tok-admin-2c');
+
+    record('4. Purchase Desk PO amounts redacted in catalogs.poSources & COO blocked from api_clearSimulatedAlertsRecord',
+      Boolean(deskPoSources.length > 0 && deskPoAmountsRedacted && finPoSources.length > 0 && finPoHasAmounts &&
+        !cooClearErr.ok && cooClearErr.error && cooClearErr.error.code === 'FORBIDDEN' &&
+        adminClearOk.ok),
+      'DeskPoRedacted=' + deskPoAmountsRedacted + ' (count=' + deskPoSources.length + ')' +
+      ', FinPoCount=' + finPoSources.length +
+      ', CooClear=' + (cooClearErr.error && cooClearErr.error.code) +
+      ', AdminClear=' + adminClearOk.ok);
+  } finally {
+    if (origOpenMouldWb) rootGlobal.openMouldWorkbook = origOpenMouldWb;
+    if (origResolveUser) rootGlobal.resolveCurrentUser = origResolveUser;
+    if (origDriveApp === undefined) delete rootGlobal.DriveApp;
+    else rootGlobal.DriveApp = origDriveApp;
+
+    for (var ri = 0; ri < propKeysToBackup.length; ri++) {
+      var rk = propKeysToBackup[ri];
+      if (backup[rk] !== null && backup[rk] !== undefined) props.setProperty(rk, backup[rk]);
+      else props.deleteProperty(rk);
+    }
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+
+
+/**
+ * Isolated Phase 2D Frontend & Application Security Test Suite verifying:
+ * - Zero inline HTML on*= event handlers and zero document.write()
+ * - Strict CSP directives & XFrameOptionsMode.DEFAULT on both main app & OAuth callback HTML
+ * - Verified SHA-384 SRI pinning for all 4 external CDN assets (fail-closed)
+ * - XSS, unsafe URL scheme, and attribute/sheet injection resistance
+ */
+function runPhase2DFrontendSecurityTests(isolatedControl) {
+  if (!isolatedControl || isolatedControl.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPhase2DFrontendSecurityTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  };
+
+  var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : this;
+  var origHtmlSvc = rootGlobal.HtmlService;
+  var props = PropertiesService.getScriptProperties();
+  var prevBills = props.getProperty(PROP_KEYS.PURCHASE_BILLS_STORE);
+
+  try {
+    if (!rootGlobal.HtmlService || typeof rootGlobal.HtmlService.createHtmlOutput !== 'function') {
+      var xMode = (origHtmlSvc && origHtmlSvc.XFrameOptionsMode) ? origHtmlSvc.XFrameOptionsMode : { DEFAULT: 'DEFAULT' };
+      rootGlobal.HtmlService = Object.assign({}, origHtmlSvc || {}, {
+        XFrameOptionsMode: xMode,
+        createHtmlOutput: function(content) {
+          var _title = '';
+          var _xframe = '';
+          return {
+            setTitle: function(t) { _title = t; return this; },
+            setXFrameOptionsMode: function(m) { _xframe = m; return this; },
+            getTitle: function() { return _title; },
+            getXFrameMode: function() { return _xframe; },
+            getContent: function() { return String(content || ''); }
+          };
+        }
+      });
+    }
+
+    // 1. OAuth callback HTML CSP, framing, zero inline handlers, and XSS escaping
+    var xssProbe = '<img src=x onerror=alert(1)>';
+    var cbOkOut = renderOAuthCallbackHtml_({
+      ok: true,
+      email: 'fin.user@karthigeya.com',
+      txId: 'TX-2D-1',
+      callbackCode: 'CODE</script><script>alert(1)',
+      parentOrigin: 'https://n-test-script.googleusercontent.com',
+      formattedCode: 'ABCD-1234'
+    });
+    var cbErrOut = renderOAuthCallbackHtml_({
+      ok: false,
+      txId: 'TX-2D-ERR',
+      parentOrigin: 'https://n-test-script.googleusercontent.com',
+      message: xssProbe
+    });
+    var cbOkHtml = (cbOkOut && typeof cbOkOut.getContent === 'function') ? cbOkOut.getContent() : '';
+    var cbErrHtml = (cbErrOut && typeof cbErrOut.getContent === 'function') ? cbErrOut.getContent() : '';
+    var cbSrcStr = renderOAuthCallbackHtml_.toString();
+    var cbInlineRe = /[\s"']on(?:click|change|input|submit|keydown|keyup|focus|blur|mouseleave|mousedown|load|error)=["']/i;
+    var cbCspOk = cbOkHtml.indexOf('http-equiv="Content-Security-Policy"') !== -1 &&
+      cbOkHtml.indexOf("object-src 'none'") !== -1 &&
+      cbOkHtml.indexOf("form-action 'none'") !== -1;
+    var cbFrameOk = cbSrcStr.indexOf('XFrameOptionsMode.DEFAULT') !== -1 &&
+      (typeof cbOkOut.getXFrameMode !== 'function' || cbOkOut.getXFrameMode() === HtmlService.XFrameOptionsMode.DEFAULT);
+    var cbXssSafe = cbOkHtml.indexOf('</script><script>alert(1)') === -1 &&
+      cbErrHtml.indexOf(xssProbe) === -1 &&
+      cbErrHtml.indexOf('&lt;img src=x onerror=alert(1)&gt;') !== -1;
+    var cbNoInline = !cbInlineRe.test(cbOkHtml) && !cbInlineRe.test(cbErrHtml);
+    record('1. OAuth callback HTML enforces CSP, XFrameOptionsMode.DEFAULT, zero inline handlers & escapes XSS',
+      Boolean(cbCspOk && cbFrameOk && cbXssSafe && cbNoInline),
+      'CSP=' + cbCspOk + ', FrameDefault=' + cbFrameOk + ', XssSafe=' + cbXssSafe + ', ZeroInline=' + cbNoInline);
+
+    // 2. Rendered Index HTML CSP, zero inline handlers, zero document.write, and pinned CDN SRI map
+    var renderedHtml = typeof isolatedControl.renderedHtml === 'string' ? isolatedControl.renderedHtml : '';
+    if (!renderedHtml && typeof doGet === 'function') {
+      try {
+        var dg = doGet({});
+        if (dg && typeof dg.getContent === 'function') renderedHtml = dg.getContent();
+      } catch (eDg) {}
+    }
+    if (!renderedHtml && typeof HtmlService !== 'undefined' && typeof HtmlService.createTemplateFromFile === 'function') {
+      try {
+        renderedHtml = HtmlService.createTemplateFromFile('Index').evaluate().getContent();
+      } catch (eTpl) {}
+    }
+
+    var inlineAttrGlobalRe = /[\s"']\bon(?:click|change|input|submit|keydown|keyup|keypress|focus|blur|mouseleave|mouseenter|mousedown|mouseup|mouseover|mouseout|load|error)=["']/gi;
+    var htmlInlineMatches = renderedHtml ? (renderedHtml.match(inlineAttrGlobalRe) || []) : ['UNAVAILABLE'];
+    var hasDocWrite = renderedHtml ? (renderedHtml.indexOf('document.write(') !== -1) : true;
+    var hasHardenedCsp = Boolean(
+      renderedHtml &&
+      renderedHtml.indexOf('http-equiv="Content-Security-Policy"') !== -1 &&
+      renderedHtml.indexOf('https://apis.google.com') === -1 &&
+      renderedHtml.indexOf("object-src 'none'") !== -1 &&
+      renderedHtml.indexOf("base-uri 'self'") !== -1 &&
+      renderedHtml.indexOf("form-action 'self'") !== -1 &&
+      renderedHtml.indexOf("worker-src 'self' blob:") !== -1
+    );
+    var cdnUrls = [
+      'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
+      'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
+      'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js',
+      'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js'
+    ];
+    var sriPinnedCount = 0;
+    for (var ci = 0; ci < cdnUrls.length; ci++) {
+      if (renderedHtml.indexOf("'" + cdnUrls[ci] + "': 'sha384-") !== -1) {
+        sriPinnedCount++;
+      }
+    }
+    var failClosedLoaderOk = renderedHtml.indexOf('Missing verified SRI integrity hash for external script') !== -1;
+
+    record('2. Rendered Index HTML has zero inline handlers, zero document.write, hardened CSP & 4/4 SHA-384 CDN SRI hashes',
+      Boolean(renderedHtml && htmlInlineMatches.length === 0 && !hasDocWrite && hasHardenedCsp && sriPinnedCount === 4 && failClosedLoaderOk),
+      'InlineCount=' + htmlInlineMatches.length + ', DocWrite=' + hasDocWrite +
+      ', HardenedCsp=' + hasHardenedCsp + ', SriPinned=' + sriPinnedCount + '/4, FailClosed=' + failClosedLoaderOk);
+
+    // 3. Server-side XSS/URL/formula sanitization parity on PurchaseBills & Config helpers
+    var finUser = { authenticated: true, email: 'fin.2d@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+    var jsSchemeBillErr = savePurchaseBillForUser(finUser, {
+      billNumber: 'PB-2D-XSS-1',
+      billMode: 'NON_PO',
+      category: 'OTHER',
+      department: 'FINANCE',
+      supplierName: 'XSS Co',
+      nonPoReason: 'Test',
+      purchaseDate: '2026-10-05',
+      baseAmount: 100,
+      taxAmount: 0,
+      webLink: 'javascript:alert(1)'
+    });
+    var dataUrlBillErr = savePurchaseBillForUser(finUser, {
+      billNumber: 'PB-2D-XSS-2',
+      billMode: 'NON_PO',
+      category: 'OTHER',
+      department: 'FINANCE',
+      supplierName: 'XSS Co',
+      nonPoReason: 'Test',
+      purchaseDate: '2026-10-05',
+      baseAmount: 100,
+      taxAmount: 0,
+      attachmentUrl: 'https://evil.example.com/payload.html'
+    });
+    var formulaCell = (typeof sanitizeSpreadsheetCell_ === 'function') ? sanitizeSpreadsheetCell_('=IMPORTXML("http://evil")') : '';
+    record('3. Backend rejects javascript: webLinks, non-Drive attachment URLs, and prefixes spreadsheet formulas',
+      Boolean(!jsSchemeBillErr.ok && jsSchemeBillErr.error.code === 'INVALID_WEB_LINK' &&
+        !dataUrlBillErr.ok && dataUrlBillErr.error.code === 'INVALID_ATTACHMENT' &&
+        formulaCell.charAt(0) === "'"),
+      'JsWebLink=' + (jsSchemeBillErr.error && jsSchemeBillErr.error.code) +
+      ', BadAttachUrl=' + (dataUrlBillErr.error && dataUrlBillErr.error.code) +
+      ', FormulaPrefix=' + (formulaCell.charAt(0) === "'"));
+
+    // 4. Phase 2D.5: Server-side free-text length caps, single-line newline rejection & C0 control char rejection
+    var origRoleMap2d = props.getProperty(PROP_KEYS.USER_ROLE_MAP);
+    var origDivMap2d = props.getProperty(PROP_KEYS.USER_DIVISION_MAP);
+    var origStatusMap2d = props.getProperty(PROP_KEYS.USER_STATUS_MAP);
+    var origPrs2d = props.getProperty(PROP_KEYS.PURCHASE_REQUESTS_STORE);
+    var origSales2d = props.getProperty(PROP_KEYS.SALES_PROJECT_TRACKER_STORE);
+    var origProjects2d = props.getProperty(PROP_KEYS.PROJECTS_MASTER_STORE);
+    var origMouldPos2d = props.getProperty(PROP_KEYS.MOULD_PO_ENTRIES);
+    var origOpenMouldWb2d = rootGlobal.openMouldWorkbook;
+    var origOpenMasterWb2d = rootGlobal.openMasterWorkbook;
+    var origUtilities2d = rootGlobal.Utilities;
+    var origXmlSvc2d = rootGlobal.XmlService;
+
+    try {
+      rootGlobal.openMouldWorkbook = function() { return null; };
+      rootGlobal.openMasterWorkbook = function() { return null; };
+
+      var long201 = new Array(202).join('A');
+      var long1001 = new Array(1002).join('N');
+      var ctrlStr = 'ValidPrefix\u0007BadBell';
+      var newlineStr = 'LINE1\nLINE2';
+
+      var adminUser2d = { authenticated: true, email: 'admin.2d5@karthigeya.com', role: 'BOARD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: true };
+      var salesUser2d = { authenticated: true, email: 'sales.2d5@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SALES', accessibleDivisions: ['SALES'], isAdmin: false };
+      var prodUser2d = { authenticated: true, email: 'prod.2d5@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+
+      var ftDirectLenErr = validateFreeTextField_(long201, 'Test label', 200, { allowNewlines: false });
+      var ftDirectNlErr = validateFreeTextField_(newlineStr, 'Single line ID', 100, { allowNewlines: false });
+      var ftDirectCtrlErr = validateFreeTextField_(ctrlStr, 'Multi line note', 500, { allowNewlines: true });
+
+      var billLenErr = savePurchaseBillForUser(finUser, {
+        billNumber: 'PB-2D5-LEN',
+        billMode: 'NON_PO',
+        category: 'OTHER',
+        department: 'FINANCE',
+        supplierName: long201,
+        nonPoReason: 'Length cap test',
+        purchaseDate: '2026-10-05',
+        baseAmount: 100,
+        taxAmount: 0
+      });
+      var billCtrlErr = savePurchaseBillForUser(finUser, {
+        billNumber: 'PB-2D5\nNL',
+        billMode: 'NON_PO',
+        category: 'OTHER',
+        department: 'FINANCE',
+        supplierName: 'Safe Vendor',
+        nonPoReason: 'Newline bill number test',
+        purchaseDate: '2026-10-05',
+        baseAmount: 100,
+        taxAmount: 0
+      });
+      var prCtrlErr = savePurchaseRequestForUser(prodUser2d, {
+        department: 'PRODUCTION',
+        category: 'OTHER',
+        itemTitle: ctrlStr,
+        quantity: 1,
+        estimatedUnitPrice: 100,
+        estimatedTotal: 100,
+        reason: 'Control char check',
+        neededByDate: '2099-12-20'
+      });
+      var projLenErr = saveProjectForUser(finUser, {
+        projectName: long201,
+        customer: 'Cust Co',
+        budget: 1000
+      });
+      var mouldCtrlErr = addMouldPoEntryForUser(finUser, {
+        mouldNo: 'MLD-01',
+        poNumber: 'PO\nBAD',
+        amount: 500,
+        description: 'Mould PO newline test'
+      });
+      var salesLenErr = saveSalesProjectTrackerRowForUser(salesUser2d, {
+        customerName: long201,
+        toolNumber: 'TL-100',
+        projectName: 'Valid Project',
+        budgetAmount: 5000
+      });
+      var cfgLenErr = saveUserAssignmentConfig(adminUser2d, {
+        email: new Array(256).join('a') + '@karthigeya.com',
+        role: 'DEPARTMENT_HEAD',
+        division: 'SALES',
+        status: 'ACTIVE'
+      });
+      var noteLenErr = transitionPurchaseRequestForUser(finUser, {
+        prId: 'PR-2D5-MOCK',
+        targetStatus: 'Finance Review',
+        note: long1001
+      });
+
+      var check4Ok = Boolean(
+        ftDirectLenErr && ftDirectLenErr.error && ftDirectLenErr.error.code === 'INVALID_INPUT' &&
+        ftDirectNlErr && ftDirectNlErr.error && ftDirectNlErr.error.code === 'INVALID_INPUT' &&
+        ftDirectCtrlErr && ftDirectCtrlErr.error && ftDirectCtrlErr.error.code === 'INVALID_INPUT' &&
+        billLenErr && !billLenErr.ok && billLenErr.error.code === 'INVALID_INPUT' &&
+        billCtrlErr && !billCtrlErr.ok && billCtrlErr.error.code === 'INVALID_INPUT' &&
+        prCtrlErr && !prCtrlErr.ok && prCtrlErr.error.code === 'INVALID_INPUT' &&
+        projLenErr && !projLenErr.ok && projLenErr.error.code === 'INVALID_INPUT' &&
+        mouldCtrlErr && !mouldCtrlErr.ok && mouldCtrlErr.error.code === 'INVALID_INPUT' &&
+        salesLenErr && !salesLenErr.ok && salesLenErr.error.code === 'INVALID_INPUT' &&
+        cfgLenErr && !cfgLenErr.ok && cfgLenErr.error.code === 'INVALID_INPUT' &&
+        noteLenErr && !noteLenErr.ok && noteLenErr.error.code === 'INVALID_INPUT'
+      );
+      record('4. Phase 2D.5 free-text length caps, newline guards & C0 control-char checks reject invalid inputs',
+        check4Ok,
+        'BillLen=' + (billLenErr.error && billLenErr.error.code) +
+        ', BillNl=' + (billCtrlErr.error && billCtrlErr.error.code) +
+        ', PrCtrl=' + (prCtrlErr.error && prCtrlErr.error.code) +
+        ', ProjLen=' + (projLenErr.error && projLenErr.error.code) +
+        ', MouldNl=' + (mouldCtrlErr.error && mouldCtrlErr.error.code) +
+        ', SalesLen=' + (salesLenErr.error && salesLenErr.error.code) +
+        ', CfgLen=' + (cfgLenErr.error && cfgLenErr.error.code) +
+        ', PrNoteLen=' + (noteLenErr.error && noteLenErr.error.code));
+
+      // 5. Phase 2D.5 isolated malformed CSV & XLSX parser edge-case tests
+      var expectThrows = function(fn, substr) {
+        try {
+          fn();
+          return false;
+        } catch (err) {
+          var msg = String(err && err.message ? err.message : err || '');
+          return !substr || msg.indexOf(substr) !== -1;
+        }
+      };
+
+      var csvUnterm = expectThrows(function() {
+        parseCsvToMatrix_('Bill No,Supplier\n"PB-1,Vendor');
+      }, 'unterminated quoted field');
+      var csvNullByte = expectThrows(function() {
+        parseCsvToMatrix_('Bill No,Supplier\nPB-1\u0000X,Vendor');
+      }, 'control characters');
+      var csvUnquotedQuote = expectThrows(function() {
+        parseCsvToMatrix_('Bill No,Supplier\nPB"1,Vendor');
+      }, 'unexpected quote inside unquoted field');
+      var tooManyColsRow = new Array(102).join('C,') + 'LAST';
+      var csvMaxCols = expectThrows(function() {
+        parseCsvToMatrix_(tooManyColsRow);
+      }, '100 column');
+      var csvTooBig = expectThrows(function() {
+        parseCsvToMatrix_(new Array(2000005).join('x'));
+      }, '2,000,000 character');
+
+      var pbPrevMalformedCsv = previewPurchaseBillImportForUser(finUser, {
+        fileKind: 'CSV',
+        fileName: 'bad.csv',
+        csvText: 'Bill No,Supplier\n"unterminated,Vendor'
+      });
+      var stPrevMalformedCsv = previewSalesTrackerImportForUser(salesUser2d, {
+        fileKind: 'CSV',
+        fileName: 'bad-sales.csv',
+        csvText: 'Customer Name,Tool Number\nACME\u0000,TL-1'
+      });
+
+      // Mock Utilities & XmlService cleanly so XLSX edge cases run deterministically offline without live Drive
+      var mockZipMode = 'CORRUPT';
+      var mockSheetXml = '';
+      var mockSharedStringsXml = '';
+      var makeMockXmlNode = function(name, attrs, textVal, children) {
+        return {
+          getName: function() { return name; },
+          getText: function() { return textVal || ''; },
+          getAttribute: function(k) {
+            if (!attrs || !Object.prototype.hasOwnProperty.call(attrs, k)) return null;
+            var val = attrs[k];
+            return { getValue: function() { return String(val); } };
+          },
+          getChildren: function() { return children || []; }
+        };
+      };
+      var baseUtils = origUtilities2d || {};
+      rootGlobal.Utilities = Object.assign({}, baseUtils, {
+        base64Decode: function(str) {
+          if (typeof Buffer !== 'undefined') return Array.prototype.slice.call(Buffer.from(String(str || ''), 'base64'));
+          return [80, 75, 3, 4];
+        },
+        newBlob: function(bytes, mime, name) {
+          return {
+            _bytes: bytes,
+            getName: function() { return name || 'mock.xlsx'; },
+            getDataAsString: function() {
+              if (typeof Buffer !== 'undefined' && Array.isArray(bytes)) {
+                return Buffer.from(bytes).toString('utf8');
+              }
+              return '';
+            }
+          };
+        },
+        unzip: function() {
+          if (mockZipMode === 'CORRUPT') {
+            throw new Error('Zip decompression failed');
+          }
+          if (mockZipMode === 'NO_SHEET') {
+            return [{ getName: function() { return 'xl/styles.xml'; }, getDataAsString: function() { return '<styleSheet/>'; } }];
+          }
+          return [{
+            getName: function() { return 'xl/worksheets/sheet1.xml'; },
+            getDataAsString: function() { return mockSheetXml; }
+          }].concat(mockSharedStringsXml ? [{
+            getName: function() { return 'xl/sharedStrings.xml'; },
+            getDataAsString: function() { return mockSharedStringsXml; }
+          }] : []);
+        }
+      });
+      rootGlobal.XmlService = {
+        parse: function(xmlText) {
+          var s = String(xmlText || '');
+          if (s.indexOf('BAD_XML') !== -1) throw new Error('SAXParseException');
+          if (s.indexOf('XFD1') !== -1) {
+            var badCell = makeMockXmlNode('c', { r: 'XFD1', t: 'inlineStr' }, '', [
+              makeMockXmlNode('is', {}, '', [makeMockXmlNode('t', {}, 'HugeCol', [])])
+            ]);
+            var rowNode = makeMockXmlNode('row', {}, '', [badCell]);
+            var sheetData = makeMockXmlNode('sheetData', {}, '', [rowNode]);
+            var rootNode = makeMockXmlNode('worksheet', {}, '', [sheetData]);
+            return { getRootElement: function() { return rootNode; } };
+          }
+          var emptySheetData = makeMockXmlNode('sheetData', {}, '', []);
+          var emptyRoot = makeMockXmlNode('worksheet', {}, '', [emptySheetData]);
+          return { getRootElement: function() { return emptyRoot; } };
+        }
+      };
+
+      var mockBlob = rootGlobal.Utilities.newBlob([1, 2, 3], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'bad.xlsx');
+
+      mockZipMode = 'CORRUPT';
+      var xlsxCorruptZip = expectThrows(function() { parseXlsxBlobToMatrix_(mockBlob); }, 'corrupted ZIP archive');
+      var pbPrevCorruptXlsx = previewPurchaseBillImportForUser(finUser, {
+        fileKind: 'XLSX',
+        fileName: 'corrupt.xlsx',
+        base64Data: 'UEsDBBQAAAA='
+      });
+
+      mockZipMode = 'SHEET';
+      mockSheetXml = '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><worksheet/>';
+      var xlsxXxeRejected = expectThrows(function() { parseXlsxBlobToMatrix_(mockBlob); }, 'DOCTYPE/ENTITY');
+      var stPrevXxeXlsx = previewSalesTrackerImportForUser(salesUser2d, {
+        fileKind: 'XLSX',
+        fileName: 'xxe.xlsx',
+        base64Data: 'UEsDBBQAAAA='
+      });
+
+      mockSheetXml = 'BAD_XML <unclosed';
+      var xlsxBadXml = expectThrows(function() { parseXlsxBlobToMatrix_(mockBlob); }, 'invalid XML');
+
+      mockSheetXml = '<worksheet><sheetData><row><c r="XFD1"/></row></sheetData></worksheet>';
+      var xlsxOutOfBoundsCol = expectThrows(function() { parseXlsxBlobToMatrix_(mockBlob); }, '100-column limit');
+
+      mockZipMode = 'NO_SHEET';
+      var xlsxMissingSheet = expectThrows(function() { parseXlsxBlobToMatrix_(mockBlob); }, 'No worksheet found');
+
+      var check5Ok = Boolean(
+        csvUnterm && csvNullByte && csvUnquotedQuote && csvMaxCols && csvTooBig &&
+        pbPrevMalformedCsv && !pbPrevMalformedCsv.ok && pbPrevMalformedCsv.error.code === 'MALFORMED_IMPORT_FILE' &&
+        stPrevMalformedCsv && !stPrevMalformedCsv.ok && stPrevMalformedCsv.error.code === 'MALFORMED_IMPORT_FILE' &&
+        xlsxCorruptZip && xlsxXxeRejected && xlsxBadXml && xlsxOutOfBoundsCol && xlsxMissingSheet &&
+        pbPrevCorruptXlsx && !pbPrevCorruptXlsx.ok && pbPrevCorruptXlsx.error.code === 'MALFORMED_IMPORT_FILE' &&
+        stPrevXxeXlsx && !stPrevXxeXlsx.ok && stPrevXxeXlsx.error.code === 'MALFORMED_IMPORT_FILE'
+      );
+      record('5. Phase 2D.5 malformed CSV & XLSX parsers reject bad quotes, control chars, XXE DOCTYPE, corrupt ZIP & OOB cols',
+        check5Ok,
+        'CSV(unterm=' + csvUnterm + ',null=' + csvNullByte + ',unq=' + csvUnquotedQuote + ',cols=' + csvMaxCols + ',2mb=' + csvTooBig +
+        ') | XLSX(zip=' + xlsxCorruptZip + ',xxe=' + xlsxXxeRejected + ',xml=' + xlsxBadXml + ',oob=' + xlsxOutOfBoundsCol + ',nosheet=' + xlsxMissingSheet + ')');
+    } finally {
+      if (origOpenMouldWb2d === undefined) delete rootGlobal.openMouldWorkbook;
+      else rootGlobal.openMouldWorkbook = origOpenMouldWb2d;
+      if (origOpenMasterWb2d === undefined) delete rootGlobal.openMasterWorkbook;
+      else rootGlobal.openMasterWorkbook = origOpenMasterWb2d;
+      if (origUtilities2d === undefined) delete rootGlobal.Utilities;
+      else rootGlobal.Utilities = origUtilities2d;
+      if (origXmlSvc2d === undefined) delete rootGlobal.XmlService;
+      else rootGlobal.XmlService = origXmlSvc2d;
+
+      var restoreProp2d = function(k, prevVal) {
+        if (prevVal !== null && prevVal !== undefined) props.setProperty(k, prevVal);
+        else props.deleteProperty(k);
+      };
+      restoreProp2d(PROP_KEYS.USER_ROLE_MAP, origRoleMap2d);
+      restoreProp2d(PROP_KEYS.USER_DIVISION_MAP, origDivMap2d);
+      restoreProp2d(PROP_KEYS.USER_STATUS_MAP, origStatusMap2d);
+      restoreProp2d(PROP_KEYS.PURCHASE_REQUESTS_STORE, origPrs2d);
+      restoreProp2d(PROP_KEYS.SALES_PROJECT_TRACKER_STORE, origSales2d);
+      restoreProp2d(PROP_KEYS.PROJECTS_MASTER_STORE, origProjects2d);
+      restoreProp2d(PROP_KEYS.MOULD_PO_ENTRIES, origMouldPos2d);
+    }
+  } finally {
+    if (origHtmlSvc === undefined) delete rootGlobal.HtmlService;
+    else rootGlobal.HtmlService = origHtmlSvc;
+    if (prevBills !== null && prevBills !== undefined) props.setProperty(PROP_KEYS.PURCHASE_BILLS_STORE, prevBills);
+    else props.deleteProperty(PROP_KEYS.PURCHASE_BILLS_STORE);
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+
+
+/**
+ * Isolated Phase 2E data-integrity & consistency verification suite.
+ * Requires { isIsolatedSandbox: true } so it never touches production/staging data.
+ */
+function runPhase2EDataIntegrityTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPhase2EDataIntegrityTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  };
+
+  var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : this;
+  var props = PropertiesService.getScriptProperties();
+  var keysToBackup = [
+    PROP_KEYS.USER_ROLE_MAP,
+    PROP_KEYS.USER_DIVISION_MAP,
+    PROP_KEYS.USER_STATUS_MAP,
+    PROP_KEYS.USER_PASSWORD_MAP,
+    PROP_KEYS.MOULD_EMAIL_RECIPIENTS,
+    PROP_KEYS.MOULD_PO_ENTRIES,
+    PROP_KEYS.MOULD_ALERT_HISTORY,
+    PROP_KEYS.MOULD_IN_APP_ALERTS,
+    PROP_KEYS.PROJECTS_MASTER_STORE,
+    PROP_KEYS.PROJECT_COST_ENTRIES_STORE,
+    PROP_KEYS.PURCHASE_BILLS_STORE,
+    PROP_KEYS.PURCHASE_REQUESTS_STORE,
+    PROP_KEYS.PURCHASE_PAYMENTS_STORE,
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE,
+    PROP_KEYS.SALES_PROJECT_TRACKER_STORE
+  ];
+  var backupProps = {};
+  for (var ki = 0; ki < keysToBackup.length; ki++) {
+    backupProps[keysToBackup[ki]] = props.getProperty(keysToBackup[ki]);
+  }
+  var bomMapPropKey = (typeof BOM_COSTING_CONFIG !== 'undefined' && BOM_COSTING_CONFIG.PROP_JOB_PROJECT_MAPPING)
+    ? BOM_COSTING_CONFIG.PROP_JOB_PROJECT_MAPPING : 'BOM_JOB_PROJECT_MAPPING';
+  var prevBomMapProp = props.getProperty(bomMapPropKey);
+
+  var origOpenWorkbook = rootGlobal.openWorkbook;
+  var origOpenMouldWb = rootGlobal.openMouldWorkbook;
+  var origOpenMasterWb = rootGlobal.openMasterWorkbook;
+  var origResolveUser = rootGlobal.resolveCurrentUser;
+  var origGetScriptLock = (typeof LockService !== 'undefined') ? LockService.getScriptLock : null;
+
+  try {
+    rootGlobal.openWorkbook = function() { return null; };
+    rootGlobal.openMouldWorkbook = function() { return null; };
+    rootGlobal.openMasterWorkbook = function() { return null; };
+
+    // 1. Uniform spreadsheet formula-injection sanitization across all trigger prefixes & BOM log
+    var triggers = ['=SUM(A1)', '+1+1', '-2+3', '@cmd', '\t=1', '\r=1', '  =IMPORTXML("x")', '  +cmd|calc'];
+    var allNeutralized = triggers.every(function(val) {
+      var s1 = sanitizeSpreadsheetCell_(val);
+      var s2 = (typeof asLiteralSheetText_ === 'function') ? asLiteralSheetText_(val) : s1;
+      var c1 = escapeCsvCell_(val);
+      return String(s1).charAt(0) === "'" && String(s2).charAt(0) === "'" && String(c1).indexOf("'") !== -1;
+    });
+    var numPreserved = sanitizeSpreadsheetCell_(123.45) === 123.45 && asLiteralSheetText_(99) === 99;
+    var appendedLogRow = null;
+    if (typeof recordBomImportLog === 'function') {
+      var mockLogSheet = {
+        getLastRow: function() { return 1; },
+        getLastColumn: function() { return 16; },
+        getRange: function() {
+          return {
+            getValues: function() { return [IMPORT_LOG_HEADERS.slice()]; },
+            setValues: function() { return this; },
+            setFontWeight: function() { return this; },
+            setBackground: function() { return this; }
+          };
+        },
+        setFrozenRows: function() {},
+        appendRow: function(r) { appendedLogRow = r; }
+      };
+      var mockSs = {
+        getUrl: function() { return 'https://example.invalid/mock'; },
+        getSheetByName: function() { return mockLogSheet; }
+      };
+      recordBomImportLog(mockSs, {
+        runId: 'RUN-2E',
+        pdfName: '=HYPERLINK("http://evil","Click")',
+        executedBy: '+attacker@evil.test',
+        status: '@BAD',
+        errors: '  -err',
+        pageBreakdown: '\t=1'
+      });
+    }
+    var bomLogSanitized = Boolean(
+      appendedLogRow &&
+      String(appendedLogRow[2]).charAt(0) === "'" &&
+      String(appendedLogRow[4]).charAt(0) === "'" &&
+      String(appendedLogRow[5]).charAt(0) === "'" &&
+      String(appendedLogRow[11]).charAt(0) === "'" &&
+      String(appendedLogRow[13]).charAt(0) === "'"
+    );
+    record('1. Uniform spreadsheet formula sanitization neutralizes all trigger characters across BOM & Config helpers',
+      Boolean(allNeutralized && numPreserved && bomLogSanitized),
+      'AllTriggers=' + allNeutralized + ', NumPreserved=' + numPreserved + ', BomLogSanitized=' + bomLogSanitized);
+
+    // 2. Remaining LockService protection across Config, MouldCosting, Api, and BomCostingWorkbook
+    var finUser = { authenticated: true, email: 'fin.2e@karthigeya.com', role: 'BOARD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: true };
+    var busyLockCount = 0;
+    if (typeof LockService !== 'undefined') {
+      LockService.getScriptLock = function() {
+        return {
+          tryLock: function() { busyLockCount++; return false; },
+          waitLock: function() { throw new Error('LOCK_BUSY'); },
+          releaseLock: function() {}
+        };
+      };
+    }
+    var cfgSaveBusy = saveUserAssignmentConfig('user.2e@karthigeya.com', 'SALES', 'DEPARTMENT_HEAD', 'ACTIVE', '');
+    var cfgDelBusy = deleteUserAssignmentConfig('user.2e@karthigeya.com');
+    rootGlobal.resolveCurrentUser = function() { return finUser; };
+    var mouldRecipBusy = api_saveMouldEmailRecipients({ financeAdminEmails: ['fin.2e@karthigeya.com'] }, 'tok-2e');
+    var mouldActBusy = addMouldActualCostEntryForUser(finUser, {
+      mouldNo: '3251',
+      description: 'Lock contention check',
+      actualCost: 100
+    });
+    var mouldClearBusy = clearMouldAlertHistoryForUser(finUser);
+    var bomMapBusy = saveExplicitBomJobProjectMapping('JOB-2E', 'PRJ-001', 'Lock check', { sessionToken: 'tok-2e' });
+
+    if (origGetScriptLock) LockService.getScriptLock = origGetScriptLock;
+    rootGlobal.resolveCurrentUser = origResolveUser;
+
+    var lockCheckOk = Boolean(
+      cfgSaveBusy && !cfgSaveBusy.ok && cfgSaveBusy.error.code === 'CONCURRENT_LOCKED' &&
+      cfgDelBusy && !cfgDelBusy.ok && cfgDelBusy.error.code === 'CONCURRENT_LOCKED' &&
+      mouldRecipBusy && !mouldRecipBusy.ok && mouldRecipBusy.error.code === 'CONCURRENT_LOCKED' &&
+      mouldActBusy && !mouldActBusy.ok && mouldActBusy.error.code === 'CONCURRENT_LOCKED' &&
+      mouldClearBusy && !mouldClearBusy.ok && mouldClearBusy.error.code === 'CONCURRENT_LOCKED' &&
+      bomMapBusy && !bomMapBusy.ok && bomMapBusy.error.code === 'CONCURRENT_LOCKED' &&
+      busyLockCount >= 6
+    );
+    record('2. Remaining LockService guards fail closed with CONCURRENT_LOCKED across Config, Mould, Api & BOM endpoints',
+      lockCheckOk,
+      'CfgSave=' + (cfgSaveBusy.error && cfgSaveBusy.error.code) +
+      ', CfgDel=' + (cfgDelBusy.error && cfgDelBusy.error.code) +
+      ', Recip=' + (mouldRecipBusy.error && mouldRecipBusy.error.code) +
+      ', MouldAct=' + (mouldActBusy.error && mouldActBusy.error.code) +
+      ', MouldClr=' + (mouldClearBusy.error && mouldClearBusy.error.code) +
+      ', BomMap=' + (bomMapBusy.error && bomMapBusy.error.code));
+
+    // 3. Duplicate submission & optimistic stale-update guards (Mould PO, Sales Tracker, Purchase Bill/PR)
+    var baseMoulds = loadBaseMouldRecords();
+    var testMouldNo = (baseMoulds && baseMoulds.length) ? String(baseMoulds[0].mouldNo) : '3251';
+    var po1 = addMouldPoEntryForUser(finUser, {
+      mouldNo: testMouldNo,
+      poNumber: 'PO-2E-DUP-01',
+      poCost: 100,
+      description: 'First valid PO'
+    }, { skipEmails: true });
+    var poDup = addMouldPoEntryForUser(finUser, {
+      mouldNo: testMouldNo,
+      poNumber: ' po-2e-dup-01 ',
+      poCost: 100,
+      description: 'Duplicate PO number'
+    }, { skipEmails: true });
+
+    var salesUser = { authenticated: true, email: 'sales.2e@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SALES', accessibleDivisions: ['SALES'], isAdmin: false };
+    var spt1 = saveSalesProjectTrackerRowForUser(salesUser, {
+      customerName: 'Acme Auto',
+      toolNumber: 'TL-2E-01',
+      projectName: 'Tooling Alpha',
+      quantity: 2,
+      mouldCost: 1000,
+      receivedCost: 300,
+      pendingCost: 700,
+      mouldStatus: 'TRAIL',
+      advanceTrial: '30%',
+      beforeDispatch: '20%',
+      sop: '10%',
+      advancePaymentProgress: 'First Advance Paid',
+      currentStatus: 'Active'
+    });
+    var sptDup = saveSalesProjectTrackerRowForUser(salesUser, {
+      customerName: 'Acme Auto',
+      toolNumber: 'tl-2e-01',
+      projectName: 'tooling alpha',
+      quantity: 2,
+      mouldCost: 1000,
+      receivedCost: 0,
+      pendingCost: 0,
+      mouldStatus: 'TRAIL',
+      advanceTrial: '30%',
+      beforeDispatch: '20%',
+      sop: '10%',
+      advancePaymentProgress: 'Not Paid',
+      currentStatus: 'Active'
+    });
+    var sptStale = spt1.ok ? saveSalesProjectTrackerRowForUser(salesUser, {
+      trackerId: spt1.data.row.trackerId,
+      expectedUpdatedAt: '1999-01-01T00:00:00.000Z',
+      customerName: 'Acme Auto',
+      toolNumber: 'TL-2E-01',
+      projectName: 'Tooling Alpha',
+      quantity: 3,
+      mouldCost: 1000,
+      receivedCost: 300,
+      pendingCost: 700,
+      mouldStatus: 'TRAIL',
+      advanceTrial: '30%',
+      beforeDispatch: '20%',
+      sop: '10%',
+      advancePaymentProgress: 'First Advance Paid',
+      currentStatus: 'Active'
+    }) : { ok: false };
+
+    var deskUser = { authenticated: true, email: 'purch.2e@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isAdmin: false, isPurchaseDesk: true };
+    var pb1 = savePurchaseBillForUser(deskUser, {
+      billNumber: 'PB-2E-001',
+      billMode: 'NON_PO',
+      category: 'OTHER',
+      department: 'PRODUCTION',
+      supplierName: 'Alpha Vendor',
+      nonPoReason: 'Maintenance supplies',
+      purchaseDate: '2026-10-10',
+      baseAmount: 500,
+      taxAmount: 90,
+      totalAmount: 590
+    });
+    var pbStale = pb1.ok ? savePurchaseBillForUser(deskUser, {
+      billId: pb1.data.billId,
+      expectedUpdatedAt: '1999-01-01T00:00:00.000Z',
+      billNumber: 'PB-2E-001',
+      billMode: 'NON_PO',
+      category: 'OTHER',
+      department: 'PRODUCTION',
+      supplierName: 'Alpha Vendor',
+      nonPoReason: 'Stale edit test',
+      purchaseDate: '2026-10-10',
+      baseAmount: 500,
+      taxAmount: 90,
+      totalAmount: 590
+    }) : { ok: false };
+
+    var pr1 = savePurchaseRequestForUser(deskUser, {
+      department: 'PRODUCTION',
+      category: 'OTHER',
+      itemTitle: 'Coolant Pump',
+      quantity: 2,
+      estimatedUnitPrice: 250,
+      estimatedTotal: 500,
+      reason: 'Line replacement',
+      neededByDate: '2099-12-20'
+    });
+    var prStale = pr1.ok ? transitionPurchaseRequestForUser(deskUser, {
+      prId: pr1.data.prId,
+      targetStatus: 'Submitted',
+      expectedUpdatedAt: '1999-01-01T00:00:00.000Z'
+    }) : { ok: false };
+
+    record('3. Duplicate MOULD PO & Sales Tracker entries rejected; stale expectedUpdatedAt returns CONCURRENT_MODIFICATION',
+      Boolean(po1 && po1.ok && poDup && !poDup.ok && poDup.error && poDup.error.code === 'DUPLICATE_PO' &&
+        spt1 && spt1.ok && sptDup && !sptDup.ok && sptDup.error && sptDup.error.code === 'DUPLICATE_TRACKER_ROW' &&
+        sptStale && !sptStale.ok && sptStale.error && sptStale.error.code === 'CONCURRENT_MODIFICATION' &&
+        pb1 && pb1.ok && pbStale && !pbStale.ok && pbStale.error && pbStale.error.code === 'CONCURRENT_MODIFICATION' &&
+        pr1 && pr1.ok && prStale && !prStale.ok && prStale.error && prStale.error.code === 'CONCURRENT_MODIFICATION'),
+      'PoDup=' + (poDup && poDup.error && poDup.error.code) +
+      ', SptDup=' + (sptDup && sptDup.error && sptDup.error.code) +
+      ', SptStale=' + (sptStale && sptStale.error && sptStale.error.code) +
+      ', Pb1=' + (pb1 && (pb1.ok ? 'OK' : (pb1.error && pb1.error.code))) +
+      ', PbStale=' + (pbStale && pbStale.error && pbStale.error.code) +
+      ', PrStale=' + (prStale && prStale.error && prStale.error.code));
+
+    // 4. Financial calculation invariants & illegal workflow transition guards
+    var sptOverCost = saveSalesProjectTrackerRowForUser(salesUser, {
+      customerName: 'Overrun Co',
+      toolNumber: 'TL-2E-OVR',
+      projectName: 'Overrun Tool',
+      quantity: 1,
+      mouldCost: 1000,
+      receivedCost: 600,
+      pendingCost: 500,
+      mouldStatus: 'TRAIL',
+      advanceTrial: '30%',
+      beforeDispatch: '20%',
+      sop: '10%',
+      advancePaymentProgress: 'First Advance Paid',
+      currentStatus: 'Active'
+    });
+    var pbOverflowAmt = savePurchaseBillForUser(finUser, {
+      billNumber: 'PB-2E-OVR',
+      billMode: 'NON_PO',
+      category: 'OTHER',
+      department: 'FINANCE',
+      supplierName: 'Overflow Vendor',
+      nonPoReason: 'Overflow test',
+      purchaseDate: '2026-10-10',
+      baseAmount: 2e12,
+      taxAmount: 0
+    });
+    var pbPayUnapproved = pb1.ok ? recordPurchaseBillPaymentForUser(finUser, {
+      billId: pb1.data.billId,
+      paymentDate: '2026-10-12',
+      amount: 100,
+      paymentMethod: 'CREDIT_TRANSFER',
+      paymentReference: 'UTR-UNAPP-1'
+    }) : { ok: false };
+    var prIllegalJump = pr1.ok ? transitionPurchaseRequestForUser(finUser, {
+      prId: pr1.data.prId,
+      targetStatus: 'Approved'
+    }) : { ok: false };
+
+    record('4. Calculation bounds (Sales received+pending<=mouldCost, bill<=1e12) & invalid workflow jumps fail closed',
+      Boolean(sptOverCost && !sptOverCost.ok && sptOverCost.error && sptOverCost.error.code === 'INVALID_INPUT' &&
+        pbOverflowAmt && !pbOverflowAmt.ok && pbOverflowAmt.error && pbOverflowAmt.error.code === 'INVALID_INPUT' &&
+        pbPayUnapproved && !pbPayUnapproved.ok && pbPayUnapproved.error && pbPayUnapproved.error.code === 'BILL_NOT_APPROVED' &&
+        prIllegalJump && !prIllegalJump.ok && prIllegalJump.error && prIllegalJump.error.code === 'INVALID_TRANSITION'),
+      'SptOverCost=' + (sptOverCost && sptOverCost.error && sptOverCost.error.code) +
+      ', PbOvr=' + (pbOverflowAmt && pbOverflowAmt.error && pbOverflowAmt.error.code) +
+      ', UnapprovedPay=' + (pbPayUnapproved && pbPayUnapproved.error && pbPayUnapproved.error.code) +
+      ', PrJump=' + (prIllegalJump && prIllegalJump.error && prIllegalJump.error.code));
+
+    // 5. Script Properties 8500-byte overflow refusal (no silent eviction) & partial-write safety
+    saveProjectsMasterStore([{ projectId: 'PRJ-KEEP-1', projectName: 'Keep Project', fullBudget: 1000 }]);
+    var bigProjects = [];
+    for (var bp = 0; bp < 40; bp++) {
+      bigProjects.push({ projectId: 'PRJ-BIG-' + bp, projectName: 'Long Project Name Padding ' + new Array(220).join('X'), fullBudget: 1000 });
+    }
+    var projOverflowOk = saveProjectsMasterStore(bigProjects);
+    var projectsStillIntact = getProjectsMasterStore();
+
+    var bigBills = [];
+    for (var bb = 0; bb < 25; bb++) {
+      bigBills.push({
+        billId: 'PB-BIG-' + bb,
+        billNumber: 'B-' + bb,
+        supplierName: 'Big Vendor ' + new Array(360).join('Z'),
+        totalAmount: 100
+      });
+    }
+    var billPropRes = savePurchaseJsonProp_(PROP_KEYS.PURCHASE_BILLS_STORE, bigBills);
+    var billPersistOverflowRes = persistPurchaseBill_({
+      billId: 'PB-OVERFLOW-NEW',
+      billMode: 'NON_PO',
+      category: 'OTHER',
+      department: 'FINANCE',
+      supplierName: 'Overflow Check',
+      billNumber: 'OVF-1',
+      billDate: '2026-10-10',
+      baseAmount: 100,
+      taxAmount: 0,
+      totalAmount: 100
+    }, bigBills);
+
+    // Partial worksheet failure in SalesProjectTracker when workbook sheet throws but Script Property succeeds
+    rootGlobal.openWorkbook = function() {
+      return {
+        getSheetByName: function() {
+          return {
+            clearContents: function() { throw new Error('MOCK_SHEET_READONLY'); }
+          };
+        }
+      };
+    };
+    var sptPartialRes = saveSalesProjectTrackerRowForUser(salesUser, {
+      customerName: 'Partial Sheet Co',
+      toolNumber: 'TL-2E-PART',
+      projectName: 'Partial Sheet Test',
+      quantity: 1,
+      mouldCost: 500,
+      receivedCost: 100,
+      pendingCost: 400,
+      mouldStatus: 'TRAIL',
+      advanceTrial: '30%',
+      beforeDispatch: '20%',
+      sop: '10%',
+      advancePaymentProgress: 'Not Paid',
+      currentStatus: 'Active'
+    });
+
+    // Overflow SalesProjectTracker when workbook unavailable -> must return PERSISTENCE_FAILED
+    rootGlobal.openWorkbook = function() { return null; };
+    var bigSptRows = [];
+    for (var sr = 0; sr < 35; sr++) {
+      bigSptRows.push({ trackerId: 'SPT-BIG-' + sr, customerName: new Array(280).join('S'), toolNumber: 'T-' + sr, projectName: 'P-' + sr });
+    }
+    var sptOverflowRes = persistSalesTrackerRows_(bigSptRows);
+    var sptOverflowCode = (sptOverflowRes && sptOverflowRes.error && sptOverflowRes.error.error && sptOverflowRes.error.error.code) || '';
+
+    record('5. Script Property >8500-byte overflow refuses silent truncation and worksheet exceptions are handled cleanly',
+      Boolean(projOverflowOk === false &&
+        projectsStillIntact.length === 1 && projectsStillIntact[0].projectId === 'PRJ-KEEP-1' &&
+        billPropRes && billPropRes.ok === false && billPropRes.overflow === true &&
+        billPersistOverflowRes && !billPersistOverflowRes.ok &&
+        billPersistOverflowRes.error && billPersistOverflowRes.error.error &&
+        billPersistOverflowRes.error.error.code === 'PERSISTENCE_FAILED' &&
+        sptPartialRes && sptPartialRes.ok === true && sptPartialRes.data.syncedToSheet === false &&
+        sptOverflowRes && sptOverflowRes.ok === false && sptOverflowCode === 'PERSISTENCE_FAILED'),
+      'ProjOverflow=' + projOverflowOk + ', IntactCount=' + projectsStillIntact.length +
+      ', BillOverflow=' + (billPropRes && billPropRes.overflow) +
+      ', BillPersistFail=' + (billPersistOverflowRes && billPersistOverflowRes.error && billPersistOverflowRes.error.error && billPersistOverflowRes.error.error.code) +
+      ', SptSheetFallbackSynced=' + (sptPartialRes && sptPartialRes.data && sptPartialRes.data.syncedToSheet) +
+      ', SptOverflowCode=' + sptOverflowCode);
+  } finally {
+    if (origOpenWorkbook === undefined) delete rootGlobal.openWorkbook;
+    else rootGlobal.openWorkbook = origOpenWorkbook;
+    if (origOpenMouldWb === undefined) delete rootGlobal.openMouldWorkbook;
+    else rootGlobal.openMouldWorkbook = origOpenMouldWb;
+    if (origOpenMasterWb === undefined) delete rootGlobal.openMasterWorkbook;
+    else rootGlobal.openMasterWorkbook = origOpenMasterWb;
+    if (origResolveUser === undefined) delete rootGlobal.resolveCurrentUser;
+    else rootGlobal.resolveCurrentUser = origResolveUser;
+    if (origGetScriptLock && typeof LockService !== 'undefined') LockService.getScriptLock = origGetScriptLock;
+
+    for (var ri = 0; ri < keysToBackup.length; ri++) {
+      var k = keysToBackup[ri];
+      var pv = backupProps[k];
+      if (pv !== null && pv !== undefined) props.setProperty(k, pv);
+      else props.deleteProperty(k);
+    }
+    if (prevBomMapProp !== null && prevBomMapProp !== undefined) props.setProperty(bomMapPropKey, prevBomMapProp);
+    else props.deleteProperty(bomMapPropKey);
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+/**
+ * Isolated Phase 2F Security Audit & Monitoring verification suite.
+ * Requires { isIsolatedSandbox: true } so live properties, Sheets, and emails are untouched.
+ */
+function runPhase2FSecurityAuditTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPhase2FSecurityAuditTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  };
+
+  var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : this;
+  var props = PropertiesService.getScriptProperties();
+  var keysToBackup = [
+    PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID,
+    PROP_KEYS.SECURITY_AUDIT_FEED,
+    PROP_KEYS.SECURITY_ALERT_FEED,
+    PROP_KEYS.ADMIN_EMAILS,
+    PROP_KEYS.STAGING_SAFE_MODE,
+    PROP_KEYS.DISABLE_EXTERNAL_EMAILS,
+    PROP_KEYS.ALLOWED_NOTIFICATION_EMAILS,
+    PROP_KEYS.USER_ROLE_MAP,
+    PROP_KEYS.USER_DIVISION_MAP,
+    PROP_KEYS.USER_STATUS_MAP,
+    PROP_KEYS.USER_PASSWORD_MAP,
+    PROP_KEYS.PURCHASE_POLICY_CONFIG,
+    PROP_KEYS.PURCHASE_BILLS_STORE,
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE,
+    PROP_KEYS.PROJECTS_MASTER_STORE,
+    PROP_KEYS.MOULD_PO_ENTRIES
+  ];
+  var backupProps = {};
+  for (var ki = 0; ki < keysToBackup.length; ki++) {
+    backupProps[keysToBackup[ki]] = props.getProperty(keysToBackup[ki]);
+  }
+
+  var origSpreadsheetApp = rootGlobal.SpreadsheetApp;
+  var origMailApp = rootGlobal.MailApp;
+  var origOpenWorkbook = rootGlobal.openWorkbook;
+  var origOpenMouldWb = rootGlobal.openMouldWorkbook;
+  var origOpenMasterWb = rootGlobal.openMasterWorkbook;
+  var origResolveUser = rootGlobal.resolveCurrentUser;
+  var origLoggerLog = Logger.log;
+
+  var capturedLogs = [];
+  var sentEmails = [];
+  var mockedSheetRows = [];
+  var mockSheetThrow = false;
+
+  try {
+    rootGlobal.openWorkbook = function() { return null; };
+    rootGlobal.openMouldWorkbook = function() { return null; };
+    rootGlobal.openMasterWorkbook = function() { return null; };
+    props.deleteProperty(PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID);
+    props.deleteProperty(PROP_KEYS.SECURITY_AUDIT_FEED);
+    props.deleteProperty(PROP_KEYS.SECURITY_ALERT_FEED);
+    props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, 'true');
+    props.setProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS, 'true');
+    props.setProperty(PROP_KEYS.ADMIN_EMAILS, 'admin.2f@karthigeya.com,sec.allow@karthigeya.com');
+
+    Logger.log = function(msg) {
+      capturedLogs.push(String(msg || ''));
+      if (typeof origLoggerLog === 'function') origLoggerLog(msg);
+    };
+
+    rootGlobal.MailApp = Object.assign({}, origMailApp || {}, {
+      sendEmail: function(opts) {
+        sentEmails.push(opts);
+      }
+    });
+
+    // 1. Append-only audit sink, unprovisioned fail-closed degradation, formula neutralization & non-disruption
+    var noSinkRes = recordSecurityEvent_({
+      category: 'GENERAL',
+      eventType: 'NO_SINK_PROBE',
+      actor: 'admin.2f@karthigeya.com',
+      actorKnown: true,
+      summary: 'Test without provisioned audit spreadsheet'
+    });
+
+    var mockAuditSheet = {
+      getLastRow: function() { return mockedSheetRows.length; },
+      appendRow: function(r) {
+        if (mockSheetThrow) throw new Error('MOCK_AUDIT_SHEET_DOWN');
+        mockedSheetRows.push(r);
+      }
+    };
+    rootGlobal.SpreadsheetApp = Object.assign({}, origSpreadsheetApp || {}, {
+      openById: function(id) {
+        if (id !== 'MockAuditSheetId123456') return null;
+        return {
+          getSheetByName: function(n) { return n === SECURITY_AUDIT_SHEET_NAME ? mockAuditSheet : null; },
+          insertSheet: function() { return mockAuditSheet; }
+        };
+      }
+    });
+
+    props.setProperty(PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID, 'MockAuditSheetId123456');
+    var withSinkRes = recordSecurityEvent_({
+      category: 'RBAC',
+      eventType: 'FORMULA_LOG_TEST',
+      outcome: 'DENIED',
+      actor: '=HYPERLINK("http://evil")',
+      actorKnown: false,
+      targetEntity: '+cmd',
+      summary: '@SUM(1+1)'
+    });
+
+    mockSheetThrow = true;
+    var nonFinDeniedEvenOnSheetFailure = enforceSuperAdmin({
+      authenticated: true,
+      email: 'fin.2f@karthigeya.com',
+      role: 'DEPARTMENT_HEAD',
+      division: 'FINANCE',
+      isAdmin: false
+    });
+    mockSheetThrow = false;
+
+    var noDeleteEndpoint = typeof api_clearSecurityAuditLog === 'undefined' && typeof api_deleteSecurityAuditRow === 'undefined';
+    var formulaSafeRow = mockedSheetRows.length >= 2 ? mockedSheetRows[1] : [];
+    var check1Ok = Boolean(
+      noSinkRes && noSinkRes.ok && noSinkRes.sheetSinkConfigured === false && noSinkRes.sheetAppended === false &&
+      withSinkRes && withSinkRes.ok && withSinkRes.sheetSinkConfigured === true && withSinkRes.sheetAppended === true &&
+      mockedSheetRows.length >= 2 &&
+      String(formulaSafeRow[9] || '').charAt(0) === "'" &&
+      String(formulaSafeRow[11] || '').charAt(0) === "'" &&
+      nonFinDeniedEvenOnSheetFailure && !nonFinDeniedEvenOnSheetFailure.ok && nonFinDeniedEvenOnSheetFailure.error.code === 'FORBIDDEN' &&
+      noDeleteEndpoint
+    );
+    record('1. Audit store degrades safely when unprovisioned, neutralizes formulas on write, stays append-only & never breaks RBAC on error',
+      check1Ok,
+      'UnprovCfg=' + (noSinkRes && noSinkRes.sheetSinkConfigured) +
+      ', SheetAppended=' + (withSinkRes && withSinkRes.sheetAppended) +
+      ', NonDisruptiveRbac=' + (nonFinDeniedEvenOnSheetFailure && nonFinDeniedEvenOnSheetFailure.error && nonFinDeniedEvenOnSheetFailure.error.code) +
+      ', AppendOnly=' + noDeleteEndpoint);
+
+    // 2. Strict secret, hash, token, bank & raw Drive URL redaction + email masking
+    var leakPassword = 'MySuperSecretPassword#2026!';
+    var leakHash = 'pbkdf2_sha256$10000$abcdef123456$deadbeefcafebabe99';
+    var leakSession = 'sess_ABCDEF1234567890_SECRET';
+    var leakJwt = 'eyJhbGciOiJSUzI1NiJ9.eyJlbWFpbCI6ImFkbWluQGV4YW1wbGUuY29tIn0.SIGNATURE123';
+    var leakDriveUrl = 'https://drive.google.com/file/d/1ABCSECRETFILEID999/view';
+
+    recordSecurityEvent_({
+      category: 'AUTH',
+      eventType: 'REDACTION_FUZZ',
+      outcome: 'FAILED',
+      actor: 'unknownprobe.2f@example.invalid',
+      actorKnown: false,
+      summary: 'Bad token ' + leakSession + ' jwt ' + leakJwt + ' link ' + leakDriveUrl,
+      meta: {
+        password: leakPassword,
+        hash: leakHash,
+        token: leakSession,
+        codeVerifier: 'PKCE_VERIFIER_SECRET_VALUE',
+        idToken: leakJwt,
+        clientSecret: 'GOCSPX-SECRET',
+        bankAccount: '123456789012',
+        utrRef: 'UTR999888777',
+        note: 'Clean prefix plus ' + leakHash
+      }
+    });
+    loginWithPassword('unknownprobe.2f@example.invalid', leakPassword);
+
+    var serializedLogs = JSON.stringify({
+      feed: readSecurityBoundedFeed_(PROP_KEYS.SECURITY_AUDIT_FEED),
+      sheetRows: mockedSheetRows,
+      logs: capturedLogs
+    });
+    var zeroSecretLeaks = [
+      leakPassword, leakHash, leakSession, leakJwt, leakDriveUrl,
+      'PKCE_VERIFIER_SECRET_VALUE', 'GOCSPX-SECRET', '123456789012', 'UTR999888777',
+      'unknownprobe.2f@example.invalid'
+    ].every(function(forbidden) {
+      return serializedLogs.indexOf(forbidden) === -1;
+    });
+    var latestFeed = readSecurityBoundedFeed_(PROP_KEYS.SECURITY_AUDIT_FEED);
+    var maskedActorFound = latestFeed.some(function(e) { return e && e.actor === 'u***@example.invalid'; });
+
+    record('2. Audit records & logs scrub passwords, PBKDF2 hashes, tokens, JWTs, secrets, bank/UTR, Drive URLs & mask unknown logins',
+      Boolean(zeroSecretLeaks && maskedActorFound),
+      'ZeroLeaks=' + zeroSecretLeaks + ', MaskedActor=' + maskedActorFound);
+
+    // 3. Event coverage across Auth lockout, OAuth reject, RBAC/tampering, Admin actions, Financial exports & attachments
+    var targetTestEmail = 'staff.2f@karthigeya.com';
+    saveUserAssignmentConfig(targetTestEmail, 'PRODUCTION', 'DEPARTMENT_HEAD', 'ACTIVE', 'TempPass#2026!', { actorEmail: 'admin.2f@karthigeya.com' });
+    clearAccountLoginFailures_(targetTestEmail);
+    loginWithPassword(targetTestEmail, 'WrongPass!First');
+    var rlLockRes = null;
+    for (var fi = 1; fi < AUTH_RATE_LIMIT_MAX_ATTEMPTS; fi++) {
+      rlLockRes = recordLoginFailure_(targetTestEmail, new Date().getTime() + (fi * 15000));
+    }
+    if (rlLockRes && rlLockRes.locked) {
+      recordSecurityEvent_({
+        category: 'AUTH',
+        eventType: 'ACCOUNT_LOCKED',
+        severity: 'HIGH',
+        outcome: 'LOCKED',
+        actor: targetTestEmail,
+        actorKnown: true,
+        targetEntity: 'PASSWORD_LOGIN',
+        resourceId: 'LOCKED',
+        summary: 'Account locked out after repeated failed password login attempts.',
+        meta: { knownAccount: true, attemptCount: rlLockRes.count }
+      });
+    }
+    var postLockBlock = loginWithPassword(targetTestEmail, 'WrongPass!Next');
+
+    verifyGoogleIdToken('invalid.jwt.token', 'bad-nonce');
+    var finUser = { authenticated: true, email: 'fin.2f@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+    var adminUser = { authenticated: true, email: 'admin.2f@karthigeya.com', role: 'BOARD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: true };
+    var salesUser = { authenticated: true, email: 'sales.2f@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SALES', accessibleDivisions: ['SALES'], isAdmin: false };
+
+    enforceDivisionAccess(salesUser, 'FINANCE');
+    savePurchaseBillForUser(finUser, {
+      billNumber: 'PB-2F-TAMP',
+      billMode: 'NON_PO',
+      category: 'OTHER',
+      department: 'FINANCE',
+      supplierName: 'Co',
+      approvedBy: 'spoof@karthigeya.com',
+      purchaseDate: '2026-10-10',
+      baseAmount: 100
+    });
+    updatePurchasePolicyConfigForUser(finUser, { porterCycleDays: 15, dueSoonWindowDays: 5 });
+    buildProjectCostCsvForUser(finUser, '', 'FINANCE_INTERNAL');
+    getMouldCostDashboardData(finUser, {});
+    buildPurchaseBillsCsvForUser(finUser);
+    deleteUserAssignmentConfig(targetTestEmail, { actorEmail: 'admin.2f@karthigeya.com' });
+
+    var allEvts = readSecurityBoundedFeed_(PROP_KEYS.SECURITY_AUDIT_FEED);
+    var hasEvtType = function(t) { return allEvts.some(function(ev) { return ev && ev.eventType === t; }); };
+    var coverageOk = Boolean(
+      postLockBlock && !postLockBlock.ok && postLockBlock.error.code === 'RATE_LIMITED' &&
+      hasEvtType('ACCOUNT_LOCKED') &&
+      hasEvtType('LOGIN_RATE_LIMITED_BLOCK') &&
+      hasEvtType('OAUTH_TOKEN_REJECTED') &&
+      hasEvtType('DIVISION_ACCESS_DENIED') &&
+      hasEvtType('TAMPERING_REJECTED') &&
+      hasEvtType('USER_ASSIGNMENT_SAVED') &&
+      hasEvtType('USER_ASSIGNMENT_DELETED') &&
+      hasEvtType('PURCHASE_POLICY_UPDATED') &&
+      hasEvtType('FINANCIAL_CSV_EXPORT') &&
+      hasEvtType('FINANCE_INTERNAL_BUDGET_READ')
+    );
+    record('3. Durable security audit captures lockout, OAuth reject, RBAC/tampering, admin/policy edits & Finance CSV/budget reads',
+      coverageOk,
+      'EventCount=' + allEvts.length + ', HasLock=' + hasEvtType('ACCOUNT_LOCKED') +
+      ', HasExport=' + hasEvtType('FINANCIAL_CSV_EXPORT') + ', HasPolicy=' + hasEvtType('PURCHASE_POLICY_UPDATED'));
+
+    // 4. Suspicious activity alerts + staging email safeguard enforcement
+    var emailsWhileDisabled = sentEmails.length; // DISABLE_EXTERNAL_EMAILS=true above -> must be 0
+    props.deleteProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS);
+    props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, 'true');
+    props.deleteProperty(PROP_KEYS.ALLOWED_NOTIFICATION_EMAILS);
+
+    var safeModeBlockedRes = recordSecurityAlert_({
+      alertType: 'PROBE_SAFE_MODE_BLOCK',
+      severity: 'HIGH',
+      actor: 'admin.2f@karthigeya.com',
+      actorKnown: true,
+      summary: 'Alert while staging allowlist empty',
+      dedupKey: 'TEST_SM_BLOCK'
+    });
+    var emailsWithoutAllowlist = sentEmails.length;
+
+    props.setProperty(PROP_KEYS.ALLOWED_NOTIFICATION_EMAILS, 'sec.allow@karthigeya.com');
+    var allowlistedRes = recordSecurityAlert_({
+      alertType: 'PROBE_ALLOWLIST_TEST',
+      severity: 'HIGH',
+      actor: 'admin.2f@karthigeya.com',
+      actorKnown: true,
+      summary: 'Alert for allowlisted staging test recipient ' + leakHash + ' ' + leakSession,
+      dedupKey: 'TEST_SM_ALLOW',
+      meta: { password: leakPassword, token: leakSession }
+    });
+    var alertFeed = readSecurityBoundedFeed_(PROP_KEYS.SECURITY_ALERT_FEED);
+    var lastEmail = sentEmails.length > 0 ? sentEmails[sentEmails.length - 1] : null;
+    var emailBodyStr = String((lastEmail && lastEmail.body) || '');
+    var hasLockAlert = alertFeed.some(function(a) { return a && a.alertType === 'ACCOUNT_LOCKED'; });
+    var check4Ok = Boolean(
+      emailsWhileDisabled === 0 &&
+      safeModeBlockedRes && safeModeBlockedRes.alert && safeModeBlockedRes.alert.emailStatus === 'BLOCKED_BY_STAGING_SAFE_MODE' &&
+      emailsWithoutAllowlist === 0 &&
+      allowlistedRes && allowlistedRes.alert && allowlistedRes.alert.emailStatus === 'SENT' &&
+      sentEmails.length === 1 &&
+      lastEmail && lastEmail.to === 'sec.allow@karthigeya.com' &&
+      String(lastEmail.subject || '').indexOf('[STAGING]') === 0 &&
+      emailBodyStr.indexOf(leakPassword) === -1 &&
+      emailBodyStr.indexOf(leakHash) === -1 &&
+      emailBodyStr.indexOf(leakSession) === -1 &&
+      hasLockAlert
+    );
+    record('4. Suspicious-activity alerts fire with staging email safeguards (0 sent when disabled/unallowlisted; allowlist + [STAGING] only)',
+      check4Ok,
+      'DisabledSent=' + emailsWhileDisabled + ', NoAllowlistSent=' + emailsWithoutAllowlist +
+      ', FinalSent=' + sentEmails.length + ', To=' + (lastEmail && lastEmail.to) + ', HasLockAlert=' + hasLockAlert);
+
+    // 5. Super-Admin read ACL enforcement on api_getSecurityAuditLog & api_getSecurityAlerts
+    var activeMockUser = finUser;
+    rootGlobal.resolveCurrentUser = function() { return activeMockUser; };
+    var finAuditDeny = api_getSecurityAuditLog({}, 'tok');
+    var finAlertDeny = api_getSecurityAlerts({}, 'tok');
+    activeMockUser = salesUser;
+    var salesAuditDeny = api_getSecurityAuditLog({}, 'tok');
+    activeMockUser = { authenticated: true, email: 'ceo.nonadmin@karthigeya.com', role: 'CEO', division: null, isAdmin: false };
+    var ceoNonAdminDeny = api_getSecurityAuditLog({}, 'tok');
+    activeMockUser = adminUser;
+    var adminAuditOk = api_getSecurityAuditLog({ limit: 10 }, 'tok');
+    var adminAlertOk = api_getSecurityAlerts({ limit: 10 }, 'tok');
+
+    var aclOk = Boolean(
+      finAuditDeny && !finAuditDeny.ok && finAuditDeny.error.code === 'FORBIDDEN' &&
+      finAlertDeny && !finAlertDeny.ok && finAlertDeny.error.code === 'FORBIDDEN' &&
+      salesAuditDeny && !salesAuditDeny.ok && salesAuditDeny.error.code === 'FORBIDDEN' &&
+      ceoNonAdminDeny && !ceoNonAdminDeny.ok && ceoNonAdminDeny.error.code === 'FORBIDDEN' &&
+      adminAuditOk && adminAuditOk.ok && Array.isArray(adminAuditOk.data.events) && adminAuditOk.data.events.length > 0 &&
+      adminAlertOk && adminAlertOk.ok && Array.isArray(adminAlertOk.data.alerts) && adminAlertOk.data.alerts.length > 0
+    );
+    record('5. Security audit & alert read APIs enforce enforceSuperAdmin (non-admin Finance/Sales/CEO blocked; Super-Admin allowed)',
+      aclOk,
+      'Fin=' + (finAuditDeny.error && finAuditDeny.error.code) +
+      ', Sales=' + (salesAuditDeny.error && salesAuditDeny.error.code) +
+      ', CeoNonAdm=' + (ceoNonAdminDeny.error && ceoNonAdminDeny.error.code) +
+      ', AdminEvents=' + (adminAuditOk.data && adminAuditOk.data.events && adminAuditOk.data.events.length));
+  } finally {
+    Logger.log = origLoggerLog;
+    if (origSpreadsheetApp === undefined) delete rootGlobal.SpreadsheetApp;
+    else rootGlobal.SpreadsheetApp = origSpreadsheetApp;
+    if (origMailApp === undefined) delete rootGlobal.MailApp;
+    else rootGlobal.MailApp = origMailApp;
+    if (origOpenWorkbook === undefined) delete rootGlobal.openWorkbook;
+    else rootGlobal.openWorkbook = origOpenWorkbook;
+    if (origOpenMouldWb === undefined) delete rootGlobal.openMouldWorkbook;
+    else rootGlobal.openMouldWorkbook = origOpenMouldWb;
+    if (origOpenMasterWb === undefined) delete rootGlobal.openMasterWorkbook;
+    else rootGlobal.openMasterWorkbook = origOpenMasterWb;
+    if (origResolveUser === undefined) delete rootGlobal.resolveCurrentUser;
+    else rootGlobal.resolveCurrentUser = origResolveUser;
+
+    try {
+      clearAccountLoginFailures_('staff.2f@karthigeya.com');
+      clearAccountLoginFailures_('unknownprobe.2f@example.invalid');
+      if (typeof CacheService !== 'undefined') {
+        var c = CacheService.getScriptCache();
+        if (c) {
+          c.remove('rl_spray_monitor');
+          c.remove('sec_probe_cnt');
+          c.remove('sec_alert_dedup_TEST_SM_BLOCK');
+          c.remove('sec_alert_dedup_TEST_SM_ALLOW');
+        }
+      }
+    } catch (eCacheCln) {}
+
+    for (var ri = 0; ri < keysToBackup.length; ri++) {
+      var k = keysToBackup[ri];
+      var pv = backupProps[k];
+      if (pv !== null && pv !== undefined) props.setProperty(k, pv);
+      else props.deleteProperty(k);
+    }
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+/**
+ * Isolated Phase 2G Infrastructure & Configuration Security test suite.
+ * Requires { isIsolatedSandbox: true } so live properties and remote consoles are never touched.
+ */
+function runPhase2GInfrastructureConfigTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPhase2GInfrastructureConfigTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  };
+
+  var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : this;
+  var props = PropertiesService.getScriptProperties();
+  var keysToBackup = [
+    PROP_KEYS.ENVIRONMENT_NAME,
+    PROP_KEYS.STAGING_SAFE_MODE,
+    PROP_KEYS.DISABLE_EXTERNAL_EMAILS,
+    PROP_KEYS.ALLOWED_NOTIFICATION_EMAILS,
+    PROP_KEYS.WORKBOOK_ID,
+    PROP_KEYS.MOULD_WORKBOOK_ID,
+    'BOM_COSTING_WORKBOOK_ID',
+    PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID,
+    PROP_KEYS.PURCHASE_POLICY_CONFIG,
+    PROP_KEYS.OAUTH_CLIENT_ID,
+    PROP_KEYS.OAUTH_CLIENT_SECRET,
+    PROP_KEYS.DISABLE_LEGACY_SHA256_LOGIN,
+    PROP_KEYS.ALLOWED_GOOGLE_HD,
+    PROP_KEYS.ALLOWED_GOOGLE_EMAILS,
+    PROP_KEYS.ADMIN_EMAILS,
+    PROP_KEYS.USER_PASSWORD_MAP,
+    PROP_KEYS.SECURITY_AUDIT_FEED
+  ];
+  var backupProps = {};
+  for (var ki = 0; ki < keysToBackup.length; ki++) {
+    backupProps[keysToBackup[ki]] = props.getProperty(keysToBackup[ki]);
+  }
+  var origResolveUser = rootGlobal.resolveCurrentUser;
+
+  try {
+    var finUser = { authenticated: true, email: 'fin.2g@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', isAdmin: false };
+    var salesUser = { authenticated: true, email: 'sales.2g@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SALES', isAdmin: false };
+    var ceoNonAdmin = { authenticated: true, email: 'ceo.2g@karthigeya.com', role: 'CEO', division: null, isAdmin: false };
+    var adminUser = { authenticated: true, email: 'admin.2g@karthigeya.com', role: 'BOARD', division: 'FINANCE', isAdmin: true };
+
+    var synthSecret = 'GOCSPX-MOCK_SECRET_2G_NEVER_EXPOSE';
+    var synthHash = 'pbkdf2_sha256$10000$0123456789abcdef0123456789abcdef$deadbeefcafebabe2g';
+    var synthWbId = '1MockMainWorkbookId_2G_999999';
+    var synthAuditId = '1MockAuditWorkbookId_2G_88888';
+    var synthFolderId = '1MockAttachFolderId_2G_77777';
+
+    props.setProperty(PROP_KEYS.ENVIRONMENT_NAME, 'STAGING');
+    props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, 'true');
+    props.setProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS, 'true');
+    props.setProperty(PROP_KEYS.WORKBOOK_ID, synthWbId);
+    props.setProperty(PROP_KEYS.MOULD_WORKBOOK_ID, synthWbId);
+    props.setProperty(PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID, synthAuditId);
+    props.setProperty(PROP_KEYS.PURCHASE_POLICY_CONFIG, JSON.stringify({ attachmentsFolderId: synthFolderId }));
+    props.setProperty(PROP_KEYS.OAUTH_CLIENT_ID, '1234567890-mock.apps.googleusercontent.com');
+    props.setProperty(PROP_KEYS.OAUTH_CLIENT_SECRET, synthSecret);
+    props.setProperty(PROP_KEYS.DISABLE_LEGACY_SHA256_LOGIN, 'true');
+    props.setProperty(PROP_KEYS.ALLOWED_GOOGLE_HD, 'karthigeya.com');
+    props.setProperty(PROP_KEYS.ADMIN_EMAILS, 'admin.2g@karthigeya.com');
+    props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify({ 'admin.2g@karthigeya.com': synthHash }));
+
+    // 1. Super-Admin ACL enforcement & zero secret / raw-ID leakage
+    var activeUser = finUser;
+    rootGlobal.resolveCurrentUser = function() { return activeUser; };
+    var finDeny = api_getInfrastructureSecurityStatus('tok');
+    activeUser = salesUser;
+    var salesDeny = api_getInfrastructureSecurityStatus('tok');
+    activeUser = ceoNonAdmin;
+    var ceoDeny = api_getInfrastructureSecurityStatus('tok');
+    activeUser = adminUser;
+    var adminRes = api_getInfrastructureSecurityStatus('tok');
+
+    var serializedStatus = JSON.stringify(adminRes);
+    var zeroSecretLeak = [synthSecret, synthHash, synthWbId, synthAuditId, synthFolderId, '1234567890-mock.apps.googleusercontent.com']
+      .every(function(s) { return serializedStatus.indexOf(s) === -1; });
+    var check1Ok = Boolean(
+      finDeny && !finDeny.ok && finDeny.error.code === 'FORBIDDEN' &&
+      salesDeny && !salesDeny.ok && salesDeny.error.code === 'FORBIDDEN' &&
+      ceoDeny && !ceoDeny.ok && ceoDeny.error.code === 'FORBIDDEN' &&
+      adminRes && adminRes.ok &&
+      adminRes.data.environment.environmentLabel === 'STAGING' &&
+      adminRes.data.workbooksAndStorage.securityAuditSinkConfigured === true &&
+      adminRes.data.workbooksAndStorage.attachmentsFolderConfigured === true &&
+      adminRes.data.authAndOAuth.oauthClientSecretConfigured === true &&
+      adminRes.data.deploymentGovernance.webappAccessSetting === 'ANYONE_ANONYMOUS' &&
+      adminRes.data.deploymentGovernance.consentReviewRequiredOnDeploy === true &&
+      zeroSecretLeak
+    );
+    record('1. Super-Admin infrastructure status enforces ACLs and exposes zero secrets, hashes, or raw Sheet/Drive IDs',
+      check1Ok,
+      'Fin=' + (finDeny.error && finDeny.error.code) +
+      ', Sales=' + (salesDeny.error && salesDeny.error.code) +
+      ', Ceo=' + (ceoDeny.error && ceoDeny.error.code) +
+      ', AdminOk=' + Boolean(adminRes && adminRes.ok) +
+      ', ZeroLeak=' + zeroSecretLeak);
+
+    // 2. Environment flag conflicts, audit-workbook collision & fail-closed ID checks
+    props.setProperty(PROP_KEYS.ENVIRONMENT_NAME, 'STAGING');
+    props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, 'false');
+    props.setProperty(PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID, synthWbId); // collides with WORKBOOK_ID
+    var badStgRes = getInfrastructureSecurityStatusForUser(adminUser, {});
+    var badStgCodes = ((badStgRes && badStgRes.data && badStgRes.data.warnings) || []).map(function(w) { return w.code; });
+
+    props.setProperty(PROP_KEYS.ENVIRONMENT_NAME, 'PRODUCTION');
+    props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, 'true');
+    props.setProperty(PROP_KEYS.WORKBOOK_ID, 'bad id!');
+    props.deleteProperty(PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID);
+    var badProdRes = getInfrastructureSecurityStatusForUser(adminUser, {});
+    var badProdCodes = ((badProdRes && badProdRes.data && badProdRes.data.warnings) || []).map(function(w) { return w.code; });
+
+    var check2Ok = Boolean(
+      badStgRes.ok &&
+      badStgRes.data.workbooksAndStorage.auditWorkbookCollision === true &&
+      badStgCodes.indexOf('STAGING_ISOLATION_INCOMPLETE') !== -1 &&
+      badStgCodes.indexOf('AUDIT_WORKBOOK_COLLISION') !== -1 &&
+      badProdRes.ok &&
+      badProdRes.data.workbooksAndStorage.workbookIdValid === false &&
+      badProdCodes.indexOf('PRODUCTION_STAGING_FLAG_CONFLICT') !== -1 &&
+      badProdCodes.indexOf('SECURITY_AUDIT_SHEET_UNCONFIGURED') !== -1
+    );
+    record('2. Environment conflict detection catches staging isolation gaps, prod-flag conflicts, invalid IDs & audit collisions',
+      check2Ok,
+      'StgCodes=' + badStgCodes.join(',') + ' | ProdCodes=' + badProdCodes.join(','));
+
+    // 3. Manifest (appsscript.json), deployment target (.clasp*), .gitignore & .claspignore safety checks
+    var mf = options.manifestJson || null;
+    var claspProd = options.claspJson || null;
+    var claspStgEx = options.claspStagingExampleJson || null;
+    var gi = String(options.gitignoreText || '');
+    var ci = String(options.claspignoreText || '');
+
+    var scopes = (mf && Array.isArray(mf.oauthScopes)) ? mf.oauthScopes : [];
+    var hasMailScope = scopes.indexOf('https://www.googleapis.com/auth/script.send_mail') !== -1;
+    var manifestOk = Boolean(
+      mf &&
+      mf.runtimeVersion === 'V8' &&
+      mf.exceptionLogging === 'STACKDRIVER' &&
+      mf.webapp && mf.webapp.executeAs === 'USER_DEPLOYING' &&
+      mf.webapp.access === 'ANYONE_ANONYMOUS' &&
+      hasMailScope &&
+      scopes.indexOf('https://www.googleapis.com/auth/spreadsheets') !== -1 &&
+      scopes.indexOf('https://www.googleapis.com/auth/drive') !== -1
+    );
+    var claspOk = Boolean(
+      claspProd && claspProd.scriptId === '1_TDE0h_eITR2mtgm09cvNRp9t7rUfHiivPekFUm7DTCy7w87KJ2gFN6S' &&
+      claspStgEx && String(claspStgEx.scriptId || '').indexOf('REPLACE_WITH_STAGING') !== -1
+    );
+    var ignoreOk = Boolean(
+      gi.indexOf('.env') !== -1 &&
+      gi.indexOf('.clasprc.json') !== -1 &&
+      gi.indexOf('.clasp.staging.json') !== -1 &&
+      ci.indexOf('!appsscript.json') !== -1 &&
+      ci.indexOf('!*.gs') !== -1 &&
+      ci.indexOf('!*.html') !== -1
+    );
+    record('3. Manifest keeps ANYONE_ANONYMOUS + script.send_mail scope, preserves root .clasp.json & verifies ignore safety rules',
+      Boolean(manifestOk && claspOk && ignoreOk),
+      'ManifestOk=' + manifestOk + ', HasSendMailScope=' + hasMailScope + ', ClaspOk=' + claspOk + ', IgnoreOk=' + ignoreOk);
+  } finally {
+    if (origResolveUser === undefined) delete rootGlobal.resolveCurrentUser;
+    else rootGlobal.resolveCurrentUser = origResolveUser;
+
+    for (var ri = 0; ri < keysToBackup.length; ri++) {
+      var k = keysToBackup[ri];
+      var pv = backupProps[k];
+      if (pv !== null && pv !== undefined) props.setProperty(k, pv);
+      else props.deleteProperty(k);
+    }
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
 }

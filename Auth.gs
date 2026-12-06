@@ -273,6 +273,19 @@ function recordLoginFailure_(email, nowMs) {
       cache.put('rl_spray_monitor', JSON.stringify(spState), AUTH_SPRAY_WARN_WINDOW_SEC);
       if (spState.count === AUTH_SPRAY_WARN_THRESHOLD) {
         Logger.log('AuthWarning: Detected elevated failed login burst (' + spState.count + ' failures in window).');
+        if (typeof recordSecurityEvent_ === 'function') {
+          recordSecurityEvent_({
+            category: 'AUTH',
+            eventType: 'PASSWORD_SPRAY_BURST',
+            severity: 'CRITICAL',
+            outcome: 'DETECTED',
+            actor: 'system',
+            actorKnown: true,
+            targetEntity: 'AUTH_RATE_LIMIT',
+            summary: 'Elevated failed login burst (' + spState.count + ' failures in ' + AUTH_SPRAY_WARN_WINDOW_SEC + 's).',
+            meta: { failureBurstCount: spState.count, windowSec: AUTH_SPRAY_WARN_WINDOW_SEC }
+          });
+        }
       }
     } catch (eMon) {}
 
@@ -512,6 +525,25 @@ function issueServerSession_(email, roleKey, extraMeta) {
         message: 'Account could not be authorized for session creation.'
       }
     };
+  }
+  if (typeof recordSecurityEvent_ === 'function') {
+    recordSecurityEvent_({
+      category: 'AUTH',
+      eventType: 'LOGIN_SUCCESS',
+      severity: 'INFO',
+      outcome: 'SUCCESS',
+      actor: userProfile.email,
+      actorKnown: true,
+      actorRole: userProfile.role,
+      division: userProfile.division || '',
+      targetEntity: 'SESSION',
+      summary: 'Authenticated session issued via ' + ((extraMeta && extraMeta.authMethod) || 'PORTAL_AUTH') + '.',
+      meta: {
+        authMethod: (extraMeta && extraMeta.authMethod) || 'PORTAL_AUTH',
+        isAdmin: Boolean(userProfile.isAdmin),
+        passwordRotationRequired: Boolean(extraMeta && extraMeta.passwordRotationRequired)
+      }
+    });
   }
 
   var resp = {
@@ -1023,8 +1055,23 @@ function verifyGoogleIdTokenCore_(idToken, nonce) {
  */
 function verifyGoogleIdToken(idToken, nonce) {
   var core = verifyGoogleIdTokenCore_(idToken, nonce);
-  if (!core || !core.ok) return core;
-  return issueServerSession_(core.email, core.roleKey, null);
+  if (!core || !core.ok) {
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'AUTH',
+        eventType: 'OAUTH_TOKEN_REJECTED',
+        severity: 'WARN',
+        outcome: 'DENIED',
+        actor: 'anonymous',
+        actorKnown: false,
+        targetEntity: 'GOOGLE_ID_TOKEN',
+        resourceId: (core && core.error && core.error.code) || 'INVALID_TOKEN',
+        summary: 'Google ID token verification rejected (' + ((core && core.error && core.error.code) || 'INVALID_TOKEN') + ').'
+      });
+    }
+    return core;
+  }
+  return issueServerSession_(core.email, core.roleKey, { authMethod: 'GOOGLE_ID_TOKEN' });
 }
 
 function escapeOAuthHtml_(str) {
@@ -1117,51 +1164,51 @@ function renderOAuthCallbackHtml_(opts) {
     ? ('Verified ' + maskEmailForCallbackUi_(opts.email) + '. Returning to KTPL Financial Portal...')
     : String((opts && opts.message) || 'Google sign-in could not be completed. You may close this window and retry.');
 
-  var scriptBlock = '';
-  if (ok && opts.txId && opts.callbackCode) {
-    var safePayload = JSON.stringify({
-      type: 'KTPL_OAUTH_PROOF',
-      txId: String(opts.txId),
-      callbackCode: String(opts.callbackCode)
-    }).replace(/</g, '\\u003c');
-    var safeOrigin = opts.parentOrigin ? JSON.stringify(String(opts.parentOrigin)).replace(/</g, '\\u003c') : '""';
-    scriptBlock =
-      '<script>' +
-      '(function(){' +
-      'var payload=' + safePayload + ';' +
-      'var targetOrigin=' + safeOrigin + ';' +
-      'var sent=false;' +
-      'try{' +
-      'if(targetOrigin && window.opener && !window.opener.closed){' +
-      'window.opener.postMessage(payload, targetOrigin);' +
-      'sent=true;' +
-      'setTimeout(function(){try{window.close();}catch(e){}},350);' +
-      'setTimeout(function(){var b=document.getElementById("fallback-code-box");var m=document.getElementById("callback-msg");if(b)b.style.display="block";if(m)m.textContent="If sign-in did not complete automatically, enter this one-time confirmation code in the KTPL portal tab:";},1200);' +
-      '}' +
-      '}catch(e){sent=false;}' +
-      'var box=document.getElementById("fallback-code-box");' +
-      'var msg=document.getElementById("callback-msg");' +
-      'if(!sent && box){box.style.display="block";if(msg){msg.textContent="Copy this one-time confirmation code into your waiting KTPL Finance sign-in tab:";}}' +
-      '})();' +
-      '</script>';
-  } else {
-    var safeErrPayload = JSON.stringify({
-      type: 'KTPL_OAUTH_ERROR',
-      txId: String((opts && opts.txId) || '')
-    }).replace(/</g, '\\u003c');
-    var safeErrOrigin = (opts && opts.parentOrigin) ? JSON.stringify(String(opts.parentOrigin)).replace(/</g, '\\u003c') : '""';
-    scriptBlock =
-      '<script>' +
-      '(function(){' +
-      'try{' +
-      'var targetOrigin=' + safeErrOrigin + ';' +
-      'if(targetOrigin && window.opener && !window.opener.closed){' +
-      'window.opener.postMessage(' + safeErrPayload + ', targetOrigin);' +
-      '}' +
-      '}catch(e){}' +
-      '})();' +
-      '</script>';
-  }
+  var callbackData = {
+    ok: ok,
+    type: (ok && opts.txId && opts.callbackCode) ? 'KTPL_OAUTH_PROOF' : 'KTPL_OAUTH_ERROR',
+    txId: String((opts && opts.txId) || ''),
+    callbackCode: (ok && opts.callbackCode) ? String(opts.callbackCode) : '',
+    targetOrigin: (opts && opts.parentOrigin) ? String(opts.parentOrigin) : ''
+  };
+  var safeCallbackJson = JSON.stringify(callbackData)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026');
+
+  var scriptBlock =
+    '<script id="ktpl-oauth-data" type="application/json">' + safeCallbackJson + '</script>' +
+    '<script>' +
+    '(function(){' +
+    'var closeBtn=document.getElementById("btn-oauth-close");' +
+    'if(closeBtn){closeBtn.addEventListener("click",function(){window.close();});}' +
+    'var dataEl=document.getElementById("ktpl-oauth-data");' +
+    'if(!dataEl)return;' +
+    'var cfg={};' +
+    'try{cfg=JSON.parse(dataEl.textContent||"{}");}catch(e){return;}' +
+    'var targetOrigin=cfg.targetOrigin||"";' +
+    'var sent=false;' +
+    'if(cfg.type==="KTPL_OAUTH_PROOF"&&cfg.txId&&cfg.callbackCode){' +
+    'try{' +
+    'if(targetOrigin&&window.opener&&!window.opener.closed){' +
+    'window.opener.postMessage({type:"KTPL_OAUTH_PROOF",txId:cfg.txId,callbackCode:cfg.callbackCode},targetOrigin);' +
+    'sent=true;' +
+    'setTimeout(function(){try{window.close();}catch(e){}},350);' +
+    'setTimeout(function(){var b=document.getElementById("fallback-code-box");var m=document.getElementById("callback-msg");if(b)b.style.display="block";if(m)m.textContent="If sign-in did not complete automatically, enter this one-time confirmation code in the KTPL portal tab:";},1200);' +
+    '}' +
+    '}catch(e){sent=false;}' +
+    'var box=document.getElementById("fallback-code-box");' +
+    'var msg=document.getElementById("callback-msg");' +
+    'if(!sent&&box){box.style.display="block";if(msg){msg.textContent="Copy this one-time confirmation code into your waiting KTPL Finance sign-in tab:";}}' +
+    '}else{' +
+    'try{' +
+    'if(targetOrigin&&window.opener&&!window.opener.closed){' +
+    'window.opener.postMessage({type:"KTPL_OAUTH_ERROR",txId:cfg.txId||""},targetOrigin);' +
+    '}' +
+    '}catch(e){}' +
+    '}' +
+    '})();' +
+    '</script>';
 
   var fallbackBoxHtml = (ok && opts.formattedCode)
     ? ('<div id="fallback-code-box" style="display:none;margin-top:16px;padding:14px;background:#f3f7f4;border:1px solid #b7d4be;border-radius:8px;">' +
@@ -1170,21 +1217,29 @@ function renderOAuthCallbackHtml_(opts) {
        '</div>')
     : '';
 
+  // Note: Apps Script HtmlService serves callback HTML inside userCodeAppPanel where
+  // its sandbox bootstrap requires 'unsafe-inline' in script-src/style-src; inline HTML
+  // attributes are removed cleanly and callback data lives in inert JSON.
+  var callbackCsp = "default-src 'none'; script-src 'self' 'unsafe-inline' https://script.google.com https://*.googleusercontent.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; font-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none';";
+
   var html =
     '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<meta http-equiv="Content-Security-Policy" content="' + callbackCsp + '">' +
     '<title>' + escapeOAuthHtml_(title) + '</title>' +
     '</head><body style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f8f7;color:#0f172a;margin:0;padding:24px;display:grid;place-items:center;min-height:100vh;box-sizing:border-box;">' +
     '<div style="max-width:400px;width:100%;background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;padding:24px;text-align:center;box-shadow:0 4px 18px rgba(15,23,42,0.08);">' +
     '<h2 style="margin:0 0 10px;font-size:19px;color:' + (ok ? '#0c6122' : '#b91c1c') + ';">' + escapeOAuthHtml_(heading) + '</h2>' +
     '<p id="callback-msg" style="margin:0;font-size:14px;line-height:1.5;color:#334155;">' + escapeOAuthHtml_(bodyText) + '</p>' +
     fallbackBoxHtml +
-    '<div style="margin-top:18px;"><button type="button" onclick="window.close()" style="padding:9px 18px;border:1px solid #cbd5e1;border-radius:8px;background:#ffffff;color:#0f172a;font-weight:600;cursor:pointer;">Close Window</button></div>' +
+    '<div style="margin-top:18px;"><button type="button" id="btn-oauth-close" style="padding:9px 18px;border:1px solid #cbd5e1;border-radius:8px;background:#ffffff;color:#0f172a;font-weight:600;cursor:pointer;">Close Window</button></div>' +
     '</div>' +
     scriptBlock +
     '</body></html>';
 
-  return HtmlService.createHtmlOutput(html).setTitle(title);
+  return HtmlService.createHtmlOutput(html)
+    .setTitle(title)
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
 }
 
 /**
@@ -1545,6 +1600,19 @@ function authOAuthCallback(request) {
     var failCode = (verified && verified.error && verified.error.code) || 'UNAUTHORIZED';
     var failMsg = (verified && verified.error && verified.error.message) || 'Google authentication rejected.';
     persistOAuthTxFailed_(txId, failCode, failMsg);
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'AUTH',
+        eventType: 'OAUTH_CALLBACK_REJECTED',
+        severity: 'WARN',
+        outcome: 'DENIED',
+        actor: 'anonymous',
+        actorKnown: false,
+        targetEntity: 'OAUTH_CALLBACK',
+        resourceId: failCode,
+        summary: 'OAuth PKCE verification rejected (' + failCode + ').'
+      });
+    }
     return renderOAuthCallbackHtml_({
       ok: false,
       txId: txId,
@@ -1675,6 +1743,18 @@ function claimGoogleOAuthSession(txId, claimSecret, callbackCode) {
       tx.badConfirmAttempts = Number(tx.badConfirmAttempts || 0) + 1;
       if (tx.badConfirmAttempts >= 3) {
         cache.remove(cacheKey);
+        if (typeof recordSecurityEvent_ === 'function') {
+          recordSecurityEvent_({
+            category: 'AUTH',
+            eventType: 'OAUTH_CONFIRM_LOCKED',
+            severity: 'HIGH',
+            outcome: 'LOCKED',
+            actor: tx.verifiedEmail || '',
+            actorKnown: Boolean(tx.verifiedEmail),
+            targetEntity: 'OAUTH_TX',
+            summary: 'OAuth transaction locked after 3 invalid confirmation codes.'
+          });
+        }
         return { ok: false, error: { code: 'OAUTH_CONFIRM_LOCKED', message: 'Too many invalid confirmation codes. Please start Google sign-in again.' } };
       }
       var remConfirmSec = Math.max(15, Math.ceil((tx.expiresAt - nowMs) / 1000));
@@ -1693,10 +1773,23 @@ function claimGoogleOAuthSession(txId, claimSecret, callbackCode) {
   });
 
   if (!txOutcome || !txOutcome.ok || !txOutcome.readyForSession) {
+    if (txOutcome && !txOutcome.ok && typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'AUTH',
+        eventType: 'OAUTH_CLAIM_FAILED',
+        severity: 'WARN',
+        outcome: 'DENIED',
+        actor: 'anonymous',
+        actorKnown: false,
+        targetEntity: 'OAUTH_TX',
+        resourceId: (txOutcome.error && txOutcome.error.code) || 'OAUTH_FAILED',
+        summary: 'OAuth session completion rejected (' + ((txOutcome.error && txOutcome.error.code) || 'OAUTH_FAILED') + ').'
+      });
+    }
     return txOutcome;
   }
 
-  return issueServerSession_(txOutcome.email, txOutcome.roleKey, null);
+  return issueServerSession_(txOutcome.email, txOutcome.roleKey, { authMethod: 'OAUTH_PKCE' });
 }
 
 /**
@@ -1764,6 +1857,19 @@ function loginWithPassword(email, password) {
   var nowMs = new Date().getTime();
   var rlCheck = checkLoginRateLimit_(email, nowMs);
   if (!rlCheck.allowed) {
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'AUTH',
+        eventType: 'LOGIN_RATE_LIMITED_BLOCK',
+        severity: 'WARN',
+        outcome: 'LOCKED',
+        actor: email,
+        actorKnown: Boolean(getUserRoleMap()[email] || getAdminEmails().indexOf(email) !== -1),
+        targetEntity: 'PASSWORD_LOGIN',
+        resourceId: rlCheck.code,
+        summary: 'Blocked password login attempt during rate-limit/lockout window (' + rlCheck.code + ').'
+      });
+    }
     return { ok: false, error: { code: rlCheck.code, message: rlCheck.message, retryAfterSeconds: rlCheck.retryAfterSeconds } };
   }
 
@@ -1778,10 +1884,36 @@ function loginWithPassword(email, password) {
   var isAdmin = adminEmails.indexOf(email) !== -1;
   var roleKey = roleMap[email] || (isAdmin ? 'CEO' : null);
   var status = statusMap[email] || ((isAdmin || roleKey) ? 'ACTIVE' : 'INACTIVE');
+  var isKnownAccount = Boolean(roleKey || expectedHash || isAdmin);
 
   if (!expectedHash || !verifyRes.valid || status === 'INACTIVE' || !roleKey || !ROLES[roleKey]) {
     var rec = recordLoginFailure_(email, nowMs);
-    Logger.log('Auth: Password login rejected for ' + email + ' (hasHash=' + Boolean(expectedHash) + ', valid=' + verifyRes.valid + ', legacyDisabled=' + Boolean(verifyRes.legacyDisabled) + ', status=' + status + ', hasRole=' + Boolean(roleKey) + ')');
+    var safeLogActor = isKnownAccount
+      ? email
+      : ((typeof maskSecurityActorIdentifier_ === 'function') ? maskSecurityActorIdentifier_(email, false) : 'unknown_account');
+    Logger.log('Auth: Password login rejected for ' + safeLogActor + ' (hasHash=' + Boolean(expectedHash) + ', valid=' + verifyRes.valid + ', legacyDisabled=' + Boolean(verifyRes.legacyDisabled) + ', status=' + status + ', hasRole=' + Boolean(roleKey) + ')');
+    if (typeof recordSecurityEvent_ === 'function') {
+      var isLockedOut = Boolean(rec && rec.locked);
+      recordSecurityEvent_({
+        category: 'AUTH',
+        eventType: isLockedOut ? 'ACCOUNT_LOCKED' : 'LOGIN_FAILED',
+        severity: isLockedOut ? 'HIGH' : 'WARN',
+        outcome: isLockedOut ? 'LOCKED' : 'FAILED',
+        actor: email,
+        actorKnown: isKnownAccount,
+        targetEntity: 'PASSWORD_LOGIN',
+        resourceId: isLockedOut ? 'LOCKED' : ((verifyRes && verifyRes.legacyDisabled) ? 'LEGACY_DISABLED' : 'INVALID_CREDENTIALS'),
+        summary: isLockedOut
+          ? 'Account locked out after repeated failed password login attempts.'
+          : 'Password login rejected.',
+        meta: {
+          knownAccount: isKnownAccount,
+          legacyDisabled: Boolean(verifyRes && verifyRes.legacyDisabled),
+          status: status,
+          attemptCount: (rec && rec.count) || 1
+        }
+      });
+    }
     if (rec && rec.code === 'AUTH_STORAGE_ERROR') {
       return { ok: false, error: { code: 'AUTH_STORAGE_ERROR', message: 'Authentication storage is unavailable. Please try again.' } };
     }
@@ -1809,6 +1941,7 @@ function loginWithPassword(email, password) {
 
   clearAccountLoginFailures_(email);
   return issueServerSession_(email, roleKey, {
+    authMethod: 'PASSWORD_PBKDF2',
     passwordRotationRequired: Boolean(verifyRes.isLegacy || verifyRes.needsUpgrade)
   });
 }

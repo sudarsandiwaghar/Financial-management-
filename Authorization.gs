@@ -80,8 +80,28 @@ function canAccessSheet(userProfile, sheetName) {
   return canAccessDivision(userProfile, divisionKey);
 }
 
+function emitRbacDeniedEvent_(eventType, userProfile, targetEntity, resourceId, summary, severity) {
+  if (typeof recordSecurityEvent_ !== 'function') return;
+  var hasEmail = Boolean(userProfile && userProfile.email);
+  recordSecurityEvent_({
+    category: 'RBAC',
+    eventType: eventType || 'ACCESS_DENIED',
+    severity: severity || 'WARN',
+    outcome: 'DENIED',
+    actor: hasEmail ? userProfile.email : 'anonymous',
+    actorKnown: hasEmail,
+    actorRole: (userProfile && userProfile.role) || '',
+    division: (userProfile && userProfile.division) || '',
+    targetEntity: targetEntity || 'PROTECTED_RESOURCE',
+    resourceId: resourceId || '',
+    summary: summary || 'Authorization denied.'
+  });
+}
+
 function enforceAuth(userProfile) {
   if (!userProfile || !userProfile.authenticated) {
+    emitRbacDeniedEvent_('AUTH_REQUIRED_DENIED', userProfile, 'AUTH_SESSION', (userProfile && userProfile.status) || 'UNAUTHENTICATED',
+      'Unauthenticated or inactive session attempted protected access.', 'WARN');
     var inactiveMsg = (userProfile && userProfile.status === 'INACTIVE')
       ? 'Your Google account (' + (userProfile.email || 'user') + ') is deactivated. Please contact the administrator.'
       : 'Unable to determine your Google account identity. Please sign in with an authorized Google account.';
@@ -95,6 +115,7 @@ function enforceAuth(userProfile) {
   }
 
   if (!userProfile.role || !ROLES[userProfile.role]) {
+    emitRbacDeniedEvent_('ROLE_MISSING_DENIED', userProfile, 'AUTH_ROLE', '', 'Authenticated account lacks assigned role.', 'WARN');
     return {
       ok: false,
       error: {
@@ -113,6 +134,8 @@ function enforceSuperAdmin(userProfile) {
 
   if (!userProfile.isAdmin) {
     Logger.log('Access Denied: Non-admin user ' + userProfile.email + ' attempted admin operation.');
+    emitRbacDeniedEvent_('ADMIN_ACCESS_DENIED', userProfile, 'SUPER_ADMIN_RESOURCE', '',
+      'Non-admin user attempted Super Admin operation.', 'HIGH');
     return {
       ok: false,
       error: {
@@ -142,6 +165,8 @@ function enforceDivisionAccess(userProfile, divisionKey) {
 
   if (!canAccessDivision(userProfile, divisionKey)) {
     Logger.log('Access Denied: User ' + userProfile.email + ' attempted unauthorized access to division ' + divisionKey);
+    emitRbacDeniedEvent_('DIVISION_ACCESS_DENIED', userProfile, 'DIVISION', divisionKey,
+      'Unauthorized access attempt to division ' + divisionKey + '.', 'WARN');
     return {
       ok: false,
       error: {
@@ -181,6 +206,8 @@ function enforceSheetAccess(userProfile, sheetName) {
 
   if (!canAccessDivision(userProfile, divisionKey)) {
     Logger.log('Access Denied: User ' + userProfile.email + ' attempted unauthorized access to sheet ' + sheetName);
+    emitRbacDeniedEvent_('SHEET_ACCESS_DENIED', userProfile, 'WORKSHEET', sheetName,
+      'Unauthorized access attempt to sheet ' + sheetName + '.', 'WARN');
     return {
       ok: false,
       error: {
@@ -258,6 +285,7 @@ function enforceOverviewAccess(userProfile) {
   var authErr = enforceAuth(userProfile);
   if (authErr) return authErr;
   if (!canAccessOverview(userProfile)) {
+    emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'OVERVIEW', '', 'Restricted account attempted Overview access.', 'WARN');
     return {
       ok: false,
       error: {
@@ -273,6 +301,7 @@ function enforceMouldCostingAccess(userProfile) {
   var authErr = enforceAuth(userProfile);
   if (authErr) return authErr;
   if (!canAccessMouldCosting(userProfile)) {
+    emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'MOULD_COSTING', '', 'Unauthorized account attempted Mould Costing read.', 'WARN');
     return {
       ok: false,
       error: {
@@ -288,6 +317,7 @@ function enforceMouldCostingWriteAccess(userProfile) {
   var authErr = enforceMouldCostingAccess(userProfile);
   if (authErr) return authErr;
   if (!canModifyMouldCosting(userProfile)) {
+    emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'MOULD_COSTING_WRITE', '', 'Non-Finance user attempted Mould PO/cost write.', 'WARN');
     return {
       ok: false,
       error: {
@@ -303,6 +333,7 @@ function enforceSystemHealthAccess(userProfile) {
   var authErr = enforceAuth(userProfile);
   if (authErr) return authErr;
   if (!canAccessSystemHealth(userProfile)) {
+    emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'SYSTEM_HEALTH', '', 'Unauthorized account attempted System Health access.', 'WARN');
     return {
       ok: false,
       error: {
@@ -318,6 +349,7 @@ function enforcePurchaseRequestsAccess(userProfile) {
   var authErr = enforceAuth(userProfile);
   if (authErr) return authErr;
   if (!canAccessPurchaseRequests(userProfile)) {
+    emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'PURCHASE_REQUESTS', '', 'Restricted account attempted Purchase Requests access.', 'WARN');
     return {
       ok: false,
       error: {
@@ -342,6 +374,7 @@ function enforcePurchaseBillsAccess(userProfile) {
 
   if (!canAccessPurchaseBills(userProfile)) {
     Logger.log('Access Denied: User ' + userProfile.email + ' attempted unauthorized access to Purchase Bills workspace.');
+    emitRbacDeniedEvent_('PURCHASE_BILLS_ACCESS_DENIED', userProfile, 'PURCHASE_BILLS', '', 'Unauthorized user attempted Purchase Bills access.', 'WARN');
     return {
       ok: false,
       error: {
@@ -351,5 +384,27 @@ function enforcePurchaseBillsAccess(userProfile) {
     };
   }
 
+  return null;
+}
+
+/**
+ * Enforces administrative Finance/Executive policy & schema authority.
+ * Permits Finance Dept Head, Admin, CEO, and Board while blocking non-admin COO
+ * and all other operational/department accounts.
+ */
+function enforceFinancePolicyAdminAccess(userProfile, actionLabel) {
+  var authErr = enforceDivisionAccess(userProfile, 'FINANCE');
+  if (authErr) return authErr;
+  if (userProfile.role === 'COO' && userProfile.isAdmin !== true) {
+    Logger.log('Access Denied: Non-admin COO ' + userProfile.email + ' attempted Finance admin action: ' + (actionLabel || 'policy update'));
+    emitRbacDeniedEvent_('ADMIN_ACCESS_DENIED', userProfile, 'FINANCE_POLICY', actionLabel || '', 'Non-admin COO attempted Finance admin action.', 'HIGH');
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Finance, CEO, Board, or Admin authorization is required for ' + (actionLabel || 'this administrative action') + '.'
+      }
+    };
+  }
   return null;
 }

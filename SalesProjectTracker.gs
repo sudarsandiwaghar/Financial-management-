@@ -388,34 +388,39 @@ function syncSalesTrackerToWorksheet_(rows) {
   var wb = (typeof openWorkbook === 'function') ? openWorkbook() : null;
   if (!wb) return false;
 
-  var sheet = wb.getSheetByName(SALES_PROJECT_TRACKER_SHEET_NAME);
-  var created = false;
-  if (!sheet && typeof wb.insertSheet === 'function') {
-    sheet = wb.insertSheet(SALES_PROJECT_TRACKER_SHEET_NAME);
-    created = true;
-  }
-  if (!sheet) return false;
-
-  var matrix = [SALES_PROJECT_TRACKER_HEADERS.slice()];
-  for (var i = 0; i < rows.length; i++) {
-    matrix.push(salesTrackerRowToSheetValues_(rows[i]));
-  }
-  if (typeof sheet.clearContents === 'function') {
-    sheet.clearContents();
-  }
-  sheet.getRange(1, 1, matrix.length, SALES_PROJECT_TRACKER_HEADERS.length).setValues(matrix);
-
   try {
-    if (typeof CacheService !== 'undefined') {
-      var cache = CacheService.getScriptCache();
-      if (cache) {
-        if (created) cache.remove('mfg_all_sheet_names');
-        cache.remove('mfg_headers_' + SALES_PROJECT_TRACKER_SHEET_NAME);
-      }
+    var sheet = wb.getSheetByName(SALES_PROJECT_TRACKER_SHEET_NAME);
+    var created = false;
+    if (!sheet && typeof wb.insertSheet === 'function') {
+      sheet = wb.insertSheet(SALES_PROJECT_TRACKER_SHEET_NAME);
+      created = true;
     }
-  } catch (eCache) {}
+    if (!sheet) return false;
 
-  return true;
+    var matrix = [SALES_PROJECT_TRACKER_HEADERS.slice()];
+    for (var i = 0; i < rows.length; i++) {
+      matrix.push(salesTrackerRowToSheetValues_(rows[i]));
+    }
+    if (typeof sheet.clearContents === 'function') {
+      sheet.clearContents();
+    }
+    sheet.getRange(1, 1, matrix.length, SALES_PROJECT_TRACKER_HEADERS.length).setValues(matrix);
+
+    try {
+      if (typeof CacheService !== 'undefined') {
+        var cache = CacheService.getScriptCache();
+        if (cache) {
+          if (created) cache.remove('mfg_all_sheet_names');
+          cache.remove('mfg_headers_' + SALES_PROJECT_TRACKER_SHEET_NAME);
+        }
+      }
+    } catch (eCache) {}
+
+    return true;
+  } catch (eSync) {
+    Logger.log('SalesProjectTracker: Worksheet sync failed (' + eSync.message + ').');
+    return false;
+  }
 }
 
 function getSalesProjectTrackerSampleRowsForSheet_() {
@@ -461,29 +466,45 @@ function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowI
   if (!customerName) return { ok: false, error: errorResponse('INVALID_INPUT', 'Customer Name is required.') };
   if (!toolNumber) return { ok: false, error: errorResponse('INVALID_INPUT', 'Tool Number is required.') };
   if (!projectName) return { ok: false, error: errorResponse('INVALID_INPUT', 'Project Name / Description is required.') };
+  if (typeof validateFreeTextFields_ === 'function') {
+    var sptTxtErr = validateFreeTextFields_([
+      [customerName, 'Customer Name', 200, false],
+      [toolNumber, 'Tool Number', 80, false],
+      [projectName, 'Project Name / Description', 200, false],
+      [payload.sop, 'SOP', 80, false]
+    ]);
+    if (sptTxtErr) return { ok: false, error: sptTxtErr };
+  }
 
   var quantity = parseSalesTrackerNumber_(payload.quantity);
-  if (!isFinite(quantity) || quantity <= 0) {
-    return { ok: false, error: errorResponse('INVALID_INPUT', 'Quantity must be greater than zero.') };
+  if (!isFinite(quantity) || quantity <= 0 || quantity > 100000000) {
+    return { ok: false, error: errorResponse('INVALID_INPUT', 'Quantity must be between 1 and 100,000,000.') };
   }
 
-  var mouldCost = parseSalesTrackerNumber_(payload.mouldCost);
-  if (!isFinite(mouldCost) || mouldCost < 0) {
-    return { ok: false, error: errorResponse('INVALID_INPUT', 'Mould Cost must be zero or greater.') };
+  var mouldCostRaw = parseSalesTrackerNumber_(payload.mouldCost);
+  if (!isFinite(mouldCostRaw) || mouldCostRaw < 0 || mouldCostRaw > 1e12) {
+    return { ok: false, error: errorResponse('INVALID_INPUT', 'Mould Cost must be a finite number between 0 and 1e12.') };
   }
+  var mouldCost = salesTrackerRound2_(mouldCostRaw);
 
-  var receivedCost = (payload.receivedCost === '' || payload.receivedCost === null || payload.receivedCost === undefined)
+  var receivedCostRaw = (payload.receivedCost === '' || payload.receivedCost === null || payload.receivedCost === undefined)
     ? 0
     : parseSalesTrackerNumber_(payload.receivedCost);
-  if (!isFinite(receivedCost) || receivedCost < 0) {
-    return { ok: false, error: errorResponse('INVALID_INPUT', 'Received Cost must be zero or greater.') };
+  if (!isFinite(receivedCostRaw) || receivedCostRaw < 0 || receivedCostRaw > 1e12) {
+    return { ok: false, error: errorResponse('INVALID_INPUT', 'Received Cost must be a finite number zero or greater.') };
   }
+  var receivedCost = salesTrackerRound2_(receivedCostRaw);
 
-  var pendingCost = (payload.pendingCost === '' || payload.pendingCost === null || payload.pendingCost === undefined)
+  var pendingCostRaw = (payload.pendingCost === '' || payload.pendingCost === null || payload.pendingCost === undefined)
     ? 0
     : parseSalesTrackerNumber_(payload.pendingCost);
-  if (!isFinite(pendingCost) || pendingCost < 0) {
-    return { ok: false, error: errorResponse('INVALID_INPUT', 'Pending Cost must be zero or greater.') };
+  if (!isFinite(pendingCostRaw) || pendingCostRaw < 0 || pendingCostRaw > 1e12) {
+    return { ok: false, error: errorResponse('INVALID_INPUT', 'Pending Cost must be a finite number zero or greater.') };
+  }
+  var pendingCost = salesTrackerRound2_(pendingCostRaw);
+
+  if (receivedCost > mouldCost + 0.05 || pendingCost > mouldCost + 0.05 || (receivedCost + pendingCost) > mouldCost + 0.05) {
+    return { ok: false, error: errorResponse('INVALID_INPUT', 'Received Cost + Pending Cost cannot exceed total Mould Cost (' + mouldCost + ').') };
   }
 
   var mouldStatus = String(payload.mouldStatus || '').trim();
@@ -547,8 +568,39 @@ function persistSalesTrackerRows_(rows) {
   var propKey = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.SALES_PROJECT_TRACKER_STORE)
     ? PROP_KEYS.SALES_PROJECT_TRACKER_STORE
     : 'SALES_PROJECT_TRACKER_STORE';
-  PropertiesService.getScriptProperties().setProperty(propKey, JSON.stringify(rows));
-  return syncSalesTrackerToWorksheet_(rows);
+  var json = JSON.stringify(rows || []);
+  var propSaved = false;
+  var overflowed = false;
+  if (json.length > 8500) {
+    overflowed = true;
+    Logger.log('SalesProjectTracker: SALES_PROJECT_TRACKER_STORE exceeded 8500-byte property safety limit (' + json.length + ' bytes).');
+  } else {
+    try {
+      PropertiesService.getScriptProperties().setProperty(propKey, json);
+      propSaved = true;
+    } catch (eProp) {
+      Logger.log('SalesProjectTracker: Script Property persist failed (' + eProp.message + ').');
+    }
+  }
+  var syncedToSheet = syncSalesTrackerToWorksheet_(rows);
+  if (!propSaved && !syncedToSheet) {
+    return {
+      ok: false,
+      propSaved: false,
+      syncedToSheet: false,
+      error: errorResponse(
+        'PERSISTENCE_FAILED',
+        overflowed
+          ? 'Sales Project Tracker exceeded the 8500-byte Script Property limit and worksheet sync is unavailable.'
+          : 'Unable to persist Sales Project Tracker to Script Properties or worksheet.'
+      )
+    };
+  }
+  return {
+    ok: true,
+    propSaved: propSaved,
+    syncedToSheet: syncedToSheet
+  };
 }
 
 function saveSalesProjectTrackerRowForUser(userProfile, payload) {
@@ -557,7 +609,15 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
 
   payload = payload || {};
   var lock = LockService.getScriptLock();
-  lock.waitLock(10000);
+  var locked = false;
+  try {
+    locked = Boolean(lock && lock.tryLock(10000));
+  } catch (eLock) {
+    locked = false;
+  }
+  if (!locked) {
+    return errorResponse('CONCURRENT_LOCKED', 'Another Sales Project Tracker update is currently processing. Please retry.');
+  }
   try {
     var loaded = loadSalesProjectTrackerRowsReadOnly_();
     var rows = loaded.rows.slice();
@@ -575,10 +635,26 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
       if (existingIdx === -1) {
         return errorResponse('NOT_FOUND', 'Sales Project Tracker row "' + editId + '" was not found.');
       }
+      var expectedUpdatedAt = payload.expectedUpdatedAt ? String(payload.expectedUpdatedAt).trim() : '';
+      if (expectedUpdatedAt && rows[existingIdx].updatedAt && String(rows[existingIdx].updatedAt) !== expectedUpdatedAt) {
+        return errorResponse('CONCURRENT_MODIFICATION', 'Sales Project Tracker row "' + editId + '" was updated by another user. Please refresh and retry.');
+      }
     }
 
     var built = validateAndBuildSalesTrackerRow_(payload, existingIdx !== -1 ? rows[existingIdx] : null, userProfile.email, nowIso);
     if (!built.ok) return built.error;
+
+    if (existingIdx === -1 && !payload.allowDuplicateTool) {
+      var normTool = String(built.row.toolNumber || '').toLowerCase().trim();
+      var normProj = String(built.row.projectName || '').toLowerCase().trim();
+      for (var di = 0; di < rows.length; di++) {
+        if (String(rows[di].toolNumber || '').toLowerCase().trim() === normTool &&
+            String(rows[di].projectName || '').toLowerCase().trim() === normProj) {
+          return errorResponse('DUPLICATE_TRACKER_ROW',
+            'Sales Project Tracker row "' + rows[di].trackerId + '" already exists for Tool "' + built.row.toolNumber + '" and Project "' + built.row.projectName + '".');
+        }
+      }
+    }
 
     if (existingIdx !== -1) {
       rows[existingIdx] = built.row;
@@ -586,19 +662,22 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
       rows.push(built.row);
     }
 
-    var syncedToSheet = persistSalesTrackerRows_(rows);
+    var persistRes = persistSalesTrackerRows_(rows);
+    if (!persistRes || !persistRes.ok) {
+      return (persistRes && persistRes.error) || errorResponse('PERSISTENCE_FAILED', 'Unable to save Sales Project Tracker row.');
+    }
     return {
       ok: true,
       data: {
         row: built.row,
         rows: rows,
         worksheetName: SALES_PROJECT_TRACKER_SHEET_NAME,
-        syncedToSheet: syncedToSheet
+        syncedToSheet: Boolean(persistRes.syncedToSheet)
       },
       message: (existingIdx !== -1 ? 'Updated ' : 'Added ') + 'Sales Project Tracker row for Tool ' + built.row.toolNumber + '.'
     };
   } finally {
-    lock.releaseLock();
+    try { lock.releaseLock(); } catch (eRel) {}
   }
 }
 
@@ -891,15 +970,23 @@ function previewSalesTrackerImportForUser(userProfile, payload) {
 
   var matrix = Array.isArray(payload.matrix) ? payload.matrix : null;
   if (!matrix) {
-    if (payload.csvText) {
-      matrix = parseCsvToMatrix_(payload.csvText);
-    } else if (payload.base64Data) {
-      var bytes = Utilities.base64Decode(String(payload.base64Data));
-      if (bytes.length > 5 * 1024 * 1024) {
-        return errorResponse('FILE_TOO_LARGE', 'Uploaded file exceeds 5 MB limit.');
+    try {
+      if (payload.csvText !== undefined && payload.csvText !== null && String(payload.csvText) !== '') {
+        matrix = parseCsvToMatrix_(payload.csvText);
+      } else if (payload.base64Data) {
+        var b64Str = String(payload.base64Data);
+        if (b64Str.length > 7000000) {
+          return errorResponse('FILE_TOO_LARGE', 'Uploaded file exceeds 5 MB limit.');
+        }
+        var bytes = Utilities.base64Decode(b64Str);
+        if (bytes.length > 5 * 1024 * 1024) {
+          return errorResponse('FILE_TOO_LARGE', 'Uploaded file exceeds 5 MB limit.');
+        }
+        var blob = Utilities.newBlob(bytes, mimeType || (fileKind === 'CSV' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), fileName || ('sales_upload.' + fileKind.toLowerCase()));
+        matrix = (fileKind === 'CSV') ? parseCsvToMatrix_(blob.getDataAsString('UTF-8')) : parseXlsxBlobToMatrix_(blob);
       }
-      var blob = Utilities.newBlob(bytes, mimeType || (fileKind === 'CSV' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), fileName || ('sales_upload.' + fileKind.toLowerCase()));
-      matrix = (fileKind === 'CSV') ? parseCsvToMatrix_(blob.getDataAsString('UTF-8')) : parseXlsxBlobToMatrix_(blob);
+    } catch (eSptParse) {
+      return errorResponse('MALFORMED_IMPORT_FILE', (eSptParse && eSptParse.message) ? eSptParse.message : 'Unable to parse uploaded CSV or Excel file.');
     }
   }
 
@@ -1026,7 +1113,11 @@ function confirmSalesTrackerImportForUser(userProfile, payload) {
 
     var syncedToSheet = false;
     if (importedCount > 0 || updatedCount > 0) {
-      syncedToSheet = persistSalesTrackerRows_(rows);
+      var impPersistRes = persistSalesTrackerRows_(rows);
+      if (!impPersistRes || !impPersistRes.ok) {
+        return (impPersistRes && impPersistRes.error) || errorResponse('PERSISTENCE_FAILED', 'Unable to persist imported Sales Project Tracker rows.');
+      }
+      syncedToSheet = Boolean(impPersistRes.syncedToSheet);
     }
 
     return {

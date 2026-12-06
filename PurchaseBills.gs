@@ -219,6 +219,169 @@ function enforcePurchaseBillsDeskAccess_(userProfile) {
   return null;
 }
 
+function getPurchaseDeskDepartmentScope_(userProfile) {
+  return validatePurchaseDepartmentKey_(userProfile && userProfile.division);
+}
+
+/**
+ * Redacts raw Google Drive / Docs URLs from client-facing responses so files are
+ * accessed only through authenticated record-linked download proxies.
+ */
+function redactDriveAttachmentUrl_(rawUrl) {
+  var u = purchaseTrim_(rawUrl);
+  if (!u) return '';
+  var lower = u.toLowerCase();
+  if (lower.indexOf('https://drive.google.com/') === 0 ||
+      lower.indexOf('http://drive.google.com/') === 0 ||
+      lower.indexOf('https://docs.google.com/') === 0 ||
+      lower.indexOf('http://docs.google.com/') === 0) {
+    return '';
+  }
+  return u;
+}
+
+function extractDriveFileIdFromRef_(fileId, fileUrl) {
+  var id = purchaseTrim_(fileId);
+  if (id && /^[A-Za-z0-9_-]{10,120}$/.test(id)) return id;
+  var u = purchaseTrim_(fileUrl);
+  if (!u) return '';
+  var m = /\/d\/([A-Za-z0-9_-]{10,120})/.exec(u) || /[?&]id=([A-Za-z0-9_-]{10,120})/.exec(u);
+  return (m && m[1]) ? m[1] : '';
+}
+
+function sanitizePurchaseAttachmentFieldsForClient_(rec) {
+  if (!rec || typeof rec !== 'object') return rec;
+  var out = JSON.parse(JSON.stringify(rec));
+  out.hasAttachment = Boolean(out.attachmentFileId || out.attachmentUrl);
+  out.hasGstCertificate = Boolean(out.gstCertificateFileId || out.gstCertificateUrl);
+  out.hasMsmeCertificate = Boolean(out.msmeCertificateFileId || out.msmeCertificateUrl);
+  if (!out.attachmentFileId && out.attachmentUrl) {
+    out.attachmentFileId = extractDriveFileIdFromRef_('', out.attachmentUrl);
+  }
+  if (!out.gstCertificateFileId && out.gstCertificateUrl) {
+    out.gstCertificateFileId = extractDriveFileIdFromRef_('', out.gstCertificateUrl);
+  }
+  if (!out.msmeCertificateFileId && out.msmeCertificateUrl) {
+    out.msmeCertificateFileId = extractDriveFileIdFromRef_('', out.msmeCertificateUrl);
+  }
+  out.attachmentUrl = redactDriveAttachmentUrl_(out.attachmentUrl);
+  out.gstCertificateUrl = redactDriveAttachmentUrl_(out.gstCertificateUrl);
+  out.msmeCertificateUrl = redactDriveAttachmentUrl_(out.msmeCertificateUrl);
+  out.webLink = redactDriveAttachmentUrl_(out.webLink);
+  return out;
+}
+
+/**
+ * Redacts Finance-only payment, settlement, bank reference, raw Drive links,
+ * and internal approval fields from a Purchase Bill before returning it to a Purchase Desk user.
+ */
+function sanitizePurchaseBillForDeskUser_(b) {
+  if (!b || typeof b !== 'object') return null;
+  var attFileId = b.attachmentFileId || extractDriveFileIdFromRef_('', b.attachmentUrl);
+  var gstFileId = b.gstCertificateFileId || extractDriveFileIdFromRef_('', b.gstCertificateUrl);
+  var msmeFileId = b.msmeCertificateFileId || extractDriveFileIdFromRef_('', b.msmeCertificateUrl);
+  return {
+    billId: b.billId,
+    billMode: b.billMode,
+    category: b.category,
+    department: b.department,
+    supplierId: b.supplierId || '',
+    supplierName: b.supplierName,
+    poRef: b.poRef || '',
+    poSourceType: b.poSourceType || '',
+    prId: b.prId || '',
+    projectId: b.projectId || '',
+    projectName: b.projectName || '',
+    jobNumber: b.jobNumber || '',
+    mouldNo: b.mouldNo || '',
+    bomStableKey: b.bomStableKey || '',
+    billNumber: b.billNumber,
+    customerName: b.customerName || '',
+    supplierGstNumber: b.supplierGstNumber || '',
+    gstCertificateFileId: gstFileId || '',
+    gstCertificateUrl: '',
+    gstCertificateName: b.gstCertificateName || '',
+    hasGstCertificate: Boolean(gstFileId || b.gstCertificateUrl),
+    msmeCertificateFileId: msmeFileId || '',
+    msmeCertificateUrl: '',
+    msmeCertificateName: b.msmeCertificateName || '',
+    hasMsmeCertificate: Boolean(msmeFileId || b.msmeCertificateUrl),
+    webLink: redactDriveAttachmentUrl_(b.webLink),
+    purchaseDate: b.purchaseDate || '',
+    financeDate: b.financeDate || '',
+    billDate: b.billDate || '',
+    servicePeriodStart: b.servicePeriodStart || '',
+    servicePeriodEnd: b.servicePeriodEnd || '',
+    dueDate: b.dueDate || '',
+    dueDateSource: b.dueDateSource || '',
+    nonPoReason: b.nonPoReason || '',
+    currency: b.currency || 'INR',
+    baseAmount: b.baseAmount || 0,
+    taxAmount: b.taxAmount || 0,
+    cgstAmount: b.cgstAmount || 0,
+    sgstAmount: b.sgstAmount || 0,
+    reverseChargeTaxAmount: b.reverseChargeTaxAmount || 0,
+    rcmCgstAmount: b.rcmCgstAmount || 0,
+    rcmSgstAmount: b.rcmSgstAmount || 0,
+    totalAmount: b.totalAmount || 0,
+    approvalStatus: b.approvalStatus || 'Document Review',
+    reviewStatus: b.reviewStatus || 'VERIFIED',
+    uncertainFields: Array.isArray(b.uncertainFields) ? b.uncertainFields : [],
+    lines: Array.isArray(b.lines) ? b.lines : [],
+    supportingDocs: Array.isArray(b.supportingDocs) ? b.supportingDocs : [],
+    sourceFileName: b.sourceFileName || '',
+    sourcePageCount: b.sourcePageCount || 0,
+    sourcePageRefs: b.sourcePageRefs || '',
+    isDemoRecord: Boolean(b.isDemoRecord),
+    recordState: b.recordState || 'ACTIVE',
+    attachmentFileId: attFileId || '',
+    attachmentUrl: '',
+    attachmentName: b.attachmentName || '',
+    hasAttachment: Boolean(attFileId || b.attachmentUrl),
+    notes: b.notes || '',
+    createdBy: b.createdBy || '',
+    createdAt: b.createdAt || '',
+    updatedBy: b.updatedBy || '',
+    updatedAt: b.updatedAt || '',
+    isRedactedForDesk: true
+  };
+}
+
+/**
+ * Enforces segregation of duties across all roles (including Admin/CEO/Board/Finance):
+ * a requester or record creator cannot approve their own request, bill, or PO variance.
+ */
+function enforcePurchaseSelfApprovalCheck_(userProfile, creatorEmails, entityLabel) {
+  var actorEmail = purchaseTrim_(userProfile && userProfile.email).toLowerCase();
+  if (!actorEmail || !Array.isArray(creatorEmails)) return null;
+  for (var i = 0; i < creatorEmails.length; i++) {
+    var ownerEmail = purchaseTrim_(creatorEmails[i]).toLowerCase();
+    if (ownerEmail && ownerEmail === actorEmail) {
+      if (typeof recordSecurityEvent_ === 'function') {
+        recordSecurityEvent_({
+          category: 'RBAC',
+          eventType: 'SELF_APPROVAL_BLOCKED',
+          severity: 'WARN',
+          outcome: 'DENIED',
+          actor: userProfile.email,
+          actorKnown: true,
+          actorRole: userProfile.role,
+          division: userProfile.division || '',
+          targetEntity: 'SEGREGATION_OF_DUTIES',
+          resourceId: entityLabel || 'RECORD',
+          summary: 'Blocked self-approval attempt on ' + (entityLabel || 'record') + '.'
+        });
+      }
+      return errorResponse(
+        'SELF_APPROVAL_FORBIDDEN',
+        'Segregation of duties violation: a requester or creator cannot approve their own ' +
+          (entityLabel || 'record') + ' (applies to every role, including Admin).'
+      );
+    }
+  }
+  return null;
+}
+
 function purchaseRound2_(num) {
   var n = Number(num);
   if (!isFinite(n)) return 0;
@@ -309,6 +472,99 @@ function validatePurchaseDepartmentKey_(deptRaw) {
 
 function normalizePurchaseMatchKey_(val) {
   return purchaseTrim_(val).toUpperCase().replace(/[^A-Z0-9]+/g, '');
+}
+
+function getPurchaseAttachmentMetaMap_() {
+  var map = (typeof getJsonProp === 'function' && PROP_KEYS && PROP_KEYS.PURCHASE_ATTACHMENT_META_STORE)
+    ? getJsonProp(PROP_KEYS.PURCHASE_ATTACHMENT_META_STORE, {})
+    : {};
+  return (map && typeof map === 'object' && !Array.isArray(map)) ? map : {};
+}
+
+function savePurchaseAttachmentMetaMap_(mapObj) {
+  if (!PROP_KEYS || !PROP_KEYS.PURCHASE_ATTACHMENT_META_STORE) return false;
+  if (typeof saveBoundedMapProp === 'function') {
+    return saveBoundedMapProp(PROP_KEYS.PURCHASE_ATTACHMENT_META_STORE, mapObj || {}, 40);
+  }
+  savePurchaseJsonProp_(PROP_KEYS.PURCHASE_ATTACHMENT_META_STORE, mapObj || {});
+  return true;
+}
+
+function bindAttachmentMetaToRecord_(fileIds, entityType, entityId, department) {
+  if (!Array.isArray(fileIds) || fileIds.length === 0 || !entityId) return;
+  var map = getPurchaseAttachmentMetaMap_();
+  var changed = false;
+  for (var i = 0; i < fileIds.length; i++) {
+    var fid = purchaseTrim_(fileIds[i]);
+    if (!fid || !map[fid]) continue;
+    map[fid].entityType = entityType;
+    map[fid].entityId = entityId;
+    if (department) map[fid].recordDepartment = department;
+    map[fid].boundAt = purchaseNowIso_();
+    changed = true;
+  }
+  if (changed) savePurchaseAttachmentMetaMap_(map);
+}
+
+function verifyAttachmentLinkOwnership_(fileId, userProfile, targetDept, currentEntityType, currentEntityId, existingAllowedIds, allBills, allPrs) {
+  var fid = purchaseTrim_(fileId);
+  if (!fid) return null;
+  if (Array.isArray(existingAllowedIds) && existingAllowedIds.indexOf(fid) !== -1) {
+    return null;
+  }
+
+  var isFinance = canAccessPurchaseFinance_(userProfile);
+  var actorLower = purchaseTrim_(userProfile && userProfile.email).toLowerCase();
+  var metaMap = getPurchaseAttachmentMetaMap_();
+  var meta = metaMap[fid] || null;
+  if (meta) {
+    if (!isFinance) {
+      if (meta.departmentScope && targetDept && meta.departmentScope !== targetDept) {
+        return errorResponse('FORBIDDEN', 'Cannot link a Drive attachment uploaded for another department.');
+      }
+      if (meta.uploadedBy && actorLower && purchaseTrim_(meta.uploadedBy).toLowerCase() !== actorLower) {
+        return errorResponse('FORBIDDEN', 'Department users can only link attachments they uploaded.');
+      }
+    }
+    if (meta.entityId && currentEntityId && meta.entityId !== currentEntityId) {
+      return errorResponse('ATTACHMENT_ALREADY_LINKED', 'Drive attachment "' + fid + '" is already linked to ' + (meta.entityType || 'record') + ' ' + meta.entityId + '.');
+    }
+    if (meta.entityId && !currentEntityId) {
+      return errorResponse('ATTACHMENT_ALREADY_LINKED', 'Drive attachment "' + fid + '" is already bound to ' + (meta.entityType || 'record') + ' ' + meta.entityId + '.');
+    }
+  }
+
+  var bills = Array.isArray(allBills) ? allBills : [];
+  for (var bi = 0; bi < bills.length; bi++) {
+    var b = bills[bi];
+    if (!b || (currentEntityType === 'BILL' && b.billId === currentEntityId)) continue;
+    var bIds = [
+      b.attachmentFileId || extractDriveFileIdFromRef_('', b.attachmentUrl),
+      b.gstCertificateFileId || extractDriveFileIdFromRef_('', b.gstCertificateUrl),
+      b.msmeCertificateFileId || extractDriveFileIdFromRef_('', b.msmeCertificateUrl)
+    ].filter(Boolean);
+    if (bIds.indexOf(fid) !== -1) {
+      if (!isFinance && ((b.department && targetDept && b.department !== targetDept) ||
+          (b.createdBy && actorLower && purchaseTrim_(b.createdBy).toLowerCase() !== actorLower))) {
+        return errorResponse('FORBIDDEN', 'Cannot reference a Drive attachment linked to another Purchase Bill (' + b.billId + ').');
+      }
+    }
+  }
+
+  var prs = Array.isArray(allPrs) ? allPrs : [];
+  for (var pi = 0; pi < prs.length; pi++) {
+    var p = prs[pi];
+    if (!p || (currentEntityType === 'PR' && p.prId === currentEntityId)) continue;
+    var pFid = p.attachmentFileId || extractDriveFileIdFromRef_('', p.attachmentUrl);
+    if (pFid && pFid === fid) {
+      if (!isFinance && ((p.department && targetDept && p.department !== targetDept) ||
+          (p.requesterEmail && actorLower && purchaseTrim_(p.requesterEmail).toLowerCase() !== actorLower))) {
+        return errorResponse('FORBIDDEN', 'Cannot reference a Drive attachment linked to another Purchase Request (' + p.prId + ').');
+      }
+    }
+  }
+
+  return null;
 }
 
 function validateAttachmentInput_(payload) {
@@ -433,7 +689,29 @@ function getPurchaseJsonArrayProp_(propKey) {
 }
 
 function savePurchaseJsonProp_(propKey, data) {
-  PropertiesService.getScriptProperties().setProperty(propKey, JSON.stringify(data));
+  var listOrObj = data;
+  var json = JSON.stringify(listOrObj);
+  if (propKey === PROP_KEYS.PURCHASE_AUDIT_LOG_STORE && Array.isArray(listOrObj)) {
+    listOrObj = listOrObj.slice();
+    while (json.length > 8500 && listOrObj.length > 0) {
+      listOrObj.pop();
+      json = JSON.stringify(listOrObj);
+    }
+  } else if (json.length > 8500) {
+    Logger.log('PurchaseBills: Property "' + propKey + '" overflowed safe 8500-byte limit (' + json.length + ' bytes). Refusing silent truncation.');
+    return {
+      ok: false,
+      overflow: true,
+      message: 'Store "' + propKey + '" exceeded the 8500-byte Script Property safety limit.'
+    };
+  }
+  try {
+    PropertiesService.getScriptProperties().setProperty(propKey, json);
+    return { ok: true, overflow: false, message: '' };
+  } catch (e) {
+    Logger.log('PurchaseBills: Failed to persist property "' + propKey + '": ' + e.message);
+    return { ok: false, overflow: false, message: e.message || 'Property write failed.' };
+  }
 }
 
 function getPurchasePolicyConfig() {
@@ -929,7 +1207,7 @@ function alignRowValuesToSheetHeaders_(sheetHeaders, canonicalHeaders, canonical
 
 function upsertSheetRowById_(sheetName, headers, idColIdx, idValue, rowValues) {
   var wb = (typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null;
-  if (!wb) return;
+  if (!wb) return { synced: false, skipped: true, error: '' };
   try {
     var sh = wb.getSheetByName(sheetName);
     if (!sh) {
@@ -960,13 +1238,17 @@ function upsertSheetRowById_(sheetName, headers, idColIdx, idValue, rowValues) {
     } else {
       sh.appendRow(alignedValues);
     }
+    return { synced: true, skipped: false, error: '' };
   } catch (e) {
-    Logger.log('PurchaseBills: Sheet write skipped for "' + sheetName + '" (' + e.message + '); saved in ScriptProperties.');
+    Logger.log('PurchaseBills: Sheet write skipped for "' + sheetName + '" (' + e.message + ').');
+    return { synced: false, skipped: false, error: e.message || 'Sheet write failed' };
   }
 }
 
 function migratePurchaseWorkflowSchemaForUser(userProfile) {
-  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  var authErr = (typeof enforceFinancePolicyAdminAccess === 'function')
+    ? enforceFinancePolicyAdminAccess(userProfile, 'workflow schema migration')
+    : enforcePurchaseFinanceAccess_(userProfile);
   if (authErr) return authErr;
   var wb = (typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null;
   if (!wb) return errorResponse('WORKBOOK_UNAVAILABLE', 'Mould/Finance workbook is unavailable.');
@@ -1043,41 +1325,82 @@ function requestToSheetRow_(pr) {
   ];
 }
 
+function persistPurchaseEntityWithSheetFallback_(propKey, list, sheetName, headers, idValue, rowValues, failMsg) {
+  var propRes = savePurchaseJsonProp_(propKey, list);
+  var sheetRes = upsertSheetRowById_(sheetName, headers, 1, idValue, rowValues);
+  if (!propRes.ok && !sheetRes.synced) {
+    return {
+      ok: false,
+      error: errorResponse('PERSISTENCE_FAILED', propRes.message || failMsg)
+    };
+  }
+  var propertyTrimmedToSheetCache = false;
+  if (!propRes.ok && sheetRes.synced && Array.isArray(list) && list.length > 1) {
+    // Sheet is authoritative and synced; cache most-recent records (with updated record at tail) within 8500-byte property cap
+    var cached = list.slice();
+    while (cached.length > 1 && JSON.stringify(cached).length > 8500) {
+      cached.shift();
+    }
+    var cacheRes = savePurchaseJsonProp_(propKey, cached);
+    propertyTrimmedToSheetCache = Boolean(cacheRes && cacheRes.ok);
+  }
+  return {
+    ok: true,
+    propSaved: propRes.ok,
+    sheetSynced: sheetRes.synced,
+    propertyTrimmedToSheetCache: propertyTrimmedToSheetCache,
+    sheetError: sheetRes.error || ''
+  };
+}
+
 function persistPurchaseBill_(bill, allBills) {
   normalizeBillLifecycleFields_(bill);
   var list = Array.isArray(allBills) ? allBills.slice() : loadAllPurchaseBills_();
-  var idx = -1;
-  for (var i = 0; i < list.length; i++) {
-    if (list[i].billId === bill.billId) { idx = i; break; }
-  }
-  if (idx !== -1) list[idx] = bill;
-  else list.push(bill);
-  savePurchaseJsonProp_(PROP_KEYS.PURCHASE_BILLS_STORE, list);
-  upsertSheetRowById_(PURCHASE_SHEET_NAMES.BILLS, PURCHASE_BILL_HEADERS, 1, bill.billId, billToSheetRow_(bill));
+  var filtered = list.filter(function(item) { return item && item.billId !== bill.billId; });
+  filtered.push(bill);
+  return persistPurchaseEntityWithSheetFallback_(
+    PROP_KEYS.PURCHASE_BILLS_STORE,
+    filtered,
+    PURCHASE_SHEET_NAMES.BILLS,
+    PURCHASE_BILL_HEADERS,
+    bill.billId,
+    billToSheetRow_(bill),
+    'Unable to persist Purchase Bill to Script Properties or worksheet.'
+  );
 }
 
 function persistPurchaseRequest_(pr, allPrs) {
   var list = Array.isArray(allPrs) ? allPrs.slice() : loadAllPurchaseRequests_();
-  var idx = -1;
-  for (var i = 0; i < list.length; i++) {
-    if (list[i].prId === pr.prId) { idx = i; break; }
-  }
-  if (idx !== -1) list[idx] = pr;
-  else list.push(pr);
-  savePurchaseJsonProp_(PROP_KEYS.PURCHASE_REQUESTS_STORE, list);
-  upsertSheetRowById_(PURCHASE_SHEET_NAMES.REQUESTS, PURCHASE_REQUEST_HEADERS, 1, pr.prId, requestToSheetRow_(pr));
+  var filtered = list.filter(function(item) { return item && item.prId !== pr.prId; });
+  filtered.push(pr);
+  return persistPurchaseEntityWithSheetFallback_(
+    PROP_KEYS.PURCHASE_REQUESTS_STORE,
+    filtered,
+    PURCHASE_SHEET_NAMES.REQUESTS,
+    PURCHASE_REQUEST_HEADERS,
+    pr.prId,
+    requestToSheetRow_(pr),
+    'Unable to persist Purchase Request to Script Properties or worksheet.'
+  );
 }
 
 function persistPurchasePayment_(pay) {
   var list = loadAllPurchasePayments_();
   list.push(pay);
-  savePurchaseJsonProp_(PROP_KEYS.PURCHASE_PAYMENTS_STORE, list);
-  upsertSheetRowById_(PURCHASE_SHEET_NAMES.PAYMENTS, PURCHASE_PAYMENT_HEADERS, 1, pay.paymentId, [
-    pay.paymentId, pay.billId, pay.prId || '', pay.poRef || '', pay.paymentDate,
-    pay.amount, pay.currency || 'INR', pay.paymentMethod, pay.paymentReference,
-    pay.settlementType, pay.attachmentFileId || '', pay.attachmentUrl || '',
-    pay.attachmentName || '', pay.notes || '', pay.recordedBy || '', pay.recordedAt || ''
-  ]);
+  return persistPurchaseEntityWithSheetFallback_(
+    PROP_KEYS.PURCHASE_PAYMENTS_STORE,
+    list,
+    PURCHASE_SHEET_NAMES.PAYMENTS,
+    PURCHASE_PAYMENT_HEADERS,
+    pay.paymentId,
+    [
+      pay.paymentId, pay.billId, pay.prId || '', pay.poRef || '', pay.paymentDate,
+      pay.amount, pay.currency || 'INR', pay.paymentMethod, pay.paymentReference,
+      pay.settlementType, pay.attachmentFileId || '', pay.attachmentUrl || '',
+      pay.attachmentName || '', pay.notes || '', pay.recordedBy || '', pay.recordedAt || ''
+    ],
+    'Unable to persist payment record to Script Properties or worksheet.'
+  );
 }
 
 function appendPurchaseAuditEvent_(userProfile, entityType, entityId, action, fromStatus, toStatus, amountVal, linkedIds, details) {
@@ -1686,6 +2009,11 @@ function getPurchaseBillsWorkspaceData(userProfile) {
   if (authErr) return authErr;
 
   var isFinanceApprover = canAccessPurchaseFinance_(userProfile);
+  var deskDept = isFinanceApprover ? '' : getPurchaseDeskDepartmentScope_(userProfile);
+  if (!isFinanceApprover && !deskDept) {
+    return errorResponse('FORBIDDEN', 'Purchase Desk account requires an assigned department scope.');
+  }
+
   var policy = getPurchasePolicyConfig();
   var todayIso = purchaseTodayIso_();
   var rawBills = loadAllPurchaseBills_();
@@ -1698,13 +2026,86 @@ function getPurchaseBillsWorkspaceData(userProfile) {
     return enrichBillForView_(b, catalogs.poMap, policy, todayIso, catalogs.projectById);
   });
 
-  var summary = buildPurchaseDashboardSummary_(enrichedBills, rawPrs, payments, catalogs, policy);
+  var allBillsForView = isFinanceApprover
+    ? enrichedBills.map(sanitizePurchaseAttachmentFieldsForClient_)
+    : [];
+  var scopedBills = isFinanceApprover
+    ? allBillsForView
+    : enrichedBills
+        .filter(function(b) { return b && b.department === deskDept; })
+        .map(sanitizePurchaseBillForDeskUser_);
+  var scopedPrs = isFinanceApprover
+    ? rawPrs.map(sanitizePurchaseAttachmentFieldsForClient_)
+    : rawPrs
+        .filter(function(pr) { return pr && pr.department === deskDept; })
+        .map(function(pr) { return sanitizePrForDepartmentUser_(pr, []); });
+  var scopedPayments = isFinanceApprover ? payments : [];
+  var scopedAuditLog = isFinanceApprover ? auditLog.slice(0, 300) : [];
+
+  var summary = buildPurchaseDashboardSummary_(scopedBills, scopedPrs, scopedPayments, catalogs, policy);
   if (!isFinanceApprover && summary) {
     summary.bomApprovedEstimatedTotal = 0;
+    summary.paidTotalAmount = 0;
+    summary.unpaidAmount = 0;
+    summary.paidBillsCount = 0;
+    summary.unpaidBillsCount = 0;
+    summary.overPoVarianceCount = 0;
+    summary.varianceTotalAmount = 0;
   }
   var demoSamples = (typeof loadPurchaseDemoSamplesReadOnly_ === 'function')
     ? loadPurchaseDemoSamplesReadOnly_(policy, todayIso, catalogs)
     : { banner: 'DEMO / NOT POSTED / PENDING REVIEW', bills: [], requests: [], poSources: [], auditLog: [], summary: { totalBillsCount: 0, awaitingReviewCount: 0, reverseChargeTaxTotal: 0, totalBilledAmount: 0 } };
+  if (demoSamples) {
+    if (!isFinanceApprover) {
+      var deskDemoBills = (demoSamples.bills || [])
+        .filter(function(db) { return db && db.department === deskDept; })
+        .map(sanitizePurchaseBillForDeskUser_);
+      var deskDemoPrs = (demoSamples.requests || [])
+        .filter(function(dp) { return dp && dp.department === deskDept; })
+        .map(function(dp) { return sanitizePrForDepartmentUser_(dp, []); });
+      demoSamples = {
+        banner: demoSamples.banner,
+        bills: deskDemoBills,
+        requests: deskDemoPrs,
+        poSources: [],
+        auditLog: [],
+        summary: buildPurchaseDashboardSummary_(deskDemoBills, deskDemoPrs, [], catalogs, policy)
+      };
+      if (demoSamples.summary) {
+        demoSamples.summary.bomApprovedEstimatedTotal = 0;
+        demoSamples.summary.paidTotalAmount = 0;
+        demoSamples.summary.unpaidAmount = 0;
+        demoSamples.summary.paidBillsCount = 0;
+        demoSamples.summary.unpaidBillsCount = 0;
+      }
+    } else {
+      demoSamples = {
+        banner: demoSamples.banner,
+        bills: (demoSamples.bills || []).map(sanitizePurchaseAttachmentFieldsForClient_),
+        requests: (demoSamples.requests || []).map(sanitizePurchaseAttachmentFieldsForClient_),
+        poSources: demoSamples.poSources || [],
+        auditLog: demoSamples.auditLog || [],
+        summary: demoSamples.summary
+      };
+    }
+  }
+
+  var safePoSources = isFinanceApprover
+    ? catalogs.poSources
+    : (catalogs.poSources || []).map(function(po) {
+        return {
+          poRef: po.poRef,
+          sourceType: po.sourceType,
+          label: po.label,
+          supplierName: po.supplierName || '',
+          department: po.department || '',
+          isAmountRedactedForDesk: true
+        };
+      });
+
+  var safeSuppliers = (catalogs.suppliers || []).map(function(sup) {
+    return sanitizePurchaseAttachmentFieldsForClient_(sup);
+  });
 
   return {
     ok: true,
@@ -1712,27 +2113,30 @@ function getPurchaseBillsWorkspaceData(userProfile) {
       permissions: {
         isFinanceApprover: isFinanceApprover,
         isPurchaseDesk: !isFinanceApprover && Boolean(userProfile && userProfile.isPurchaseDesk),
+        departmentScope: deskDept || 'ALL',
         canApproveOrPayBills: isFinanceApprover,
         canManagePolicy: isFinanceApprover
       },
-      bills: enrichedBills,
-      requests: rawPrs,
-      payments: payments,
-      auditLog: auditLog.slice(0, 300),
+      bills: scopedBills,
+      requests: scopedPrs,
+      payments: scopedPayments,
+      auditLog: scopedAuditLog,
       summary: summary,
       demoSamples: demoSamples,
-      policy: policy,
+      policy: isFinanceApprover ? policy : { defaultCurrency: policy.defaultCurrency, connectBillsToThresholdAlerts: false },
       catalogs: {
-        poSources: catalogs.poSources,
-        suppliers: catalogs.suppliers,
+        poSources: safePoSources,
+        suppliers: safeSuppliers,
         customers: catalogs.customers,
         projects: catalogs.projects,
         moulds: catalogs.moulds,
         bomItems: isFinanceApprover ? catalogs.bomItems : [],
-        legacyInvoicesCount: catalogs.legacyInvoices.length,
-        departments: Object.keys(DIVISIONS).map(function(k) {
-          return { key: k, label: DIVISIONS[k].label, code: DIVISIONS[k].code };
-        })
+        legacyInvoicesCount: isFinanceApprover ? catalogs.legacyInvoices.length : 0,
+        departments: Object.keys(DIVISIONS)
+          .filter(function(k) { return isFinanceApprover || k === deskDept; })
+          .map(function(k) {
+            return { key: k, label: DIVISIONS[k].label, code: DIVISIONS[k].code };
+          })
       },
       financialGovernanceNote: 'BOM Estimated Cost, PR Estimates, PO Commitments, Supplier Bills, and Actual Payments are tracked as separate measures with zero double-counting. Opening this page triggers no writes, emails, or budget threshold alerts.'
     }
@@ -1782,9 +2186,10 @@ function sanitizePrForDepartmentUser_(pr, auditLog) {
     status: pr.status,
     linkedPoRef: pr.linkedPoRef || '',
     linkedBillCount: Array.isArray(pr.linkedBillIds) ? pr.linkedBillIds.length : 0,
-    attachmentFileId: pr.attachmentFileId || '',
-    attachmentUrl: pr.attachmentUrl || '',
+    attachmentFileId: pr.attachmentFileId || extractDriveFileIdFromRef_('', pr.attachmentUrl) || '',
+    attachmentUrl: '',
     attachmentName: pr.attachmentName || '',
+    hasAttachment: Boolean(pr.attachmentFileId || pr.attachmentUrl),
     financeReviewNotes: pr.financeReviewNotes || '',
     returnNote: pr.returnNote || '',
     returnedBy: pr.returnedBy || '',
@@ -1816,7 +2221,7 @@ function getDepartmentPurchaseRequestsData(userProfile, requestedDept) {
       data: {
         isFinance: true,
         department: deptFilter || 'ALL',
-        requests: filteredFin,
+        requests: filteredFin.map(sanitizePurchaseAttachmentFieldsForClient_),
         auditLog: auditLog.filter(function(ev) { return ev && ev.entityType === 'PR'; }).slice(0, 150),
         catalogs: {
           projects: catsFin.projects,
@@ -1944,11 +2349,45 @@ function savePurchaseBillForUser(userProfile, payload) {
   if (authErr) return authErr;
 
   var isFinanceApprover = canAccessPurchaseFinance_(userProfile);
+  var deskDept = isFinanceApprover ? '' : getPurchaseDeskDepartmentScope_(userProfile);
+  if (!isFinanceApprover && !deskDept) {
+    return errorResponse('FORBIDDEN', 'Purchase Desk account requires an assigned department scope.');
+  }
   payload = payload || {};
+  var actorEmailLower = purchaseTrim_(userProfile && userProfile.email).toLowerCase();
+  if (payload.approvedBy || payload.approvedAt || payload.rejectedBy || payload.rejectedAt ||
+      payload.returnedBy || payload.returnedAt || payload.heldBy || payload.heldAt ||
+      payload.docReviewCompletedBy || payload.docReviewCompletedAt ||
+      payload.varianceApprovedBy || payload.supersedesBillId || payload.reversedById ||
+      (payload.paidAmount !== undefined && payload.paidAmount !== '' && Number(payload.paidAmount) !== 0) ||
+      payload.settlementStatus === 'SETTLED' || payload.settlementStatus === 'PARTIALLY_SETTLED' ||
+      payload.recordState === 'LOCKED_APPROVED' || payload.recordState === 'LOCKED_PAID' || payload.recordState === 'REVERSED' ||
+      (payload.createdBy && purchaseTrim_(payload.createdBy).toLowerCase() !== actorEmailLower && !purchaseTrim_(payload.billId)) ||
+      (payload.enteredBy && purchaseTrim_(payload.enteredBy).toLowerCase() !== actorEmailLower && !purchaseTrim_(payload.billId))) {
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'RBAC',
+        eventType: 'TAMPERING_REJECTED',
+        severity: 'HIGH',
+        outcome: 'DENIED',
+        actor: (userProfile && userProfile.email) || '',
+        actorKnown: Boolean(userProfile && userProfile.email),
+        actorRole: (userProfile && userProfile.role) || '',
+        division: (userProfile && userProfile.division) || '',
+        targetEntity: 'PURCHASE_BILL_PAYLOAD',
+        resourceId: purchaseTrim_(payload.billId) || 'NEW',
+        summary: 'Blocked protected financial/approval/creator field tampering in bill save payload.'
+      });
+    }
+    return errorResponse('PAYLOAD_TAMPERING_DETECTED', 'Approval, settlement, audit, and locked lifecycle fields cannot be supplied or spoofed by the client.');
+  }
   if (!isFinanceApprover && (Boolean(payload.varianceApproved) || purchaseTrim_(payload.reviewStatus) === 'PO_VARIANCE_APPROVED')) {
     return errorResponse('FORBIDDEN', 'Only Finance or Executive approvers can approve PO variances.');
   }
   var rawEditId = purchaseTrim_(payload.billId);
+  if (!rawEditId && Boolean(payload.varianceApproved)) {
+    return errorResponse('SELF_APPROVAL_FORBIDDEN', 'A bill creator cannot self-approve a PO variance on bill creation.');
+  }
   if (Boolean(payload.isDemoRecord) || (rawEditId && rawEditId.indexOf('DEMO-') === 0)) {
     return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF fixtures cannot be posted or modified as live Purchase Bills.');
   }
@@ -1970,6 +2409,20 @@ function savePurchaseBillForUser(userProfile, payload) {
       if (!existingBill) {
         return errorResponse('NOT_FOUND', 'Purchase Bill "' + editBillId + '" was not found.');
       }
+      if (!isFinanceApprover) {
+        if (existingBill.department !== deskDept) {
+          return errorResponse('FORBIDDEN', 'Purchase Desk users can only edit bills for their own department (' + deskDept + ').');
+        }
+        var billOwner = purchaseTrim_(existingBill.createdBy || existingBill.enteredBy).toLowerCase();
+        var billActor = purchaseTrim_(userProfile.email).toLowerCase();
+        if (billOwner && billActor && billOwner !== billActor) {
+          return errorResponse('FORBIDDEN', 'Purchase Desk users can only modify unapproved bills that they created.');
+        }
+      }
+      if (Boolean(payload.varianceApproved)) {
+        var varSelfErr = enforcePurchaseSelfApprovalCheck_(userProfile, [existingBill.createdBy, existingBill.enteredBy], 'Purchase Bill PO variance');
+        if (varSelfErr) return varSelfErr;
+      }
       var existingApp = getEffectiveBillApprovalStatus_(existingBill);
       var existingPay = getEffectiveBillPaymentStatus_(existingBill);
       if (existingBill.recordState === 'LOCKED_APPROVED' || existingBill.recordState === 'LOCKED_PAID' ||
@@ -1978,6 +2431,10 @@ function savePurchaseBillForUser(userProfile, payload) {
           existingPay === 'Partially Paid' || existingPay === 'Paid' || existingPay === 'Reversed') {
         return errorResponse('RECORD_LOCKED_CORRECTION_REQUIRED',
           'Approved, Paid, Rejected, or Reversed bills are protected from silent edits. Use the auditable Reversal / Correction workflow.');
+      }
+      var expectedBillUpdatedAt = purchaseTrim_(payload.expectedUpdatedAt);
+      if (expectedBillUpdatedAt && existingBill.updatedAt && String(existingBill.updatedAt) !== expectedBillUpdatedAt) {
+        return errorResponse('CONCURRENT_MODIFICATION', 'Purchase Bill "' + editBillId + '" was updated by another user. Please refresh and retry.');
       }
     }
 
@@ -1995,6 +2452,9 @@ function savePurchaseBillForUser(userProfile, payload) {
     if (!department) {
       return errorResponse('INVALID_INPUT', 'Valid department is required.');
     }
+    if (!isFinanceApprover && department !== deskDept) {
+      return errorResponse('FORBIDDEN', 'Purchase Desk users can only record or edit bills for their own department (' + deskDept + ').');
+    }
 
     var supplierName = purchaseTrim_(payload.supplierName);
     if (!supplierName) {
@@ -2004,6 +2464,20 @@ function savePurchaseBillForUser(userProfile, payload) {
     var billNumber = purchaseTrim_(payload.billNumber);
     if (!billNumber) {
       return errorResponse('INVALID_INPUT', 'Supplier bill / invoice number is required.');
+    }
+    if (typeof validateFreeTextFields_ === 'function') {
+      var billTxtErr = validateFreeTextFields_([
+        [supplierName, 'Supplier name', 200, false],
+        [billNumber, 'Bill number', 80, false],
+        [payload.customerName, 'Customer name', 200, false],
+        [payload.poRef, 'PO reference', 80, false],
+        [payload.creditSettlementRef, 'Credit settlement reference', 120, false],
+        [payload.creditTransferBankRef, 'Credit transfer bank reference', 120, false],
+        [payload.nonPoReason, 'Non-PO reason', 500, true],
+        [payload.varianceReason, 'Variance reason', 500, true],
+        [payload.notes, 'Bill notes', 1000, true]
+      ]);
+      if (billTxtErr) return billTxtErr;
     }
 
     var purchaseDate = parsePurchaseDateIso_(payload.purchaseDate);
@@ -2022,15 +2496,50 @@ function savePurchaseBillForUser(userProfile, payload) {
       return errorResponse('INVALID_INPUT', 'Unsupported currency "' + currency + '".');
     }
 
-    var baseAmount = purchaseRound2_(Number(payload.baseAmount));
-    var taxAmount = payload.taxAmount !== undefined && payload.taxAmount !== '' ? purchaseRound2_(Number(payload.taxAmount)) : 0;
-    if (!isFinite(baseAmount) || baseAmount <= 0) {
-      return errorResponse('INVALID_INPUT', 'Bill base amount must be greater than zero.');
+    var rawBase = Number(payload.baseAmount);
+    var rawTax = (payload.taxAmount !== undefined && payload.taxAmount !== '' && payload.taxAmount !== null)
+      ? Number(payload.taxAmount) : 0;
+    if (payload.baseAmount === undefined || payload.baseAmount === null || String(payload.baseAmount).trim() === '' || !isFinite(rawBase) || rawBase <= 0 || rawBase > 1e12) {
+      return errorResponse('INVALID_INPUT', 'Bill base amount must be a finite positive number (<= 1e12).');
     }
-    if (!isFinite(taxAmount) || taxAmount < 0) {
-      return errorResponse('INVALID_INPUT', 'Tax amount cannot be negative.');
+    if (!isFinite(rawTax) || rawTax < 0 || rawTax > 1e12) {
+      return errorResponse('INVALID_INPUT', 'Tax amount must be a finite non-negative number (<= 1e12).');
     }
+    var baseAmount = purchaseRound2_(rawBase);
+    var taxAmount = purchaseRound2_(rawTax);
     var totalAmount = purchaseRound2_(baseAmount + taxAmount);
+
+    if (payload.totalAmount !== undefined && payload.totalAmount !== '' && payload.totalAmount !== null) {
+      var rawClientTotal = Number(payload.totalAmount);
+      if (!isFinite(rawClientTotal) || rawClientTotal <= 0 || Math.abs(purchaseRound2_(rawClientTotal) - totalAmount) > 0.05) {
+        return errorResponse('INVALID_INPUT', 'Bill total amount must match Base Amount + Tax Amount (' + totalAmount + ').');
+      }
+    }
+
+    var parseNonNegTaxSplit = function(rawVal, fieldLabel) {
+      if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') return { ok: true, value: 0 };
+      var n = Number(rawVal);
+      if (!isFinite(n) || n < 0) {
+        return { ok: false, error: errorResponse('INVALID_INPUT', fieldLabel + ' must be a finite non-negative number.') };
+      }
+      return { ok: true, value: purchaseRound2_(n) };
+    };
+    var cgstRes = parseNonNegTaxSplit(payload.cgstAmount, 'CGST Amount');
+    if (!cgstRes.ok) return cgstRes.error;
+    var sgstRes = parseNonNegTaxSplit(payload.sgstAmount, 'SGST Amount');
+    if (!sgstRes.ok) return sgstRes.error;
+    var rcmRes = parseNonNegTaxSplit(payload.reverseChargeTaxAmount, 'Reverse Charge Tax Amount');
+    if (!rcmRes.ok) return rcmRes.error;
+    var rcmCgstRes = parseNonNegTaxSplit(payload.rcmCgstAmount, 'RCM CGST Amount');
+    if (!rcmCgstRes.ok) return rcmCgstRes.error;
+    var rcmSgstRes = parseNonNegTaxSplit(payload.rcmSgstAmount, 'RCM SGST Amount');
+    if (!rcmSgstRes.ok) return rcmSgstRes.error;
+    if (cgstRes.value + sgstRes.value > taxAmount + 0.05) {
+      return errorResponse('INVALID_INPUT', 'CGST + SGST cannot exceed Tax Amount (' + taxAmount + ').');
+    }
+    if (rcmRes.value > 0 && (rcmCgstRes.value + rcmSgstRes.value) > rcmRes.value + 0.05) {
+      return errorResponse('INVALID_INPUT', 'RCM CGST + RCM SGST cannot exceed Reverse Charge Tax Amount.');
+    }
 
     var linkErr = validateExplicitRecordLinks_(payload, catalogs);
     if (linkErr) return linkErr;
@@ -2066,9 +2575,19 @@ function savePurchaseBillForUser(userProfile, payload) {
       attachmentName: payload.msmeCertificateName
     });
     if (!msmeCertRes.ok) return msmeCertRes.error;
+    var existingAttIds = existingBill ? [
+      existingBill.attachmentFileId || extractDriveFileIdFromRef_('', existingBill.attachmentUrl),
+      existingBill.gstCertificateFileId || extractDriveFileIdFromRef_('', existingBill.gstCertificateUrl),
+      existingBill.msmeCertificateFileId || extractDriveFileIdFromRef_('', existingBill.msmeCertificateUrl)
+    ].filter(Boolean) : [];
+    var attOwnerErr = verifyAttachmentLinkOwnership_(attRes.attachmentFileId, userProfile, department, 'BILL', editBillId, existingAttIds, bills, prs) ||
+      verifyAttachmentLinkOwnership_(gstCertRes.attachmentFileId, userProfile, department, 'BILL', editBillId, existingAttIds, bills, prs) ||
+      verifyAttachmentLinkOwnership_(msmeCertRes.attachmentFileId, userProfile, department, 'BILL', editBillId, existingAttIds, bills, prs);
+    if (attOwnerErr) return attOwnerErr;
+
     var webLinkRes = validateWebLinkUrl_(payload.webLink);
     if (!webLinkRes.ok) return webLinkRes.error;
-    var resolvedWebLink = webLinkRes.webLink || attRes.attachmentUrl || '';
+    var resolvedWebLink = redactDriveAttachmentUrl_(webLinkRes.webLink);
 
     var poRef = purchaseTrim_(payload.poRef);
     var poSourceType = '';
@@ -2275,11 +2794,11 @@ function savePurchaseBillForUser(userProfile, payload) {
       currency: currency,
       baseAmount: baseAmount,
       taxAmount: taxAmount,
-      cgstAmount: purchaseRound2_(Number(payload.cgstAmount) || 0),
-      sgstAmount: purchaseRound2_(Number(payload.sgstAmount) || 0),
-      reverseChargeTaxAmount: purchaseRound2_(Number(payload.reverseChargeTaxAmount) || 0),
-      rcmCgstAmount: purchaseRound2_(Number(payload.rcmCgstAmount) || 0),
-      rcmSgstAmount: purchaseRound2_(Number(payload.rcmSgstAmount) || 0),
+      cgstAmount: cgstRes.value,
+      sgstAmount: sgstRes.value,
+      reverseChargeTaxAmount: rcmRes.value,
+      rcmCgstAmount: rcmCgstRes.value,
+      rcmSgstAmount: rcmSgstRes.value,
       totalAmount: totalAmount,
       paidAmount: 0,
       balanceDue: totalAmount,
@@ -2333,7 +2852,13 @@ function savePurchaseBillForUser(userProfile, payload) {
       updatedAt: nowIso
     };
 
-    persistPurchaseBill_(record, bills);
+    var billPersistRes = persistPurchaseBill_(record, bills);
+    if (billPersistRes && !billPersistRes.ok) {
+      return billPersistRes.error;
+    }
+    bindAttachmentMetaToRecord_(
+      [attRes.attachmentFileId, gstCertRes.attachmentFileId, msmeCertRes.attachmentFileId],
+      'BILL', record.billId, record.department);
     var updatedBills = loadAllPurchaseBills_();
     if (record.prId) {
       syncLinkedPrTotals_(record.prId, updatedBills, prs, userProfile);
@@ -2351,7 +2876,7 @@ function savePurchaseBillForUser(userProfile, payload) {
 
     return {
       ok: true,
-      data: record,
+      data: isFinanceApprover ? sanitizePurchaseAttachmentFieldsForClient_(record) : sanitizePurchaseBillForDeskUser_(record),
       message: (existingBill ? 'Updated ' : 'Recorded ') + 'Purchase Bill ' + record.billId + ' (' + record.billNumber + ' — ' + record.approvalStatus + ').'
     };
   } finally {
@@ -2411,7 +2936,10 @@ function completePurchaseBillDocumentReviewForUser(userProfile, billId, note) {
     updated.updatedBy = userProfile.email;
     updated.updatedAt = nowIso;
 
-    persistPurchaseBill_(updated, bills);
+    var decPersistRes = persistPurchaseBill_(updated, bills);
+    if (decPersistRes && !decPersistRes.ok) {
+      return decPersistRes.error;
+    }
     appendPurchaseAuditEvent_(userProfile, 'BILL', updated.billId, 'BILL_DOC_REVIEW_COMPLETED',
       fromStatus, 'Pending Finance Approval', updated.totalAmount, updated.poRef || '',
       cleanNote || 'Document/OCR review completed; moved to Pending Finance Approval queue (not yet approved or paid).');
@@ -2436,6 +2964,13 @@ function resolvePurchaseBillVarianceForUser(userProfile, payload) {
   if (!billId || !reason) {
     return errorResponse('REASON_REQUIRED', 'Bill ID and an explicit variance approval reason are required.');
   }
+  if (typeof validateFreeTextFields_ === 'function') {
+    var varTxtErr = validateFreeTextFields_([
+      [billId, 'Bill ID', 60, false],
+      [reason, 'Variance reason', 500, true]
+    ]);
+    if (varTxtErr) return varTxtErr;
+  }
   if (billId.indexOf('DEMO-') === 0 || Boolean(payload.isDemoRecord)) {
     return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF fixtures cannot approve live variances.');
   }
@@ -2449,6 +2984,9 @@ function resolvePurchaseBillVarianceForUser(userProfile, payload) {
       if (bills[i].billId === billId) { target = bills[i]; break; }
     }
     if (!target) return errorResponse('NOT_FOUND', 'Purchase Bill "' + billId + '" was not found.');
+
+    var selfVarErr = enforcePurchaseSelfApprovalCheck_(userProfile, [target.createdBy, target.enteredBy], 'Purchase Bill PO variance');
+    if (selfVarErr) return selfVarErr;
 
     var appStatus = getEffectiveBillApprovalStatus_(target);
     if (appStatus === 'Approved / Cleared' || appStatus === 'Rejected' || appStatus === 'Reversed') {
@@ -2478,7 +3016,10 @@ function resolvePurchaseBillVarianceForUser(userProfile, payload) {
     updated.updatedBy = userProfile.email;
     updated.updatedAt = nowIso;
 
-    persistPurchaseBill_(updated, bills);
+    var decPersistRes = persistPurchaseBill_(updated, bills);
+    if (decPersistRes && !decPersistRes.ok) {
+      return decPersistRes.error;
+    }
     appendPurchaseAuditEvent_(userProfile, 'BILL', updated.billId, 'BILL_VARIANCE_APPROVED',
       prevRev, updated.reviewStatus, updated.varianceAmount || updated.totalAmount, updated.poRef || '',
       'Explicit PO variance approved with reason (clearance still requires Finance Approval): ' + reason);
@@ -2510,6 +3051,14 @@ function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note,
   if ((dec === 'REJECT' || dec === 'RETURN' || dec === 'HOLD') && !cleanNote) {
     return errorResponse('REASON_REQUIRED', 'A documented reason / note is mandatory when performing "' + dec + '" on a Purchase Bill.');
   }
+  if (typeof validateFreeTextFields_ === 'function') {
+    var decTxtErr = validateFreeTextFields_([
+      [cleanId, 'Bill ID', 60, false],
+      [cleanNote, 'Decision note / reason', 1000, true],
+      [extra && extra.varianceReason ? purchaseTrim_(extra.varianceReason) : '', 'Variance reason', 500, true]
+    ]);
+    if (decTxtErr) return decTxtErr;
+  }
 
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
@@ -2520,6 +3069,10 @@ function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note,
       if (bills[i].billId === cleanId) { target = bills[i]; break; }
     }
     if (!target) return errorResponse('NOT_FOUND', 'Purchase Bill "' + cleanId + '" was not found.');
+    var expectedDecUpdatedAt = purchaseTrim_(extra && extra.expectedUpdatedAt);
+    if (expectedDecUpdatedAt && target.updatedAt && String(target.updatedAt) !== expectedDecUpdatedAt) {
+      return errorResponse('CONCURRENT_MODIFICATION', 'Purchase Bill "' + cleanId + '" was updated by another user. Please refresh and retry.');
+    }
 
     var fromStatus = getEffectiveBillApprovalStatus_(target);
     var updated = JSON.parse(JSON.stringify(target));
@@ -2532,6 +3085,19 @@ function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note,
           'Only bills in "Pending Finance Approval" can be Approved / Cleared (current: ' + fromStatus + '). Complete document review or resume held/returned bills first.');
       }
       var prs = loadAllPurchaseRequests_();
+      var linkedPrForBill = null;
+      if (target.prId) {
+        for (var lpi = 0; lpi < prs.length; lpi++) {
+          if (prs[lpi] && prs[lpi].prId === target.prId) { linkedPrForBill = prs[lpi]; break; }
+        }
+      }
+      var selfBillErr = enforcePurchaseSelfApprovalCheck_(
+        userProfile,
+        [target.createdBy, target.enteredBy, linkedPrForBill && linkedPrForBill.requesterEmail, linkedPrForBill && linkedPrForBill.createdBy],
+        'Purchase Bill'
+      );
+      if (selfBillErr) return selfBillErr;
+
       var catalogs = loadPurchaseReferenceCatalogs_(bills, prs);
       if (extra && extra.varianceApproved && purchaseTrim_(extra.varianceReason)) {
         updated.varianceApproved = true;
@@ -2605,7 +3171,10 @@ function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note,
     updated.updatedBy = userProfile.email;
     updated.updatedAt = nowIso;
 
-    persistPurchaseBill_(updated, bills);
+    var decPersistRes = persistPurchaseBill_(updated, bills);
+    if (decPersistRes && !decPersistRes.ok) {
+      return decPersistRes.error;
+    }
     var updatedBills = loadAllPurchaseBills_();
     if (updated.prId) {
       syncLinkedPrTotals_(updated.prId, updatedBills, loadAllPurchaseRequests_(), userProfile);
@@ -2640,11 +3209,19 @@ function recordPurchaseBillPaymentForUser(userProfile, payload) {
   if (!billId) return errorResponse('INVALID_INPUT', 'Bill ID is required.');
   if (billId.indexOf('DEMO-') === 0) return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF fixtures cannot receive live payments.');
   if (!paymentDate) return errorResponse('INVALID_INPUT', 'Valid Payment Date (YYYY-MM-DD) is required.');
-  if (!isFinite(amount) || amount <= 0) return errorResponse('INVALID_INPUT', 'Payment amount must be greater than zero.');
+  if (!isFinite(amount) || amount <= 0 || amount > 1e12) return errorResponse('INVALID_INPUT', 'Payment amount must be greater than zero (<= 1e12).');
   if (PURCHASE_CONSTANTS.PAYMENT_METHODS.indexOf(method) === -1) {
     return errorResponse('INVALID_INPUT', 'Unsupported payment method "' + method + '".');
   }
   if (!ref) return errorResponse('INVALID_INPUT', 'Payment / credit-transfer reference (UTR/Ref #) is required.');
+  if (typeof validateFreeTextFields_ === 'function') {
+    var payTxtErr = validateFreeTextFields_([
+      [billId, 'Bill ID', 60, false],
+      [ref, 'Payment reference', 120, false],
+      [notes, 'Payment notes', 1000, true]
+    ]);
+    if (payTxtErr) return payTxtErr;
+  }
 
   var attRes = validateAttachmentInput_(payload);
   if (!attRes.ok) return attRes.error;
@@ -2658,6 +3235,10 @@ function recordPurchaseBillPaymentForUser(userProfile, payload) {
       if (bills[i].billId === billId) { target = bills[i]; break; }
     }
     if (!target) return errorResponse('NOT_FOUND', 'Purchase Bill "' + billId + '" not found.');
+    var expectedPayUpdatedAt = purchaseTrim_(payload.expectedUpdatedAt);
+    if (expectedPayUpdatedAt && target.updatedAt && String(target.updatedAt) !== expectedPayUpdatedAt) {
+      return errorResponse('CONCURRENT_MODIFICATION', 'Purchase Bill "' + billId + '" was updated by another user. Please refresh and retry.');
+    }
 
     var appStatus = getEffectiveBillApprovalStatus_(target);
     var payStatus = getEffectiveBillPaymentStatus_(target);
@@ -2698,7 +3279,11 @@ function recordPurchaseBillPaymentForUser(userProfile, payload) {
       recordedAt: purchaseNowIso_()
     };
 
-    persistPurchasePayment_(payRecord);
+    var prevPaymentsPropBackup = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.PURCHASE_PAYMENTS_STORE);
+    var payPersistRes = persistPurchasePayment_(payRecord);
+    if (payPersistRes && !payPersistRes.ok) {
+      return payPersistRes.error;
+    }
 
     var updatedBill = JSON.parse(JSON.stringify(target));
     updatedBill.approvalStatus = 'Approved / Cleared';
@@ -2714,7 +3299,17 @@ function recordPurchaseBillPaymentForUser(userProfile, payload) {
     updatedBill.updatedBy = userProfile.email;
     updatedBill.updatedAt = purchaseNowIso_();
 
-    persistPurchaseBill_(updatedBill, bills);
+    var billAfterPayPersistRes = persistPurchaseBill_(updatedBill, bills);
+    if (billAfterPayPersistRes && !billAfterPayPersistRes.ok) {
+      try {
+        if (prevPaymentsPropBackup !== null && prevPaymentsPropBackup !== undefined) {
+          PropertiesService.getScriptProperties().setProperty(PROP_KEYS.PURCHASE_PAYMENTS_STORE, prevPaymentsPropBackup);
+        } else {
+          PropertiesService.getScriptProperties().deleteProperty(PROP_KEYS.PURCHASE_PAYMENTS_STORE);
+        }
+      } catch (eRb) {}
+      return billAfterPayPersistRes.error;
+    }
     if (updatedBill.prId) {
       syncLinkedPrTotals_(updatedBill.prId, loadAllPurchaseBills_(), loadAllPurchaseRequests_(), userProfile);
     }
@@ -2743,6 +3338,13 @@ function reverseOrCorrectPurchaseBillForUser(userProfile, payload) {
   if (!billId || !reason) {
     return errorResponse('INVALID_INPUT', 'Bill ID and an explicit correction/reversal reason are required.');
   }
+  if (typeof validateFreeTextFields_ === 'function') {
+    var revTxtErr = validateFreeTextFields_([
+      [billId, 'Bill ID', 60, false],
+      [reason, 'Correction / reversal reason', 1000, true]
+    ]);
+    if (revTxtErr) return revTxtErr;
+  }
   if (billId.indexOf('DEMO-') === 0) {
     return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF fixtures cannot be reversed in the live ledger.');
   }
@@ -2756,6 +3358,10 @@ function reverseOrCorrectPurchaseBillForUser(userProfile, payload) {
       if (bills[i].billId === billId) { target = bills[i]; break; }
     }
     if (!target) return errorResponse('NOT_FOUND', 'Purchase Bill "' + billId + '" not found.');
+    var expectedPayUpdatedAt = purchaseTrim_(payload.expectedUpdatedAt);
+    if (expectedPayUpdatedAt && target.updatedAt && String(target.updatedAt) !== expectedPayUpdatedAt) {
+      return errorResponse('CONCURRENT_MODIFICATION', 'Purchase Bill "' + billId + '" was updated by another user. Please refresh and retry.');
+    }
     if (target.recordState === 'REVERSED' || getEffectiveBillApprovalStatus_(target) === 'Reversed') {
       return errorResponse('ALREADY_REVERSED', 'Bill "' + billId + '" is already reversed.');
     }
@@ -2771,9 +3377,12 @@ function reverseOrCorrectPurchaseBillForUser(userProfile, payload) {
     revBill.updatedBy = userProfile.email;
     revBill.updatedAt = nowIso;
 
+    var prevBillsPropRev = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.PURCHASE_BILLS_STORE);
+    var prevPaysPropRev = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.PURCHASE_PAYMENTS_STORE);
+
     // If payments already existed on a reversed bill, record an offsetting negative reversal payment ledger line
     if ((Number(revBill.paidAmount) || 0) > 0) {
-      persistPurchasePayment_({
+      var revPayPersistRes = persistPurchasePayment_({
         paymentId: purchaseGenId_('PAY-REV'),
         billId: revBill.billId,
         prId: revBill.prId || '',
@@ -2791,25 +3400,55 @@ function reverseOrCorrectPurchaseBillForUser(userProfile, payload) {
         recordedBy: userProfile.email,
         recordedAt: nowIso
       });
+      if (revPayPersistRes && !revPayPersistRes.ok) {
+        return revPayPersistRes.error;
+      }
     }
+
+    var rollbackRevStores = function() {
+      try {
+        var sp = PropertiesService.getScriptProperties();
+        if (prevBillsPropRev !== null && prevBillsPropRev !== undefined) sp.setProperty(PROP_KEYS.PURCHASE_BILLS_STORE, prevBillsPropRev);
+        else sp.deleteProperty(PROP_KEYS.PURCHASE_BILLS_STORE);
+        if (prevPaysPropRev !== null && prevPaysPropRev !== undefined) sp.setProperty(PROP_KEYS.PURCHASE_PAYMENTS_STORE, prevPaysPropRev);
+        else sp.deleteProperty(PROP_KEYS.PURCHASE_PAYMENTS_STORE);
+      } catch (eRbRev) {}
+    };
 
     var replacementBill = null;
     if (payload.replacement && typeof payload.replacement === 'object') {
       var repPayload = JSON.parse(JSON.stringify(payload.replacement));
       repPayload.billNumber = purchaseTrim_(repPayload.billNumber) || (target.billNumber + '-CORR');
-      persistPurchaseBill_(revBill, bills);
+      var revStep1Res = persistPurchaseBill_(revBill, bills);
+      if (revStep1Res && !revStep1Res.ok) {
+        rollbackRevStores();
+        return revStep1Res.error;
+      }
       var saveRep = savePurchaseBillForUser(userProfile, repPayload);
       if (!saveRep.ok) {
+        rollbackRevStores();
         return saveRep;
       }
       replacementBill = saveRep.data;
       replacementBill.supersedesBillId = revBill.billId;
       var latestBills = loadAllPurchaseBills_();
-      persistPurchaseBill_(replacementBill, latestBills);
+      var repLinkRes = persistPurchaseBill_(replacementBill, latestBills);
+      if (repLinkRes && !repLinkRes.ok) {
+        rollbackRevStores();
+        return repLinkRes.error;
+      }
       revBill.reversedById = replacementBill.billId;
-      persistPurchaseBill_(revBill, loadAllPurchaseBills_());
+      var revLinkRes = persistPurchaseBill_(revBill, loadAllPurchaseBills_());
+      if (revLinkRes && !revLinkRes.ok) {
+        rollbackRevStores();
+        return revLinkRes.error;
+      }
     } else {
-      persistPurchaseBill_(revBill, bills);
+      var revOnlyRes = persistPurchaseBill_(revBill, bills);
+      if (revOnlyRes && !revOnlyRes.ok) {
+        rollbackRevStores();
+        return revOnlyRes.error;
+      }
     }
 
     if (revBill.prId) {
@@ -2838,6 +3477,18 @@ function savePurchaseRequestForUser(userProfile, payload) {
 
   payload = payload || {};
   var rawEditPrId = purchaseTrim_(payload.prId);
+  var prActorLower = purchaseTrim_(userProfile && userProfile.email).toLowerCase();
+  var blockedPrStatuses = ['Finance Review', 'Approved', 'Ordered', 'Bill Received', 'Partially Paid', 'Paid', 'Rejected', 'Cancelled', 'Returned for Correction'];
+  if (payload.approvedBy || payload.approvedAt || payload.financeReviewer || payload.financeReviewedAt ||
+      payload.returnedBy || payload.returnedAt || payload.linkedPoRef ||
+      (payload.poCommittedAmount !== undefined && payload.poCommittedAmount !== '' && Number(payload.poCommittedAmount) > 0) ||
+      (payload.billedAmountTotal !== undefined && payload.billedAmountTotal !== '' && Number(payload.billedAmountTotal) > 0) ||
+      (payload.paidAmountTotal !== undefined && payload.paidAmountTotal !== '' && Number(payload.paidAmountTotal) > 0) ||
+      (payload.requesterEmail && !rawEditPrId && purchaseTrim_(payload.requesterEmail).toLowerCase() !== prActorLower) ||
+      (payload.createdBy && !rawEditPrId && purchaseTrim_(payload.createdBy).toLowerCase() !== prActorLower) ||
+      (payload.status && blockedPrStatuses.indexOf(purchaseTrim_(payload.status)) !== -1)) {
+    return errorResponse('PAYLOAD_TAMPERING_DETECTED', 'PR approval, PO linkage, billing totals, and requester identity fields cannot be injected or spoofed.');
+  }
   if (Boolean(payload.isDemoRecord) || (rawEditPrId && rawEditPrId.indexOf('DEMO-') === 0)) {
     return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF PR fixtures cannot be posted or modified as live Purchase Requests.');
   }
@@ -2865,12 +3516,26 @@ function savePurchaseRequestForUser(userProfile, payload) {
       var rawItQty = Number(rawIt.quantity);
       var itRate = (rawIt.rate !== undefined && rawIt.rate !== '') ? purchaseRound2_(Number(rawIt.rate)) : 0;
       if (!itName) return errorResponse('INVALID_INPUT', 'Item row ' + (ii + 1) + ': Item name is required.');
+      if (typeof validateFreeTextFields_ === 'function') {
+        var itTxtErr = validateFreeTextFields_([
+          [itName, 'Item row ' + (ii + 1) + ' name', 200, false],
+          [itSpec, 'Item row ' + (ii + 1) + ' specification', 500, true],
+          [itUom, 'Item row ' + (ii + 1) + ' UOM', 40, false]
+        ]);
+        if (itTxtErr) return itTxtErr;
+      }
       if (!isFinite(rawItQty) || Math.floor(rawItQty) !== rawItQty || rawItQty < 1) {
         return errorResponse('INVALID_INPUT', 'Item row ' + (ii + 1) + ': Quantity must be a whole number of at least 1.');
       }
       var itQty = Math.round(rawItQty);
       if (!isFinite(itRate) || itRate < 0) return errorResponse('INVALID_INPUT', 'Item row ' + (ii + 1) + ': Unit Price cannot be negative.');
       var itAmt = purchaseRound2_(itQty * itRate);
+      if (rawIt.amount !== undefined && rawIt.amount !== '' && rawIt.amount !== null) {
+        var rawRowAmt = Number(rawIt.amount);
+        if (!isFinite(rawRowAmt) || Math.abs(purchaseRound2_(rawRowAmt) - itAmt) > 0.05) {
+          return errorResponse('INVALID_INPUT', 'Item row ' + (ii + 1) + ': Line amount does not match Quantity x Unit Price.');
+        }
+      }
       normalizedItems.push({
         itemName: itName,
         specification: itSpec,
@@ -2883,11 +3548,20 @@ function savePurchaseRequestForUser(userProfile, payload) {
   } else {
     var singleTitle = purchaseTrim_(payload.itemTitle);
     var singleSpec = purchaseTrim_(payload.specification);
+    var singleUom = purchaseTrim_(payload.uom) || 'Nos';
     var rawSingleQty = Number(payload.quantity);
     var singleUnit = payload.estimatedUnitPrice !== undefined && payload.estimatedUnitPrice !== ''
       ? purchaseRound2_(Number(payload.estimatedUnitPrice))
       : 0;
     if (!singleTitle) return errorResponse('INVALID_INPUT', 'At least one complete item row is required.');
+    if (typeof validateFreeTextFields_ === 'function') {
+      var singleTxtErr = validateFreeTextFields_([
+        [singleTitle, 'Item name', 200, false],
+        [singleSpec, 'Item specification', 500, true],
+        [singleUom, 'Item UOM', 40, false]
+      ]);
+      if (singleTxtErr) return singleTxtErr;
+    }
     if (!isFinite(rawSingleQty) || Math.floor(rawSingleQty) !== rawSingleQty || rawSingleQty < 1) {
       return errorResponse('INVALID_INPUT', 'Requested quantity must be a whole number of at least 1.');
     }
@@ -2896,7 +3570,7 @@ function savePurchaseRequestForUser(userProfile, payload) {
     normalizedItems.push({
       itemName: singleTitle,
       specification: singleSpec,
-      uom: purchaseTrim_(payload.uom) || 'Nos',
+      uom: singleUom,
       quantity: singleQty,
       rate: singleUnit,
       amount: purchaseRound2_(singleQty * singleUnit)
@@ -2908,6 +3582,12 @@ function savePurchaseRequestForUser(userProfile, payload) {
   for (var ni = 0; ni < normalizedItems.length; ni++) {
     qty = Math.round(qty + normalizedItems[ni].quantity);
     estTotal = purchaseRound2_(estTotal + normalizedItems[ni].amount);
+  }
+  if (payload.estimatedTotal !== undefined && payload.estimatedTotal !== '' && payload.estimatedTotal !== null) {
+    var rawPrTotal = Number(payload.estimatedTotal);
+    if (!isFinite(rawPrTotal) || rawPrTotal < 0 || Math.abs(purchaseRound2_(rawPrTotal) - estTotal) > 0.05) {
+      return errorResponse('INVALID_INPUT', 'PR estimated total must match the sum of item row totals (' + estTotal + ').');
+    }
   }
   var itemTitle = normalizedItems.length === 1
     ? normalizedItems[0].itemName
@@ -2929,6 +3609,16 @@ function savePurchaseRequestForUser(userProfile, payload) {
     return errorResponse('INVALID_INPUT', 'Mould Number is required when Category is MOULD_COMPONENT.');
   }
   if (!reason) return errorResponse('INVALID_INPUT', 'Business justification / reason is required.');
+  if (typeof validateFreeTextFields_ === 'function') {
+    var prTxtErr = validateFreeTextFields_([
+      [reason, 'Business justification / reason', 1000, true],
+      [payload.requesterName, 'Requester name', 120, false],
+      [mouldNo, 'Mould number', 60, false],
+      [payload.projectId, 'Project ID', 60, false],
+      [payload.jobNumber, 'Job number', 60, false]
+    ]);
+    if (prTxtErr) return prTxtErr;
+  }
   if (!neededByDate) return errorResponse('INVALID_INPUT', 'Valid Need By Date (YYYY-MM-DD) is required.');
   var todayIso = purchaseTodayIso_();
   if (neededByDate < todayIso) {
@@ -2953,13 +3643,33 @@ function savePurchaseRequestForUser(userProfile, payload) {
         if (prs[i].prId === editPrId) { existing = prs[i]; break; }
       }
       if (!existing) return errorResponse('NOT_FOUND', 'Purchase Request "' + editPrId + '" was not found.');
-      if (!isFinance && existing.department !== requestedDept) {
-        return errorResponse('FORBIDDEN', 'You cannot modify another department\'s Purchase Request.');
+      if (payload.requesterEmail && purchaseTrim_(payload.requesterEmail).toLowerCase() !== purchaseTrim_(existing.requesterEmail).toLowerCase()) {
+        return errorResponse('PAYLOAD_TAMPERING_DETECTED', 'PR requesterEmail cannot be reassigned during edit.');
+      }
+      if (!isFinance) {
+        if (existing.department !== requestedDept) {
+          return errorResponse('FORBIDDEN', 'You cannot modify another department\'s Purchase Request.');
+        }
+        var prOwnerReq = purchaseTrim_(existing.requesterEmail).toLowerCase();
+        var prOwnerCre = purchaseTrim_(existing.createdBy).toLowerCase();
+        var prActor = purchaseTrim_(userProfile.email).toLowerCase();
+        if ((prOwnerReq || prOwnerCre) && prActor !== prOwnerReq && prActor !== prOwnerCre) {
+          return errorResponse('FORBIDDEN', 'Department users can only modify their own Purchase Requests.');
+        }
       }
       if (existing.status !== 'Draft' && existing.status !== 'Submitted' && existing.status !== 'Returned for Correction') {
         return errorResponse('RECORD_LOCKED', 'Approved, Ordered, Rejected, Cancelled, or Settled Purchase Requests cannot be silently edited.');
       }
+      var expectedPrUpdatedAt = purchaseTrim_(payload.expectedUpdatedAt);
+      if (expectedPrUpdatedAt && existing.updatedAt && String(existing.updatedAt) !== expectedPrUpdatedAt) {
+        return errorResponse('CONCURRENT_MODIFICATION', 'Purchase Request "' + editPrId + '" was updated by another user. Please refresh and retry.');
+      }
     }
+
+    var prAllowedAttIds = existing ? [existing.attachmentFileId || extractDriveFileIdFromRef_('', existing.attachmentUrl)].filter(Boolean) : [];
+    var prAttErr = verifyAttachmentLinkOwnership_(
+      attRes.attachmentFileId, userProfile, requestedDept, 'PR', editPrId, prAllowedAttIds, loadAllPurchaseBills_(), prs);
+    if (prAttErr) return prAttErr;
 
     var submitNow = Boolean(payload.submitNow);
     var prevStatus = existing ? existing.status : '';
@@ -3019,7 +3729,11 @@ function savePurchaseRequestForUser(userProfile, payload) {
       ? ((prevStatus === 'Returned for Correction' && newStatus === 'Submitted') ? 'PR_RESUBMITTED' : (submitNow && prevStatus === 'Draft' ? 'PR_SUBMITTED' : 'PR_UPDATED'))
       : (submitNow ? 'PR_CREATED_SUBMITTED' : 'PR_DRAFT_SAVED');
 
-    persistPurchaseRequest_(prRecord, prs);
+    var prSavePersistRes = persistPurchaseRequest_(prRecord, prs);
+    if (prSavePersistRes && !prSavePersistRes.ok) {
+      return prSavePersistRes.error;
+    }
+    bindAttachmentMetaToRecord_([attRes.attachmentFileId], 'PR', prRecord.prId, prRecord.department);
     appendPurchaseAuditEvent_(userProfile, 'PR', prRecord.prId, auditAction,
       prevStatus, prRecord.status,
       prRecord.estimatedTotal, [prRecord.department, prRecord.projectId, prRecord.mouldNo].filter(Boolean).join(','),
@@ -3028,7 +3742,7 @@ function savePurchaseRequestForUser(userProfile, payload) {
     var freshAudit = loadAllPurchaseAuditLog_();
     return {
       ok: true,
-      data: isFinance ? prRecord : sanitizePrForDepartmentUser_(prRecord, freshAudit),
+      data: isFinance ? sanitizePurchaseAttachmentFieldsForClient_(prRecord) : sanitizePrForDepartmentUser_(prRecord, freshAudit),
       message: 'Purchase Request ' + prRecord.prId + ' saved (' + prRecord.status + ').'
     };
   } finally {
@@ -3043,8 +3757,16 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
   payload = payload || {};
   var prId = purchaseTrim_(payload.prId);
   var targetStatus = purchaseTrim_(payload.targetStatus);
+  var prNote = purchaseTrim_(payload.note);
   if (!prId || PURCHASE_CONSTANTS.PR_STATUSES.indexOf(targetStatus) === -1) {
     return errorResponse('INVALID_INPUT', 'Valid Purchase Request ID and target status are required.');
+  }
+  if (typeof validateFreeTextFields_ === 'function') {
+    var prTxtErr = validateFreeTextFields_([
+      [prId, 'Purchase Request ID', 60, false],
+      [prNote, 'Transition note', 1000, true]
+    ]);
+    if (prTxtErr) return prTxtErr;
   }
   if (prId.indexOf('DEMO-') === 0 || Boolean(payload.isDemoRecord)) {
     return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF PR fixtures are isolated and cannot be transitioned or approved.');
@@ -3062,6 +3784,10 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
       if (prs[i].prId === prId) { target = prs[i]; break; }
     }
     if (!target) return errorResponse('NOT_FOUND', 'Purchase Request "' + prId + '" was not found.');
+    var expectedTrUpdatedAt = purchaseTrim_(payload.expectedUpdatedAt);
+    if (expectedTrUpdatedAt && target.updatedAt && String(target.updatedAt) !== expectedTrUpdatedAt) {
+      return errorResponse('CONCURRENT_MODIFICATION', 'Purchase Request "' + prId + '" was updated by another user. Please refresh and retry.');
+    }
 
     var currentStatus = target.status;
     if (currentStatus === targetStatus) {
@@ -3115,6 +3841,12 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
       updated.financeReviewNotes = retNote;
       auditAction = 'PR_RETURNED';
     } else if (targetStatus === 'Approved') {
+      var selfPrErr = enforcePurchaseSelfApprovalCheck_(
+        userProfile,
+        [target.requesterEmail, target.createdBy],
+        'Purchase Request'
+      );
+      if (selfPrErr) return selfPrErr;
       if (!validatePurchaseDepartmentKey_(updated.department) || !purchaseTrim_(updated.itemTitle) ||
           !(Number(updated.quantity) > 0) || !purchaseTrim_(updated.reason) || !parsePurchaseDateIso_(updated.neededByDate)) {
         return errorResponse('INCOMPLETE_PR', 'Incomplete Purchase Request: department, item title, positive quantity, justification, and need by date are required before approval.');
@@ -3194,7 +3926,10 @@ function transitionPurchaseRequestForUser(userProfile, payload) {
     updated.status = targetStatus;
     updated.updatedBy = userProfile.email;
     updated.updatedAt = nowIso;
-    persistPurchaseRequest_(updated, prs);
+    var prTransPersistRes = persistPurchaseRequest_(updated, prs);
+    if (prTransPersistRes && !prTransPersistRes.ok) {
+      return prTransPersistRes.error;
+    }
 
     appendPurchaseAuditEvent_(userProfile, 'PR', updated.prId, auditAction,
       currentStatus, targetStatus, updated.poCommittedAmount || updated.estimatedTotal,
@@ -3239,6 +3974,12 @@ function deletePurchaseRequestForUser(userProfile, prId) {
       if (!userDept || target.department !== userDept) {
         return errorResponse('FORBIDDEN', 'You can only delete Draft Purchase Requests for your own department.');
       }
+      var delPrReq = purchaseTrim_(target.requesterEmail).toLowerCase();
+      var delPrCre = purchaseTrim_(target.createdBy).toLowerCase();
+      var delPrActor = purchaseTrim_(userProfile.email).toLowerCase();
+      if ((delPrReq || delPrCre) && delPrActor !== delPrReq && delPrActor !== delPrCre) {
+        return errorResponse('FORBIDDEN', 'You can only delete Draft Purchase Requests that you created.');
+      }
     }
     if (target.status !== 'Draft') {
       return errorResponse('INVALID_STATUS', 'Only Draft Purchase Requests can be deleted.');
@@ -3273,6 +4014,21 @@ function deletePurchaseRequestForUser(userProfile, prId) {
     appendPurchaseAuditEvent_(userProfile, 'PR', cleanId, 'PR_DELETED',
       'Draft', 'Deleted', target.estimatedTotal || 0, '',
       'Deleted Draft Purchase Request (' + (target.itemTitle || cleanId) + ')');
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'ADMIN',
+        eventType: 'PURCHASE_REQUEST_DELETED',
+        severity: 'WARN',
+        outcome: 'SUCCESS',
+        actor: userProfile.email,
+        actorKnown: true,
+        actorRole: userProfile.role,
+        division: userProfile.division || '',
+        targetEntity: 'PURCHASE_REQUEST',
+        resourceId: cleanId,
+        summary: 'Deleted Draft Purchase Request ' + cleanId + '.'
+      });
+    }
 
     return {
       ok: true,
@@ -3287,7 +4043,9 @@ function deletePurchaseRequestForUser(userProfile, prId) {
 // ─── 8. Policy Updates, Google Drive Attachment Upload & Finance Export ──────
 
 function updatePurchasePolicyConfigForUser(userProfile, payload) {
-  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  var authErr = (typeof enforceFinancePolicyAdminAccess === 'function')
+    ? enforceFinancePolicyAdminAccess(userProfile, 'Purchase policy update')
+    : enforcePurchaseFinanceAccess_(userProfile);
   if (authErr) return authErr;
 
   payload = payload || {};
@@ -3321,6 +4079,28 @@ function updatePurchasePolicyConfigForUser(userProfile, payload) {
   appendPurchaseAuditEvent_(userProfile, 'POLICY', 'PURCHASE_POLICY', 'POLICY_UPDATED',
     String(current.porterCycleDays), String(next.porterCycleDays), next.porterCycleDays, '',
     'Updated Porter cycle to ' + next.porterCycleDays + ' days, Due Soon window to ' + next.dueSoonWindowDays + ' days.');
+  if (typeof recordSecurityEvent_ === 'function') {
+    recordSecurityEvent_({
+      category: 'ADMIN',
+      eventType: 'PURCHASE_POLICY_UPDATED',
+      severity: 'HIGH',
+      outcome: 'SUCCESS',
+      actor: userProfile.email,
+      actorKnown: true,
+      actorRole: userProfile.role,
+      division: userProfile.division || '',
+      targetEntity: 'PURCHASE_POLICY',
+      resourceId: 'PURCHASE_POLICY',
+      summary: 'Updated Purchase policy (Porter cycle ' + current.porterCycleDays + '->' + next.porterCycleDays + 'd, Due Soon ' + current.dueSoonWindowDays + '->' + next.dueSoonWindowDays + 'd).',
+      meta: {
+        beforePorterCycleDays: current.porterCycleDays,
+        afterPorterCycleDays: next.porterCycleDays,
+        beforeDueSoonDays: current.dueSoonWindowDays,
+        afterDueSoonDays: next.dueSoonWindowDays,
+        attachmentsFolderConfigured: Boolean(next.attachmentsFolderId)
+      }
+    });
+  }
 
   return { ok: true, data: next, message: 'Purchase policy settings updated.' };
 }
@@ -3338,6 +4118,14 @@ function uploadPurchaseAttachmentForUser(userProfile, payload) {
     return errorResponse('FORBIDDEN', 'Only Finance, Executive, or authorized Purchase Desk users can upload Purchase Bill attachments.');
   }
 
+  var isFinance = canAccessPurchaseFinance_(userProfile);
+  var uploaderDept = isFinance
+    ? ''
+    : (scope === 'PR' ? validatePurchaseDepartmentKey_(userProfile.division) : getPurchaseDeskDepartmentScope_(userProfile));
+  if (!isFinance && !uploaderDept) {
+    return errorResponse('FORBIDDEN', 'Department upload requires an assigned division / department scope.');
+  }
+
   var fileName = purchaseTrim_(payload.fileName);
   var mimeType = purchaseTrim_(payload.mimeType);
   var b64 = purchaseTrim_(payload.base64Data);
@@ -3352,24 +4140,234 @@ function uploadPurchaseAttachmentForUser(userProfile, payload) {
     return errorResponse('FILE_TOO_LARGE', 'Attachment exceeds 5 MB upload limit.');
   }
 
-  var safeName = fileName.replace(/[\\/:*?"<>|]+/g, '_');
-  var blob = Utilities.newBlob(bytes, mimeType, safeName);
+  // Fail closed when the designated private attachments folder is not configured
   var policy = getPurchasePolicyConfig();
-  var file = null;
-  if (policy.attachmentsFolderId && typeof DriveApp !== 'undefined') {
-    file = DriveApp.getFolderById(policy.attachmentsFolderId).createFile(blob);
-  } else if (typeof DriveApp !== 'undefined') {
-    file = DriveApp.createFile(blob);
-  } else {
+  if (!policy || !policy.attachmentsFolderId) {
+    return errorResponse('ATTACHMENT_FOLDER_NOT_CONFIGURED',
+      'Purchase attachment Drive folder (attachmentsFolderId) is not configured. Upload blocked in fail-closed mode.');
+  }
+  if (typeof DriveApp === 'undefined') {
     return errorResponse('DRIVE_UNAVAILABLE', 'Google Drive service is unavailable in this environment.');
   }
+
+  var safeName = fileName.replace(/[\\/:*?"<>|]+/g, '_');
+  var blob = Utilities.newBlob(bytes, mimeType, safeName);
+  var folder = null;
+  try {
+    folder = DriveApp.getFolderById(policy.attachmentsFolderId);
+  } catch (eFolder) {
+    return errorResponse('ATTACHMENT_FOLDER_UNAVAILABLE', 'Configured attachments folder could not be accessed.');
+  }
+  if (!folder) {
+    return errorResponse('ATTACHMENT_FOLDER_UNAVAILABLE', 'Configured attachments folder was not found.');
+  }
+
+  var file = folder.createFile(blob);
+  if (!file) {
+    return errorResponse('DRIVE_UNAVAILABLE', 'Unable to create private Drive attachment.');
+  }
+
+  // Enforce private sharing (no domain/link sharing) when supported by DriveApp
+  if (typeof file.setSharing === 'function' && DriveApp.Access && DriveApp.Permission) {
+    try {
+      file.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+    } catch (eAcl) {
+      try { if (typeof file.setTrashed === 'function') file.setTrashed(true); } catch (eTrash) {}
+      return errorResponse('ATTACHMENT_ACL_FAILED', 'Failed to enforce private access permissions on uploaded file.');
+    }
+  }
+
+  var fileId = String(file.getId() || '');
+  var nowIso = purchaseNowIso_();
+  var metaMap = getPurchaseAttachmentMetaMap_();
+  metaMap[fileId] = {
+    fileId: fileId,
+    fileName: file.getName(),
+    mimeType: mimeType,
+    folderId: policy.attachmentsFolderId,
+    scope: scope,
+    departmentScope: uploaderDept,
+    uploadedBy: userProfile.email,
+    uploadedAt: nowIso,
+    sentAt: nowIso,
+    entityType: '',
+    entityId: ''
+  };
+  savePurchaseAttachmentMetaMap_(metaMap);
 
   return {
     ok: true,
     data: {
-      attachmentFileId: file.getId(),
-      attachmentUrl: file.getUrl(),
-      attachmentName: file.getName()
+      attachmentFileId: fileId,
+      attachmentUrl: '',
+      attachmentName: file.getName(),
+      hasAttachment: true,
+      privacyMode: 'PRIVATE_AUTHENTICATED'
+    }
+  };
+}
+
+/**
+ * Authenticated, record-linked attachment download proxy.
+ * Never serves arbitrary caller-supplied Drive fileIds without verifying RBAC,
+ * department scope, and linkage to an authorized Bill or Purchase Request.
+ */
+function getPurchaseAttachmentForUser(userProfile, payload) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
+
+  payload = payload || {};
+  var entityType = purchaseTrim_(payload.entityType).toUpperCase();
+  var entityId = purchaseTrim_(payload.entityId || payload.billId || payload.prId);
+  var attachmentKind = purchaseTrim_(payload.attachmentKind || payload.kind || entityType).toUpperCase();
+  var requestedFileId = purchaseTrim_(payload.fileId || payload.attachmentFileId);
+
+  if ((entityType !== 'BILL' && entityType !== 'PR') || !entityId) {
+    return errorResponse('INVALID_INPUT', 'Attachment download requires a valid entityType (BILL or PR) and entityId.');
+  }
+  if (entityId.indexOf('DEMO-') === 0) {
+    return errorResponse('DEMO_ISOLATED', 'Demo Sample fixtures have no downloadable live Drive files.');
+  }
+
+  var isFinance = canAccessPurchaseFinance_(userProfile);
+  var expectedFileId = '';
+  var expectedFileName = '';
+
+  if (entityType === 'BILL') {
+    var billDeskErr = enforcePurchaseBillsDeskAccess_(userProfile);
+    if (billDeskErr) return billDeskErr;
+    var deskDept = isFinance ? '' : getPurchaseDeskDepartmentScope_(userProfile);
+    if (!isFinance && !deskDept) {
+      return errorResponse('FORBIDDEN', 'Purchase Desk account requires an assigned department scope.');
+    }
+    var bills = loadAllPurchaseBills_();
+    var targetBill = null;
+    for (var bi = 0; bi < bills.length; bi++) {
+      if (bills[bi] && bills[bi].billId === entityId) { targetBill = bills[bi]; break; }
+    }
+    if (!targetBill) return errorResponse('NOT_FOUND', 'Purchase Bill "' + entityId + '" was not found.');
+    if (!isFinance && targetBill.department !== deskDept) {
+      return errorResponse('FORBIDDEN', 'You cannot download attachments for another department\'s Purchase Bill.');
+    }
+    if (attachmentKind === 'GST' || attachmentKind === 'GST_CERT') {
+      expectedFileId = extractDriveFileIdFromRef_(targetBill.gstCertificateFileId, targetBill.gstCertificateUrl);
+      expectedFileName = targetBill.gstCertificateName || 'gst-certificate.pdf';
+    } else if (attachmentKind === 'MSME' || attachmentKind === 'MSME_CERT') {
+      expectedFileId = extractDriveFileIdFromRef_(targetBill.msmeCertificateFileId, targetBill.msmeCertificateUrl);
+      expectedFileName = targetBill.msmeCertificateName || 'msme-certificate.pdf';
+    } else {
+      expectedFileId = extractDriveFileIdFromRef_(targetBill.attachmentFileId, targetBill.attachmentUrl || targetBill.webLink);
+      expectedFileName = targetBill.attachmentName || 'bill-attachment.pdf';
+    }
+  } else {
+    var prErr = (typeof enforcePurchaseRequestsAccess === 'function')
+      ? enforcePurchaseRequestsAccess(userProfile)
+      : enforceAuth(userProfile);
+    if (prErr) return prErr;
+    var prDept = isFinance ? '' : validatePurchaseDepartmentKey_(userProfile.division);
+    if (!isFinance && !prDept) {
+      return errorResponse('FORBIDDEN', 'Your account has no authorized department for Purchase Requests.');
+    }
+    var prs = loadAllPurchaseRequests_();
+    var targetPr = null;
+    for (var pi = 0; pi < prs.length; pi++) {
+      if (prs[pi] && prs[pi].prId === entityId) { targetPr = prs[pi]; break; }
+    }
+    if (!targetPr) return errorResponse('NOT_FOUND', 'Purchase Request "' + entityId + '" was not found.');
+    if (!isFinance && targetPr.department !== prDept) {
+      return errorResponse('FORBIDDEN', 'You cannot download attachments for another department\'s Purchase Request.');
+    }
+    expectedFileId = extractDriveFileIdFromRef_(targetPr.attachmentFileId, targetPr.attachmentUrl);
+    expectedFileName = targetPr.attachmentName || 'pr-attachment.pdf';
+  }
+
+  if (!expectedFileId) {
+    return errorResponse('ATTACHMENT_NOT_FOUND', 'No Drive attachment is linked to this ' + entityType + ' record.');
+  }
+  if (requestedFileId && requestedFileId !== expectedFileId) {
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'RBAC',
+        eventType: 'ATTACHMENT_ACCESS_DENIED',
+        severity: 'HIGH',
+        outcome: 'DENIED',
+        actor: userProfile.email,
+        actorKnown: true,
+        actorRole: userProfile.role,
+        division: userProfile.division || '',
+        targetEntity: 'PURCHASE_ATTACHMENT',
+        resourceId: entityType + ':' + entityId,
+        summary: 'Blocked attachment fileId mismatch probe on ' + entityType + ' ' + entityId + '.'
+      });
+    }
+    return errorResponse('FORBIDDEN', 'Requested file ID does not match the attachment linked to ' + entityId + '.');
+  }
+  if (typeof DriveApp === 'undefined') {
+    return errorResponse('DRIVE_UNAVAILABLE', 'Google Drive service is unavailable in this environment.');
+  }
+
+  var file = null;
+  try {
+    file = DriveApp.getFileById(expectedFileId);
+  } catch (eGet) {
+    return errorResponse('ATTACHMENT_NOT_FOUND', 'Linked Drive attachment could not be retrieved.');
+  }
+  if (!file) {
+    return errorResponse('ATTACHMENT_NOT_FOUND', 'Linked Drive attachment was not found.');
+  }
+
+  var policy = getPurchasePolicyConfig();
+  if (policy && policy.attachmentsFolderId) {
+    var inFolder = false;
+    if (typeof file.getParents === 'function') {
+      var parents = file.getParents();
+      while (parents && typeof parents.hasNext === 'function' && parents.hasNext()) {
+        var par = parents.next();
+        if (par && typeof par.getId === 'function' && String(par.getId()) === String(policy.attachmentsFolderId)) {
+          inFolder = true;
+          break;
+        }
+      }
+      if (!inFolder) {
+        return errorResponse('FORBIDDEN', 'Attachment is outside the designated Purchase Attachments Drive folder.');
+      }
+    } else {
+      var metaRec = getPurchaseAttachmentMetaMap_()[expectedFileId];
+      if (!metaRec || String(metaRec.folderId || '') !== String(policy.attachmentsFolderId)) {
+        return errorResponse('FORBIDDEN', 'Attachment folder provenance could not be verified.');
+      }
+    }
+  }
+
+  var blob = file.getBlob();
+  var bytes = blob ? blob.getBytes() : [];
+  if (bytes && bytes.length > 10 * 1024 * 1024) {
+    return errorResponse('FILE_TOO_LARGE', 'Attachment exceeds maximum authenticated download size (10 MB).');
+  }
+  if (typeof recordSecurityEvent_ === 'function') {
+    recordSecurityEvent_({
+      category: 'DATA_ACCESS',
+      eventType: 'ATTACHMENT_ACCESSED',
+      severity: 'INFO',
+      outcome: 'SUCCESS',
+      actor: userProfile.email,
+      actorKnown: true,
+      actorRole: userProfile.role,
+      division: userProfile.division || '',
+      targetEntity: 'PURCHASE_ATTACHMENT',
+      resourceId: entityType + ':' + entityId + ':' + attachmentKind,
+      summary: 'Authenticated download of ' + attachmentKind + ' attachment for ' + entityType + ' ' + entityId + '.'
+    });
+  }
+  return {
+    ok: true,
+    data: {
+      entityType: entityType,
+      entityId: entityId,
+      attachmentKind: attachmentKind,
+      fileName: (typeof file.getName === 'function' ? file.getName() : '') || expectedFileName || 'attachment.pdf',
+      mimeType: (blob && typeof blob.getContentType === 'function' ? blob.getContentType() : '') || 'application/pdf',
+      base64Data: Utilities.base64Encode(bytes || [])
     }
   };
 }
@@ -3377,6 +4375,12 @@ function uploadPurchaseAttachmentForUser(userProfile, payload) {
 function buildPurchaseBillsCsvForUser(userProfile) {
   var authErr = enforcePurchaseBillsDeskAccess_(userProfile);
   if (authErr) return authErr;
+
+  var isFinanceApprover = canAccessPurchaseFinance_(userProfile);
+  var deskDept = isFinanceApprover ? '' : getPurchaseDeskDepartmentScope_(userProfile);
+  if (!isFinanceApprover && !deskDept) {
+    return errorResponse('FORBIDDEN', 'Purchase Desk account requires an assigned department scope.');
+  }
 
   var res = getPurchaseBillsWorkspaceData(userProfile);
   if (!res.ok) return res;
@@ -3388,6 +4392,62 @@ function buildPurchaseBillsCsvForUser(userProfile) {
     return '"' + s.replace(/"/g, '""') + '"';
   };
 
+  var bills = res.data.bills || [];
+  if (!isFinanceApprover) {
+    // Redacted, department-scoped operational CSV for Purchase Desk:
+    // excludes payment/settlement fields, bank references, variance approval internals, audit logs, and other departments.
+    var deskBills = bills.filter(function(b) { return b && b.department === deskDept; });
+    var deskLines = [[
+      'Bill_Number', 'Customer_Name', 'Mode', 'Category', 'Department', 'Supplier_Name',
+      'Supplier_GST_Number', 'GST_Certificate_URL', 'MSME_Certificate_URL', 'Web_Link',
+      'PO_Ref', 'PR_ID', 'Purchase_Date', 'Finance_Date', 'Due_Date',
+      'Currency', 'Base_Amount', 'Tax_Amount', 'Total_Amount',
+      'Approval_Status', 'Review_Status'
+    ].map(esc).join(',')];
+
+    for (var di = 0; di < deskBills.length; di++) {
+      var db = deskBills[di];
+      var deskWebSafe = redactDriveAttachmentUrl_(db.webLink || db.attachmentUrl || '');
+      deskLines.push([
+        db.billNumber, db.customerName || '', db.billMode, db.category, db.department, db.supplierName,
+        db.supplierGstNumber || '',
+        db.gstCertificateFileId ? ('[Protected Drive File: ' + db.gstCertificateFileId + ']') : '',
+        db.msmeCertificateFileId ? ('[Protected Drive File: ' + db.msmeCertificateFileId + ']') : '',
+        deskWebSafe || (db.attachmentFileId ? ('[Protected Drive File: ' + db.attachmentFileId + ']') : ''),
+        db.poRef || '', db.prId || '', db.purchaseDate || '', db.financeDate || '', db.dueDate || '',
+        db.currency || 'INR', db.baseAmount || 0, db.taxAmount || 0, db.totalAmount || 0,
+        db.approvalStatus || '', db.reviewStatus || 'VERIFIED'
+      ].map(esc).join(','));
+    }
+
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'EXPORT',
+        eventType: 'FINANCIAL_CSV_EXPORT',
+        severity: 'INFO',
+        outcome: 'SUCCESS',
+        actor: userProfile.email,
+        actorKnown: true,
+        actorRole: userProfile.role,
+        division: userProfile.division || '',
+        targetEntity: 'PURCHASE_BILLS_CSV',
+        resourceId: deskDept,
+        summary: 'Exported department-redacted Purchase Bills CSV for ' + deskDept + ' (' + deskBills.length + ' rows).',
+        meta: { exportMode: 'PURCHASE_DESK_OPERATIONAL_REDACTED', departmentScope: deskDept, rowCount: deskBills.length }
+      });
+    }
+
+    return {
+      ok: true,
+      data: {
+        exportMode: 'PURCHASE_DESK_OPERATIONAL_REDACTED',
+        departmentScope: deskDept,
+        filename: 'purchase_bills_' + deskDept.toLowerCase() + '_operational_' + purchaseTodayIso_() + '.csv',
+        csvContent: deskLines.join('\n')
+      }
+    };
+  }
+
   var lines = [[
     'Bill_Number', 'Customer_Name', 'Mode', 'Category', 'Department', 'Supplier_Name',
     'Supplier_GST_Number', 'GST_Certificate_URL', 'MSME_Certificate_URL', 'Web_Link',
@@ -3397,12 +4457,15 @@ function buildPurchaseBillsCsvForUser(userProfile) {
     'Review_Status', 'Settlement_Mode', 'Settlement_Ref', 'Variance_Approved'
   ].map(esc).join(',')];
 
-  var bills = res.data.bills || [];
   for (var i = 0; i < bills.length; i++) {
     var b = bills[i];
+    var finWebSafe = redactDriveAttachmentUrl_(b.webLink || b.attachmentUrl || '');
     lines.push([
       b.billNumber, b.customerName || '', b.billMode, b.category, b.department, b.supplierName,
-      b.supplierGstNumber || '', b.gstCertificateUrl || '', b.msmeCertificateUrl || '', b.webLink || b.attachmentUrl || '',
+      b.supplierGstNumber || '',
+      b.gstCertificateFileId ? ('[Protected Drive File: ' + b.gstCertificateFileId + ']') : '',
+      b.msmeCertificateFileId ? ('[Protected Drive File: ' + b.msmeCertificateFileId + ']') : '',
+      finWebSafe || (b.attachmentFileId ? ('[Protected Drive File: ' + b.attachmentFileId + ']') : ''),
       b.poRef, b.prId, b.purchaseDate || '', b.financeDate || '', b.creditDueDate || b.dueDate || '',
       b.currency, b.baseAmount, b.taxAmount, b.totalAmount, b.paidAmount, b.balanceDue,
       b.approvalStatus, b.paymentStatus, b.supplierBillStatus || 'Open', b.creditPeriodDays || '',
@@ -3411,9 +4474,28 @@ function buildPurchaseBillsCsvForUser(userProfile) {
     ].map(esc).join(','));
   }
 
+  if (typeof recordSecurityEvent_ === 'function') {
+    recordSecurityEvent_({
+      category: 'EXPORT',
+      eventType: 'FINANCIAL_CSV_EXPORT',
+      severity: 'HIGH',
+      outcome: 'SUCCESS',
+      actor: userProfile.email,
+      actorKnown: true,
+      actorRole: userProfile.role,
+      division: userProfile.division || '',
+      targetEntity: 'PURCHASE_BILLS_CSV',
+      resourceId: 'ALL',
+      summary: 'Exported Finance ledger Purchase Bills CSV (' + bills.length + ' rows).',
+      meta: { exportMode: 'FINANCE_LEDGER', departmentScope: 'ALL', rowCount: bills.length }
+    });
+  }
+
   return {
     ok: true,
     data: {
+      exportMode: 'FINANCE_LEDGER',
+      departmentScope: 'ALL',
       filename: 'purchase_bills_ledger_' + purchaseTodayIso_() + '.csv',
       csvContent: lines.join('\n')
     }
@@ -3436,6 +4518,38 @@ function correctPurchaseBillOcrFieldForUser(userProfile, payload) {
 
   if (!entityId || !fieldKey || !reviewNote) {
     return errorResponse('INVALID_INPUT', 'Entity ID, uncertain field key, and Finance audit review note are required.');
+  }
+  var allowedOcrFields = [
+    'billNumber', 'billDate', 'dueDate', 'purchaseDate', 'financeDate',
+    'supplierName', 'customerName', 'supplierGstNumber', 'department', 'notes',
+    'ocr_engine', 'ocr_verification', 'qty_mismatch', 'po_variance', 'po_number',
+    'gst_no', 'multiple_gstins', 'msme_no', 'rcm_tax', 'taxable_amount', 'bill_date',
+    'gstCertificateUrl', 'msmeCertificateUrl'
+  ];
+  if (allowedOcrFields.indexOf(fieldKey) === -1) {
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'RBAC',
+        eventType: 'TAMPERING_REJECTED',
+        severity: 'HIGH',
+        outcome: 'DENIED',
+        actor: userProfile.email,
+        actorKnown: true,
+        actorRole: userProfile.role,
+        division: userProfile.division || '',
+        targetEntity: 'PURCHASE_OCR_CORRECTION',
+        resourceId: entityId,
+        summary: 'Blocked OCR field tampering targeting protected field ' + fieldKey + '.'
+      });
+    }
+    return errorResponse('PAYLOAD_TAMPERING_DETECTED', 'OCR review cannot target protected financial, approval, or system field "' + fieldKey + '".');
+  }
+  if (typeof validateFreeTextFields_ === 'function') {
+    var ocrTxtErr = validateFreeTextFields_([
+      [correctedVal, 'Corrected value', 500, true],
+      [reviewNote, 'Audit review note', 1000, true]
+    ]);
+    if (ocrTxtErr) return ocrTxtErr;
   }
 
   var confirmedDept = '';
@@ -3585,7 +4699,10 @@ function correctPurchaseBillOcrFieldForUser(userProfile, payload) {
     updated.updatedBy = userProfile.email;
     updated.updatedAt = nowIso;
 
-    persistPurchaseBill_(updated, bills);
+    var decPersistRes = persistPurchaseBill_(updated, bills);
+    if (decPersistRes && !decPersistRes.ok) {
+      return decPersistRes.error;
+    }
     appendPurchaseAuditEvent_(userProfile, 'BILL', updated.billId, 'OCR_FIELD_REVIEWED',
       prevReview, updated.reviewStatus, updated.totalAmount, fieldKey,
       'Field "' + fieldKey + '" reviewed (' + (confirmedDept || correctedVal || 'confirmed') + '; approval status remains ' + updated.approvalStatus + '): ' + reviewNote);
@@ -3593,7 +4710,7 @@ function correctPurchaseBillOcrFieldForUser(userProfile, payload) {
     return {
       ok: true,
       isDemoRecord: false,
-      data: updated,
+      data: sanitizePurchaseAttachmentFieldsForClient_(updated),
       message: 'Saved OCR review for ' + updated.billId + ' (bill remains ' + updated.approvalStatus + ' until Finance approval).'
     };
   } finally {
@@ -3602,7 +4719,9 @@ function correctPurchaseBillOcrFieldForUser(userProfile, payload) {
 }
 
 function resetPurchaseDemoOverridesForUser(userProfile) {
-  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  var authErr = (typeof enforceFinancePolicyAdminAccess === 'function')
+    ? enforceFinancePolicyAdminAccess(userProfile, 'demo sample override reset')
+    : enforcePurchaseFinanceAccess_(userProfile);
   if (authErr) return authErr;
 
   PropertiesService.getScriptProperties().deleteProperty(PROP_KEYS.PURCHASE_DEMO_OVERRIDES);
@@ -3626,6 +4745,12 @@ var PURCHASE_IMPORT_ALLOWED_TARGETS = [
 function attachPurchaseBillCertificateForUser(userProfile, payload) {
   var authErr = enforcePurchaseBillsDeskAccess_(userProfile);
   if (authErr) return authErr;
+
+  var isFinanceApprover = canAccessPurchaseFinance_(userProfile);
+  var deskDept = isFinanceApprover ? '' : getPurchaseDeskDepartmentScope_(userProfile);
+  if (!isFinanceApprover && !deskDept) {
+    return errorResponse('FORBIDDEN', 'Purchase Desk account requires an assigned department scope.');
+  }
 
   payload = payload || {};
   var billId = purchaseTrim_(payload.billId);
@@ -3652,6 +4777,20 @@ function attachPurchaseBillCertificateForUser(userProfile, payload) {
       if (bills[i].billId === billId) { target = bills[i]; break; }
     }
     if (!target) return errorResponse('NOT_FOUND', 'Purchase Bill "' + billId + '" not found.');
+    var expectedPayUpdatedAt = purchaseTrim_(payload.expectedUpdatedAt);
+    if (expectedPayUpdatedAt && target.updatedAt && String(target.updatedAt) !== expectedPayUpdatedAt) {
+      return errorResponse('CONCURRENT_MODIFICATION', 'Purchase Bill "' + billId + '" was updated by another user. Please refresh and retry.');
+    }
+    if (!isFinanceApprover) {
+      if (target.department !== deskDept) {
+        return errorResponse('FORBIDDEN', 'Purchase Desk users can only attach certificates to bills in their own department (' + deskDept + ').');
+      }
+      var certBillOwner = purchaseTrim_(target.createdBy || target.enteredBy).toLowerCase();
+      var certActor = purchaseTrim_(userProfile.email).toLowerCase();
+      if (certBillOwner && certActor && certBillOwner !== certActor) {
+        return errorResponse('FORBIDDEN', 'Purchase Desk users can only attach certificates to bills they created.');
+      }
+    }
     var appSt = getEffectiveBillApprovalStatus_(target);
     var paySt = getEffectiveBillPaymentStatus_(target);
     if (target.recordState === 'LOCKED_APPROVED' || target.recordState === 'LOCKED_PAID' ||
@@ -3659,6 +4798,15 @@ function attachPurchaseBillCertificateForUser(userProfile, payload) {
         appSt === 'Rejected' || appSt === 'Reversed' || paySt === 'Paid' || paySt === 'Partially Paid') {
       return errorResponse('RECORD_LOCKED_CORRECTION_REQUIRED', 'Locked/Approved/Paid bills cannot be silently modified. Use Reversal / Correction.');
     }
+
+    var certAllowedAttIds = [
+      target.attachmentFileId || extractDriveFileIdFromRef_('', target.attachmentUrl),
+      target.gstCertificateFileId || extractDriveFileIdFromRef_('', target.gstCertificateUrl),
+      target.msmeCertificateFileId || extractDriveFileIdFromRef_('', target.msmeCertificateUrl)
+    ].filter(Boolean);
+    var certAttOwnerErr = verifyAttachmentLinkOwnership_(
+      attRes.attachmentFileId, userProfile, target.department, 'BILL', target.billId, certAllowedAttIds, bills, loadAllPurchaseRequests_());
+    if (certAttOwnerErr) return certAttOwnerErr;
 
     var updated = JSON.parse(JSON.stringify(target));
     var nowIso = purchaseNowIso_();
@@ -3677,14 +4825,18 @@ function attachPurchaseBillCertificateForUser(userProfile, payload) {
     updated.updatedBy = userProfile.email;
     updated.updatedAt = nowIso;
 
-    persistPurchaseBill_(updated, bills);
+    var decPersistRes = persistPurchaseBill_(updated, bills);
+    if (decPersistRes && !decPersistRes.ok) {
+      return decPersistRes.error;
+    }
+    bindAttachmentMetaToRecord_([attRes.attachmentFileId], 'BILL', updated.billId, updated.department);
     appendPurchaseAuditEvent_(userProfile, 'BILL', updated.billId, 'BILL_CERTIFICATE_ATTACHED',
       appSt, appSt, updated.totalAmount, certKind,
-      'Attached ' + certKind + ' Certificate PDF (' + (attRes.attachmentName || attRes.attachmentUrl) + ').');
+      'Attached ' + certKind + ' Certificate PDF (' + (attRes.attachmentName || attRes.attachmentFileId || 'Drive File') + ').');
 
     return {
       ok: true,
-      data: updated,
+      data: isFinanceApprover ? sanitizePurchaseAttachmentFieldsForClient_(updated) : sanitizePurchaseBillForDeskUser_(updated),
       message: 'Attached ' + certKind + ' Certificate PDF to bill ' + updated.billNumber + '.'
     };
   } finally {
@@ -3693,7 +4845,14 @@ function attachPurchaseBillCertificateForUser(userProfile, payload) {
 }
 
 function parseCsvToMatrix_(csvText) {
-  var text = String(csvText || '').replace(/^\uFEFF/, '');
+  var rawText = String(csvText === null || csvText === undefined ? '' : csvText);
+  if (rawText.length > 2000000) {
+    throw new Error('Malformed CSV: text exceeds maximum 2,000,000 character safety limit.');
+  }
+  if (typeof KTPL_CONTROL_CHARS_RE !== 'undefined' && KTPL_CONTROL_CHARS_RE.test(rawText)) {
+    throw new Error('Malformed CSV: contains unsupported binary or NUL control characters.');
+  }
+  var text = rawText.replace(/^\uFEFF/, '');
   var rows = [];
   var row = [];
   var field = '';
@@ -3712,22 +4871,37 @@ function parseCsvToMatrix_(csvText) {
         field += ch;
       }
     } else if (ch === '"') {
+      if (field.length > 0) {
+        throw new Error('Malformed CSV: unexpected quote inside unquoted field.');
+      }
       inQuotes = true;
     } else if (ch === ',') {
       row.push(field);
+      if (row.length > 100) {
+        throw new Error('Malformed CSV: row exceeds maximum 100 column limit.');
+      }
       field = '';
     } else if (ch === '\r' || ch === '\n') {
       if (ch === '\r' && i + 1 < text.length && text.charAt(i + 1) === '\n') i++;
       row.push(field);
       rows.push(row);
+      if (rows.length > 5000) {
+        throw new Error('Malformed CSV: file exceeds maximum 5,000 row limit.');
+      }
       row = [];
       field = '';
     } else {
       field += ch;
     }
   }
+  if (inQuotes) {
+    throw new Error('Malformed CSV: unterminated quoted field.');
+  }
   if (field !== '' || row.length > 0) {
     row.push(field);
+    if (row.length > 100) {
+      throw new Error('Malformed CSV: row exceeds maximum 100 column limit.');
+    }
     rows.push(row);
   }
   return rows.filter(function(r) {
@@ -3766,11 +4940,35 @@ function collectXmlElementText_(el) {
   return out;
 }
 
+function parseSafeXlsxXml_(xmlStr, label) {
+  var txt = String(xmlStr || '');
+  if (txt.length > 2500000) {
+    throw new Error('Malformed .xlsx: ' + (label || 'XML part') + ' exceeds safe size limit.');
+  }
+  if (/<!\s*(?:DOCTYPE|ENTITY)/i.test(txt)) {
+    throw new Error('Malformed .xlsx: unsafe DOCTYPE/ENTITY XML declaration rejected.');
+  }
+  try {
+    return XmlService.parse(txt);
+  } catch (eXml) {
+    throw new Error('Malformed .xlsx: invalid XML in ' + (label || 'workbook') + '.');
+  }
+}
+
 function parseXlsxBlobToMatrix_(blob) {
+  if (!blob) throw new Error('Malformed .xlsx: empty upload blob.');
   if (typeof Utilities === 'undefined' || typeof Utilities.unzip !== 'function' || typeof XmlService === 'undefined') {
     throw new Error('Excel (.xlsx) unzip/XML parser is unavailable in this runtime.');
   }
-  var entries = Utilities.unzip(blob);
+  var entries;
+  try {
+    entries = Utilities.unzip(blob);
+  } catch (eZip) {
+    throw new Error('Malformed .xlsx: corrupted ZIP archive.');
+  }
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 100) {
+    throw new Error('Malformed .xlsx: archive entry count invalid.');
+  }
   var byName = {};
   for (var i = 0; i < entries.length; i++) {
     byName[entries[i].getName()] = entries[i];
@@ -3778,7 +4976,7 @@ function parseXlsxBlobToMatrix_(blob) {
 
   var sharedStrings = [];
   if (byName['xl/sharedStrings.xml']) {
-    var ssDoc = XmlService.parse(byName['xl/sharedStrings.xml'].getDataAsString('UTF-8'));
+    var ssDoc = parseSafeXlsxXml_(byName['xl/sharedStrings.xml'].getDataAsString('UTF-8'), 'sharedStrings.xml');
     var ssChildren = ssDoc.getRootElement().getChildren();
     for (var sIdx = 0; sIdx < ssChildren.length; sIdx++) {
       sharedStrings.push(collectXmlElementText_(ssChildren[sIdx]));
@@ -3789,7 +4987,7 @@ function parseXlsxBlobToMatrix_(blob) {
   var builtinDateIds = { 14:1, 15:1, 16:1, 17:1, 18:1, 19:1, 20:1, 21:1, 22:1, 27:1, 28:1, 29:1, 30:1, 36:1, 45:1, 46:1, 47:1, 50:1, 57:1 };
   if (byName['xl/styles.xml']) {
     try {
-      var stDoc = XmlService.parse(byName['xl/styles.xml'].getDataAsString('UTF-8'));
+      var stDoc = parseSafeXlsxXml_(byName['xl/styles.xml'].getDataAsString('UTF-8'), 'styles.xml');
       var stRoot = stDoc.getRootElement();
       var customDateFmts = {};
       var stChildren = stRoot.getChildren();
@@ -3820,7 +5018,9 @@ function parseXlsxBlobToMatrix_(blob) {
           }
         }
       }
-    } catch (eStyle) {}
+    } catch (eStyle) {
+      if (eStyle && String(eStyle.message || '').indexOf('Malformed .xlsx:') === 0) throw eStyle;
+    }
   }
 
   var sheetEntry = byName['xl/worksheets/sheet1.xml'];
@@ -3835,7 +5035,7 @@ function parseXlsxBlobToMatrix_(blob) {
   }
   if (!sheetEntry) throw new Error('No worksheet found inside .xlsx workbook.');
 
-  var wsDoc = XmlService.parse(sheetEntry.getDataAsString('UTF-8'));
+  var wsDoc = parseSafeXlsxXml_(sheetEntry.getDataAsString('UTF-8'), 'worksheet XML');
   var wsRoot = wsDoc.getRootElement();
   var sheetData = null;
   var wsChildren = wsRoot.getChildren();
@@ -3846,6 +5046,9 @@ function parseXlsxBlobToMatrix_(blob) {
 
   var matrix = [];
   var rowEls = sheetData.getChildren();
+  if (rowEls.length > 5000) {
+    throw new Error('Malformed .xlsx: worksheet exceeds maximum 5,000 row safety limit.');
+  }
   for (var ri = 0; ri < rowEls.length; ri++) {
     var rowOut = [];
     var cEls = rowEls[ri].getChildren();
@@ -3854,8 +5057,12 @@ function parseXlsxBlobToMatrix_(blob) {
       var refAttr = cEl.getAttribute('r');
       var colIdx = rowOut.length;
       if (refAttr) {
-        var mRef = /^([A-Z]+)\d+$/i.exec(refAttr.getValue());
-        if (mRef) colIdx = excelColLettersToIndex_(mRef[1].toUpperCase());
+        var mRef = /^([A-Z]{1,3})\d{1,6}$/i.exec(refAttr.getValue());
+        if (!mRef) throw new Error('Malformed .xlsx: invalid cell reference coordinate.');
+        colIdx = excelColLettersToIndex_(mRef[1].toUpperCase());
+      }
+      if (colIdx > 100) {
+        throw new Error('Malformed .xlsx: column coordinate exceeds safe 100-column limit.');
       }
       while (rowOut.length <= colIdx) rowOut.push('');
 
@@ -4268,7 +5475,7 @@ function parsePurchasePdfToReviewPayload_(ocrText, fileName, attachmentMeta, pdf
 
   return {
     detectedRole: detectedRole,
-    candidate: candidate,
+    candidate: sanitizePurchaseAttachmentFieldsForClient_(candidate),
     uncertainFields: uncertainFields,
     duplicateBillId: dupMatch ? dupMatch.billId : '',
     duplicateWarning: dupMatch ? ('Potential duplicate of existing bill ' + dupMatch.billNumber + ' (' + dupMatch.supplierName + ').') : '',
@@ -4280,6 +5487,12 @@ function parsePurchasePdfToReviewPayload_(ocrText, fileName, attachmentMeta, pdf
 function previewPurchaseBillImportForUser(userProfile, payload) {
   var authErr = enforcePurchaseBillsDeskAccess_(userProfile);
   if (authErr) return authErr;
+
+  var isFinanceApprover = canAccessPurchaseFinance_(userProfile);
+  var deskDept = isFinanceApprover ? '' : getPurchaseDeskDepartmentScope_(userProfile);
+  if (!isFinanceApprover && !deskDept) {
+    return errorResponse('FORBIDDEN', 'Purchase Desk account requires an assigned department scope.');
+  }
 
   payload = payload || {};
   var fileName = purchaseTrim_(payload.fileName);
@@ -4339,6 +5552,12 @@ function previewPurchaseBillImportForUser(userProfile, payload) {
         fileName: fileName,
         pdfPreview: parsedPdf,
         editableBills: bills.filter(function(b) {
+          if (!isFinanceApprover) {
+            if (b.department !== deskDept) return false;
+            var bOwn = purchaseTrim_(b.createdBy || b.enteredBy).toLowerCase();
+            var bAct = purchaseTrim_(userProfile.email).toLowerCase();
+            if (bOwn && bAct && bOwn !== bAct) return false;
+          }
           var appSt = getEffectiveBillApprovalStatus_(b);
           var paySt = getEffectiveBillPaymentStatus_(b);
           return b.recordState !== 'LOCKED_APPROVED' && b.recordState !== 'LOCKED_PAID' &&
@@ -4355,15 +5574,23 @@ function previewPurchaseBillImportForUser(userProfile, payload) {
 
   var matrix = Array.isArray(payload.matrix) ? payload.matrix : null;
   if (!matrix) {
-    if (payload.csvText) {
-      matrix = parseCsvToMatrix_(payload.csvText);
-    } else if (payload.base64Data) {
-      var bytes = Utilities.base64Decode(String(payload.base64Data));
-      if (bytes.length > 5 * 1024 * 1024) {
-        return errorResponse('FILE_TOO_LARGE', 'Uploaded file exceeds 5 MB limit.');
+    try {
+      if (payload.csvText !== undefined && payload.csvText !== null && String(payload.csvText) !== '') {
+        matrix = parseCsvToMatrix_(payload.csvText);
+      } else if (payload.base64Data) {
+        var b64Str = String(payload.base64Data);
+        if (b64Str.length > 7000000) {
+          return errorResponse('FILE_TOO_LARGE', 'Uploaded file exceeds 5 MB limit.');
+        }
+        var bytes = Utilities.base64Decode(b64Str);
+        if (bytes.length > 5 * 1024 * 1024) {
+          return errorResponse('FILE_TOO_LARGE', 'Uploaded file exceeds 5 MB limit.');
+        }
+        var blob = Utilities.newBlob(bytes, mimeType || (fileKind === 'CSV' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), fileName || ('upload.' + fileKind.toLowerCase()));
+        matrix = (fileKind === 'CSV') ? parseCsvToMatrix_(blob.getDataAsString('UTF-8')) : parseXlsxBlobToMatrix_(blob);
       }
-      var blob = Utilities.newBlob(bytes, mimeType || (fileKind === 'CSV' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), fileName || ('upload.' + fileKind.toLowerCase()));
-      matrix = (fileKind === 'CSV') ? parseCsvToMatrix_(blob.getDataAsString('UTF-8')) : parseXlsxBlobToMatrix_(blob);
+    } catch (eParse) {
+      return errorResponse('MALFORMED_IMPORT_FILE', (eParse && eParse.message) ? eParse.message : 'Unable to parse uploaded CSV or Excel file.');
     }
   }
 
@@ -4397,6 +5624,12 @@ function previewPurchaseBillImportForUser(userProfile, payload) {
     }
     var normalized = normalizeImportedBillPayload_(mappedRaw, catalogs, policy);
     var check = validateImportRowForPreview_(normalized, bills, batchKeys, catalogs);
+    if (!isFinanceApprover && normalized.department !== deskDept) {
+      check.status = 'FAILED';
+      check.errors = (check.errors || []).concat([
+        'Purchase Desk users can only import bills for their own department (' + deskDept + ').'
+      ]);
+    }
     if (check.status === 'READY') counts.readyCount++;
     else if (check.status === 'DUPLICATE') counts.duplicateCount++;
     else counts.failedCount++;
@@ -4434,6 +5667,10 @@ function confirmPurchaseBillImportForUser(userProfile, payload) {
   if (authErr) return authErr;
 
   var isFinanceApprover = canAccessPurchaseFinance_(userProfile);
+  var deskDept = isFinanceApprover ? '' : getPurchaseDeskDepartmentScope_(userProfile);
+  if (!isFinanceApprover && !deskDept) {
+    return errorResponse('FORBIDDEN', 'Purchase Desk account requires an assigned department scope.');
+  }
 
   payload = payload || {};
   if (payload.confirmImport !== true) {

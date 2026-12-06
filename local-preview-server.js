@@ -15,6 +15,7 @@ const GS_LOAD_ORDER = [
   'Config.gs',
   'BrandAssets.gs',
   'Authorization.gs',
+  'SecurityAudit.gs',
   'Auth.gs',
   'WorkbookRepository.gs',
   'Filters.gs',

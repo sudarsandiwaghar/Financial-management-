@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0c6122">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://script.google.com https://*.googleusercontent.com; script-src 'self' 'unsafe-inline' https://accounts.google.com https://apis.google.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; worker-src 'self' blob: https://cdnjs.cloudflare.com; connect-src 'self' https://accounts.google.com https://script.google.com https://*.googleusercontent.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self';">
+  <!-- Apps Script HtmlService serves included Stylesheet/JavaScript templates as inline blocks alongside its userCodeAppPanel runtime, so 'unsafe-inline' remains required for script-src/style-src; inline HTML on* attributes are eliminated separately in JS/HTML -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://script.google.com https://*.googleusercontent.com; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' https://script.google.com https://*.googleusercontent.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'self';">
   <meta name="description" content="KTPL Financial & Tooling Management Portal — Role-governed purchase requests, supplier bills, approvals, and plant division analytics for Karthigeya Toolroom Private Limited.">
   <title>KTPL Financial Management Portal | Karthigeya Toolroom Pvt. Ltd.</title>
 
@@ -48,7 +49,7 @@
     <!-- Sticky Top Header / Navigation Bar -->
     <header class="landing-topbar" id="landing-site-header">
       <div class="landing-topbar-inner">
-        <a class="landing-brand" href="#hero" onclick="event.preventDefault(); navigateToLanding();">
+        <a class="landing-brand" href="#hero" data-ktpl-action="nav-landing">
           <div class="landing-brand-icon">
             <img class="ktpl-brand-logo" src="<?!= getKtplLogoDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited official logo">
           </div>
@@ -67,7 +68,7 @@
         </nav>
 
         <div>
-          <button type="button" class="button button-primary button-sm" onclick="navigateToSignIn()">
+          <button type="button" class="button button-primary button-sm" data-ktpl-action="nav-signin">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
             <span>Sign In</span>
           </button>
@@ -104,7 +105,7 @@
         <div class="landing-process-grid">
           <div class="landing-step-card">
             <div class="landing-step-visual">
-              <img class="landing-step-img step-pos-1" src="<?!= getFinanceProcessImageDataUri('step1'); ?>" alt="Department user submitting a purchase request on a laptop" decoding="async" onerror="this.classList.add('is-broken');">
+              <img class="landing-step-img step-pos-1" src="<?!= getFinanceProcessImageDataUri('step1'); ?>" alt="Department user submitting a purchase request on a laptop" decoding="async">
             </div>
             <div class="landing-step-body">
               <span class="landing-step-badge">Step 1</span>
@@ -115,7 +116,7 @@
 
           <div class="landing-step-card">
             <div class="landing-step-visual">
-              <img class="landing-step-img step-pos-2" src="<?!= getFinanceProcessImageDataUri('step2'); ?>" alt="Finance reviewer inspecting purchase request details on a tablet" decoding="async" onerror="this.classList.add('is-broken');">
+              <img class="landing-step-img step-pos-2" src="<?!= getFinanceProcessImageDataUri('step2'); ?>" alt="Finance reviewer inspecting purchase request details on a tablet" decoding="async">
             </div>
             <div class="landing-step-body">
               <span class="landing-step-badge">Step 2</span>
@@ -126,7 +127,7 @@
 
           <div class="landing-step-card">
             <div class="landing-step-visual">
-              <img class="landing-step-img step-pos-3" src="<?!= getFinanceProcessImageDataUri('step3'); ?>" alt="Purchase order approval, supplier confirmation, and procurement file" decoding="async" onerror="this.classList.add('is-broken');">
+              <img class="landing-step-img step-pos-3" src="<?!= getFinanceProcessImageDataUri('step3'); ?>" alt="Purchase order approval, supplier confirmation, and procurement file" decoding="async">
             </div>
             <div class="landing-step-body">
               <span class="landing-step-badge">Step 3</span>
@@ -137,7 +138,7 @@
 
           <div class="landing-step-card">
             <div class="landing-step-visual">
-              <img class="landing-step-img step-pos-4" src="<?!= getFinanceProcessImageDataUri('step4'); ?>" alt="Finance reviewer checking a supplier tax invoice and supporting documents" decoding="async" onerror="this.classList.add('is-broken');">
+              <img class="landing-step-img step-pos-4" src="<?!= getFinanceProcessImageDataUri('step4'); ?>" alt="Finance reviewer checking a supplier tax invoice and supporting documents" decoding="async">
             </div>
             <div class="landing-step-body">
               <span class="landing-step-badge">Step 4</span>
@@ -148,7 +149,7 @@
 
           <div class="landing-step-card">
             <div class="landing-step-visual">
-              <img class="landing-step-img step-pos-5" src="<?!= getFinanceProcessImageDataUri('step5'); ?>" alt="Official bill review and digital signature approval screen" decoding="async" onerror="this.classList.add('is-broken');">
+              <img class="landing-step-img step-pos-5" src="<?!= getFinanceProcessImageDataUri('step5'); ?>" alt="Official bill review and digital signature approval screen" decoding="async">
             </div>
             <div class="landing-step-body">
               <span class="landing-step-badge">Step 5</span>
@@ -159,7 +160,7 @@
 
           <div class="landing-step-card">
             <div class="landing-step-visual">
-              <img class="landing-step-img step-pos-6" src="<?!= getFinanceProcessImageDataUri('step6'); ?>" alt="Payment disbursement and general ledger reconciliation workflow" decoding="async" onerror="this.classList.add('is-broken');">
+              <img class="landing-step-img step-pos-6" src="<?!= getFinanceProcessImageDataUri('step6'); ?>" alt="Payment disbursement and general ledger reconciliation workflow" decoding="async">
             </div>
             <div class="landing-step-body">
               <span class="landing-step-badge">Step 6</span>
@@ -292,7 +293,7 @@
             <p style="font-size:13px;color:var(--slate);line-height:1.55;margin-bottom:12px;">
               Authorized KTPL personnel can sign in with their assigned credentials to access live Google Sheets divisions and finance workflows.
             </p>
-            <button type="button" class="button button-primary button-sm" onclick="navigateToSignIn()">Sign In to Portal</button>
+            <button type="button" class="button button-primary button-sm" data-ktpl-action="nav-signin">Sign In to Portal</button>
           </div>
         </div>
 
@@ -308,7 +309,7 @@
        ══════════════════════════════════════════════════════════════════════════ -->
   <div id="view-auth-signin" class="auth-signin-view" style="display:none;">
     <div class="auth-top-nav">
-      <button type="button" class="auth-back-btn" onclick="navigateToLanding()">
+      <button type="button" class="auth-back-btn" data-ktpl-action="nav-landing">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;"><polyline points="15 18 9 12 15 6"/></svg>
         <span>Back to Overview</span>
       </button>
@@ -338,7 +339,7 @@
             </div>
 
             <!-- Explicit Typing Sign-In Form -->
-            <form id="signin-typing-form" onsubmit="event.preventDefault(); submitPasswordLogin();" style="text-align:left;">
+            <form id="signin-typing-form" data-ktpl-submit="submit-password-login" style="text-align:left;">
               <div class="form-group" style="margin-bottom:18px;">
                 <label for="signin-email">Username <span style="color:var(--crimson);font-weight:500;">*</span></label>
                 <div class="auth-input-wrap">
@@ -350,7 +351,7 @@
               <div class="form-group" style="margin-bottom:22px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;">
                   <label for="signin-password">Password <span style="color:var(--crimson);font-weight:500;">*</span></label>
-                  <button type="button" onclick="togglePasswordVisibility()" class="auth-pw-toggle" id="pw-toggle-btn">
+                  <button type="button" data-ktpl-action="toggle-pw-visibility" class="auth-pw-toggle" id="pw-toggle-btn">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:14px;height:14px;"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                     <span id="pw-toggle-label">Show</span>
                   </button>
@@ -428,7 +429,7 @@
       </p>
       <div style="display:inline-block;padding:5px 14px;background:var(--red-tint);color:var(--crimson);border:1px solid var(--red-border);border-radius:6px;font-family:var(--font-mono);font-size:12px;font-weight:700;margin-bottom:20px;" id="error-code">UNAUTHORIZED</div>
       <div>
-        <button class="button button-secondary" onclick="window.location.reload()">Retry Connection</button>
+        <button class="button button-secondary" data-ktpl-action="retry-reload">Retry Connection</button>
       </div>
     </div>
   </div>
@@ -439,14 +440,14 @@
   <div id="app-shell" class="app-shell" style="display:none;">
 
     <!-- Mobile Drawer Overlay Backdrop -->
-    <div id="sidebar-overlay" class="sidebar-overlay" onclick="closeMobileSidebar()"></div>
+    <div id="sidebar-overlay" class="sidebar-overlay" data-ktpl-action="close-mobile-sidebar"></div>
 
     <!-- ─── LEFT-SIDE NAVIGATION SIDEBAR ───────────────────────────────────── -->
     <aside id="app-sidebar" class="app-sidebar" aria-label="Main Navigation">
 
       <!-- Sidebar Top Brand Header -->
       <div class="sidebar-header">
-        <div class="sidebar-brand" onclick="navigateToDefaultHome()">
+        <div class="sidebar-brand" data-ktpl-action="nav-default-home">
           <div class="sidebar-brand-icon">
             <img class="ktpl-brand-logo" src="<?!= getKtplLogoDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited official logo">
           </div>
@@ -455,44 +456,44 @@
             <span class="sidebar-brand-sub">Karthigeya Toolroom Pvt. Ltd.</span>
           </div>
         </div>
-        <button class="sidebar-close-btn" id="sidebar-close-btn" aria-label="Close Sidebar" onclick="closeMobileSidebar()">✕</button>
+        <button class="sidebar-close-btn" id="sidebar-close-btn" aria-label="Close Sidebar" data-ktpl-action="close-mobile-sidebar">✕</button>
       </div>
 
       <!-- Navigation Links Container -->
       <nav class="sidebar-nav" id="sidebar-nav">
 
         <!-- Overview Link -->
-        <div class="sidebar-link active" id="nav-item-overview" onclick="navigateToOverview()">
+        <div class="sidebar-link active" id="nav-item-overview" data-ktpl-action="nav-overview">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg></span>
           <span class="sidebar-link-text">Overview</span>
         </div>
 
         <!-- Project & Cost Control Link -->
-        <div class="sidebar-link" id="nav-item-mould-costing" onclick="navigateToMouldCostingView()">
+        <div class="sidebar-link" id="nav-item-mould-costing" data-ktpl-action="nav-mould-costing">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="M12 12v9M12 12l8-4.5M12 12L4 7.5"/></svg></span>
           <span class="sidebar-link-text">Project Cost Control</span>
         </div>
 
         <!-- Finance-Only BOM & Costing Link -->
-        <div class="sidebar-link" id="nav-item-bom-costing" style="display:none;" onclick="navigateToBomCostingView()">
+        <div class="sidebar-link" id="nav-item-bom-costing" style="display:none;" data-ktpl-action="nav-bom-costing">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h6"/></svg></span>
           <span class="sidebar-link-text">BOM &amp; Costing</span>
         </div>
 
         <!-- Finance-Only Purchase Bills & PR Link -->
-        <div class="sidebar-link" id="nav-item-purchase-bills" style="display:none;" onclick="navigateToPurchaseBillsView()">
+        <div class="sidebar-link" id="nav-item-purchase-bills" style="display:none;" data-ktpl-action="nav-purchase-bills">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M14 2H6a2 2 0 0 0-2 2v16l3-2 3 2 3-2 3 2 2-1.3V8z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg></span>
           <span class="sidebar-link-text">Purchase Bills</span>
         </div>
 
         <!-- Finance-Only Approval Queues Link -->
-        <div class="sidebar-link" id="nav-item-finance-approvals" style="display:none;" onclick="navigateToFinanceApprovalsView()">
+        <div class="sidebar-link" id="nav-item-finance-approvals" style="display:none;" data-ktpl-action="nav-finance-approvals">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>
           <span class="sidebar-link-text">Finance Approvals</span>
         </div>
 
         <!-- Department-Scoped Purchase Requests Link -->
-        <div class="sidebar-link" id="nav-item-dept-pr" style="display:none;" onclick="navigateToDeptPrView()">
+        <div class="sidebar-link" id="nav-item-dept-pr" style="display:none;" data-ktpl-action="nav-dept-pr">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 12l2 2 4-4"/></svg></span>
           <span class="sidebar-link-text">Purchase Requests</span>
         </div>
@@ -505,21 +506,21 @@
 
         <!-- System & Tools Group -->
         <div class="sidebar-group-title" id="sidebar-admin-title" style="display:none;">Administration</div>
-        <div class="sidebar-link" id="nav-item-admin-users" style="display:none;" onclick="navigateToAdminUsersView()">
+        <div class="sidebar-link" id="nav-item-admin-users" style="display:none;" data-ktpl-action="nav-admin-users">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
           <span class="sidebar-link-text">User Assignments</span>
         </div>
 
         <div class="sidebar-group-title" id="sidebar-system-title">System</div>
-        <div class="sidebar-link" id="nav-item-audit" style="display:none;" onclick="navigateToAuditView()">
+        <div class="sidebar-link" id="nav-item-audit" style="display:none;" data-ktpl-action="nav-audit">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
           <span class="sidebar-link-text">Policy Audit</span>
         </div>
-        <div class="sidebar-link" id="nav-item-health" onclick="navigateToHealthView()">
+        <div class="sidebar-link" id="nav-item-health" data-ktpl-action="nav-health">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span>
           <span class="sidebar-link-text">System Health</span>
         </div>
-        <div class="sidebar-link" id="nav-item-signout" onclick="signOutToLanding()">
+        <div class="sidebar-link" id="nav-item-signout" data-ktpl-action="sign-out">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg></span>
           <span class="sidebar-link-text">Sign Out</span>
         </div>
@@ -540,10 +541,10 @@
       <!-- Sticky Top Bar -->
       <header class="app-topbar" id="app-topbar">
         <div class="topbar-left">
-          <button class="sidebar-toggle-btn" aria-label="Toggle Navigation Menu" onclick="openMobileSidebar()">
+          <button class="sidebar-toggle-btn" aria-label="Toggle Navigation Menu" data-ktpl-action="open-mobile-sidebar">
             <svg viewBox="0 0 24 24" fill="none" style="width:20px;height:20px;"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
           </button>
-          <div class="topbar-mobile-logo" onclick="navigateToDefaultHome()">
+          <div class="topbar-mobile-logo" data-ktpl-action="nav-default-home">
             <img class="ktpl-brand-logo" src="<?!= getKtplLogoDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited official logo">
           </div>
           <div class="topbar-breadcrumb" id="topbar-breadcrumb">
@@ -560,7 +561,7 @@
                     aria-expanded="false"
                     aria-controls="topbar-profile-menu"
                     aria-label="Signed-in user profile and permissions"
-                    onclick="toggleProfileMenu(event)">
+                    data-ktpl-action="toggle-profile-menu">
               <span class="status-dot" aria-hidden="true"></span>
               <span id="topbar-role-badge">Role</span>
               <svg class="profile-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
@@ -600,7 +601,7 @@
             </div>
           </div>
 
-          <button class="button button-secondary button-sm" onclick="refreshCurrentView()" title="Refresh latest data from Google Sheets" style="display:inline-flex;align-items:center;gap:6px;">
+          <button class="button button-secondary button-sm" data-ktpl-action="refresh-current-view" title="Refresh latest data from Google Sheets" style="display:inline-flex;align-items:center;gap:6px;">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
             <span>Sync Data</span>
           </button>
@@ -696,11 +697,11 @@
 
               <div class="overview-divisions-controls">
                 <div style="display:flex;gap:6px;flex-wrap:wrap;" id="overview-category-pills">
-                  <button type="button" class="filter-pill-tab active" onclick="setOverviewCategoryFilter('ALL', this)">All</button>
-                  <button type="button" class="filter-pill-tab" onclick="setOverviewCategoryFilter('MACHINING', this)">Machining</button>
-                  <button type="button" class="filter-pill-tab" onclick="setOverviewCategoryFilter('QUALITY', this)">Quality</button>
-                  <button type="button" class="filter-pill-tab" onclick="setOverviewCategoryFilter('SUPPLY', this)">Supply Chain</button>
-                  <button type="button" class="filter-pill-tab" onclick="setOverviewCategoryFilter('COMMERCIAL', this)">Commercial</button>
+                  <button type="button" class="filter-pill-tab active" data-ktpl-action="overview-category-filter" data-arg0="ALL">All</button>
+                  <button type="button" class="filter-pill-tab" data-ktpl-action="overview-category-filter" data-arg0="MACHINING">Machining</button>
+                  <button type="button" class="filter-pill-tab" data-ktpl-action="overview-category-filter" data-arg0="QUALITY">Quality</button>
+                  <button type="button" class="filter-pill-tab" data-ktpl-action="overview-category-filter" data-arg0="SUPPLY">Supply Chain</button>
+                  <button type="button" class="filter-pill-tab" data-ktpl-action="overview-category-filter" data-arg0="COMMERCIAL">Commercial</button>
                 </div>
               </div>
             </div>
@@ -819,7 +820,7 @@
               </p>
             </div>
             <div class="view-header-actions">
-              <button class="button button-primary button-sm" id="btn-run-audit" onclick="executeAuditTestSuite()" style="display:inline-flex;align-items:center;gap:6px;">
+              <button class="button button-primary button-sm" id="btn-run-audit" data-ktpl-action="run-audit" style="display:inline-flex;align-items:center;gap:6px;">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
                 <span>Run Full Policy Audit</span>
               </button>
@@ -880,7 +881,7 @@
               </p>
             </div>
             <div class="view-header-actions">
-              <button class="button button-secondary button-sm" onclick="loadHealthData()" style="display:inline-flex;align-items:center;gap:6px;">
+              <button class="button button-secondary button-sm" data-ktpl-action="load-health" style="display:inline-flex;align-items:center;gap:6px;">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
                 <span>Refresh Diagnostics</span>
               </button>
@@ -908,7 +909,7 @@
               </p>
             </div>
             <div class="view-header-actions">
-              <button class="button button-secondary button-sm" onclick="loadAdminUserAssignments()" style="display:inline-flex;align-items:center;gap:6px;">
+              <button class="button button-secondary button-sm" data-ktpl-action="load-admin-users" style="display:inline-flex;align-items:center;gap:6px;">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
                 <span>Refresh Assignments</span>
               </button>
@@ -928,7 +929,7 @@
               Map a real person's Google email address to their authorized manufacturing division. Generic placeholders remain inactive until real addresses are supplied.
             </p>
 
-            <form id="admin-user-assignment-form" onsubmit="event.preventDefault(); submitAdminUserAssignment();">
+            <form id="admin-user-assignment-form" data-ktpl-submit="submit-admin-user-assignment">
               <div class="admin-form-grid">
                 <!-- Field 1: Email Address -->
                 <div class="form-group">
@@ -987,7 +988,7 @@
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
                   <span>Save Assignment</span>
                 </button>
-                <button type="button" class="button button-secondary button-sm" onclick="resetAdminUserForm()">
+                <button type="button" class="button button-secondary button-sm" data-ktpl-action="reset-admin-form">
                   Clear Form
                 </button>
               </div>

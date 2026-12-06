@@ -2,6 +2,7 @@
 .env
 .env.*
 .clasprc.json
+.clasp.staging.json
 
 # Local preview server disposable state & test artifacts
 ktpl-local-backend-state.json

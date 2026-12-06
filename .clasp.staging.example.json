@@ -1,0 +1,17 @@
+{
+  "_comment": "Non-secret staging template. Copy locally to .clasp.staging.json (gitignored) with your Staging Apps Script ID; never overwrite production .clasp.json unintentionally.",
+  "scriptId": "<REPLACE_WITH_STAGING_APPS_SCRIPT_ID>",
+  "rootDir": "",
+  "scriptExtensions": [
+    ".js",
+    ".gs"
+  ],
+  "htmlExtensions": [
+    ".html"
+  ],
+  "jsonExtensions": [
+    ".json"
+  ],
+  "filePushOrder": [],
+  "skipSubdirectories": false
+}

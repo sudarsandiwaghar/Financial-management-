@@ -325,7 +325,8 @@ function api_saveUserAssignment(assignmentPayload, sessionToken) {
       assignmentPayload.divisionKey,
       assignmentPayload.roleKey,
       assignmentPayload.status,
-      assignmentPayload.password
+      assignmentPayload.password,
+      { actorEmail: user.email }
     );
   } catch (e) {
     Logger.log('API: api_saveUserAssignment error: ' + e.message);
@@ -339,7 +340,7 @@ function api_deleteUserAssignment(email, sessionToken) {
     var adminErr = enforceSuperAdmin(user);
     if (adminErr) return adminErr;
 
-    return deleteUserAssignmentConfig(email);
+    return deleteUserAssignmentConfig(email, { actorEmail: user.email });
   } catch (e) {
     Logger.log('API: api_deleteUserAssignment error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Failed to remove user assignment.');
@@ -605,7 +606,9 @@ var api_previewOrderInAppAlert = api_previewOrderSmsAlert;
 function api_clearSimulatedAlertsRecord(sessionToken) {
   try {
     var user = resolveCurrentUser(sessionToken);
-    var authErr = enforceDivisionAccess(user, 'FINANCE');
+    var authErr = (typeof enforceFinancePolicyAdminAccess === 'function')
+      ? enforceFinancePolicyAdminAccess(user, 'clear alert simulation history')
+      : enforceDivisionAccess(user, 'FINANCE');
     if (authErr) return authErr;
 
     saveSentUtilizationAlertsRecord({});
@@ -675,6 +678,9 @@ function api_runMouldThresholdCheck(sessionToken) {
 function api_clearMouldAlertHistory(sessionToken) {
   try {
     var user = resolveCurrentUser(sessionToken);
+    if (typeof clearMouldAlertHistoryForUser === 'function') {
+      return clearMouldAlertHistoryForUser(user);
+    }
     var authErr = enforceAuth(user);
     if (authErr) return authErr;
     if (!canViewFullMouldAmount(user)) {
@@ -728,7 +734,7 @@ function api_saveMouldEmailRecipients(payload, sessionToken) {
     if (!canViewFullMouldAmount(user)) {
       return errorResponse('FORBIDDEN', 'Only Finance or Admin users can update alert recipient settings.');
     }
-    var saved = saveMouldEmailRecipientsConfig(payload || {});
+    var saved = saveMouldEmailRecipientsConfig(payload || {}, { actorEmail: user.email });
     return {
       ok: true,
       data: saved,
@@ -736,6 +742,9 @@ function api_saveMouldEmailRecipients(payload, sessionToken) {
     };
   } catch (e) {
     Logger.log('API: api_saveMouldEmailRecipients error: ' + e.message);
+    if (e && String(e.message || '').indexOf('CONCURRENT_LOCKED') === 0) {
+      return errorResponse('CONCURRENT_LOCKED', 'Another email recipient configuration update is in progress. Please retry.');
+    }
     return errorResponse('INTERNAL_ERROR', 'Failed to save email recipient settings.');
   }
 }
@@ -785,14 +794,7 @@ function api_runProjectThresholdCheck(sessionToken) {
 function api_clearProjectAlertHistory(sessionToken) {
   try {
     var user = resolveCurrentUser(sessionToken);
-    var authErr = enforceAuth(user);
-    if (authErr) return authErr;
-    if (!canViewFullMouldAmount(user)) {
-      return errorResponse('FORBIDDEN', 'Only Finance or Admin users can reset project alert history.');
-    }
-    saveProjectAlertHistory({});
-    saveProjectInAppAlerts([]);
-    return { ok: true, message: 'Project threshold alert history cleared.' };
+    return clearProjectAlertHistoryForUser(user);
   } catch (e) {
     Logger.log('API: api_clearProjectAlertHistory error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Failed to clear project alert history.');
@@ -1052,6 +1054,16 @@ function api_uploadPurchaseAttachment(payload, sessionToken) {
   }
 }
 
+function api_downloadPurchaseAttachment(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getPurchaseAttachmentForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_downloadPurchaseAttachment error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to download attachment.');
+  }
+}
+
 function api_exportPurchaseBillsCsv(sessionToken) {
   try {
     var user = resolveCurrentUser(sessionToken);
@@ -1151,6 +1163,38 @@ function api_confirmSalesTrackerImport(payload, sessionToken) {
   } catch (e) {
     Logger.log('API: api_confirmSalesTrackerImport error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Failed to import Sales Project Tracker rows.');
+  }
+}
+
+// ─── Phase 2F: Super-Admin Security Audit & Monitoring Read Endpoints ──────
+
+function api_getSecurityAuditLog(filters, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getSecurityAuditLogForUser(user, filters || {});
+  } catch (e) {
+    Logger.log('API: api_getSecurityAuditLog error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load security audit log.');
+  }
+}
+
+function api_getSecurityAlerts(filters, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getSecurityAlertsForUser(user, filters || {});
+  } catch (e) {
+    Logger.log('API: api_getSecurityAlerts error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load security alerts.');
+  }
+}
+
+function api_getInfrastructureSecurityStatus(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getInfrastructureSecurityStatusForUser(user, {});
+  } catch (e) {
+    Logger.log('API: api_getInfrastructureSecurityStatus error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to inspect infrastructure security status.');
   }
 }
 

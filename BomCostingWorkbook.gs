@@ -3209,9 +3209,13 @@ function normalizeKeySegment_(val) {
 }
 
 function asLiteralSheetText_(val) {
-  if (typeof val === 'number') return val;
-  var s = String(val === null || val === undefined ? '' : val);
-  if (s.charAt(0) === '=') {
+  if (typeof sanitizeSpreadsheetCell_ === 'function') {
+    return sanitizeSpreadsheetCell_(val);
+  }
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number' || typeof val === 'boolean' || val instanceof Date) return val;
+  var s = String(val);
+  if (/^[\s]*[=+\-@\t\r]/.test(s)) {
     return "'" + s;
   }
   return s;
@@ -6111,22 +6115,22 @@ function recordBomImportLog(spreadsheet, entry) {
   var logSheet = ensureSheetWithHeaders_(ss, BOM_COSTING_CONFIG.SHEETS.IMPORT_LOG, IMPORT_LOG_HEADERS, true);
 
   logSheet.appendRow([
-    entry.runId || '',
-    entry.pdfFileId || '',
-    entry.pdfName || '',
-    entry.importTime || new Date().toISOString(),
-    entry.executedBy || '',
-    entry.status || '',
+    asLiteralSheetText_(entry.runId || ''),
+    asLiteralSheetText_(entry.pdfFileId || ''),
+    asLiteralSheetText_(entry.pdfName || ''),
+    asLiteralSheetText_(entry.importTime || new Date().toISOString()),
+    asLiteralSheetText_(entry.executedBy || ''),
+    asLiteralSheetText_(entry.status || ''),
     Number(entry.pagesProcessed) || 0,
     Number(entry.rowsAdded) || 0,
     Number(entry.rowsUpdated) || 0,
     Number(entry.sectionHeadingsPreserved) || 0,
     Number(entry.rowsRequiringReview) || 0,
-    entry.errors || '',
+    asLiteralSheetText_(entry.errors || ''),
     Number(entry.itemRows) || 0,
-    entry.pageBreakdown || '',
-    entry.spreadsheetUrl || ss.getUrl(),
-    entry.excelExportUrl || ''
+    asLiteralSheetText_(entry.pageBreakdown || ''),
+    asLiteralSheetText_(entry.spreadsheetUrl || ss.getUrl()),
+    asLiteralSheetText_(entry.excelExportUrl || '')
   ]);
 }
 
@@ -7131,6 +7135,22 @@ function getBomCostingWorkspaceData(options) {
   } catch (err) {
     Logger.log('BomCostingWorkbook: getBomCostingWorkspaceData error: ' + err.message);
     return bomError_('BOM_LOAD_FAILED', 'Unable to load BOM Costing workbook: ' + err.message);
+  } finally {
+    if (typeof recordSecurityEvent_ === 'function' && authResult && authResult.user) {
+      recordSecurityEvent_({
+        category: 'DATA_ACCESS',
+        eventType: 'BOM_COSTING_DATA_ACCESSED',
+        severity: 'INFO',
+        outcome: 'SUCCESS',
+        actor: authResult.user.email,
+        actorKnown: true,
+        actorRole: authResult.user.role,
+        division: authResult.user.division || '',
+        targetEntity: 'BOM_COSTING',
+        resourceId: String(primaryJobNumber || 'ALL'),
+        summary: 'Finance accessed BOM & Costing workspace data.'
+      });
+    }
   }
 }
 
@@ -7232,6 +7252,14 @@ function saveBomItemCostingFields(payload, options) {
 
     var supplierOut = outerTrim_(payload.supplierRef);
     var notesOut = outerTrim_(payload.financeNotes);
+    if (typeof validateFreeTextFields_ === 'function') {
+      var bomTxtErr = validateFreeTextFields_([
+        [stableKey, 'Stable Key', 120, false],
+        [supplierOut, 'Supplier Ref', 200, false],
+        [notesOut, 'Finance Notes', 1000, true]
+      ]);
+      if (bomTxtErr) return bomError_('INVALID_INPUT', bomTxtErr.error.message);
+    }
     var approvedByOut = outerTrim_(payload.approvedBy);
     var approvedDateOut = outerTrim_(payload.approvedDate);
 
@@ -7451,37 +7479,79 @@ function saveExplicitBomJobProjectMapping(jobNumber, projectId, note, options) {
     return bomError_('INVALID_JOB_NUMBER', 'BOM Job Number is required for explicit project mapping.');
   }
 
-  var store = getBomJobProjectMappingStore_();
-  if (!cleanProjectId) {
-    delete store[cleanJob];
-    saveBomJobProjectMappingStore_(store);
-    return {
-      ok: true,
-      message: 'Cleared project mapping for Job ' + cleanJob + '.',
-      data: { mapping: null }
-    };
-  }
-
-  if (typeof loadAllRawProjects === 'function') {
-    var projects = loadAllRawProjects() || [];
-    var exists = projects.some(function(p) { return p && String(p.projectId) === cleanProjectId; });
-    if (!exists) {
-      return bomError_('PROJECT_NOT_FOUND', 'Project ID "' + cleanProjectId + '" was not found in Projects_Master or Customer_POs.');
+  var lock = (typeof LockService !== 'undefined') ? LockService.getScriptLock() : null;
+  if (lock) {
+    var gotLock = false;
+    try { gotLock = lock.tryLock(10000); } catch (eLock) {}
+    if (!gotLock) {
+      return bomError_('CONCURRENT_LOCKED', 'Another BOM project mapping update is currently in progress. Please retry.');
     }
   }
+  try {
+    var store = getBomJobProjectMappingStore_();
+    if (!cleanProjectId) {
+      delete store[cleanJob];
+      saveBomJobProjectMappingStore_(store);
+      if (typeof recordSecurityEvent_ === 'function' && authResult.user) {
+        recordSecurityEvent_({
+          category: 'ADMIN',
+          eventType: 'BOM_MAPPING_SAVED',
+          severity: 'INFO',
+          outcome: 'SUCCESS',
+          actor: authResult.user.email,
+          actorKnown: true,
+          actorRole: authResult.user.role,
+          targetEntity: 'BOM_PROJECT_MAPPING',
+          resourceId: cleanJob,
+          summary: 'Cleared BOM Job-to-Project mapping for ' + cleanJob + '.'
+        });
+      }
+      return {
+        ok: true,
+        message: 'Cleared project mapping for Job ' + cleanJob + '.',
+        data: { mapping: null }
+      };
+    }
 
-  store[cleanJob] = {
-    jobNumber: cleanJob,
-    projectId: cleanProjectId,
-    note: outerTrim_(note),
-    mappedBy: (authResult.user && authResult.user.email) ? authResult.user.email : '',
-    mappedAt: new Date().toISOString()
-  };
-  saveBomJobProjectMappingStore_(store);
+    if (typeof loadAllRawProjects === 'function') {
+      var projects = loadAllRawProjects() || [];
+      var exists = projects.some(function(p) { return p && String(p.projectId) === cleanProjectId; });
+      if (!exists) {
+        return bomError_('PROJECT_NOT_FOUND', 'Project ID "' + cleanProjectId + '" was not found in Projects_Master or Customer_POs.');
+      }
+    }
 
-  return {
-    ok: true,
-    message: 'Linked BOM Job ' + cleanJob + ' to Project ' + cleanProjectId + ' (informational budget comparison only).',
-    data: { mapping: store[cleanJob] }
-  };
+    store[cleanJob] = {
+      jobNumber: cleanJob,
+      projectId: cleanProjectId,
+      note: outerTrim_(note),
+      mappedBy: (authResult.user && authResult.user.email) ? authResult.user.email : '',
+      mappedAt: new Date().toISOString()
+    };
+    saveBomJobProjectMappingStore_(store);
+    if (typeof recordSecurityEvent_ === 'function' && authResult.user) {
+      recordSecurityEvent_({
+        category: 'ADMIN',
+        eventType: 'BOM_MAPPING_SAVED',
+        severity: 'INFO',
+        outcome: 'SUCCESS',
+        actor: authResult.user.email,
+        actorKnown: true,
+        actorRole: authResult.user.role,
+        targetEntity: 'BOM_PROJECT_MAPPING',
+        resourceId: cleanJob + '->' + cleanProjectId,
+        summary: 'Linked BOM Job ' + cleanJob + ' to Project ' + cleanProjectId + '.'
+      });
+    }
+
+    return {
+      ok: true,
+      message: 'Linked BOM Job ' + cleanJob + ' to Project ' + cleanProjectId + ' (informational budget comparison only).',
+      data: { mapping: store[cleanJob] }
+    };
+  } finally {
+    if (lock) {
+      try { lock.releaseLock(); } catch (eRel) {}
+    }
+  }
 }

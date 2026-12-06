@@ -378,14 +378,52 @@ function loadMouldPortalTransactions() {
   return merged;
 }
 
+var _mouldScriptLockDepth = 0;
+
+function withMouldScriptLock_(fn, busyMessage) {
+  if (_mouldScriptLockDepth > 0 || typeof LockService === 'undefined' || typeof LockService.getScriptLock !== 'function') {
+    _mouldScriptLockDepth++;
+    try {
+      return fn();
+    } finally {
+      _mouldScriptLockDepth--;
+    }
+  }
+  var lock = LockService.getScriptLock();
+  var locked = false;
+  try {
+    locked = Boolean(lock && lock.tryLock(10000));
+  } catch (eLock) {
+    locked = false;
+  }
+  if (!locked) {
+    return errorResponse('CONCURRENT_LOCKED', busyMessage || 'Another Mould Costing write is currently processing. Please retry.');
+  }
+  _mouldScriptLockDepth++;
+  try {
+    return fn();
+  } finally {
+    _mouldScriptLockDepth--;
+    try { lock.releaseLock(); } catch (eRel) {}
+  }
+}
+
+function generateMouldTxId_(prefix) {
+  var rand = Math.floor(Math.random() * 1000000);
+  return (prefix || 'MTX') + '-' + new Date().getTime() + '-' + String(rand);
+}
+
 /**
  * Persists a new PO / Actual / ECN transaction into Script Properties AND
  * appends to `Mould_PO_Transactions` sheet in the connected workbook if writable.
+ * Fails closed when Script Properties overflow or neither store can persist.
  */
 function persistMouldPortalTransaction(tx) {
   var entries = getMouldPoEntriesStore();
   entries.push(tx);
-  saveMouldPoEntriesStore(entries);
+  var propSaved = saveMouldPoEntriesStore(entries);
+  var sheetSynced = false;
+  var sheetError = '';
 
   var wb = openMouldWorkbook();
   if (wb) {
@@ -406,10 +444,28 @@ function persistMouldPortalTransaction(tx) {
         tx.enteredBy || '', tx.enteredAt || ''
       ];
       txSheet.appendRow(typeof sanitizeSpreadsheetCell_ === 'function' ? rowVals.map(sanitizeSpreadsheetCell_) : rowVals);
+      sheetSynced = true;
     } catch (e) {
-      Logger.log('MouldCosting: Workbook sheet append skipped/read-only (' + e.message + '); saved to Script Properties.');
+      sheetError = e.message || 'Worksheet write failed';
+      Logger.log('MouldCosting: Workbook sheet append skipped/read-only (' + sheetError + '); propSaved=' + propSaved);
     }
   }
+
+  if (!propSaved && !sheetSynced) {
+    return {
+      ok: false,
+      propSaved: false,
+      sheetSynced: false,
+      sheetError: sheetError,
+      error: errorResponse('PERSISTENCE_FAILED', 'Unable to persist Mould transaction: Script Properties limit reached and worksheet is unavailable.')
+    };
+  }
+  return {
+    ok: true,
+    propSaved: propSaved,
+    sheetSynced: sheetSynced,
+    sheetError: sheetError
+  };
 }
 
 // ─── 2. Operational Budget (40%) & Threshold Calculations ───────────────────
@@ -1114,6 +1170,22 @@ function getMouldCostDashboardData(userProfile, filters) {
     return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
   });
 
+  if (canSeeFull && typeof recordSecurityEvent_ === 'function') {
+    recordSecurityEvent_({
+      category: 'DATA_ACCESS',
+      eventType: 'FINANCE_INTERNAL_BUDGET_READ',
+      severity: 'INFO',
+      outcome: 'SUCCESS',
+      actor: userProfile.email,
+      actorKnown: true,
+      actorRole: userProfile.role,
+      division: userProfile.division || '',
+      targetEntity: 'MOULD_COSTING_DASHBOARD',
+      summary: 'Finance/Admin read full-budget Mould Costing dashboard (' + sanitizedMoulds.length + ' moulds).',
+      meta: { mouldCount: sanitizedMoulds.length }
+    });
+  }
+
   return {
     ok: true,
     data: {
@@ -1151,6 +1223,22 @@ function getMouldDetailForUser(userProfile, mouldNo) {
     return errorResponse('MOULD_NOT_FOUND', 'Mould #' + mouldNo + ' was not found.');
   }
 
+  if (canSeeFull && typeof recordSecurityEvent_ === 'function') {
+    recordSecurityEvent_({
+      category: 'DATA_ACCESS',
+      eventType: 'FINANCE_INTERNAL_BUDGET_READ',
+      severity: 'INFO',
+      outcome: 'SUCCESS',
+      actor: userProfile.email,
+      actorKnown: true,
+      actorRole: userProfile.role,
+      division: userProfile.division || '',
+      targetEntity: 'MOULD_DETAIL',
+      resourceId: target.mouldNo,
+      summary: 'Finance/Admin viewed full-budget detail for mould ' + target.mouldNo + '.'
+    });
+  }
+
   return {
     ok: true,
     data: sanitizeMouldDetailForUser(target, canSeeFull, history)
@@ -1174,20 +1262,43 @@ function addMouldPoEntryForUser(userProfile, payload, options) {
   if (!payload || typeof payload !== 'object') {
     return errorResponse('INVALID_INPUT', 'PO entry payload is required.');
   }
+  if (payload.enteredBy && String(payload.enteredBy).trim().toLowerCase() !== String(userProfile.email || '').trim().toLowerCase()) {
+    return errorResponse('PAYLOAD_TAMPERING_DETECTED', 'Entered-by identity cannot be spoofed in PO entry payload.');
+  }
 
   var mouldNo = String(payload.mouldNo || '').trim();
   var description = String(payload.description || '').trim();
   var poNumber = String(payload.poNumber || '').trim();
   var poDate = formatMouldDate(payload.poDate) || new Date().toISOString().split('T')[0];
   var section = String(payload.section || 'PURCHASE_COST').trim().toUpperCase();
-  var poCost = parseMouldNum(payload.poCost);
-  var actualCost = parseMouldNum(payload.actualCost);
+  var rawPoCostNum = Number(String(payload.poCost === undefined || payload.poCost === null ? '' : payload.poCost).replace(/[,₹\s]/g, ''));
+  if (payload.poCost === undefined || payload.poCost === null || String(payload.poCost).trim() === '' || !isFinite(rawPoCostNum)) {
+    return errorResponse('INVALID_INPUT', 'PO cost must be a valid finite number.');
+  }
+  if (payload.actualCost !== undefined && payload.actualCost !== null && String(payload.actualCost).trim() !== '') {
+    var rawActCostNum = Number(String(payload.actualCost).replace(/[,₹\s]/g, ''));
+    if (!isFinite(rawActCostNum)) {
+      return errorResponse('INVALID_INPUT', 'Actual cost must be a valid finite number.');
+    }
+  }
+  var poCost = Math.round(parseMouldNum(payload.poCost) * 100) / 100;
+  var actualCost = Math.round(parseMouldNum(payload.actualCost) * 100) / 100;
   var remarks = String(payload.remarks || '').trim();
   var reason = String(payload.reason || '').trim();
 
   if (!mouldNo) return errorResponse('INVALID_INPUT', 'Mould number is required.');
   if (!description) return errorResponse('INVALID_INPUT', 'Line item / PO description is required.');
   if (!poNumber) return errorResponse('INVALID_INPUT', 'PO number is required.');
+  if (typeof validateFreeTextFields_ === 'function') {
+    var mouldPoTxtErr = validateFreeTextFields_([
+      [mouldNo, 'Mould number', 60, false],
+      [poNumber, 'PO number', 80, false],
+      [description, 'PO description', 500, true],
+      [reason, 'Reason', 500, true],
+      [remarks, 'Remarks', 1000, true]
+    ]);
+    if (mouldPoTxtErr) return mouldPoTxtErr;
+  }
   if (poCost <= 0) return errorResponse('INVALID_INPUT', 'PO cost must be greater than zero.');
   if (actualCost < 0) return errorResponse('INVALID_INPUT', 'Actual cost cannot be negative.');
 
@@ -1216,6 +1327,20 @@ function addMouldPoEntryForUser(userProfile, payload, options) {
     }
     if (!target) {
       return errorResponse('MOULD_NOT_FOUND', 'Mould #' + mouldNo + ' not found.');
+    }
+
+    var existingTxsForDup = loadMouldPortalTransactions();
+    var normPoNum = poNumber.toUpperCase();
+    if (!(options && options.allowDuplicatePoNumber)) {
+      for (var dIdx = 0; dIdx < existingTxsForDup.length; dIdx++) {
+        var dTx = existingTxsForDup[dIdx];
+        if (!dTx) continue;
+        if (String(dTx.mouldNo || '').trim() === mouldNo &&
+            String(dTx.entryType || 'PO').trim().toUpperCase() === 'PO' &&
+            String(dTx.poNumber || '').trim().toUpperCase() === normPoNum) {
+          return errorResponse('DUPLICATE_PO', 'PO #' + poNumber + ' has already been recorded for Mould #' + mouldNo + '.');
+        }
+      }
     }
 
     var operationalBudget = target.operationalBudget;
@@ -1261,7 +1386,7 @@ function addMouldPoEntryForUser(userProfile, payload, options) {
     }
 
     var tx = {
-      id: 'PO-' + new Date().getTime(),
+      id: generateMouldTxId_('PO'),
       mouldNo: mouldNo,
       entryType: 'PO',
       section: section,
@@ -1277,7 +1402,10 @@ function addMouldPoEntryForUser(userProfile, payload, options) {
       enteredAt: new Date().toISOString()
     };
 
-    persistMouldPortalTransaction(tx);
+    var persistRes = persistMouldPortalTransaction(tx);
+    if (persistRes && persistRes.ok === false) {
+      return persistRes.error;
+    }
 
     // Recompute updated mould record
     var updatedBase = loadBaseMouldRecords().filter(function(b) { return String(b.mouldNo) === mouldNo; })[0];
@@ -1325,56 +1453,112 @@ function addMouldActualCostEntryForUser(userProfile, payload) {
   if (!payload || typeof payload !== 'object') {
     return errorResponse('INVALID_INPUT', 'Entry payload is required.');
   }
+  if (payload.enteredBy && String(payload.enteredBy).trim().toLowerCase() !== String(userProfile.email || '').trim().toLowerCase()) {
+    return errorResponse('PAYLOAD_TAMPERING_DETECTED', 'Entered-by identity cannot be spoofed in actual cost entry payload.');
+  }
 
   var mouldNo = String(payload.mouldNo || '').trim();
   var description = String(payload.description || '').trim();
   var section = String(payload.section || 'PURCHASE_COST').trim().toUpperCase();
-  var actualCost = parseMouldNum(payload.actualCost);
+  var rawActEntryNum = Number(String(payload.actualCost === undefined || payload.actualCost === null ? '' : payload.actualCost).replace(/[,₹\s]/g, ''));
+  if (payload.actualCost === undefined || payload.actualCost === null || String(payload.actualCost).trim() === '' || !isFinite(rawActEntryNum)) {
+    return errorResponse('INVALID_INPUT', 'Actual cost must be a valid finite number.');
+  }
+  var actualCost = Math.round(parseMouldNum(payload.actualCost) * 100) / 100;
   var poNumber = String(payload.poNumber || '').trim();
   var poDate = formatMouldDate(payload.poDate) || new Date().toISOString().split('T')[0];
   var remarks = String(payload.remarks || '').trim();
 
   if (!mouldNo) return errorResponse('INVALID_INPUT', 'Mould number is required.');
   if (!description) return errorResponse('INVALID_INPUT', 'Description is required.');
+  if (typeof validateFreeTextFields_ === 'function') {
+    var mouldActTxtErr = validateFreeTextFields_([
+      [mouldNo, 'Mould number', 60, false],
+      [poNumber, 'PO number', 80, false],
+      [description, 'Description', 500, true],
+      [payload.reason, 'Reason', 500, true],
+      [remarks, 'Remarks', 1000, true]
+    ]);
+    if (mouldActTxtErr) return mouldActTxtErr;
+  }
   if (actualCost <= 0) return errorResponse('INVALID_INPUT', 'Actual cost must be greater than zero.');
 
-  var allMoulds = getAllInternalMouldRecords();
-  var exists = allMoulds.some(function(m) { return m.mouldNo === mouldNo; });
-  if (!exists) return errorResponse('MOULD_NOT_FOUND', 'Mould #' + mouldNo + ' not found.');
+  return withMouldScriptLock_(function() {
+    var allMoulds = getAllInternalMouldRecords();
+    var exists = allMoulds.some(function(m) { return m.mouldNo === mouldNo; });
+    if (!exists) return errorResponse('MOULD_NOT_FOUND', 'Mould #' + mouldNo + ' not found.');
 
-  var tx = {
-    id: 'ACT-' + new Date().getTime(),
-    mouldNo: mouldNo,
-    entryType: 'ACTUAL_COST',
-    section: section,
-    description: description,
-    reason: String(payload.reason || '').trim(),
-    department: userProfile.division || userProfile.role || 'FINANCE',
-    poNumber: poNumber,
-    poDate: poDate,
-    poCost: 0,
-    actualCost: actualCost,
-    remarks: remarks,
-    enteredBy: userProfile.email,
-    enteredAt: new Date().toISOString()
-  };
+    var tx = {
+      id: generateMouldTxId_('ACT'),
+      mouldNo: mouldNo,
+      entryType: 'ACTUAL_COST',
+      section: section,
+      description: description,
+      reason: String(payload.reason || '').trim(),
+      department: userProfile.division || userProfile.role || 'FINANCE',
+      poNumber: poNumber,
+      poDate: poDate,
+      poCost: 0,
+      actualCost: actualCost,
+      remarks: remarks,
+      enteredBy: userProfile.email,
+      enteredAt: new Date().toISOString()
+    };
 
-  persistMouldPortalTransaction(tx);
+    var persistRes = persistMouldPortalTransaction(tx);
+    if (persistRes && persistRes.ok === false) {
+      return persistRes.error;
+    }
 
-  var updatedBase = loadBaseMouldRecords().filter(function(b) { return String(b.mouldNo) === mouldNo; })[0];
-  var updatedTxs = loadMouldPortalTransactions();
-  var updatedMould = computeInternalMouldRecord(updatedBase, updatedTxs);
-  var canSeeFull = canViewFullMouldAmount(userProfile);
-  var history = getMouldAlertHistory();
+    var updatedBase = loadBaseMouldRecords().filter(function(b) { return String(b.mouldNo) === mouldNo; })[0];
+    var updatedTxs = loadMouldPortalTransactions();
+    var updatedMould = computeInternalMouldRecord(updatedBase, updatedTxs);
+    var canSeeFull = canViewFullMouldAmount(userProfile);
+    var history = getMouldAlertHistory();
 
-  return {
-    ok: true,
-    data: {
-      mould: sanitizeMouldSummaryForUser(updatedMould, canSeeFull, history),
-      transaction: tx
-    },
-    message: 'Actual cost Rs.' + actualCost.toLocaleString('en-IN') + ' recorded separately for Mould #' + mouldNo + ' (does not affect PO thresholds or hard stop).'
-  };
+    return {
+      ok: true,
+      data: {
+        mould: sanitizeMouldSummaryForUser(updatedMould, canSeeFull, history),
+        transaction: tx,
+        persistenceWarning: (persistRes && persistRes.sheetError) ? persistRes.sheetError : ''
+      },
+      message: 'Actual cost Rs.' + actualCost.toLocaleString('en-IN') + ' recorded separately for Mould #' + mouldNo + ' (does not affect PO thresholds or hard stop).'
+    };
+  }, 'Another Mould actual cost submission is currently processing. Please retry.');
+}
+
+function clearMouldAlertHistoryForUser(userProfile) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
+  if (!canViewFullMouldAmount(userProfile)) {
+    return errorResponse('FORBIDDEN', 'Only Finance or Admin users can reset mould alert history.');
+  }
+  return withMouldScriptLock_(function() {
+    var okHist = saveMouldAlertHistory({});
+    var okFeed = saveMouldInAppAlerts([]);
+    if (!okHist || !okFeed) {
+      return errorResponse('PERSISTENCE_FAILED', 'Unable to clear mould alert history in Script Properties.');
+    }
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'ADMIN',
+        eventType: 'ALERT_HISTORY_CLEARED',
+        severity: 'WARN',
+        outcome: 'SUCCESS',
+        actor: userProfile.email,
+        actorKnown: true,
+        actorRole: userProfile.role,
+        division: userProfile.division || '',
+        targetEntity: 'MOULD_ALERTS',
+        summary: 'Cleared mould threshold alert history.'
+      });
+    }
+    return {
+      ok: true,
+      message: 'Mould threshold alert history cleared.'
+    };
+  }, 'Another Mould alert operation is currently processing. Please retry.');
 }
 
 /**
@@ -1487,6 +1671,23 @@ function buildMouldCostCsvForUser(userProfile, mouldNo) {
       lines.push(row.map(csvEscape).join(','));
     }
 
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'EXPORT',
+        eventType: 'FINANCIAL_CSV_EXPORT',
+        severity: canSeeFull ? 'HIGH' : 'INFO',
+        outcome: 'SUCCESS',
+        actor: userProfile.email,
+        actorKnown: true,
+        actorRole: userProfile.role,
+        division: userProfile.division || '',
+        targetEntity: 'MOULD_COSTING_CSV',
+        resourceId: detail.mouldNo,
+        summary: 'Exported mould CSV (' + (canSeeFull ? 'FINANCE_INTERNAL' : 'OPERATIONAL_REDACTED') + ') for ' + detail.mouldNo + '.',
+        meta: { exportMode: canSeeFull ? 'FINANCE_INTERNAL' : 'OPERATIONAL_REDACTED', rowCount: lines.length - 1 }
+      });
+    }
+
     return {
       ok: true,
       data: {
@@ -1518,6 +1719,23 @@ function buildMouldCostCsvForUser(userProfile, mouldNo) {
       s.totalActualCost, s.ecnPoCost, s.ecnCount, s.revisionCount
     ]);
     lines.push(r.map(csvEscape).join(','));
+  }
+
+  if (typeof recordSecurityEvent_ === 'function') {
+    recordSecurityEvent_({
+      category: 'EXPORT',
+      eventType: 'FINANCIAL_CSV_EXPORT',
+      severity: canSeeFull ? 'HIGH' : 'INFO',
+      outcome: 'SUCCESS',
+      actor: userProfile.email,
+      actorKnown: true,
+      actorRole: userProfile.role,
+      division: userProfile.division || '',
+      targetEntity: 'MOULD_COSTING_CSV',
+      resourceId: 'ALL',
+      summary: 'Exported all-moulds CSV (' + (canSeeFull ? 'FINANCE_INTERNAL' : 'OPERATIONAL_REDACTED') + ', ' + allMoulds.length + ' moulds).',
+      meta: { exportMode: canSeeFull ? 'FINANCE_INTERNAL' : 'OPERATIONAL_REDACTED', rowCount: allMoulds.length }
+    });
   }
 
   return {
