@@ -588,7 +588,7 @@ function createGasContext() {
     },
     Session: {
       getActiveUser: () => ({ getEmail: () => '' }),
-      getEffectiveUser: () => ({ getEmail: () => 'finance.ktpl@karthigeya.com' }),
+      getEffectiveUser: () => ({ getEmail: () => 'local-preview@example.com' }),
       getScriptTimeZone: () => 'Asia/Kolkata'
     },
     Utilities: {
@@ -613,8 +613,24 @@ function createGasContext() {
         const hash = crypto.createHash(String(alg || 'sha256')).update(String(val || ''), 'utf8').digest();
         return toSignedByteArray(hash);
       },
+      computeHmacSha256Signature: (val, key) => {
+        const valBuf = (Array.isArray(val) || Buffer.isBuffer(val))
+          ? fromByteArray(val)
+          : Buffer.from(String(val || ''), 'utf8');
+        const keyBuf = (Array.isArray(key) || Buffer.isBuffer(key))
+          ? fromByteArray(key)
+          : Buffer.from(String(key || ''), 'utf8');
+        const sig = crypto.createHmac('sha256', keyBuf).update(valBuf).digest();
+        return toSignedByteArray(sig);
+      },
       base64Decode: (b64) => toSignedByteArray(Buffer.from(String(b64 || ''), 'base64')),
+      base64DecodeWebSafe: (b64u) => {
+        const norm = String(b64u || '').replace(/-/g, '+').replace(/_/g, '/');
+        const pad = norm.length % 4 === 0 ? norm : norm + '='.repeat(4 - (norm.length % 4));
+        return toSignedByteArray(Buffer.from(pad, 'base64'));
+      },
       base64Encode: (input) => fromByteArray(input).toString('base64'),
+      base64EncodeWebSafe: (input) => fromByteArray(input).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
       newBlob: (data, contentType, name) => createBlob(data, contentType, name),
       unzip: (blob) => parseZipToBlobs(blob._getBuffer ? blob._getBuffer() : fromByteArray(blob.getBytes()))
     },
@@ -716,6 +732,8 @@ function createGasContext() {
     UrlFetchApp: {
       fetch: () => ({
         getResponseCode: () => 404,
+        getAllHeaders: () => ({}),
+        getHeaders: () => ({}),
         getContentText: () => JSON.stringify({ error: 'Offline local runtime' })
       })
     },
@@ -761,7 +779,13 @@ function createGasContext() {
 const gas = createGasContext();
 
 function seedLocalWorkbookIfMissing() {
-  const defaultWbId = gas.getWorkbookId();
+  if (!dbState.scriptProperties['WORKBOOK_ID']) {
+    dbState.scriptProperties['WORKBOOK_ID'] = 'local-wb-primary-0001';
+  }
+  if (!dbState.scriptProperties['BOM_COSTING_WORKBOOK_ID']) {
+    dbState.scriptProperties['BOM_COSTING_WORKBOOK_ID'] = 'local-wb-bom-0000001';
+  }
+  const defaultWbId = gas.getWorkbookId() || dbState.scriptProperties['WORKBOOK_ID'];
   if (dbState.workbooks[defaultWbId]) return;
 
   const wbData = {
@@ -866,8 +890,9 @@ function seedLocalWorkbookIfMissing() {
 
   // 3. Ensure the BOM Costing workbook exists and is initialized
   const bomCfg = gas.BOM_COSTING_CONFIG;
-  if (bomCfg && bomCfg.DEFAULT_WORKBOOK_ID) {
-    const bomWbId = bomCfg.DEFAULT_WORKBOOK_ID;
+  if (bomCfg && bomCfg.SHEETS && bomCfg.SHEETS.BOM_ITEMS) {
+    const bomWbId = dbState.scriptProperties['BOM_COSTING_WORKBOOK_ID'] || 'local-wb-bom-0000001';
+    dbState.scriptProperties['BOM_COSTING_WORKBOOK_ID'] = bomWbId;
     if (!dbState.workbooks[bomWbId]) {
       dbState.workbooks[bomWbId] = {
         id: bomWbId,
@@ -878,8 +903,23 @@ function seedLocalWorkbookIfMissing() {
     }
     if (!dbState.workbooks[bomWbId].sheets[bomCfg.SHEETS.BOM_ITEMS]) {
       try {
-        const adminEmail = (gas.getAdminEmails && gas.getAdminEmails()[0]) || 'finance.ktpl@karthigeya.com';
-        gas.setupBomCostingWorkbook({ spreadsheetId: bomWbId, sessionToken: adminEmail });
+        const props = gas.PropertiesService.getScriptProperties();
+        if (!props.getProperty('ADMIN_EMAILS')) {
+          props.setProperty('ADMIN_EMAILS', 'local-admin@preview.invalid');
+          const roleMap = JSON.parse(props.getProperty('USER_ROLE_MAP') || '{}');
+          roleMap['local-admin@preview.invalid'] = 'CEO';
+          props.setProperty('USER_ROLE_MAP', JSON.stringify(roleMap));
+        }
+        const adminEmail = (gas.getAdminEmails && gas.getAdminEmails()[0]) || 'local-admin@preview.invalid';
+        const localSeedToken = 'local-seed-' + crypto.randomUUID();
+        gas.CacheService.getScriptCache().put('sess_' + localSeedToken, JSON.stringify({
+          email: adminEmail,
+          role: 'CEO',
+          issuedAt: Date.now(),
+          expiresAt: Date.now() + 60000
+        }), 60);
+        gas.setupBomCostingWorkbook({ spreadsheetId: bomWbId, sessionToken: localSeedToken });
+        gas.CacheService.getScriptCache().remove('sess_' + localSeedToken);
       } catch (err) {
         console.warn('[LocalBackend] BOM workbook setup warning:', err.message);
       }

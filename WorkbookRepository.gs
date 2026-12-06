@@ -27,8 +27,14 @@ function openWorkbook() {
 }
 
 function getAllSheetNames() {
+  var wbId = getWorkbookId();
+  if (!wbId) {
+    Logger.log('WorkbookRepository: WORKBOOK_ID missing/invalid in getAllSheetNames() (fail-closed).');
+    return [];
+  }
+
   var cache = CacheService.getScriptCache();
-  var cacheKey = 'mfg_all_sheet_names';
+  var cacheKey = 'mfg_all_sheet_names_' + wbId;
 
   if (cache) {
     var cached = cache.get(cacheKey);
@@ -38,19 +44,15 @@ function getAllSheetNames() {
   }
 
   var wb = openWorkbook();
-  var names = [];
+  if (!wb) {
+    Logger.log('WorkbookRepository: Workbook unavailable in getAllSheetNames() (fail-closed).');
+    return [];
+  }
 
-  if (wb) {
-    var sheets = wb.getSheets();
-    for (var i = 0; i < sheets.length; i++) {
-      names.push(sheets[i].getName());
-    }
-  } else if (sheetName.indexOf('SMCR_6') === 0) {
-    rows = (typeof getSalesProjectTrackerSampleRowsForSheet_ === 'function')
-      ? getSalesProjectTrackerSampleRowsForSheet_()
-      : [];
-  } else {
-    names = getSampleSheetNames();
+  var names = [];
+  var sheets = wb.getSheets();
+  for (var i = 0; i < sheets.length; i++) {
+    names.push(sheets[i].getName());
   }
 
   if (cache && names.length > 0) {
@@ -98,8 +100,15 @@ function getAccessibleSheetMetadata(userProfile) {
 }
 
 function getSheetHeaders(sheetName) {
+  if (!sheetName || typeof sheetName !== 'string') return [];
+  var wbId = getWorkbookId();
+  if (!wbId) {
+    Logger.log('WorkbookRepository: WORKBOOK_ID missing/invalid in getSheetHeaders() (fail-closed).');
+    return [];
+  }
+
   var cache = CacheService.getScriptCache();
-  var cacheKey = 'mfg_headers_' + sheetName;
+  var cacheKey = 'mfg_headers_' + wbId + '_' + sheetName;
 
   if (cache) {
     var cached = cache.get(cacheKey);
@@ -108,29 +117,25 @@ function getSheetHeaders(sheetName) {
     }
   }
 
-  var headers = [];
   var wb = openWorkbook();
+  if (!wb) {
+    Logger.log('WorkbookRepository: Workbook unavailable in getSheetHeaders("' + sheetName + '") (fail-closed).');
+    return [];
+  }
 
-  if (wb) {
-    var sheet = wb.getSheetByName(sheetName);
-    if (sheet) {
-      var lastCol = sheet.getLastColumn();
-      if (lastCol > 0) {
-        var values = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
-        headers = values.map(function(h) {
-          return (h !== null && h !== undefined) ? String(h).trim() : '';
-        });
-        while (headers.length > 0 && headers[headers.length - 1] === '') {
-          headers.pop();
-        }
+  var headers = [];
+  var sheet = wb.getSheetByName(sheetName);
+  if (sheet) {
+    var lastCol = sheet.getLastColumn();
+    if (lastCol > 0) {
+      var values = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+      headers = values.map(function(h) {
+        return (h !== null && h !== undefined) ? String(h).trim() : '';
+      });
+      while (headers.length > 0 && headers[headers.length - 1] === '') {
+        headers.pop();
       }
     }
-  } else if (sheetName.indexOf('SMCR_6') === 0) {
-    rows = (typeof getSalesProjectTrackerSampleRowsForSheet_ === 'function')
-      ? getSalesProjectTrackerSampleRowsForSheet_()
-      : [];
-  } else {
-    headers = getSampleHeaders(sheetName);
   }
 
   if (cache && headers.length > 0) {
@@ -143,15 +148,19 @@ function getSheetHeaders(sheetName) {
 }
 
 function readSheetData(sheetName) {
-  var wb = openWorkbook();
+  if (!sheetName || typeof sheetName !== 'string') {
+    return { headers: [], rows: [], totalRows: 0, isSampleData: false, workbookMissing: false };
+  }
 
+  var wb = openWorkbook();
   if (!wb) {
-    var sampleResult = getSampleRows(sheetName);
+    Logger.log('WorkbookRepository: Workbook unavailable in readSheetData("' + sheetName + '") (fail-closed, sample data disabled).');
     return {
-      headers: sampleResult.headers,
-      rows: sampleResult.rows,
-      totalRows: sampleResult.rows.length,
-      isSampleData: true
+      headers: [],
+      rows: [],
+      totalRows: 0,
+      isSampleData: false,
+      workbookMissing: true
     };
   }
 
@@ -187,11 +196,7 @@ function readSheetData(sheetName) {
       var val = row[c];
       if (val instanceof Date) {
         record[headers[c]] = val.toISOString().split('T')[0];
-      } else if (sheetName.indexOf('SMCR_6') === 0) {
-    rows = (typeof getSalesProjectTrackerSampleRowsForSheet_ === 'function')
-      ? getSalesProjectTrackerSampleRowsForSheet_()
-      : [];
-  } else {
+      } else {
         record[headers[c]] = (val !== null && val !== undefined) ? val : '';
       }
     }
@@ -218,7 +223,8 @@ function getSheetSummary(sheetName) {
       rowCount: 0,
       columns: {},
       isEmpty: true,
-      isSampleData: dataResult.isSampleData
+      isSampleData: false,
+      workbookMissing: Boolean(dataResult.workbookMissing)
     };
   }
 
@@ -262,11 +268,7 @@ function getSheetSummary(sheetName) {
       dateVals.sort();
       summary.earliest = dateVals[0];
       summary.latest = dateVals[dateVals.length - 1];
-    } else if (sheetName.indexOf('SMCR_6') === 0) {
-    rows = (typeof getSalesProjectTrackerSampleRowsForSheet_ === 'function')
-      ? getSalesProjectTrackerSampleRowsForSheet_()
-      : [];
-  } else {
+    } else {
       summary.type = 'text';
     }
 

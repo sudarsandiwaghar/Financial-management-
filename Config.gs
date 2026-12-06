@@ -10,7 +10,7 @@
  * SCRIPT PROPERTIES REQUIRED IN APPS SCRIPT:
  *   - WORKBOOK_ID: ID of the converted Google Sheets workbook in Google Drive.
  *   - USER_ROLE_MAP: JSON string mapping emails to roles, e.g.:
- *       {"sudarsandiwaghar11@gmail.com":"CEO"}
+ *       {"ceo@company.com":"CEO"}
  *   - USER_DIVISION_MAP: JSON string mapping Dept Head emails to divisions, e.g.:
  *       {"production.head@company.com":"PRODUCTION"}
  *   - COO_RESTRICTED_DIVISIONS: (Optional) Comma-separated division keys restricted for COO.
@@ -78,7 +78,14 @@ var PROP_KEYS = {
   PURCHASE_DESK_EMAILS:     'PURCHASE_DESK_EMAILS',
   STRICT_SALES_EMAILS:      'STRICT_SALES_EMAILS',
   KTPL_ACCOUNTS_SEED_VERSION: 'KTPL_ACCOUNTS_SEED_VERSION',
-  OAUTH_CLIENT_ID:          'OAUTH_CLIENT_ID',
+  DISABLE_LEGACY_SHA256_LOGIN: 'DISABLE_LEGACY_SHA256_LOGIN',
+  ALLOWED_GOOGLE_HD:           'ALLOWED_GOOGLE_HD',
+  OAUTH_CLIENT_ID:             'OAUTH_CLIENT_ID',
+  OAUTH_CLIENT_SECRET:         'OAUTH_CLIENT_SECRET',
+  DISABLE_EXTERNAL_EMAILS:     'DISABLE_EXTERNAL_EMAILS',
+  STAGING_SAFE_MODE:           'STAGING_SAFE_MODE',
+  ALLOWED_NOTIFICATION_EMAILS: 'ALLOWED_NOTIFICATION_EMAILS',
+  ENVIRONMENT_NAME:            'ENVIRONMENT_NAME',
   // SMS Alert & Utilization Configuration Keys
   SMS_PROVIDER:             'SMS_PROVIDER',             // 'SIMULATED' (In-website dry run)
   DEPARTMENT_SMS_RECIPIENTS:'DEPARTMENT_SMS_RECIPIENTS',// JSON mapping of non-Finance dept contacts
@@ -132,82 +139,41 @@ var MANUFACTURING_SMS_DEPARTMENTS = [
   'IT'
 ];
 
-var DEFAULT_ADMIN_EMAILS = [
-  'sudarsandiwaghar11@gmail.com',
-  'finance.ktpl@karthigeya.com',
-  'arasu.t@karthigeya.com',
-  'parthasarathy.g@karthigeya.com',
-  'sivashankarg@karthigeya.com'
-];
+// ─── 7. Password Cryptographic Hashing (Salted PBKDF2-HMAC-SHA256) ──────────
 
-var DEFAULT_PURCHASE_DESK_EMAILS = [
-  'purchase@karthigeya.com'
-];
-
-var DEFAULT_STRICT_SALES_EMAILS = [
-  'sales@karthigeya.com'
-];
+var PBKDF2_HASH_PREFIX = 'pbkdf2_sha256';
+// TRANSITIONAL CONFIGURATION ONLY — NOT OWASP COMPLIANT:
+// 10,000 iterations is intentionally marked transitional and sits 60x below OWASP's
+// current 600,000-iteration PBKDF2-HMAC-SHA256 guidance because Apps Script's Java-bridge
+// overhead constrains pure-bridge iteration budgets. Do NOT treat 10,000 as final
+// production parity; benchmark in live Apps Script staging and evaluate Google Workspace SSO.
+var DEFAULT_PBKDF2_ITERATIONS = 10000;
+var PBKDF2_SECURITY_STATUS = 'TRANSITIONAL_BELOW_OWASP_600K';
+var MIN_PBKDF2_ITERATIONS = 2000;
+var MAX_PBKDF2_ITERATIONS = 100000;
 
 /**
- * Verified default seed assignments for automotive mould plant divisions.
- * Preserved in Script Properties for server-side RBAC enforcement.
+ * Constant-time string comparison preventing timing side-channels.
  */
-var DEFAULT_INITIAL_ASSIGNMENTS = {
-  'production.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', status: 'ACTIVE' },
-  'qa.qc.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'QAQC', status: 'ACTIVE' },
-  'maintenance.engineering.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'MAINTENANCE', status: 'ACTIVE' },
-  'supplychain.stores.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', status: 'ACTIVE' },
-  'rnd.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'RND', status: 'ACTIVE' },
-  'hse.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'HSE', status: 'ACTIVE' },
-  'finance.accounts.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'FINANCE', status: 'ACTIVE' },
-  'hr.admin.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'HR', status: 'ACTIVE' },
-  'logistics.dispatch.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'LOGISTICS', status: 'ACTIVE' },
-  'sales.marketing.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'SALES', status: 'ACTIVE' },
-  'it.automation.div@gmail.com': { role: 'DEPARTMENT_HEAD', division: 'IT', status: 'ACTIVE' },
-  'sudarsandiwaghar11@gmail.com': { role: 'CEO', division: null, status: 'ACTIVE' },
-  'finance.ktpl@karthigeya.com': { role: 'CEO', division: null, status: 'ACTIVE' },
-  'arasu.t@karthigeya.com': { role: 'CEO', division: null, status: 'ACTIVE' },
-  'parthasarathy.g@karthigeya.com': { role: 'CEO', division: null, status: 'ACTIVE' },
-  'sivashankarg@karthigeya.com': { role: 'CEO', division: null, status: 'ACTIVE' },
-  'sales@karthigeya.com': { role: 'DEPARTMENT_HEAD', division: 'SALES', status: 'ACTIVE' },
-  'purchase@karthigeya.com': { role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', status: 'ACTIVE' }
-};
+function constantTimeEquals_(a, b) {
+  var sa = String(a === null || a === undefined ? '' : a);
+  var sb = String(b === null || b === undefined ? '' : b);
+  var lenA = sa.length;
+  var lenB = sb.length;
+  var maxLen = Math.max(lenA, lenB);
+  var diff = lenA ^ lenB;
+  for (var i = 0; i < maxLen; i++) {
+    var ca = i < lenA ? sa.charCodeAt(i) : 0;
+    var cb = i < lenB ? sb.charCodeAt(i) : 0;
+    diff |= (ca ^ cb);
+  }
+  return diff === 0;
+}
 
-/**
- * Verified default passwords for plant accounts (hashed with SHA-256 upon verification).
- */
-var DEFAULT_INITIAL_PASSWORDS = {
-  'sudarsandiwaghar11@gmail.com': 'Admin@1234',
-  'production.div@gmail.com': 'Prod@1234',
-  'qa.qc.div@gmail.com': 'Qaqc@1234',
-  'maintenance.engineering.div@gmail.com': 'Maint@1234',
-  'supplychain.stores.div@gmail.com': 'Supply@1234',
-  'rnd.div@gmail.com': 'Rnd@1234',
-  'hse.div@gmail.com': 'Hse@1234',
-  'finance.accounts.div@gmail.com': 'Finance@1234',
-  'hr.admin.div@gmail.com': 'Hr@1234',
-  'logistics.dispatch.div@gmail.com': 'Logistics@1234',
-  'sales.marketing.div@gmail.com': 'Sales@1234',
-  'it.automation.div@gmail.com': 'It@1234',
-  'finance.ktpl@karthigeya.com': 'KTPL@1234',
-  'arasu.t@karthigeya.com': 'KTPL@1234',
-  'parthasarathy.g@karthigeya.com': 'KTPL@1234',
-  'sivashankarg@karthigeya.com': 'KTPL@1234',
-  'sales@karthigeya.com': 'KTPL@1234',
-  'purchase@karthigeya.com': 'KTPL@1234'
-};
-
-// ─── 7. Password Cryptographic Hashing & Accessors ──────────────────────────
-
-/**
- * Computes a standard SHA-256 hexadecimal digest for password storage and validation.
- */
-function hashPassword(password) {
-  if (!password || typeof password !== 'string') return '';
-  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, password, Utilities.Charset.UTF_8);
+function bytesToHex_(bytes) {
   var hex = '';
-  for (var i = 0; i < digest.length; i++) {
-    var b = digest[i];
+  for (var i = 0; i < bytes.length; i++) {
+    var b = bytes[i];
     if (b < 0) b += 256;
     var byteHex = b.toString(16);
     if (byteHex.length === 1) byteHex = '0' + byteHex;
@@ -216,31 +182,275 @@ function hashPassword(password) {
   return hex;
 }
 
-var KTPL_ACCOUNTS_SEED_VERSION_VALUE = '2026-12-04-ktpl-v1';
-
-var KTPL_MANAGED_ACCOUNT_EMAILS = [
-  'finance.ktpl@karthigeya.com',
-  'arasu.t@karthigeya.com',
-  'parthasarathy.g@karthigeya.com',
-  'sivashankarg@karthigeya.com',
-  'sales@karthigeya.com',
-  'purchase@karthigeya.com'
-];
-
-function isKtplSeedVersionApplied_() {
-  return getScriptProp(PROP_KEYS.KTPL_ACCOUNTS_SEED_VERSION) === KTPL_ACCOUNTS_SEED_VERSION_VALUE;
+function hexToSignedBytes_(hexStr) {
+  var clean = String(hexStr || '').toLowerCase().replace(/[^0-9a-f]/g, '');
+  if (clean.length === 0 || clean.length % 2 !== 0) return [];
+  var out = [];
+  for (var i = 0; i < clean.length; i += 2) {
+    var v = parseInt(clean.slice(i, i + 2), 16);
+    out.push(v > 127 ? v - 256 : v);
+  }
+  return out;
 }
 
-function getUserPasswordMap() {
-  var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_PASSWORD_MAP, null));
-  var seedApplied = isKtplSeedVersionApplied_();
-  for (var em in DEFAULT_INITIAL_PASSWORDS) {
-    var forceSeed = (!seedApplied && KTPL_MANAGED_ACCOUNT_EMAILS.indexOf(em) !== -1);
-    if (forceSeed || !map[em]) {
-      map[em] = hashPassword(DEFAULT_INITIAL_PASSWORDS[em]);
+/**
+ * Standards-compliant UTF-8 encoder (handles full Unicode including surrogate pairs)
+ * returning Apps Script signed byte array (-128..127). Avoids deprecated unescape().
+ */
+function utf8StringToSignedBytes_(str) {
+  var s = String(str === null || str === undefined ? '' : str);
+  var out = [];
+  var pushSigned = function(byteVal) {
+    out.push(byteVal > 127 ? byteVal - 256 : byteVal);
+  };
+  for (var i = 0; i < s.length; i++) {
+    var code = s.charCodeAt(i);
+    if (code < 0x80) {
+      pushSigned(code);
+    } else if (code < 0x800) {
+      pushSigned(0xc0 | (code >> 6));
+      pushSigned(0x80 | (code & 0x3f));
+    } else if (code >= 0xd800 && code <= 0xdbff && (i + 1) < s.length) {
+      var low = s.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        var cp = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+        pushSigned(0xf0 | (cp >> 18));
+        pushSigned(0x80 | ((cp >> 12) & 0x3f));
+        pushSigned(0x80 | ((cp >> 6) & 0x3f));
+        pushSigned(0x80 | (cp & 0x3f));
+        i++;
+      } else {
+        pushSigned(0xef); pushSigned(0xbf); pushSigned(0xbd);
+      }
+    } else if (code >= 0xd800 && code <= 0xdfff) {
+      pushSigned(0xef); pushSigned(0xbf); pushSigned(0xbd);
+    } else {
+      pushSigned(0xe0 | (code >> 12));
+      pushSigned(0x80 | ((code >> 6) & 0x3f));
+      pushSigned(0x80 | (code & 0x3f));
     }
   }
-  return map;
+  return out;
+}
+
+/**
+ * Computes raw SHA-256 hex digest (used ONLY for non-password cache keys & legacy verification).
+ */
+function computeSha256Hex_(value) {
+  if (value === null || value === undefined) return '';
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(value), Utilities.Charset.UTF_8);
+  return bytesToHex_(digest);
+}
+
+/**
+ * Generates a cryptographic 128-bit (16-byte) random salt as 32-char lowercase hex.
+ */
+function generatePasswordSaltHex_() {
+  var rawEntropy = Utilities.getUuid() + '|' + Utilities.getUuid() + '|' + String(new Date().getTime());
+  return computeSha256Hex_(rawEntropy).slice(0, 32);
+}
+
+/**
+ * RFC 2898 PBKDF2-HMAC-SHA256 over arbitrary UTF-8 password bytes, byte salt, iteration count, and dkLen.
+ * Uses [0] when password bytes are empty (equivalent to 64 zero bytes in RFC 2104, avoiding Java empty-key throws).
+ */
+function derivePbkdf2Sha256BytesRaw_(passwordBytes, saltBytes, iterations, dkLenBytes) {
+  var iter = parseInt(iterations, 10);
+  var dkLen = parseInt(dkLenBytes || 32, 10);
+  if (!isFinite(iter) || iter < 1 || iter > MAX_PBKDF2_ITERATIONS) {
+    throw new Error('Invalid PBKDF2 iteration count.');
+  }
+  if (!isFinite(dkLen) || dkLen < 1 || dkLen > 1024) {
+    throw new Error('Invalid PBKDF2 derived key length.');
+  }
+  var keyBytes = (passwordBytes && passwordBytes.length > 0) ? passwordBytes : [0];
+  var hLen = 32;
+  var blocks = Math.ceil(dkLen / hLen);
+  var dkOut = [];
+
+  for (var blockIdx = 1; blockIdx <= blocks; blockIdx++) {
+    var intBe = [
+      ((blockIdx >>> 24) & 0xff) > 127 ? ((blockIdx >>> 24) & 0xff) - 256 : ((blockIdx >>> 24) & 0xff),
+      ((blockIdx >>> 16) & 0xff) > 127 ? ((blockIdx >>> 16) & 0xff) - 256 : ((blockIdx >>> 16) & 0xff),
+      ((blockIdx >>> 8) & 0xff) > 127 ? ((blockIdx >>> 8) & 0xff) - 256 : ((blockIdx >>> 8) & 0xff),
+      (blockIdx & 0xff) > 127 ? (blockIdx & 0xff) - 256 : (blockIdx & 0xff)
+    ];
+    var u = Utilities.computeHmacSha256Signature((saltBytes || []).concat(intBe), keyBytes);
+    var t = u.slice();
+
+    for (var c = 2; c <= iter; c++) {
+      u = Utilities.computeHmacSha256Signature(u, keyBytes);
+      for (var j = 0; j < hLen; j++) {
+        var x = (t[j] & 0xff) ^ (u[j] & 0xff);
+        t[j] = x > 127 ? x - 256 : x;
+      }
+    }
+    for (var k = 0; k < t.length && dkOut.length < dkLen; k++) {
+      dkOut.push(t[k]);
+    }
+  }
+  return dkOut;
+}
+
+/**
+ * Derives a 32-byte RFC 2898 PBKDF2-HMAC-SHA256 digest using Apps Script's
+ * native Utilities.computeHmacSha256Signature(byte[], byte[]).
+ */
+function derivePbkdf2Sha256Hex_(password, saltHex, iterations) {
+  var keyBytes = utf8StringToSignedBytes_(password);
+  var saltBytes = hexToSignedBytes_(saltHex);
+  if (saltBytes.length < 8) {
+    throw new Error('Invalid password salt.');
+  }
+  return bytesToHex_(derivePbkdf2Sha256BytesRaw_(keyBytes, saltBytes, iterations, 32));
+}
+
+/**
+ * Hashes a password with a fresh per-user cryptographic salt and PBKDF2-HMAC-SHA256.
+ * Format: pbkdf2_sha256$<iterations>$<32-char-salt-hex>$<64-char-derived-hex>
+ */
+function hashPassword(password, options) {
+  if (!password || typeof password !== 'string') return '';
+  var opts = options || {};
+  var iterations = parseInt(opts.iterations, 10);
+  if (!isFinite(iterations) || iterations < MIN_PBKDF2_ITERATIONS || iterations > MAX_PBKDF2_ITERATIONS) {
+    iterations = DEFAULT_PBKDF2_ITERATIONS;
+  }
+  var saltHex = (opts.saltHex && /^[0-9a-f]{16,64}$/i.test(String(opts.saltHex)))
+    ? String(opts.saltHex).toLowerCase()
+    : generatePasswordSaltHex_();
+  var derivedHex = derivePbkdf2Sha256Hex_(password, saltHex, iterations);
+  return PBKDF2_HASH_PREFIX + '$' + iterations + '$' + saltHex + '$' + derivedHex;
+}
+
+function inspectPasswordHashFormat_(storedHash) {
+  if (!storedHash || typeof storedHash !== 'string') {
+    return { format: 'MISSING', validStructure: false, isLegacy: false };
+  }
+  var s = storedHash.trim();
+  if (s.indexOf(PBKDF2_HASH_PREFIX + '$') === 0) {
+    var parts = s.split('$');
+    var iter = parts.length === 4 ? parseInt(parts[1], 10) : NaN;
+    var okStruct = parts.length === 4 &&
+      /^\d+$/.test(parts[1]) &&
+      isFinite(iter) && iter >= MIN_PBKDF2_ITERATIONS && iter <= MAX_PBKDF2_ITERATIONS &&
+      /^[0-9a-f]{16,64}$/i.test(parts[2]) &&
+      /^[0-9a-f]{64}$/i.test(parts[3]);
+    return {
+      format: 'PBKDF2_SHA256',
+      validStructure: okStruct,
+      iterations: okStruct ? iter : null,
+      isLegacy: false,
+      needsUpgrade: okStruct ? (iter < DEFAULT_PBKDF2_ITERATIONS) : true
+    };
+  }
+  if (/^[0-9a-f]{64}$/i.test(s)) {
+    return {
+      format: 'LEGACY_UNSALTED_SHA256',
+      validStructure: true,
+      iterations: 1,
+      isLegacy: true,
+      needsUpgrade: true
+    };
+  }
+  return { format: 'UNKNOWN', validStructure: false, isLegacy: false, needsUpgrade: true };
+}
+
+function isLegacySha256LoginAllowed_() {
+  return getScriptProp(PROP_KEYS.DISABLE_LEGACY_SHA256_LOGIN) !== 'true';
+}
+
+/**
+ * Verifies a plaintext password against a stored PBKDF2-HMAC-SHA256 or legacy SHA-256 record
+ * using constant-time comparison. Never auto-mutates Script Properties on read.
+ */
+function verifyPasswordHash_(password, storedHash) {
+  if (!password || typeof password !== 'string' || !storedHash || typeof storedHash !== 'string') {
+    return { valid: false, format: 'INVALID', isLegacy: false, needsUpgrade: false };
+  }
+  var info = inspectPasswordHashFormat_(storedHash);
+  if (!info.validStructure) {
+    return { valid: false, format: info.format, isLegacy: info.isLegacy, needsUpgrade: true };
+  }
+
+  if (info.format === 'PBKDF2_SHA256') {
+    var parts = storedHash.trim().split('$');
+    var computedHex = derivePbkdf2Sha256Hex_(password, parts[2].toLowerCase(), parseInt(parts[1], 10));
+    var matched = constantTimeEquals_(computedHex, parts[3].toLowerCase());
+    return {
+      valid: matched,
+      format: 'PBKDF2_SHA256',
+      iterations: info.iterations,
+      isLegacy: false,
+      needsUpgrade: info.needsUpgrade
+    };
+  }
+
+  if (info.format === 'LEGACY_UNSALTED_SHA256') {
+    var legacyDigest = computeSha256Hex_(password);
+    var legacyMatch = constantTimeEquals_(legacyDigest, storedHash.trim().toLowerCase());
+    if (!isLegacySha256LoginAllowed_()) {
+      return {
+        valid: false,
+        legacyDisabled: true,
+        format: 'LEGACY_UNSALTED_SHA256',
+        isLegacy: true,
+        needsUpgrade: true
+      };
+    }
+    return {
+      valid: legacyMatch,
+      format: 'LEGACY_UNSALTED_SHA256',
+      isLegacy: true,
+      needsUpgrade: true
+    };
+  }
+
+  return { valid: false, format: 'UNKNOWN', isLegacy: false, needsUpgrade: true };
+}
+
+/**
+ * Inspects stored USER_PASSWORD_MAP formats in Script Properties without exposing hashes
+ * or modifying live configuration (for migration planning & security audit).
+ */
+function inspectStoredPasswordFormats() {
+  var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_PASSWORD_MAP, null));
+  var summary = {
+    total: 0,
+    pbkdf2: 0,
+    legacySha256: 0,
+    unknownOrMalformed: 0,
+    securityClassification: PBKDF2_SECURITY_STATUS,
+    configuredDefaultIterations: DEFAULT_PBKDF2_ITERATIONS,
+    owaspBaselineIterations: 600000,
+    accountFormats: {}
+  };
+  for (var em in map) {
+    if (!map.hasOwnProperty(em)) continue;
+    summary.total++;
+    var info = inspectPasswordHashFormat_(map[em]);
+    if (info.format === 'PBKDF2_SHA256' && info.validStructure) summary.pbkdf2++;
+    else if (info.format === 'LEGACY_UNSALTED_SHA256') summary.legacySha256++;
+    else summary.unknownOrMalformed++;
+    summary.accountFormats[em] = info.format;
+  }
+  return summary;
+}
+
+function getAllowedGoogleHostedDomains() {
+  var raw = getScriptProp(PROP_KEYS.ALLOWED_GOOGLE_HD);
+  if (!raw || typeof raw !== 'string') return [];
+  return raw.split(',')
+    .map(function(s) { return s.toLowerCase().trim(); })
+    .filter(function(s) { return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(s); });
+}
+
+/**
+ * Returns configured password hashes strictly from Script Properties.
+ * Zero hardcoded defaults or runtime auto-seeding.
+ */
+function getUserPasswordMap() {
+  return normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_PASSWORD_MAP, null));
 }
 
 // ─── 8. Script Property Accessors ───────────────────────────────────────────
@@ -265,9 +475,59 @@ function getJsonProp(key, fallback) {
   }
 }
 
+function isValidDriveOrSheetId_(val) {
+  if (!val || typeof val !== 'string') return false;
+  var cleaned = val.trim();
+  return /^[A-Za-z0-9_-]{10,128}$/.test(cleaned);
+}
+
+function isStagingSafeMode() {
+  return String(getScriptProp(PROP_KEYS.STAGING_SAFE_MODE) || '').toLowerCase().trim() === 'true';
+}
+
+function isExternalEmailsDisabled() {
+  return String(getScriptProp(PROP_KEYS.DISABLE_EXTERNAL_EMAILS) || '').toLowerCase().trim() === 'true';
+}
+
+function getAllowedNotificationEmails() {
+  var raw = getScriptProp(PROP_KEYS.ALLOWED_NOTIFICATION_EMAILS);
+  var stored = raw ? raw.split(',') : [];
+  return normalizeEmailListDedup_(stored, []);
+}
+
+function filterNotificationRecipients_(emails) {
+  if (isExternalEmailsDisabled()) return [];
+  var list = Array.isArray(emails) ? emails : [];
+  var cleaned = normalizeEmailListDedup_(list, []);
+  var allowlist = getAllowedNotificationEmails();
+  if (allowlist.length > 0) {
+    return cleaned.filter(function(em) {
+      return allowlist.indexOf(em) !== -1;
+    });
+  }
+  if (isStagingSafeMode()) {
+    return [];
+  }
+  return cleaned;
+}
+
+function getEnvironmentLabel() {
+  var env = String(getScriptProp(PROP_KEYS.ENVIRONMENT_NAME) || '').trim();
+  if (env) return env;
+  return isStagingSafeMode() ? 'STAGING' : (isWorkbookConfigured() ? 'Configured' : 'Unconfigured');
+}
+
 function getWorkbookId() {
   var prop = getScriptProp(PROP_KEYS.WORKBOOK_ID);
-  return (prop && prop.trim().length > 0) ? prop.trim() : '1pPHWnZLLndcGqFsA3bkf-scJ1CACS5OIp9B_Qx2bvvI';
+  if (!prop || typeof prop !== 'string') return '';
+  var cleaned = prop.trim();
+  if (!isValidDriveOrSheetId_(cleaned)) {
+    if (cleaned.length > 0) {
+      Logger.log('Config: Ignoring invalid WORKBOOK_ID format (fail-closed).');
+    }
+    return '';
+  }
+  return cleaned;
 }
 
 function normalizeEmailKeyMap_(rawMap) {
@@ -305,55 +565,24 @@ function normalizeEmailListDedup_(rawList, defaultsList) {
 }
 
 function getUserRoleMap() {
-  var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_ROLE_MAP, null));
-  var seedApplied = isKtplSeedVersionApplied_();
-  for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-    var forceSeed = (!seedApplied && KTPL_MANAGED_ACCOUNT_EMAILS.indexOf(em) !== -1);
-    if (forceSeed || !map[em]) {
-      map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].role;
-    }
-  }
-  for (var i = 0; i < DEFAULT_ADMIN_EMAILS.length; i++) {
-    var adm = DEFAULT_ADMIN_EMAILS[i];
-    if (!map[adm]) {
-      map[adm] = 'CEO';
-    }
-  }
-  return map;
+  return normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_ROLE_MAP, null));
 }
 
 function getUserDivisionMap() {
-  var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_DIVISION_MAP, null));
-  var seedApplied = isKtplSeedVersionApplied_();
-  for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-    var forceSeed = (!seedApplied && KTPL_MANAGED_ACCOUNT_EMAILS.indexOf(em) !== -1);
-    if (forceSeed) {
-      if (DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
-        map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].division;
-      } else {
-        delete map[em];
-      }
-    } else if (!map[em] && DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
-      map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].division;
-    }
-  }
-  return map;
+  return normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_DIVISION_MAP, null));
 }
 
 function getUserStatusMap() {
-  var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_STATUS_MAP, null));
-  var seedApplied = isKtplSeedVersionApplied_();
-  for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-    var forceSeed = (!seedApplied && KTPL_MANAGED_ACCOUNT_EMAILS.indexOf(em) !== -1);
-    if (forceSeed || !map.hasOwnProperty(em)) {
-      map[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].status;
-    }
-  }
-  return map;
+  return normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_STATUS_MAP, null));
 }
 
 function getOAuthClientId() {
   var prop = getScriptProp(PROP_KEYS.OAUTH_CLIENT_ID);
+  return (prop && prop.trim().length > 0) ? prop.trim() : '';
+}
+
+function getOAuthClientSecret_() {
+  var prop = getScriptProp(PROP_KEYS.OAUTH_CLIENT_SECRET);
   return (prop && prop.trim().length > 0) ? prop.trim() : '';
 }
 
@@ -368,19 +597,19 @@ function getCooRestrictedDivisions() {
 function getAdminEmails() {
   var raw = getScriptProp(PROP_KEYS.ADMIN_EMAILS);
   var stored = raw ? raw.split(',') : [];
-  return normalizeEmailListDedup_(stored, DEFAULT_ADMIN_EMAILS);
+  return normalizeEmailListDedup_(stored, []);
 }
 
 function getPurchaseDeskEmails() {
   var raw = getScriptProp(PROP_KEYS.PURCHASE_DESK_EMAILS);
   var stored = raw ? raw.split(',') : [];
-  return normalizeEmailListDedup_(stored, DEFAULT_PURCHASE_DESK_EMAILS);
+  return normalizeEmailListDedup_(stored, []);
 }
 
 function getStrictSalesEmails() {
   var raw = getScriptProp(PROP_KEYS.STRICT_SALES_EMAILS);
   var stored = raw ? raw.split(',') : [];
-  return normalizeEmailListDedup_(stored, DEFAULT_STRICT_SALES_EMAILS);
+  return normalizeEmailListDedup_(stored, []);
 }
 
 /**
@@ -396,7 +625,12 @@ function canViewFullMouldAmount(userProfile) {
 
 function getMouldWorkbookId() {
   var prop = getScriptProp(PROP_KEYS.MOULD_WORKBOOK_ID);
-  if (prop && prop.trim().length > 0) return prop.trim();
+  if (prop && prop.trim().length > 0) {
+    var cleaned = prop.trim();
+    if (isValidDriveOrSheetId_(cleaned)) return cleaned;
+    Logger.log('Config: Ignoring invalid MOULD_WORKBOOK_ID format (fail-closed).');
+    return '';
+  }
   return getWorkbookId();
 }
 
@@ -419,9 +653,11 @@ function getMouldEmailRecipientsConfig() {
     }
   }
 
+  var rawFin = (cfg && Array.isArray(cfg.financeAdminEmails)) ? cfg.financeAdminEmails : defaultFinanceAdmin;
+  var rawOp = (cfg && Array.isArray(cfg.operationalEmails)) ? cfg.operationalEmails : defaultOperational;
   return {
-    financeAdminEmails: (cfg && Array.isArray(cfg.financeAdminEmails)) ? cfg.financeAdminEmails : defaultFinanceAdmin,
-    operationalEmails: (cfg && Array.isArray(cfg.operationalEmails)) ? cfg.operationalEmails : defaultOperational
+    financeAdminEmails: filterNotificationRecipients_(rawFin),
+    operationalEmails: filterNotificationRecipients_(rawOp)
   };
 }
 
@@ -868,11 +1104,9 @@ function saveUserAssignmentConfig(email, divisionKey, roleKey, status, password)
 
   var props = PropertiesService.getScriptProperties();
 
-  // If a password was provided, hash and save it
+  // If a password was provided, hash with salted PBKDF2-HMAC-SHA256 and save
   if (password && typeof password === 'string' && password.trim().length > 0) {
     pwdMap[email] = hashPassword(password.trim());
-    props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
-  } else if (!isKtplSeedVersionApplied_()) {
     props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
   }
 
@@ -880,7 +1114,6 @@ function saveUserAssignmentConfig(email, divisionKey, roleKey, status, password)
   props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(roleMap));
   props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(divisionMap));
   props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(statusMap));
-  props.setProperty(PROP_KEYS.KTPL_ACCOUNTS_SEED_VERSION, KTPL_ACCOUNTS_SEED_VERSION_VALUE);
 
   Logger.log('Config: Successfully saved user assignment for ' + email + ' (' + roleKey + ' / ' + divisionKey + ' / ' + status + ')');
   return {
@@ -897,6 +1130,7 @@ function saveUserAssignmentConfig(email, divisionKey, roleKey, status, password)
 
 /**
  * Removes a user's role and division assignment from Script Properties.
+ * Account deletion is permanent; deleted accounts are never auto-recreated.
  */
 function deleteUserAssignmentConfig(email) {
   if (!email || typeof email !== 'string') {
@@ -904,9 +1138,10 @@ function deleteUserAssignmentConfig(email) {
   }
   email = email.toLowerCase().trim();
 
-  // Super admin protection
-  if (DEFAULT_ADMIN_EMAILS.indexOf(email) !== -1) {
-    return { ok: false, error: { code: 'FORBIDDEN', message: 'Core super-admin accounts cannot be removed.' } };
+  // Super admin protection against configured ADMIN_EMAILS
+  var configuredAdmins = getAdminEmails();
+  if (configuredAdmins.indexOf(email) !== -1) {
+    return { ok: false, error: { code: 'FORBIDDEN', message: 'Active super-admin accounts listed in ADMIN_EMAILS cannot be removed.' } };
   }
 
   var roleMap = getUserRoleMap();
@@ -933,96 +1168,79 @@ function deleteUserAssignmentConfig(email) {
 }
 
 /**
- * Convenience setup function to initialize Script Properties with the 11 division users,
- * the super-admin CEO account, and the real workbook ID.
+ * Explicit bootstrap helper requiring caller-supplied configuration.
+ * Contains zero hardcoded passwords or default account seeds.
  */
-function setupInitialScriptProperties() {
-  var roleMap = {};
-  var divisionMap = {};
-  var statusMap = {};
+function setupInitialScriptProperties(bootstrapConfig) {
+  if (!bootstrapConfig || typeof bootstrapConfig !== 'object') {
+    throw new Error('Explicit bootstrapConfig object is required. Default password seeding has been removed.');
+  }
+  var adminList = normalizeEmailListDedup_(bootstrapConfig.adminEmails, []);
+  if (adminList.length === 0) {
+    throw new Error('At least one administrator email is required in bootstrapConfig.adminEmails.');
+  }
+  var workbookId = String(bootstrapConfig.workbookId || '').trim();
+  if (!workbookId) {
+    throw new Error('workbookId is required in bootstrapConfig.');
+  }
+  var oauthClientId = String(bootstrapConfig.oauthClientId || '').trim();
+  var roleMap = normalizeEmailKeyMap_(bootstrapConfig.roleMap || {});
+  var divisionMap = normalizeEmailKeyMap_(bootstrapConfig.divisionMap || {});
+  var statusMap = normalizeEmailKeyMap_(bootstrapConfig.statusMap || {});
   var pwdMap = {};
-
-  for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
-    roleMap[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].role;
-    if (DEFAULT_INITIAL_ASSIGNMENTS[em].division) {
-      divisionMap[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].division;
-    }
-    statusMap[em] = DEFAULT_INITIAL_ASSIGNMENTS[em].status;
-  }
-
-  for (var em in DEFAULT_INITIAL_PASSWORDS) {
-    pwdMap[em] = hashPassword(DEFAULT_INITIAL_PASSWORDS[em]);
-  }
-
-  var props = PropertiesService.getScriptProperties();
-  props.setProperties({
-    'WORKBOOK_ID': '1pPHWnZLLndcGqFsA3bkf-scJ1CACS5OIp9B_Qx2bvvI',
-    'USER_ROLE_MAP': JSON.stringify(roleMap),
-    'USER_DIVISION_MAP': JSON.stringify(divisionMap),
-    'USER_STATUS_MAP': JSON.stringify(statusMap),
-    'USER_PASSWORD_MAP': JSON.stringify(pwdMap),
-    'ADMIN_EMAILS': DEFAULT_ADMIN_EMAILS.join(','),
-    'PURCHASE_DESK_EMAILS': DEFAULT_PURCHASE_DESK_EMAILS.join(','),
-    'STRICT_SALES_EMAILS': DEFAULT_STRICT_SALES_EMAILS.join(','),
-    'KTPL_ACCOUNTS_SEED_VERSION': KTPL_ACCOUNTS_SEED_VERSION_VALUE,
-    'SMS_PROVIDER': 'SIMULATED'
-  });
-  Logger.log('Script Properties configured successfully with default division accounts, super-admins, Purchase desk, passwords for seed test accounts, and simulated SMS engine.');
-}
-
-/**
- * Idempotent migration helper for existing production Script Properties.
- * Normalizes email keys to lowercase, removes duplicate list entries, adds missing
- * default super-admin/Sales/Purchase accounts and seed passwords, and preserves all
- * existing customized user assignments and password hashes unchanged.
- */
-function migrateDefaultUserAssignments() {
-  var existingRolesRaw = getJsonProp(PROP_KEYS.USER_ROLE_MAP, {});
-  var existingCount = Object.keys(normalizeEmailKeyMap_(existingRolesRaw)).length;
-  var prevVersion = getScriptProp(PROP_KEYS.KTPL_ACCOUNTS_SEED_VERSION);
-
-  var roleMap = getUserRoleMap();
-  var divisionMap = getUserDivisionMap();
-  var statusMap = getUserStatusMap();
-  var pwdMap = getUserPasswordMap();
-
-  var addedAccounts = [];
-  if (prevVersion !== KTPL_ACCOUNTS_SEED_VERSION_VALUE) {
-    addedAccounts = KTPL_MANAGED_ACCOUNT_EMAILS.slice();
-  } else {
-    var existingMap = normalizeEmailKeyMap_(existingRolesRaw);
-    for (var em in DEFAULT_INITIAL_ASSIGNMENTS) {
+  if (bootstrapConfig.passwords && typeof bootstrapConfig.passwords === 'object') {
+    for (var em in bootstrapConfig.passwords) {
+      if (!bootstrapConfig.passwords.hasOwnProperty(em)) continue;
       var norm = String(em || '').toLowerCase().trim();
-      if (norm && !existingMap.hasOwnProperty(norm)) {
-        addedAccounts.push(norm);
+      var pw = String(bootstrapConfig.passwords[em] || '').trim();
+      if (norm && pw) {
+        pwdMap[norm] = hashPassword(pw);
       }
     }
   }
 
-  var mergedAdmins = getAdminEmails();
-  var mergedPurchaseDesk = getPurchaseDeskEmails();
-  var mergedStrictSales = getStrictSalesEmails();
-
   var props = PropertiesService.getScriptProperties();
-  props.setProperties({
+  var nextProps = {
+    'WORKBOOK_ID': workbookId,
     'USER_ROLE_MAP': JSON.stringify(roleMap),
     'USER_DIVISION_MAP': JSON.stringify(divisionMap),
     'USER_STATUS_MAP': JSON.stringify(statusMap),
     'USER_PASSWORD_MAP': JSON.stringify(pwdMap),
-    'ADMIN_EMAILS': mergedAdmins.join(','),
-    'PURCHASE_DESK_EMAILS': mergedPurchaseDesk.join(','),
-    'STRICT_SALES_EMAILS': mergedStrictSales.join(','),
-    'KTPL_ACCOUNTS_SEED_VERSION': KTPL_ACCOUNTS_SEED_VERSION_VALUE
+    'ADMIN_EMAILS': adminList.join(','),
+    'SMS_PROVIDER': 'SIMULATED'
+  };
+  if (oauthClientId) nextProps[PROP_KEYS.OAUTH_CLIENT_ID] = oauthClientId;
+  props.setProperties(nextProps);
+  Logger.log('Script Properties initialized explicitly for ' + adminList.length + ' admin(s).');
+  return { ok: true, adminCount: adminList.length, hashedPasswordCount: Object.keys(pwdMap).length };
+}
+
+/**
+ * Normalizes existing stored Script Property keys without inserting default accounts or passwords,
+ * and reports legacy unsalted password hashes requiring rotation.
+ */
+function migrateDefaultUserAssignments() {
+  var existingRoles = getUserRoleMap();
+  var existingDivs = getUserDivisionMap();
+  var existingStatus = getUserStatusMap();
+  var formatAudit = inspectStoredPasswordFormats();
+
+  var props = PropertiesService.getScriptProperties();
+  props.setProperties({
+    'USER_ROLE_MAP': JSON.stringify(existingRoles),
+    'USER_DIVISION_MAP': JSON.stringify(existingDivs),
+    'USER_STATUS_MAP': JSON.stringify(existingStatus)
   });
 
-  Logger.log('Config: migrateDefaultUserAssignments completed. Preserved=' + existingCount + ', Added/Updated=' + addedAccounts.join(','));
   return {
     ok: true,
-    preservedExistingCount: existingCount,
-    addedAccounts: addedAccounts,
-    adminEmails: mergedAdmins,
-    purchaseDeskEmails: mergedPurchaseDesk,
-    strictSalesEmails: mergedStrictSales
+    normalizedAccountsCount: Object.keys(existingRoles).length,
+    passwordFormatAudit: {
+      total: formatAudit.total,
+      pbkdf2: formatAudit.pbkdf2,
+      legacySha256: formatAudit.legacySha256,
+      unknownOrMalformed: formatAudit.unknownOrMalformed
+    }
   };
 }
 

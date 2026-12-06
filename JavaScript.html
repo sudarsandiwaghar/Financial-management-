@@ -52,10 +52,12 @@ var AppState = {
   auditData: null,
   healthData: null,
 
-  // Server-issued session token for authenticated direct login
+  // Server-issued session token & OAuth 2.0 PKCE transaction state
   sessionToken: (typeof sessionStorage !== 'undefined') ? sessionStorage.getItem('automould_session_token') : null,
-  authChallengeNonce: null,
-  oauthClientId: null
+  oauthConfigured: false,
+  oauthConfigInFlight: false,
+  oauthMessageListenerBound: false,
+  pendingOAuthTx: null
 };
 
 var AUTO_REFRESH_COOLDOWN_MS = 2500;
@@ -475,52 +477,164 @@ function navigateToSignIn() {
 
   window.scrollTo({ top: 0, behavior: 'smooth' });
 
-  // Request fresh single-use authentication nonce challenge from server
+  // Check public server-side OAuth readiness (never exposes secrets)
   fetchAuthChallenge();
 }
 
 function fetchAuthChallenge() {
   if (typeof google === 'undefined' || !google.script || !google.script.run) return;
+  if (AppState.oauthConfigInFlight) return;
+  AppState.oauthConfigInFlight = true;
+
+  var secEl = document.getElementById('g_id_signin_section');
+  var renderEl = document.getElementById('g_id_signin_render');
+  var btnEl = document.getElementById('google-oauth-btn');
+  var statusEl = document.getElementById('g_id_signin_status');
+
+  bindGoogleOAuthMessageListener();
+
   google.script.run
     .withSuccessHandler(function(res) {
-      if (res && res.ok) {
-        AppState.authChallengeNonce = res.nonce;
-        AppState.oauthClientId = res.clientId;
-        initGoogleIdentityServices(res.clientId, res.nonce);
+      AppState.oauthConfigInFlight = false;
+      if (!res || !res.ok) {
+        AppState.oauthConfigured = false;
+        if (secEl) secEl.style.display = 'none';
+        return;
+      }
+
+      AppState.oauthConfigured = Boolean(res.isConfigured);
+      if (!res.clientId) {
+        if (secEl) secEl.style.display = 'none';
+        if (renderEl) renderEl.style.display = 'none';
+        if (statusEl) {
+          statusEl.style.display = 'none';
+          statusEl.textContent = '';
+        }
+        return;
+      }
+
+      if (secEl) secEl.style.display = 'block';
+      if (renderEl) renderEl.style.display = 'flex';
+
+      if (!res.isConfigured) {
+        if (btnEl) btnEl.disabled = true;
+        if (statusEl) {
+          statusEl.style.display = 'block';
+          statusEl.textContent = 'Google Sign-In awaits server OAuth configuration (OAUTH_CLIENT_SECRET). Use password sign-in.';
+        }
+        return;
+      }
+
+      if (btnEl && !AppState.pendingOAuthTx) btnEl.disabled = false;
+      if (statusEl && !AppState.pendingOAuthTx) {
+        statusEl.style.display = 'none';
+        statusEl.textContent = '';
       }
     })
     .withFailureHandler(function(err) {
-      Logger.log('Client: Failed to fetch auth challenge: ' + (err.message || 'Unknown error'));
+      AppState.oauthConfigInFlight = false;
+      AppState.oauthConfigured = false;
+      if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+        console.warn('Client: Failed to load OAuth configuration:', (err && err.message) ? err.message : 'Unknown error');
+      }
+      if (secEl) secEl.style.display = 'block';
+      if (btnEl) btnEl.disabled = true;
+      if (statusEl) {
+        statusEl.style.display = 'block';
+        statusEl.textContent = 'Google Sign-In is temporarily unavailable. Refresh or use password sign-in.';
+      }
     })
-    .api_getAuthChallenge();
+    .api_getAuthConfiguration();
 }
 
-function initGoogleIdentityServices(clientId, nonce) {
-  if (typeof google !== 'undefined' && google.accounts && google.accounts.id && clientId) {
-    try {
-      google.accounts.id.initialize({
-        client_id: clientId,
-        callback: handleGoogleIdTokenResponse,
-        nonce: nonce,
-        auto_select: false
-      });
-      var renderEl = document.getElementById('g_id_signin_render');
-      if (renderEl) {
-        renderEl.innerHTML = '';
-        renderEl.style.display = 'flex';
-        google.accounts.id.renderButton(renderEl, {
-          theme: 'outline',
-          size: 'large',
-          text: 'signin_with',
-          shape: 'rectangular',
-          width: 320
-        });
-      }
-    } catch (e) {
-      // In sandboxed iframe, GIS renderButton may be blocked by origin restriction.
-      // Handled gracefully via startGoogleAccountSignIn button.
+function bindGoogleOAuthMessageListener() {
+  if (AppState.oauthMessageListenerBound || typeof window === 'undefined') return;
+  AppState.oauthMessageListenerBound = true;
+  window.addEventListener('message', handleGoogleOAuthPostMessage, false);
+}
+
+function handleGoogleOAuthPostMessage(event) {
+  if (!event || !event.data || typeof event.data !== 'object') return;
+  var pending = AppState.pendingOAuthTx;
+  if (!pending || pending.cancelled || !pending.txId || !pending.popupRef) {
+    return;
+  }
+  if (event.source !== pending.popupRef) {
+    return;
+  }
+  if (!/^https:\/\/[A-Za-z0-9-]{4,128}\.googleusercontent\.com$/i.test(String(event.origin || ''))) {
+    return;
+  }
+  if (event.data.txId !== pending.txId) {
+    return;
+  }
+  var msgType = event.data.type;
+  if (msgType === 'KTPL_OAUTH_PROOF') {
+    if (typeof event.data.callbackCode !== 'string' || !event.data.callbackCode.trim()) {
+      return;
+    }
+    pending.callbackCode = event.data.callbackCode.trim();
+    claimPendingOAuthTransactionNow();
+  } else if (msgType === 'KTPL_OAUTH_ERROR') {
+    claimPendingOAuthTransactionNow();
+  }
+}
+
+function clearPendingOAuthFlow(keepStatus) {
+  var pending = AppState.pendingOAuthTx;
+  AppState.pendingOAuthTx = null;
+  if (pending) {
+    pending.cancelled = true;
+    if (pending.pollTimerId) {
+      clearTimeout(pending.pollTimerId);
+    }
+    if (pending.popupRef) {
+      try {
+        if (!pending.popupRef.closed) pending.popupRef.close();
+      } catch (eCls) {}
     }
   }
+  var btnEl = document.getElementById('google-oauth-btn');
+  var lblEl = document.getElementById('google-oauth-btn-label');
+  var confirmBox = document.getElementById('oauth-confirm-box');
+  var confirmInput = document.getElementById('oauth-confirm-input');
+  var cancelWrap = document.getElementById('oauth-cancel-wrap');
+  var checkBtn = document.getElementById('oauth-check-status-btn');
+  var statusEl = document.getElementById('g_id_signin_status');
+  if (btnEl) btnEl.disabled = !AppState.oauthConfigured;
+  if (lblEl) lblEl.textContent = 'Sign in with Google';
+  if (confirmBox) confirmBox.style.display = 'none';
+  if (confirmInput) confirmInput.value = '';
+  if (cancelWrap) cancelWrap.style.display = 'none';
+  if (checkBtn) checkBtn.style.display = 'none';
+  if (!keepStatus && statusEl) {
+    statusEl.style.display = 'none';
+    statusEl.textContent = '';
+  }
+}
+
+function cancelGoogleOAuthSignIn() {
+  clearPendingOAuthFlow(true);
+  var statusEl = document.getElementById('g_id_signin_status');
+  if (statusEl) {
+    statusEl.style.display = 'block';
+    statusEl.textContent = 'Google sign-in cancelled.';
+  }
+}
+
+function resumeManualOAuthCheck() {
+  var pending = AppState.pendingOAuthTx;
+  if (!pending || pending.cancelled) return;
+  pending.pollingPausedOnClose = false;
+  pending.closedPollCount = 0;
+  var checkBtn = document.getElementById('oauth-check-status-btn');
+  var statusEl = document.getElementById('g_id_signin_status');
+  if (checkBtn) checkBtn.style.display = 'none';
+  if (statusEl) {
+    statusEl.style.display = 'block';
+    statusEl.textContent = 'Checking Google sign-in status...';
+  }
+  claimPendingOAuthTransactionNow();
 }
 
 // ─── Direct Email & Password Sign-In ─────────────────────────────────────────
@@ -615,83 +729,233 @@ function startGoogleAccountSignIn() {
     showFatalError('ENVIRONMENT_ERROR', 'Google Apps Script client runtime is not detected.');
     return;
   }
-
-  var loading = document.getElementById('loading-screen');
-  if (loading) loading.style.display = 'grid';
-
-  var banner = document.getElementById('signin-unauthorized-banner');
-  if (banner) banner.style.display = 'none';
-
-  // If GIS is initialized with Client ID, invoke GIS prompt
-  if (typeof google !== 'undefined' && google.accounts && google.accounts.id && AppState.oauthClientId) {
-    try {
-      google.accounts.id.prompt(function(notification) {
-        if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
-          attemptDirectSessionSignIn();
-        }
-      });
-      return;
-    } catch (e) {}
-  }
-
-  // Direct Apps Script Session identity resolution
-  attemptDirectSessionSignIn();
-}
-
-function attemptDirectSessionSignIn() {
-  var loading = document.getElementById('loading-screen');
-  google.script.run
-    .withSuccessHandler(function(response) {
-      if (loading) loading.style.display = 'none';
-      if (!response || !response.ok) {
-        var err = (response && response.error) ? response.error : { code: 'UNAUTHENTICATED', message: 'Unable to determine your Google account identity.' };
-        showSignInError(err.code, err.message);
-        return;
-      }
-      onProfileLoaded(response);
-    })
-    .withFailureHandler(function(err) {
-      if (loading) loading.style.display = 'none';
-      showSignInError('CONNECTION_FAILED', err.message || 'Unable to connect to Google Apps Script cloud runtime.');
-    })
-    .api_getUserProfile(AppState.sessionToken);
-}
-
-function handleGoogleIdTokenResponse(response) {
-  if (!response || !response.credential) {
-    showSignInError('INVALID_TOKEN', 'No Google ID credential received.');
+  if (!AppState.oauthConfigured) {
+    showSignInError('OAUTH_NOT_CONFIGURED', 'Google Sign-In is not configured on the server.');
     return;
   }
 
-  var loading = document.getElementById('loading-screen');
-  if (loading) loading.style.display = 'grid';
+  clearPendingOAuthFlow(false);
+  bindGoogleOAuthMessageListener();
 
   var banner = document.getElementById('signin-unauthorized-banner');
   if (banner) banner.style.display = 'none';
 
+  var btnEl = document.getElementById('google-oauth-btn');
+  var lblEl = document.getElementById('google-oauth-btn-label');
+  var statusEl = document.getElementById('g_id_signin_status');
+  if (btnEl) btnEl.disabled = true;
+  if (lblEl) lblEl.textContent = 'Opening Google Sign-In...';
+  if (statusEl) {
+    statusEl.style.display = 'block';
+    statusEl.textContent = 'Starting secure Google authentication window...';
+  }
+
+  // Open popup synchronously inside user click gesture so Chrome does not block it
+  var popupWin = null;
+  try {
+    popupWin = window.open('about:blank', 'ktpl_google_oauth', 'width=520,height=640,menubar=no,toolbar=no,status=no');
+  } catch (ePop) {
+    popupWin = null;
+  }
+  if (!popupWin) {
+    clearPendingOAuthFlow(true);
+    if (statusEl) {
+      statusEl.style.display = 'block';
+      statusEl.textContent = 'Popup was blocked by browser settings. Please allow popups for this site and click Sign in with Google again.';
+    }
+    return;
+  }
+
+  var origin = (typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : '';
   google.script.run
     .withSuccessHandler(function(res) {
-      if (loading) loading.style.display = 'none';
-      if (!res || !res.ok) {
-        var err = (res && res.error) ? res.error : { code: 'UNAUTHORIZED', message: 'Google authentication rejected.' };
+      if (!res || !res.ok || !res.txId || !res.claimSecret || !res.authUrl) {
+        try { popupWin.close(); } catch (eCl) {}
+        clearPendingOAuthFlow(true);
+        var err = (res && res.error) ? res.error : { code: 'OAUTH_NOT_CONFIGURED', message: 'Failed to initialize Google Sign-In.' };
         showSignInError(err.code, err.message);
-        fetchAuthChallenge();
         return;
       }
-      if (res.sessionToken) {
+
+      AppState.pendingOAuthTx = {
+        txId: res.txId,
+        claimSecret: res.claimSecret,
+        popupRef: popupWin,
+        pollTimerId: null,
+        claiming: false,
+        cancelled: false,
+        closedPollCount: 0,
+        pollingPausedOnClose: false,
+        callbackCode: '',
+        awaitingManualCode: false,
+        expiresAtMs: Date.now() + ((res.expiresInSeconds || 300) * 1000)
+      };
+
+      try {
+        popupWin.location.replace(res.authUrl);
+      } catch (eNav) {
+        popupWin.location.href = res.authUrl;
+      }
+
+      var cancelWrap = document.getElementById('oauth-cancel-wrap');
+      var checkBtn = document.getElementById('oauth-check-status-btn');
+      if (cancelWrap) cancelWrap.style.display = 'block';
+      if (checkBtn) checkBtn.style.display = 'none';
+      if (lblEl) lblEl.textContent = 'Waiting for Google Sign-In...';
+      if (statusEl) {
+        statusEl.style.display = 'block';
+        statusEl.textContent = 'Complete sign-in in the Google popup window...';
+      }
+      scheduleOAuthClaimPoll(1200);
+    })
+    .withFailureHandler(function(err) {
+      try { popupWin.close(); } catch (eCl2) {}
+      clearPendingOAuthFlow(true);
+      showSignInError('CONNECTION_FAILED', (err && err.message) ? err.message : 'Unable to start Google Sign-In.');
+    })
+    .api_beginGoogleOAuthTransaction(origin);
+}
+
+function scheduleOAuthClaimPoll(delayMs) {
+  var pending = AppState.pendingOAuthTx;
+  if (!pending || pending.cancelled || pending.pollingPausedOnClose) return;
+  if (pending.pollTimerId) {
+    clearTimeout(pending.pollTimerId);
+    pending.pollTimerId = null;
+  }
+  pending.pollTimerId = setTimeout(function() {
+    var cur = AppState.pendingOAuthTx;
+    if (!cur || cur.cancelled || cur.pollingPausedOnClose) return;
+    cur.pollTimerId = null;
+    if (Date.now() > cur.expiresAtMs) {
+      clearPendingOAuthFlow(true);
+      showSignInError('OAUTH_TX_EXPIRED', 'Google Sign-In timed out before completion. Please try again.');
+      return;
+    }
+    claimPendingOAuthTransactionNow();
+  }, Number(delayMs || 1500));
+}
+
+function submitManualOAuthConfirmCode() {
+  var pending = AppState.pendingOAuthTx;
+  var inputEl = document.getElementById('oauth-confirm-input');
+  if (!pending || pending.cancelled || !inputEl) return;
+  var code = String(inputEl.value || '').trim();
+  if (!code) {
+    showSignInError('OAUTH_INVALID_CONFIRM_CODE', 'Please enter the 8-character confirmation code shown in the Google window.');
+    inputEl.focus();
+    return;
+  }
+  pending.callbackCode = code;
+  claimPendingOAuthTransactionNow();
+}
+
+function claimPendingOAuthTransactionNow() {
+  var pending = AppState.pendingOAuthTx;
+  if (!pending || pending.cancelled || pending.claiming) return;
+  if (typeof google === 'undefined' || !google.script || !google.script.run) return;
+
+  pending.claiming = true;
+  if (pending.pollTimerId) {
+    clearTimeout(pending.pollTimerId);
+    pending.pollTimerId = null;
+  }
+
+  var popClosed = false;
+  try {
+    popClosed = Boolean(pending.popupRef && pending.popupRef.closed);
+  } catch (eClosed) {
+    popClosed = false;
+  }
+  if (popClosed) {
+    pending.closedPollCount = Number(pending.closedPollCount || 0) + 1;
+  } else {
+    pending.closedPollCount = 0;
+  }
+
+  var confirmBtn = document.getElementById('oauth-confirm-submit-btn');
+  if (confirmBtn && pending.awaitingManualCode) confirmBtn.disabled = true;
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      var cur = AppState.pendingOAuthTx;
+      if (confirmBtn) confirmBtn.disabled = false;
+      if (!cur || cur.cancelled || cur.txId !== pending.txId) return;
+      cur.claiming = false;
+
+      if (res && res.ok && res.pending) {
+        if (cur.closedPollCount >= 2 && !cur.awaitingManualCode) {
+          cur.pollingPausedOnClose = true;
+          var btnEl = document.getElementById('google-oauth-btn');
+          var lblEl = document.getElementById('google-oauth-btn-label');
+          var checkBtn = document.getElementById('oauth-check-status-btn');
+          var statusEl = document.getElementById('g_id_signin_status');
+          if (btnEl) btnEl.disabled = false;
+          if (lblEl) lblEl.textContent = 'Sign in with Google';
+          if (checkBtn) checkBtn.style.display = 'inline-block';
+          if (statusEl) {
+            statusEl.style.display = 'block';
+            statusEl.textContent = 'Google Sign-In popup appears closed. Complete sign-in if open and click Check Status, or Cancel.';
+          }
+          return;
+        }
+        scheduleOAuthClaimPoll(1500);
+        return;
+      }
+
+      if (res && res.ok && res.awaitingConfirm) {
+        cur.awaitingManualCode = true;
+        cur.pollingPausedOnClose = false;
+        var confirmBox = document.getElementById('oauth-confirm-box');
+        var confirmInput = document.getElementById('oauth-confirm-input');
+        var checkBtnC = document.getElementById('oauth-check-status-btn');
+        var statusElC = document.getElementById('g_id_signin_status');
+        if (confirmBox) confirmBox.style.display = 'block';
+        if (confirmInput) confirmInput.focus();
+        if (checkBtnC) checkBtnC.style.display = 'none';
+        if (statusElC) {
+          statusElC.style.display = 'block';
+          statusElC.textContent = 'Enter the 8-character confirmation code displayed in the Google Sign-In popup.';
+        }
+        return;
+      }
+
+      if (res && res.ok && res.sessionToken) {
+        clearPendingOAuthFlow(false);
         AppState.sessionToken = res.sessionToken;
         try {
           sessionStorage.setItem('automould_session_token', res.sessionToken);
         } catch (e) {}
+        onProfileLoaded(res);
+        return;
       }
-      onProfileLoaded(res);
+
+      var err = (res && res.error) ? res.error : { code: 'UNAUTHORIZED', message: 'Google authentication rejected.' };
+      if (err.code === 'OAUTH_INVALID_CONFIRM_CODE') {
+        cur.callbackCode = '';
+        cur.awaitingManualCode = true;
+        var cbEl = document.getElementById('oauth-confirm-box');
+        var ciEl = document.getElementById('oauth-confirm-input');
+        if (cbEl) cbEl.style.display = 'block';
+        if (ciEl) {
+          ciEl.value = '';
+          ciEl.focus();
+        }
+        showSignInError(err.code, err.message);
+        return;
+      }
+
+      clearPendingOAuthFlow(true);
+      showSignInError(err.code, err.message);
     })
     .withFailureHandler(function(err) {
-      if (loading) loading.style.display = 'none';
-      showSignInError('CONNECTION_FAILED', err.message || 'Server token verification failed.');
-      fetchAuthChallenge();
+      if (confirmBtn) confirmBtn.disabled = false;
+      if (!AppState.pendingOAuthTx || AppState.pendingOAuthTx.txId !== pending.txId) return;
+      AppState.pendingOAuthTx.claiming = false;
+      clearPendingOAuthFlow(true);
+      showSignInError('CONNECTION_FAILED', (err && err.message) ? err.message : 'Unable to complete Google Sign-In.');
     })
-    .api_verifyGoogleIdToken(response.credential, AppState.authChallengeNonce);
+    .api_claimGoogleOAuthSession(pending.txId, pending.claimSecret, pending.callbackCode || '');
 }
 
 function onProfileLoaded(response) {
@@ -854,17 +1118,40 @@ function showSignInError(code, message) {
     } else if (code === 'ROLE_NOT_ASSIGNED') {
       if (bannerTitle) bannerTitle.textContent = 'Access Restricted: Unassigned Role';
       bannerText.textContent = message || 'Your Google account does not currently have an assigned manufacturing division or executive role. Please contact the plant administrator.';
+    } else if (code === 'HOSTED_DOMAIN_MISMATCH' || code === 'HOSTED_DOMAIN_MISSING') {
+      if (bannerTitle) bannerTitle.textContent = 'Corporate Account Required';
+      bannerText.textContent = message || 'Please sign in with an authorized corporate Google Workspace account.';
+    } else if (code === 'OAUTH_CANCELLED') {
+      if (bannerTitle) bannerTitle.textContent = 'Sign-In Cancelled';
+      bannerText.textContent = message || 'Google sign-in was cancelled before completion.';
+    } else if (code === 'OAUTH_TX_EXPIRED' || code === 'OAUTH_CONFIRM_LOCKED') {
+      if (bannerTitle) bannerTitle.textContent = 'Google Sign-In Expired';
+      bannerText.textContent = message || 'Please click Sign in with Google again.';
     } else {
       if (bannerTitle) bannerTitle.textContent = 'Authentication Error';
       bannerText.textContent = message || 'An error occurred during authentication. Please retry.';
     }
   }
+
+  if (!AppState.oauthConfigInFlight && !AppState.oauthConfigured) {
+    fetchAuthChallenge();
+  }
 }
 
 function signOutToLanding() {
+  var tokenToRevoke = AppState.sessionToken;
+  if (tokenToRevoke && typeof google !== 'undefined' && google.script && google.script.run) {
+    try {
+      google.script.run
+        .withSuccessHandler(function() {})
+        .withFailureHandler(function() {})
+        .api_logout(tokenToRevoke);
+    } catch (eLogout) {}
+  }
   AppState.user = null;
   AppState.overviewData = null;
   AppState.sessionToken = null;
+  clearPendingOAuthFlow(false);
   BomCostState.data = null;
   BomCostState.rowByKey = {};
   if (typeof PurchaseBillsState !== 'undefined') {
@@ -1247,9 +1534,6 @@ function deriveUserDisplayName(user) {
   }
   var email = String(user.email || '').toLowerCase().trim();
   if (!email) return 'Signed-in User';
-  if (email === 'sudarsandiwaghar11@gmail.com') {
-    return 'Sudarsan Diwaghar';
-  }
   var local = email.split('@')[0] || '';
   var cleaned = local.replace(/\d+$/g, '').replace(/[._-]+/g, ' ').trim();
   if (!cleaned) return 'Signed-in User';
@@ -3573,7 +3857,7 @@ function renderHealthData(data) {
   html += '    <div class="telemetry-row"><span class="telemetry-label">Configured</span><span class="telemetry-val">' + (data.workbookConfigured ? 'Yes (ID Set)' : 'No') + '</span></div>';
   html += '    <div class="telemetry-row"><span class="telemetry-label">Accessible via API</span><span class="telemetry-val" style="color:' + (data.workbookAccessible ? 'var(--success)' : 'var(--crimson)') + ';">' + (data.workbookAccessible ? '● Online & Readable' : '● Inaccessible') + '</span></div>';
   html += '    <div class="telemetry-row"><span class="telemetry-label">Access Mode</span><span class="telemetry-val">Read-Only</span></div>';
-  html += '    <div class="telemetry-row"><span class="telemetry-label">Source ID</span><span class="telemetry-val">1pPHWnZLLnd...</span></div>';
+  html += '    <div class="telemetry-row"><span class="telemetry-label">Environment</span><span class="telemetry-val">' + escapeHtml(data.environmentLabel || (data.workbookConfigured ? 'Configured' : 'Unconfigured')) + '</span></div>';
   html += '  </div>';
   html += '</div>';
 
@@ -3730,7 +4014,7 @@ function renderAdminUserAssignments(response) {
     var divLabel = stripDivisionOrdinal(u.divisionLabel) || 'All Authorized Divisions';
     var iconSvg = getDivisionSvgIcon(u.divisionKey);
     var isPlaceholder = u.isPlaceholder === true;
-    var isSuperAdmin = (u.email === 'sudarsandiwaghar11@gmail.com');
+    var isSuperAdmin = (u.isAdmin === true);
 
     var emailDisplay = isPlaceholder 
       ? '<span class="status-pill status-pill-placeholder">[Unassigned - Inactive Placeholder]</span>' 

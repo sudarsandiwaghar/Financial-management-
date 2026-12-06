@@ -25,45 +25,62 @@ function include(filename) {
 // ─── API Endpoints (Exposed to google.script.run) ───────────────────────────
 
 /**
- * Requests a single-use authentication nonce challenge and public OAuth Client ID.
+ * Retired legacy client-side GIS challenge endpoint.
+ * Fails closed without allocating nonces; use api_beginGoogleOAuthTransaction() instead.
  */
 function api_getAuthChallenge() {
-  try {
-    var challenge = createAuthChallengeNonce();
-    if (!challenge.ok) return challenge;
-    return {
-      ok: true,
-      nonce: challenge.nonce,
-      clientId: getOAuthClientId()
-    };
-  } catch (e) {
-    Logger.log('API: api_getAuthChallenge error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to generate authentication challenge.');
-  }
+  return errorResponse('GIS_RETIRED', 'Direct client-side GIS login has been retired. Use the Google Sign-In button.');
 }
 
 /**
- * Endpoint for client-submitted Google ID Tokens.
- * Verifies single-use nonce challenge and Google cryptographic signature over HTTPS.
+ * Retired legacy client-submitted Google ID Token endpoint.
+ * Fails closed without processing client tokens; use server-side OAuth PKCE flow instead.
  */
 function api_verifyGoogleIdToken(idToken, nonce) {
+  return errorResponse('GIS_RETIRED', 'Direct client-side ID token submission has been retired. Use server-side OAuth PKCE.');
+}
+
+/**
+ * Returns public authentication configuration metadata (never exposes OAuth secrets).
+ */
+function api_getAuthConfiguration() {
+  var cid = (typeof getValidatedOAuthClientId_ === 'function') ? getValidatedOAuthClientId_() : getOAuthClientId();
+  var hasSecret = (typeof getValidatedOAuthClientSecret_ === 'function') ? Boolean(getValidatedOAuthClientSecret_()) : false;
+  var allowHds = (typeof getAllowedGoogleHostedDomains === 'function') ? getAllowedGoogleHostedDomains() : [];
+  return {
+    ok: true,
+    clientId: cid,
+    hasClientSecret: hasSecret,
+    isConfigured: cid.length > 0 && hasSecret,
+    oauthFlow: 'AUTH_CODE_PKCE_USERCALLBACK',
+    allowedDomains: allowHds
+  };
+}
+
+/**
+ * Starts a server-side OAuth 2.0 Authorization Code + PKCE S256 transaction.
+ * Never exposes PKCE code_verifier or OAUTH_CLIENT_SECRET to client JavaScript.
+ */
+function api_beginGoogleOAuthTransaction(clientOrigin) {
   try {
-    return verifyGoogleIdToken(idToken, nonce);
+    return beginGoogleOAuthTransaction(clientOrigin);
   } catch (e) {
-    Logger.log('API: api_verifyGoogleIdToken error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Google identity verification failed.');
+    Logger.log('API: api_beginGoogleOAuthTransaction error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to initialize Google Sign-In transaction.');
   }
 }
 
 /**
- * Returns public authentication configuration metadata (Client ID).
+ * Claims a single KTPL session after /usercallback verification using both
+ * the initiating tab's claimSecret and callback confirmation code.
  */
-function api_getAuthConfiguration() {
-  return {
-    ok: true,
-    clientId: getOAuthClientId(),
-    isConfigured: getOAuthClientId().length > 0
-  };
+function api_claimGoogleOAuthSession(txId, claimSecret, callbackCode) {
+  try {
+    return claimGoogleOAuthSession(txId, claimSecret, callbackCode);
+  } catch (e) {
+    Logger.log('API: api_claimGoogleOAuthSession error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to complete Google Sign-In verification.');
+  }
 }
 
 /**
@@ -74,7 +91,19 @@ function api_login(email, password) {
     return loginWithPassword(email, password);
   } catch (e) {
     Logger.log('API: api_login error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Login processing error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Login processing failed. Please try again.');
+  }
+}
+
+/**
+ * Server-side logout endpoint revoking the active session token immediately.
+ */
+function api_logout(sessionToken) {
+  try {
+    return revokeSessionToken(sessionToken);
+  } catch (e) {
+    Logger.log('API: api_logout error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Sign-out failed. Please try again.');
   }
 }
 
@@ -195,9 +224,11 @@ function api_getDivisionFullView(divisionKey, sessionToken) {
 function api_healthCheck(sessionToken) {
   try {
     var user = resolveCurrentUser(sessionToken);
-    if (user && user.authenticated && typeof canAccessSystemHealth === 'function' && !canAccessSystemHealth(user)) {
-      return errorResponse('FORBIDDEN', 'System Health & Diagnostics is not enabled for your account scope.');
-    }
+    var authErr = (typeof enforceSystemHealthAccess === 'function')
+      ? enforceSystemHealthAccess(user)
+      : enforceSuperAdmin(user);
+    if (authErr) return authErr;
+
     var wbConfigured = isWorkbookConfigured();
     var wbAccessible = false;
 
@@ -212,16 +243,18 @@ function api_healthCheck(sessionToken) {
       ok: true,
       data: {
         authenticated: user.authenticated,
-        email: user.authenticated ? user.email : null,
+        email: user.email,
         roleAssigned: !!user.role,
         role: user.role,
         workbookConfigured: wbConfigured,
         workbookAccessible: wbAccessible,
+        environmentLabel: typeof getEnvironmentLabel === 'function' ? getEnvironmentLabel() : (wbConfigured ? 'Configured' : 'Unconfigured'),
         divisionsCount: Object.keys(DIVISIONS).length,
         timestamp: new Date().toISOString()
       }
     };
   } catch (e) {
+    Logger.log('API: api_healthCheck error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Health check diagnostic failed.');
   }
 }

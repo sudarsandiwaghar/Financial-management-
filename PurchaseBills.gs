@@ -1111,9 +1111,11 @@ function loadBomReferenceItemsSafe_() {
     if (typeof BOM_COSTING_CONFIG === 'undefined') {
       return { items: [], approvedEstimatedTotal: 0 };
     }
-    var bomId = purchaseTrim_(PropertiesService.getScriptProperties().getProperty(BOM_COSTING_CONFIG.PROP_WORKBOOK_ID)) ||
-      purchaseTrim_(BOM_COSTING_CONFIG.DEFAULT_WORKBOOK_ID);
+    var bomId = purchaseTrim_(PropertiesService.getScriptProperties().getProperty(BOM_COSTING_CONFIG.PROP_WORKBOOK_ID));
     if (!bomId) return { items: [], approvedEstimatedTotal: 0 };
+    if (typeof isValidDriveOrSheetId_ === 'function' && !isValidDriveOrSheetId_(bomId)) {
+      return { items: [], approvedEstimatedTotal: 0 };
+    }
     var bomSs = SpreadsheetApp.openById(bomId);
     if (!bomSs) return { items: [], approvedEstimatedTotal: 0 };
     var bomSheetName = (BOM_COSTING_CONFIG.SHEETS && BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS) || 'BOM Items';

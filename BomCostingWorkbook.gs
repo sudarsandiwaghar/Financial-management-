@@ -14,7 +14,8 @@
  *      - https://www.googleapis.com/auth/userinfo.email
  *      - https://www.googleapis.com/auth/script.external_request
  * 3. Source PDF & Workbook Configuration:
- *      - BOM_SOURCE_PDF_ID defaults to '1dafp9ODpcaTljvK-F8fkRL7Ac3RosfQt'.
+ *      - BOM_SOURCE_PDF_ID Script Property must be set to the Drive PDF file ID
+ *        for OCR import / repair operations (fail-closed when missing).
  *      - BOM_COSTING_WORKBOOK_ID Script Property stores the editable target
  *        Google Spreadsheet ID so re-imports remain idempotent and never touch
  *        FA_1_Department Budget or FA_4_Costing Register.
@@ -36,8 +37,8 @@ var BOM_COSTING_CONFIG = {
   PROP_JOB_PROJECT_MAP: 'BOM_JOB_PROJECT_MAP_V1',
   REVIEW_NOTE_PREFIX: '[BOM Review] ',
   BACKUP_SHEET_NAME: 'BOM Items_Backup_Latest',
-  DEFAULT_SOURCE_PDF_ID: '1dafp9ODpcaTljvK-F8fkRL7Ac3RosfQt',
-  DEFAULT_WORKBOOK_ID: '1n00p8HOHmx2Ye5E_BQKCPkXxJStvSO2coI-NxO1XHsk',
+  DEFAULT_SOURCE_PDF_ID: '',
+  DEFAULT_WORKBOOK_ID: '',
   DEFAULT_WORKBOOK_TITLE: 'BOM Costing & Finance Control Workbook',
   EXPECTED_PDF_PAGES: 8,
   OCR_LANGUAGE: 'en',
@@ -513,13 +514,14 @@ function importScannedBomPdfToWorkbook(pdfFileId, options) {
   var sheets = null;
   var runId = 'BOM-IMP-' + Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Kolkata', 'yyyyMMdd-HHmmss') + '-' + Utilities.getUuid().slice(0, 6);
   var importIso = new Date().toISOString();
-  var resolvedPdfId = resolveSourcePdfFileId_(pdfFileId);
+  var resolvedPdfId = '';
   var pdfMeta = null;
   var currentPhase = 'Phase 1: ResolvePdfAndWorkbook';
 
   try {
     var p1Start = new Date().getTime();
     logBomProgress_('BOM Import', currentPhase, 'START', p1Start, 'runId=' + runId + ', actor=' + actorEmail);
+    resolvedPdfId = resolveSourcePdfFileId_(pdfFileId);
     pdfMeta = validateDrivePdfFile_(resolvedPdfId);
     ss = resolveOrCreateBomSpreadsheet_(options, true);
     sheets = ensureAllBomSheetsExist_(ss);
@@ -713,7 +715,7 @@ function importScannedBomPdfToWorkbook(pdfFileId, options) {
 
 // ─── 2. Drive PDF Validation & OCR Extraction ───────────────────────────────
 
-function resolveSourcePdfFileId_(explicitPdfId) {
+function resolveOptionalSourcePdfFileId_(explicitPdfId) {
   if (explicitPdfId && typeof explicitPdfId === 'string' && explicitPdfId.trim().length > 0) {
     return explicitPdfId.trim();
   }
@@ -721,10 +723,15 @@ function resolveSourcePdfFileId_(explicitPdfId) {
   try {
     propVal = PropertiesService.getScriptProperties().getProperty(BOM_COSTING_CONFIG.PROP_SOURCE_PDF_ID) || '';
   } catch (e) {}
-  if (propVal && propVal.trim().length > 0) {
-    return propVal.trim();
+  return (propVal && typeof propVal === 'string') ? propVal.trim() : '';
+}
+
+function resolveSourcePdfFileId_(explicitPdfId) {
+  var resolved = resolveOptionalSourcePdfFileId_(explicitPdfId);
+  if (!resolved) {
+    throw new Error('BOM_SOURCE_PDF_ID Script Property is not configured. Set BOM_SOURCE_PDF_ID before importing BOM PDFs.');
   }
-  return (BOM_COSTING_CONFIG.DEFAULT_SOURCE_PDF_ID || '').trim();
+  return validateDriveFileIdFormat_(resolved, 'BOM_SOURCE_PDF_ID');
 }
 
 function validateDriveFileIdFormat_(fileId, label) {
@@ -3223,8 +3230,6 @@ function resolveOrCreateBomSpreadsheet_(options, createIfMissing) {
     var propId = props.getProperty(BOM_COSTING_CONFIG.PROP_WORKBOOK_ID);
     if (propId && propId.trim().length > 0) {
       targetId = propId.trim();
-    } else if (BOM_COSTING_CONFIG.DEFAULT_WORKBOOK_ID && BOM_COSTING_CONFIG.DEFAULT_WORKBOOK_ID.trim().length > 0) {
-      targetId = BOM_COSTING_CONFIG.DEFAULT_WORKBOOK_ID.trim();
     }
   }
 
@@ -3239,7 +3244,7 @@ function resolveOrCreateBomSpreadsheet_(options, createIfMissing) {
   }
 
   if (!createIfMissing) {
-    throw new Error('BOM costing spreadsheet ID is not configured. Run setupBomCostingWorkbook() first.');
+    throw new Error('BOM_COSTING_WORKBOOK_ID Script Property is not configured. Run setupBomCostingWorkbook() first.');
   }
 
   var title = (options.title && String(options.title).trim()) || BOM_COSTING_CONFIG.DEFAULT_WORKBOOK_TITLE;
@@ -7091,7 +7096,7 @@ function getBomCostingWorkspaceData(options) {
           spreadsheetUrl: ss.getUrl(),
           hasBackupSheet: Boolean(backupSheet),
           backupSheetName: backupSheet ? backupSheet.getName() : null,
-          sourcePdfId: resolveSourcePdfFileId_(options.pdfFileId)
+          sourcePdfId: resolveOptionalSourcePdfFileId_(options.pdfFileId)
         },
         headerMeta: {
           projectName: primaryProjectName,

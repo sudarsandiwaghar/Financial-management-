@@ -875,6 +875,10 @@ function dispatchMouldThresholdEmails(m, newlyCrossedThresholds, poRef, triggere
     return { sentCount: 0, status: 'NO_NEW_THRESHOLDS' };
   }
 
+  if (typeof isExternalEmailsDisabled === 'function' && isExternalEmailsDisabled()) {
+    return { sentCount: 0, status: 'DISABLED_BY_ENVIRONMENT' };
+  }
+
   var recipientsCfg = getMouldEmailRecipientsConfig();
   var finRecipients = (recipientsCfg.financeAdminEmails || []).slice();
   var opRecipients = (recipientsCfg.operationalEmails || []).slice();
@@ -885,6 +889,15 @@ function dispatchMouldThresholdEmails(m, newlyCrossedThresholds, poRef, triggere
     if (finRecipients.indexOf(cleanActor) === -1 && opRecipients.indexOf(cleanActor) === -1) {
       opRecipients.push(cleanActor);
     }
+  }
+
+  if (typeof filterNotificationRecipients_ === 'function') {
+    finRecipients = filterNotificationRecipients_(finRecipients);
+    opRecipients = filterNotificationRecipients_(opRecipients);
+  }
+
+  if (finRecipients.length === 0 && opRecipients.length === 0) {
+    return { sentCount: 0, status: 'BLOCKED_BY_ENVIRONMENT_POLICY' };
   }
 
   var sorted = newlyCrossedThresholds.slice().sort(function(a, b) { return a - b; });
