@@ -1993,6 +1993,25 @@ function runStagingLiveVerificationSuite() {
       ', OAUTH_SECRET=' + (hasOAuthSecret ? 'SET' : 'MISSING') +
       ', ATTACH_FOLDER=' + (hasFolder ? maskId(policyCfg.attachmentsFolderId) : '(unset)'));
 
+    // Fail closed immediately if staging isolation safeguards are missing so live/production data or emails are never touched
+    if (!safeMode || !emailsDisabled) {
+      record('1b. Staging isolation guard abort (STAGING_SAFE_MODE & DISABLE_EXTERNAL_EMAILS required)',
+        false,
+        'Aborted remaining live checks because STAGING_SAFE_MODE=' + safeMode + ', DISABLE_EXTERNAL_EMAILS=' + emailsDisabled);
+      var abortTotal = results.length;
+      var abortPassed = results.filter(function(r) { return r.passed; }).length;
+      return {
+        ok: false,
+        abortedForSafety: true,
+        total: abortTotal,
+        passed: abortPassed,
+        failed: abortTotal - abortPassed,
+        durationMs: new Date().getTime() - startedAt,
+        timestamp: new Date().toISOString(),
+        results: results
+      };
+    }
+
     // 2. BOM fail-closed check (if unconfigured, must reject without touching prod)
     var bomCheckOk = true;
     var bomDetails = '';
@@ -2072,16 +2091,43 @@ function runStagingLiveVerificationSuite() {
       legacyGisVerifyRetired && !legacyGisVerifyRetired.ok && legacyGisVerifyRetired.error && legacyGisVerifyRetired.error.code === 'GIS_RETIRED'
     );
 
-    record('3. Live Google OAuth PKCE S256, redirect URI, JWKS certs, rate-limit, GIS retirement & anti-replay nonce',
+    // Non-destructive OAuth callback & expired-tx probes (no secret/token exposure)
+    var cbEmptyOut = authOAuthCallback({ parameter: {} });
+    var cbBadTxOut = authOAuthCallback({ parameter: { txId: 'bad-tx-probe' } });
+    var cbEmptyHtml = (cbEmptyOut && typeof cbEmptyOut.getContent === 'function') ? cbEmptyOut.getContent() : '';
+    var cbBadHtml = (cbBadTxOut && typeof cbBadTxOut.getContent === 'function') ? cbBadTxOut.getContent() : '';
+    var cbSafeOk = Boolean(
+      cbEmptyHtml.indexOf('Authentication state is invalid or missing') !== -1 &&
+      cbBadHtml.indexOf('Authentication state is invalid or missing') !== -1 &&
+      (!oauthSecret || (cbEmptyHtml.indexOf(oauthSecret) === -1 && cbBadHtml.indexOf(oauthSecret) === -1))
+    );
+
+    var expTxId = 'tx_' + computeSha256Hex_(Utilities.getUuid() + '|exptx').slice(0, 32);
+    var expTxSec = Utilities.getUuid() + '-' + Utilities.getUuid();
+    tempCacheKeys.push(OAUTH_TX_PREFIX + expTxId);
+    cache.put(OAUTH_TX_PREFIX + expTxId, JSON.stringify({
+      txId: expTxId,
+      claimSecretHash: computeSha256Hex_(expTxSec),
+      status: 'PENDING',
+      expiresAt: new Date().getTime() - 1000,
+      badClaimAttempts: 0,
+      badConfirmAttempts: 0
+    }), 60);
+    var expTxClaim = api_claimGoogleOAuthSession(expTxId, expTxSec, '');
+    var expTxRejected = Boolean(expTxClaim && !expTxClaim.ok && expTxClaim.error && expTxClaim.error.code === 'OAUTH_TX_EXPIRED');
+
+    record('3. Live Google OAuth PKCE S256, callback/expired-tx guards, JWKS certs, rate-limit, GIS retirement & anti-replay nonce',
       Boolean(authCfg && authCfg.ok && authCfg.isConfigured && jwksLive && jwksLive.ok &&
         Array.isArray(jwksLive.keys) && jwksLive.keys.length > 0 && nonceFirst && !nonceReplay &&
-        pkceVectorOk && redirOk && originFilterOk && txFlowOk && rlScopedOk && gisRetiredOk),
+        pkceVectorOk && redirOk && originFilterOk && txFlowOk && rlScopedOk && gisRetiredOk && cbSafeOk && expTxRejected),
       'OAuthCfg=' + Boolean(authCfg && authCfg.isConfigured) +
       ', Secret=' + Boolean(authCfg && authCfg.hasClientSecret) +
       ', PkceVec=' + pkceVectorOk +
       ', RedirOk=' + redirOk +
       ', OriginFilter=' + originFilterOk +
       ', TxInit=' + txFlowOk +
+      ', CallbackSafe=' + cbSafeOk +
+      ', ExpTxRejected=' + expTxRejected +
       ', RlScoped=' + rlScopedOk +
       ', GisRetired=' + gisRetiredOk +
       ', JwksKeys=' + (jwksLive && jwksLive.keys ? jwksLive.keys.length : 0) +
@@ -2211,7 +2257,7 @@ function runStagingLiveVerificationSuite() {
       lockedOut && postLockCheck && !postLockCheck.allowed && postClearCheck && postClearCheck.allowed,
       'LockedAfter5=' + lockedOut + ', Blocked=' + Boolean(postLockCheck && !postLockCheck.allowed) + ', Cleared=' + Boolean(postClearCheck && postClearCheck.allowed));
 
-    // 6. Live Google Apps Script V8 PBKDF2-HMAC-SHA256 Performance Benchmark (10,000 iterations — transitional)
+    // 6. Live Google Apps Script V8 PBKDF2-HMAC-SHA256 Performance Benchmark & Password Format Count Audit (no hashes exposed)
     var benchStart = new Date().getTime();
     var benchHash = hashPassword('StagingBench!2026', { iterations: DEFAULT_PBKDF2_ITERATIONS });
     var hashMs = new Date().getTime() - benchStart;
@@ -2219,9 +2265,12 @@ function runStagingLiveVerificationSuite() {
     var benchVerify = verifyPasswordHash_('StagingBench!2026', benchHash);
     var benchWrong = verifyPasswordHash_('WrongPassword!2026', benchHash);
     var verifyMs = new Date().getTime() - verifyStart;
-    record('6. Live Apps Script V8 PBKDF2-HMAC-SHA256 benchmark (' + DEFAULT_PBKDF2_ITERATIONS + ' iterations, transitional)',
-      Boolean(benchHash && benchVerify && benchVerify.valid && benchWrong && !benchWrong.valid),
-      'status=' + PBKDF2_SECURITY_STATUS + ', hashMs=' + hashMs + ', verifyMs=' + verifyMs + ' (OWASP baseline is 600,000)');
+    var fmtCounts = inspectStoredPasswordFormats();
+    record('6. Live Apps Script V8 PBKDF2-HMAC-SHA256 benchmark (' + DEFAULT_PBKDF2_ITERATIONS + ' iterations, transitional) & format counts',
+      Boolean(benchHash && benchVerify && benchVerify.valid && benchWrong && !benchWrong.valid && fmtCounts),
+      'status=' + PBKDF2_SECURITY_STATUS + ', hashMs=' + hashMs + ', verifyMs=' + verifyMs +
+      ', totalMs=' + (hashMs + verifyMs) +
+      ', accounts(pbkdf2=' + fmtCounts.pbkdf2 + ', legacySha256=' + fmtCounts.legacySha256 + ', unknown=' + fmtCounts.unknownOrMalformed + ')');
 
     // 7. Role-Based Access & Business Workflows on Live Staging Properties & Workbook
     var divMap = getUserDivisionMap();
@@ -2280,6 +2329,7 @@ function runStagingLiveVerificationSuite() {
     var smcr6Sum = getSheetSummary('SMCR_6_Sales Project Tracker');
     var authConfigLive = api_getAuthConfiguration();
     var allowedHds = (typeof getAllowedGoogleHostedDomains === 'function') ? getAllowedGoogleHostedDomains() : [];
+    var allowedPersonalEmails = (typeof getAllowedGoogleEmails === 'function') ? getAllowedGoogleEmails() : [];
     var emailBlockRes = dispatchMouldThresholdEmails({ mouldNo: 'STG-DRY', mouldName: 'Staging Guard', customer: 'Test', fullBudget: 1000, totalExpenses: 500 }, [40], 'PO-DRY', '');
 
     record('8. Live Workbook, Overview/Health, Finance, Sales, Purchase Bills/PRs, SMCR_6 & email-block verification',
@@ -2300,9 +2350,34 @@ function runStagingLiveVerificationSuite() {
       ', PurchReqs=' + Boolean(prDept.ok) +
       ', Smcr6Ok=' + Boolean(smcr6Read && !smcr6Read.isSampleData && smcr6Sum) +
       ', AllowedHD=' + (allowedHds.length > 0 ? allowedHds.join('|') : '(unset)') +
+      ', AllowedPersonalEmailsCount=' + allowedPersonalEmails.length +
       ', SalesBlockedPB=' + Boolean(pbSalesBlocked && !pbSalesBlocked.ok) +
       ', PurchBlockedOv=' + Boolean(ovPurchBlocked && !ovPurchBlocked.ok) +
       ', EmailStatus=' + (emailBlockRes && emailBlockRes.status));
+
+    // 9. CSP, XFrameOptionsMode.DEFAULT, Delegated OAuth UI & Error Non-Leakage Checks
+    var doGetOut = doGet({});
+    var doGetHtml = (doGetOut && typeof doGetOut.getContent === 'function') ? doGetOut.getContent() : '';
+    var hasCspMeta = doGetHtml.indexOf('http-equiv="Content-Security-Policy"') !== -1;
+    var hasDelegatedOAuth = doGetHtml.indexOf('data-ktpl-action="start-google-oauth"') !== -1 &&
+      doGetHtml.indexOf('onclick="startGoogleAccountSignIn()"') === -1;
+    var xFrameDefaultOk = doGet.toString().indexOf('XFrameOptionsMode.DEFAULT') !== -1;
+    var healthUnauthRes = api_healthCheck(null);
+    var errProbeJson = JSON.stringify({
+      loginBad: api_login('nonexistent@example.invalid', 'bad-pass-probe'),
+      claimBad: api_claimGoogleOAuthSession('bad', 'bad', ''),
+      profileBad: api_getUserProfile('bad'),
+      healthUnauth: healthUnauthRes
+    });
+    var noSecretLeakInErrors = Boolean(
+      healthUnauthRes && !healthUnauthRes.ok && healthUnauthRes.error && healthUnauthRes.error.code === 'UNAUTHENTICATED' &&
+      (!oauthSecret || errProbeJson.indexOf(oauthSecret) === -1) &&
+      (!wbId || errProbeJson.indexOf(wbId) === -1) &&
+      errProbeJson.indexOf('pbkdf2_sha256$') === -1
+    );
+    record('9. CSP meta, XFrameOptionsMode.DEFAULT, delegated OAuth UI & sanitized non-leaking errors',
+      hasCspMeta && hasDelegatedOAuth && xFrameDefaultOk && noSecretLeakInErrors,
+      'CSP=' + hasCspMeta + ', DelegatedOAuth=' + hasDelegatedOAuth + ', XFrameDefault=' + xFrameDefaultOk + ', NoLeak=' + noSecretLeakInErrors);
   } finally {
     for (var ti = 0; ti < tempTokens.length; ti++) {
       try { cache.remove('sess_' + tempTokens[ti]); } catch (eCln1) {}
