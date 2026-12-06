@@ -937,6 +937,9 @@ function upsertSheetRowById_(sheetName, headers, idColIdx, idValue, rowValues) {
     }
     var actualHeaders = ensureSheetHeadersIdempotent_(sh, headers);
     var alignedValues = alignRowValuesToSheetHeaders_(actualHeaders, headers, rowValues);
+    if (typeof sanitizeSpreadsheetCell_ === 'function') {
+      alignedValues = alignedValues.map(sanitizeSpreadsheetCell_);
+    }
     var idHeader = headers[idColIdx - 1];
     var actualIdCol = actualHeaders.indexOf(idHeader);
     var colToScan = actualIdCol !== -1 ? (actualIdCol + 1) : idColIdx;
@@ -3379,8 +3382,9 @@ function buildPurchaseBillsCsvForUser(userProfile) {
   if (!res.ok) return res;
 
   var esc = function(v) {
-    var s = String(v === null || v === undefined ? '' : v);
-    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    var raw = (typeof sanitizeSpreadsheetCell_ === 'function') ? sanitizeSpreadsheetCell_(v) : String(v === null || v === undefined ? '' : v);
+    var s = String(raw);
+    if (/^[\s]*[=+\-@\t\r]/.test(s) && s.charAt(0) !== "'") s = "'" + s;
     return '"' + s.replace(/"/g, '""') + '"';
   };
 

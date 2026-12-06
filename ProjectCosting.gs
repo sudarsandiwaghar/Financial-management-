@@ -302,10 +302,13 @@ function persistProjectRecord(projObj) {
             }
           }
         }
+        var safeRowValues = (typeof sanitizeSpreadsheetCell_ === 'function')
+          ? rowValues.map(sanitizeSpreadsheetCell_)
+          : rowValues;
         if (updatedRow !== -1) {
-          sh.getRange(updatedRow, 1, 1, rowValues.length).setValues([rowValues]);
+          sh.getRange(updatedRow, 1, 1, safeRowValues.length).setValues([safeRowValues]);
         } else {
-          sh.appendRow(rowValues);
+          sh.appendRow(safeRowValues);
         }
       }
     } catch (e) {
@@ -328,13 +331,14 @@ function persistProjectCostEntry(entryObj) {
       var tabs = ensureProjectSheetTabs(wb);
       var sh = tabs.entriesSheet;
       if (sh) {
-        sh.appendRow([
+        var entryRowValues = [
           entryObj.entryId, entryObj.projectId, entryObj.mouldNo || '',
           entryObj.entryType, entryObj.section, entryObj.description,
           entryObj.reason || '', entryObj.poNumber || '', entryObj.poDate || '',
           entryObj.poCost || 0, entryObj.actualCost || 0, entryObj.remarks || '',
           entryObj.enteredBy || '', entryObj.enteredAt || ''
-        ]);
+        ];
+        sh.appendRow(typeof sanitizeSpreadsheetCell_ === 'function' ? entryRowValues.map(sanitizeSpreadsheetCell_) : entryRowValues);
       }
     } catch (e) {
       Logger.log('ProjectCosting: Entry sheet append skipped (' + e.message + '); saved in Script Properties.');
@@ -1029,6 +1033,8 @@ function saveProjectForUser(userProfile, payload, options) {
 }
 
 function runAllProjectThresholdChecksForUser(userProfile, options) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
   if (!canViewFullMouldAmount(userProfile)) {
     return errorResponse('FORBIDDEN', 'Only Finance or Admin users can generate manual threshold alerts.');
   }
@@ -1076,13 +1082,16 @@ function buildProjectCostCsvForUser(userProfile, projectId, exportMode) {
   var allProjects = getAllInternalProjectRecords();
   var history = getProjectAlertHistory();
 
-  var csvEscape = function(v) {
-    var s = String(v === null || v === undefined ? '' : v);
-    if (s.indexOf(',') !== -1 || s.indexOf('"') !== -1 || s.indexOf('\n') !== -1) {
-      return '"' + s.replace(/"/g, '""') + '"';
-    }
-    return s;
-  };
+  var csvEscape = (typeof escapeCsvCell_ === 'function')
+    ? escapeCsvCell_
+    : function(v) {
+        var s = String(v === null || v === undefined ? '' : v);
+        if (/^[\s]*[=+\-@\t\r]/.test(s)) s = "'" + s;
+        if (s.indexOf(',') !== -1 || s.indexOf('"') !== -1 || s.indexOf('\n') !== -1 || s.indexOf('\r') !== -1) {
+          return '"' + s.replace(/"/g, '""') + '"';
+        }
+        return s;
+      };
 
   var lines = [];
   if (projectId) {

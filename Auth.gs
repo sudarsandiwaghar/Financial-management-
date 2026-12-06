@@ -962,9 +962,19 @@ function verifyGoogleIdTokenCore_(idToken, nonce) {
 
   var verifiedEmail = payload.email.toLowerCase().trim();
 
-  // 4b. Corporate Google Workspace Hosted-Domain (hd) Restriction (when configured)
+  // 4b. Optional Workspace Hosted-Domain (hd) + Explicit Personal Google Email Allowlist
+  // Never enforce Workspace-only login unless ALLOWED_GOOGLE_HD is configured; when set,
+  // explicitly allowlisted emails in ALLOWED_GOOGLE_EMAILS (e.g. authorized Gmail accounts)
+  // are still permitted alongside matching Workspace domains.
   var allowedHds = (typeof getAllowedGoogleHostedDomains === 'function') ? getAllowedGoogleHostedDomains() : [];
-  if (allowedHds.length > 0) {
+  var allowedEmails = (typeof getAllowedGoogleEmails === 'function') ? getAllowedGoogleEmails() : [];
+  var emailAllowlisted = false;
+  for (var ei = 0; ei < allowedEmails.length; ei++) {
+    if (constantTimeEquals_(verifiedEmail, allowedEmails[ei])) {
+      emailAllowlisted = true;
+    }
+  }
+  if (!emailAllowlisted && allowedHds.length > 0) {
     var tokenHd = (typeof payload.hd === 'string') ? payload.hd.toLowerCase().trim() : '';
     if (!tokenHd) {
       return { ok: false, error: { code: 'HOSTED_DOMAIN_MISSING', message: 'Corporate Google Workspace hosted-domain claim (hd) is required.' } };
@@ -982,6 +992,8 @@ function verifyGoogleIdTokenCore_(idToken, nonce) {
     if (emailParts.length !== 2 || !constantTimeEquals_(emailParts[1], tokenHd)) {
       return { ok: false, error: { code: 'HOSTED_DOMAIN_MISMATCH', message: 'Verified email domain does not match hosted domain.' } };
     }
+  } else if (!emailAllowlisted && allowedHds.length === 0 && allowedEmails.length > 0) {
+    return { ok: false, error: { code: 'EMAIL_NOT_ALLOWLISTED', message: 'This Google account is not on the authorized Google Sign-In allowlist.' } };
   }
 
   // 5. Validate Account Status and Role Assignment
@@ -1361,6 +1373,7 @@ function beginGoogleOAuthTransaction(clientOrigin) {
 
     var redirectUri = getGoogleOAuthRedirectUri_();
     var allowedHds = (typeof getAllowedGoogleHostedDomains === 'function') ? getAllowedGoogleHostedDomains() : [];
+    var allowedEmails = (typeof getAllowedGoogleEmails === 'function') ? getAllowedGoogleEmails() : [];
     var authParams = [
       'client_id=' + encodeURIComponent(clientId),
       'redirect_uri=' + encodeURIComponent(redirectUri),
@@ -1372,7 +1385,7 @@ function beginGoogleOAuthTransaction(clientOrigin) {
       'code_challenge_method=S256',
       'prompt=select_account'
     ];
-    if (allowedHds.length === 1) {
+    if (allowedHds.length === 1 && allowedEmails.length === 0) {
       authParams.push('hd=' + encodeURIComponent(allowedHds[0]));
     }
 
@@ -1732,7 +1745,7 @@ function formatUserProfileForClient(user) {
 
 /**
  * Direct typing form authentication using Email ID and Password.
- * Enforces rate limiting, constant-time PBKDF2/legacy hash verification,
+ * Enforces rate limiting, constant-time PBKDF2 hash verification (rejecting legacy SHA-256),
  * uniform error responses, and fail-closed CacheService session storage.
  */
 function loginWithPassword(email, password) {
@@ -1768,7 +1781,7 @@ function loginWithPassword(email, password) {
 
   if (!expectedHash || !verifyRes.valid || status === 'INACTIVE' || !roleKey || !ROLES[roleKey]) {
     var rec = recordLoginFailure_(email, nowMs);
-    Logger.log('Auth: Password login rejected for ' + email + ' (hasHash=' + Boolean(expectedHash) + ', valid=' + verifyRes.valid + ', status=' + status + ', hasRole=' + Boolean(roleKey) + ')');
+    Logger.log('Auth: Password login rejected for ' + email + ' (hasHash=' + Boolean(expectedHash) + ', valid=' + verifyRes.valid + ', legacyDisabled=' + Boolean(verifyRes.legacyDisabled) + ', status=' + status + ', hasRole=' + Boolean(roleKey) + ')');
     if (rec && rec.code === 'AUTH_STORAGE_ERROR') {
       return { ok: false, error: { code: 'AUTH_STORAGE_ERROR', message: 'Authentication storage is unavailable. Please try again.' } };
     }
@@ -1779,6 +1792,15 @@ function loginWithPassword(email, password) {
           code: 'RATE_LIMITED',
           retryAfterSeconds: rec.retryAfterSeconds,
           message: 'Account temporarily locked due to repeated failed attempts. Try again in ' + Math.ceil(rec.retryAfterSeconds / 60) + ' minute(s).'
+        }
+      };
+    }
+    if (verifyRes && verifyRes.legacyDisabled && status !== 'INACTIVE' && roleKey && ROLES[roleKey]) {
+      return {
+        ok: false,
+        error: {
+          code: 'PASSWORD_RESET_REQUIRED',
+          message: 'Your account uses a retired password format and requires a reset. Please sign in with Google or contact an administrator to set a new password.'
         }
       };
     }

@@ -66,8 +66,8 @@ The portal connects directly to a verified Google Sheets workbook in Google Driv
 ### 3.1 In-App Budget Alert Simulation Authorization Policy
 - **Simulation Control Location**: Controls (**"Run Alert Simulation"** and **"Reset Simulation"**) are rendered **strictly on the Finance Dashboard**. No other division dashboard displays simulation controls.
 - **Authorized Execution & Reset**:
-  - **Finance Department Head** (`finance.accounts.div@gmail.com`): Permitted to run and reset budget alert simulations.
-  - **CEO / Managing Director** (`sudarsandiwaghar11@gmail.com`): Permitted under executive plant-wide oversight to run and reset simulations when viewing the Finance dashboard.
+  - **Finance Department Head** (`<finance-head@example.com>`): Permitted to run and reset budget alert simulations.
+  - **CEO / Managing Director** (`<ceo@example.com>`): Permitted under executive plant-wide oversight to run and reset simulations when viewing the Finance dashboard.
 - **Strict Server-Side Boundary**:
   - All **10 non-Finance Department Heads** (`PRODUCTION`, `QAQC`, `MAINTENANCE`, `SUPPLY_CHAIN`, `RND`, `HSE`, `HR`, `LOGISTICS`, `SALES`, `IT`) are **strictly blocked** server-side (`FORBIDDEN`) from executing (`api_runFinanceUtilizationCheck`) or resetting (`api_clearSimulatedAlertsRecord`) simulations.
   - Division users are strictly isolated to reading alerts for their own assigned division (`ACCESS_DENIED` on cross-division reads).
@@ -135,20 +135,26 @@ Per the governance policy, no fields or records were invented. The following 3 m
 ## 6. Live Setup & Configuration
 
 ### Connected Live Workbook
-- **Google Sheets URL:** `https://docs.google.com/spreadsheets/d/1pPHWnZLLndcGqFsA3bkf-scJ1CACS5OIp9B_Qx2bvvI/edit`
-- **Spreadsheet ID:** `1pPHWnZLLndcGqFsA3bkf-scJ1CACS5OIp9B_Qx2bvvI`
+- **Google Sheets URL:** `https://docs.google.com/spreadsheets/d/<WORKBOOK_ID>/edit`
+- **Spreadsheet ID:** `<WORKBOOK_ID>`
 
 ### Script Properties
 | Property Key | Value | Description |
 | :--- | :--- | :--- |
-| `WORKBOOK_ID` | `1pPHWnZLLndcGqFsA3bkf-scJ1CACS5OIp9B_Qx2bvvI` | Converted Google Sheets workbook ID. |
-| `USER_ROLE_MAP` | `{"sudarsandiwaghar11@gmail.com":"CEO"}` | JSON mapping user emails to role keys. |
-| `USER_DIVISION_MAP` | `{"prod.head@company.com":"PRODUCTION"}` | JSON mapping Dept Head emails to their single assigned division. |
+| `WORKBOOK_ID` | `<WORKBOOK_ID>` | Converted Google Sheets workbook ID (set in Apps Script Properties, never committed). |
+| `USER_ROLE_MAP` | `{"<ceo@example.com>":"CEO"}` | JSON mapping user emails to role keys. |
+| `USER_DIVISION_MAP` | `{"<prod-head@example.com>":"PRODUCTION"}` | JSON mapping Dept Head emails to their single assigned division. |
 | `COO_RESTRICTED_DIVISIONS` | `FINANCE,HR` | *(Optional)* Comma-separated division keys restricted for COO. |
-| `ADMIN_EMAILS` | `sudarsandiwaghar11@gmail.com` | Administrator email address. |
+| `ADMIN_EMAILS` | `<admin@example.com>` | Administrator email address. |
+| `USER_PASSWORD_MAP` | `<JSON stored only in Script Properties>` | Optional salted PBKDF2 credential hashes (`DEFAULT_PBKDF2_ITERATIONS = 10000`, transitional until staged benchmark; Google OAuth PKCE recommended). |
+| `OAUTH_CLIENT_ID` | `<GOOGLE_OAUTH_CLIENT_ID>` | Required for OAuth 2.0 PKCE / JWKS ID token audience validation. |
+| `OAUTH_CLIENT_SECRET` | `<GOOGLE_OAUTH_CLIENT_SECRET>` | Required server-side secret for Apps Script `/usercallback` code exchange (Script Properties only). |
+| `ALLOWED_GOOGLE_HD` | `<karthigeya.com>` | *(Optional)* Restricts Google Sign-In to Workspace `hd` domains unless also allowlisted in `ALLOWED_GOOGLE_EMAILS`. Leave unset if authorized users sign in with Gmail accounts. |
+| `ALLOWED_GOOGLE_EMAILS` | `<user@gmail.com,...>` | *(Optional)* Explicit allowlist permitting authorized personal Gmail accounts alongside or without Workspace `hd`. |
 
-### One-Click Script Properties Setup
-In the Apps Script Editor, select `setupInitialScriptProperties` from the function dropdown and click **Run**. It automatically populates all required properties!
+### Explicit Setup & Legacy Password Migration Plan
+1. **Bootstrap:** Call `setupInitialScriptProperties(bootstrapConfig)` with explicit `adminEmails`, `workbookId`, `roleMap`, and `oauthClientId` (no hardcoded default admins, roles, or passwords exist in source).
+2. **Legacy SHA-256 Retirement:** Unsalted SHA-256 password hashes are strictly rejected (`PASSWORD_RESET_REQUIRED`). Run `inspectStoredPasswordFormats()` / `migrateDefaultUserAssignments()` in Apps Script to list accounts needing migration, then either direct users to **Sign in with Google** (OAuth 2.0 PKCE) or rotate passwords via `saveUserAssignmentConfig(email, division, role, status, newPassword)`.
 
 ---
 
@@ -167,26 +173,22 @@ In the Apps Script Editor, select `setupInitialScriptProperties` from the functi
 
 ## 7. Web App Deployment & Access Guide
 
-### A. Live Production Web App URLs
-- **Target Project Web App URL:** [https://script.google.com/macros/s/AKfycbx-Ce4gxb9OQ8Cp65esVXv335OyJjQyJUTWC9iOKVRKnqgNZtyDl_95pi-IVAgAlImcvA/exec](https://script.google.com/macros/s/AKfycbx-Ce4gxb9OQ8Cp65esVXv335OyJjQyJUTWC9iOKVRKnqgNZtyDl_95pi-IVAgAlImcvA/exec)
-  - **Script ID:** `1_TDE0h_eITR2mtgm09cvNRp9t7rUfHiivPekFUm7DTCy7w87KJ2gFN6S`
-  - **Deployment ID:** `AKfycbx-Ce4gxb9OQ8Cp65esVXv335OyJjQyJUTWC9iOKVRKnqgNZtyDl_95pi-IVAgAlImcvA` (Version 11)
-- **Secondary Project Web App URL:** [https://script.google.com/macros/s/AKfycbzMrBadiFWh5g22BK5l0XP4m3gbFNG33JL_y6E-uCoNlLTkJc5FqiRDYB2ESlNHtz6k1g/exec](https://script.google.com/macros/s/AKfycbzMrBadiFWh5g22BK5l0XP4m3gbFNG33JL_y6E-uCoNlLTkJc5FqiRDYB2ESlNHtz6k1g/exec)
-  - **Script ID:** `16TsOmPOM5tvX4mJGcyMJ_hFUIjVsJu00weXHHMJdGKgShWWpo2zSMdC-`
-  - **Deployment ID:** `AKfycbzMrBadiFWh5g22BK5l0XP4m3gbFNG33JL_y6E-uCoNlLTkJc5FqiRDYB2ESlNHtz6k1g` (Version 7)
-- **Execution Mode:** `Execute as Me (USER_DEPLOYING)`
-- **Access Level:** `Anyone (ANYONE_ANONYMOUS)`
+### A. Web App URLs & Deployment Settings
+- **Primary Web App URL:** `https://script.google.com/macros/s/<PRIMARY_DEPLOYMENT_ID>/exec`
+  - **Script ID:** `<PRIMARY_SCRIPT_ID>` (stored locally in `.clasp.json`, never in docs)
+  - **Deployment ID:** `<PRIMARY_DEPLOYMENT_ID>`
+- **Execution Mode & Access Policy:** Review `appsscript.json` (`executeAs` and `access`) in Google Apps Script deployment settings so live deployments do not expose anonymous public endpoints unintentionally.
 
 ### B. Required One-Time Authorization (Google Apps Script Security Requirement)
-If you see *"You need access"* or *"Script error"* when clicking the deployment URL, it means Google requires the script owner (`sudarsandiwaghar11@gmail.com`) to authorize the project scopes once in the online editor:
+If you see *"You need access"* or *"Script error"* when opening a deployment URL, the authorized script owner (`<script-owner@example.com>`) must authorize project scopes once in the online editor:
 
 1. Open the Apps Script Editor:
-   [https://script.google.com/d/16TsOmPOM5tvX4mJGcyMJ_hFUIjVsJu00weXHHMJdGKgShWWpo2zSMdC-/edit](https://script.google.com/d/16TsOmPOM5tvX4mJGcyMJ_hFUIjVsJu00weXHHMJdGKgShWWpo2zSMdC-/edit)
+   `https://script.google.com/d/<SCRIPT_ID>/edit`
 2. At the top toolbar, select `verifyLiveWorkbookConnection` (or `setupInitialScriptProperties`) from the function dropdown.
 3. Click **Run**.
 4. When Google displays the **"Authorization required"** dialog:
    - Click **Review permissions**.
-   - Select your Google account (`sudarsandiwaghar11@gmail.com`).
+   - Select your authorized Google account (`<script-owner@example.com>`).
    - Click **Advanced** (at the bottom-left of the warning popup).
    - Click **Go to Management-website (unsafe)**.
    - Click **Allow**.

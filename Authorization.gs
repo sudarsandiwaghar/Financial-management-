@@ -210,14 +210,44 @@ function canAccessOverview(userProfile) {
     !isStrictPurchaseOnlyScope(userProfile) && !isStrictSalesOnlyScope(userProfile));
 }
 
+var MOULD_COSTING_ALLOWED_DIVISIONS = [
+  'FINANCE', 'PRODUCTION', 'SUPPLY_CHAIN', 'RND', 'MAINTENANCE', 'QAQC'
+];
+
 function canAccessMouldCosting(userProfile) {
-  return Boolean(userProfile && userProfile.authenticated &&
-    !isStrictPurchaseOnlyScope(userProfile) && !isStrictSalesOnlyScope(userProfile));
+  if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
+    return false;
+  }
+  if (isStrictPurchaseOnlyScope(userProfile) || isStrictSalesOnlyScope(userProfile)) {
+    return false;
+  }
+  if (userProfile.isAdmin === true || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.role === 'COO') {
+    return true;
+  }
+  return MOULD_COSTING_ALLOWED_DIVISIONS.indexOf(userProfile.division) !== -1;
+}
+
+function canModifyMouldCosting(userProfile) {
+  return (typeof canViewFullMouldAmount === 'function')
+    ? canViewFullMouldAmount(userProfile)
+    : Boolean(userProfile && userProfile.authenticated && (userProfile.isAdmin === true || userProfile.division === 'FINANCE'));
 }
 
 function canAccessSystemHealth(userProfile) {
-  return Boolean(userProfile && userProfile.authenticated &&
-    !isStrictPurchaseOnlyScope(userProfile) && !isStrictSalesOnlyScope(userProfile));
+  if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
+    return false;
+  }
+  if (isStrictPurchaseOnlyScope(userProfile) || isStrictSalesOnlyScope(userProfile)) {
+    return false;
+  }
+  return Boolean(
+    userProfile.isAdmin === true ||
+    userProfile.role === 'BOARD' ||
+    userProfile.role === 'CEO' ||
+    userProfile.role === 'COO' ||
+    userProfile.division === 'FINANCE' ||
+    userProfile.division === 'IT'
+  );
 }
 
 function canAccessPurchaseRequests(userProfile) {
@@ -248,6 +278,21 @@ function enforceMouldCostingAccess(userProfile) {
       error: {
         code: 'FORBIDDEN',
         message: 'Project Cost Control is not enabled for your account scope.'
+      }
+    };
+  }
+  return null;
+}
+
+function enforceMouldCostingWriteAccess(userProfile) {
+  var authErr = enforceMouldCostingAccess(userProfile);
+  if (authErr) return authErr;
+  if (!canModifyMouldCosting(userProfile)) {
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Only Finance or Admin users can record or modify Mould PO and cost entries.'
       }
     };
   }

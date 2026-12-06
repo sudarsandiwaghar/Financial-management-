@@ -149,11 +149,17 @@ function runAllAccessPolicyTests() {
     record('Security: enforceSheetAccess() permits authorized division sheet (Prod Head -> PM sheet)',
       permittedSheetResult === null, 'Own division sheet authorized successfully');
 
-    // 12. Session Token Fail-Closed (Read-only cache lookup)
+    // 12. Session Token Fail-Closed (Rejects invalid tokens AND email-as-token bypass attempts)
     var invalidSessionProfile = resolveCurrentUser('invalid-uuid-session-token-999');
-    record('Security: resolveCurrentUser() fails closed on non-existent or expired session token',
-      invalidSessionProfile.authenticated === false,
-      'Authenticated: ' + invalidSessionProfile.authenticated + ', Status: ' + invalidSessionProfile.status);
+    var emailBypassCeo = resolveCurrentUser('sudarsandiwaghar11@gmail.com');
+    var emailBypassFin = resolveCurrentUser('finance.accounts.div@gmail.com');
+    var emptySessionProfile = resolveCurrentUser('');
+    record('Security: resolveCurrentUser() fails closed on invalid, empty, or email-string session tokens',
+      invalidSessionProfile.authenticated === false &&
+      emailBypassCeo.authenticated === false &&
+      emailBypassFin.authenticated === false &&
+      emptySessionProfile.authenticated === false,
+      'Invalid=' + invalidSessionProfile.authenticated + ', EmailBypass=' + emailBypassCeo.authenticated + ', Empty=' + emptySessionProfile.authenticated);
 
     // 13. Read-Only Email-as-Token Bypass Rejection & Division Role Isolation Policies
     var fakeEmployeeEmail = 'production.div@example.invalid';
@@ -294,6 +300,7 @@ function runAllAccessPolicyTests() {
     var verOk1 = verifyPasswordHash_('SampleSecret#1', hash1);
     var verOk2 = verifyPasswordHash_('SampleSecret#1', hash2);
     var verBad = verifyPasswordHash_('SampleSecret#2', hash1);
+    var verLegacy = verifyPasswordHash_('SampleSecret#1', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
     var noDefaultsInSource = (typeof DEFAULT_INITIAL_PASSWORDS === 'undefined') && (typeof DEFAULT_INITIAL_ASSIGNMENTS === 'undefined');
     var ctEq = constantTimeEquals_('abc123', 'abc123') && !constantTimeEquals_('abc123', 'abc124') && !constantTimeEquals_('abc123', 'abc1234');
 
@@ -338,10 +345,42 @@ function runAllAccessPolicyTests() {
       !ccMissing.allowCache && !ccMalformed.allowCache && !ccNeg.allowCache &&
       ccQuoted.allowCache && ccQuoted.ttlSeconds === 120;
 
-    record('Security (Tasks 2 & 6): Salted PBKDF2 vectors, constant-time verify, transitional markers, and strict JWKS Cache-Control parser',
+    record('Security (Tasks 2 & 6): Salted PBKDF2 vectors, legacy SHA-256 rejection, constant-time verify, transitional markers, and strict JWKS Cache-Control parser',
       (hash1.indexOf('pbkdf2_sha256$') === 0) && (hash1 !== hash2) && verOk1.valid && verOk2.valid && !verBad.valid &&
+      !verLegacy.valid && verLegacy.legacyDisabled === true && !isLegacySha256LoginAllowed_() &&
       ctEq && noDefaultsInSource && vectorsOk && boundsOk && transOk && cacheControlOk,
-      'VectorsOk=' + vectorsOk + ', BoundsOk=' + boundsOk + ', Trans=' + transOk + ', CacheCtrlOk=' + cacheControlOk);
+      'VectorsOk=' + vectorsOk + ', LegacyRejected=' + (!verLegacy.valid && verLegacy.legacyDisabled === true) + ', BoundsOk=' + boundsOk + ', Trans=' + transOk + ', CacheCtrlOk=' + cacheControlOk);
+
+    // 16b. Mould Costing Read & Write RBAC + Health Check Fail-Closed Gates (Synthetic Mock Profiles)
+    var hrProfile = { authenticated: true, email: 'hr.test@example.invalid', role: 'DEPARTMENT_HEAD', division: 'HR', accessibleDivisions: ['HR'], isAdmin: false, isPurchaseDesk: false, isStrictSalesOnly: false };
+    var itProfile = { authenticated: true, email: 'it.test@example.invalid', role: 'DEPARTMENT_HEAD', division: 'IT', accessibleDivisions: ['IT'], isAdmin: false, isPurchaseDesk: false, isStrictSalesOnly: false };
+    var finProfile = { authenticated: true, email: 'finance.test@example.invalid', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false, isPurchaseDesk: false, isStrictSalesOnly: false };
+    var hrMouldErr = enforceMouldCostingAccess(hrProfile);
+    var prodMouldWriteErr = (typeof enforceMouldCostingWriteAccess === 'function')
+      ? enforceMouldCostingWriteAccess(prodHeadProfile)
+      : addMouldPoEntryForUser(prodHeadProfile, {});
+    var finMouldWriteOk = (typeof enforceMouldCostingWriteAccess === 'function')
+      ? enforceMouldCostingWriteAccess(finProfile)
+      : null;
+    var healthProdErr = enforceSystemHealthAccess(prodHeadProfile);
+    var healthItOk = enforceSystemHealthAccess(itProfile);
+    record('Security: Mould Costing write/read isolation and System Health role gates',
+      Boolean(hrMouldErr && hrMouldErr.error.code === 'FORBIDDEN' &&
+        prodMouldWriteErr && prodMouldWriteErr.error.code === 'FORBIDDEN' &&
+        finMouldWriteOk === null &&
+        healthProdErr && healthProdErr.error.code === 'FORBIDDEN' &&
+        healthItOk === null),
+      'HrBlocked=' + Boolean(hrMouldErr) + ', ProdWriteBlocked=' + Boolean(prodMouldWriteErr) + ', ItHealthOk=' + (healthItOk === null));
+
+    // 16c. CSV & Spreadsheet Formula Injection Neutralization (Read-Only)
+    var fiFormula = sanitizeSpreadsheetCell_('=1+1');
+    var fiPlus = sanitizeSpreadsheetCell_('+SUM(A1:A2)');
+    var fiLeadSpace = sanitizeSpreadsheetCell_(' =CMD()');
+    var fiNum = sanitizeSpreadsheetCell_(-125.5);
+    var fiCsv = escapeCsvCell_('@IMPORTXML("http://x")');
+    var fiOk = (fiFormula === "'=1+1") && (fiPlus === "'+SUM(A1:A2)") && (fiLeadSpace === "' =CMD()") && (fiNum === -125.5) && (fiCsv.indexOf("\"'@IMPORTXML") === 0);
+    record('Security: Spreadsheet and CSV formula-injection payloads are neutralized while preserving numbers',
+      fiOk, 'Formula=' + fiFormula + ', NumPreserved=' + (fiNum === -125.5));
 
     currentPhase = 'PHASE_3_FINANCE_AND_BOUNDARY_RULES';
     Logger.log('PolicyAudit: Starting ' + currentPhase);
@@ -724,20 +763,109 @@ function runFullIntegrationTestSuiteForHarness() {
     nonceGenerated && nonceFirstUse && (nonceSecondUse === false),
     'First use: ' + nonceFirstUse + ', Replay attempt: ' + nonceSecondUse);
 
-  // 17. Direct Password Login with Configurable Integration Test Credentials (writes session to cache)
-  var integEmail = PropertiesService.getScriptProperties().getProperty('INTEGRATION_TEST_EMAIL') || prodUser.email;
-  var integPass = PropertiesService.getScriptProperties().getProperty('INTEGRATION_TEST_PASSWORD') || '';
-  var loginRes = integPass ? loginWithPassword(integEmail, integPass) : { ok: false, skipped: true };
-  record('Authentication: loginWithPassword() validates configured test credentials when provisioned',
-    integPass ? (loginRes.ok === true && !!loginRes.sessionToken) : (loginRes.skipped === true),
-    integPass ? ('Session token issued: ' + (loginRes.sessionToken ? 'yes' : 'no')) : 'Skipped: INTEGRATION_TEST_PASSWORD not set');
+  // 17. Disposable Mock Password Login, Legacy SHA-256 Rejection, Session Expiry, Lockout & Fail-Closed OAuth
+  var propsHarness = PropertiesService.getScriptProperties();
+  var prevPwdRaw = propsHarness.getProperty(PROP_KEYS.USER_PASSWORD_MAP);
+  var prevRolesRaw = propsHarness.getProperty(PROP_KEYS.USER_ROLE_MAP);
+  var prevDivsRaw = propsHarness.getProperty(PROP_KEYS.USER_DIVISION_MAP);
+  var prevStatusRaw = propsHarness.getProperty(PROP_KEYS.USER_STATUS_MAP);
+  var prevOauthClientId = propsHarness.getProperty(PROP_KEYS.OAUTH_CLIENT_ID);
+  var mockEmail = 'mock.security.test@example.test';
+  var mockSecret = 'MockPwd#' + Utilities.getUuid().substring(0, 12);
+  var legacyEmail = 'mock.legacy.test@example.test';
+  try {
+    var rMap = getJsonProp(PROP_KEYS.USER_ROLE_MAP, {});
+    var dMap = getJsonProp(PROP_KEYS.USER_DIVISION_MAP, {});
+    var sMap = getJsonProp(PROP_KEYS.USER_STATUS_MAP, {});
+    var pMap = getJsonProp(PROP_KEYS.USER_PASSWORD_MAP, {});
+    rMap[mockEmail] = 'DEPARTMENT_HEAD';
+    dMap[mockEmail] = 'PRODUCTION';
+    sMap[mockEmail] = 'ACTIVE';
+    pMap[mockEmail] = hashPassword(mockSecret, { iterations: 2000 });
+    rMap[legacyEmail] = 'DEPARTMENT_HEAD';
+    dMap[legacyEmail] = 'IT';
+    sMap[legacyEmail] = 'ACTIVE';
+    pMap[legacyEmail] = computeSha256Hex_(mockSecret);
+    propsHarness.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(rMap));
+    propsHarness.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(dMap));
+    propsHarness.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(sMap));
+    propsHarness.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pMap));
 
-  // 26. Server-Side 95% Financial Stop Guard (reads live sheet records)
-  var stopGuardResult = enforceFinancialActionAllowed('PO-2026-PM-06', 'PRODUCTION');
-  var normalGuardResult = enforceFinancialActionAllowed('PO-2026-HSE-07', 'HSE');
-  record('Server Enforcement: enforceFinancialActionAllowed() strictly blocks >=95% orders and permits normal orders',
-    (stopGuardResult !== null) && (stopGuardResult.ok === false) && (stopGuardResult.error.code === 'FINANCIAL_STOP_ACTIVE') && (normalGuardResult === null),
-    'Blocked: ' + Boolean(stopGuardResult) + ', Allowed: ' + (normalGuardResult === null));
+    var loginRes = loginWithPassword(mockEmail, mockSecret);
+    var legacyLoginRes = loginWithPassword(legacyEmail, mockSecret);
+    var legacyRejectedOk = Boolean(legacyLoginRes && !legacyLoginRes.ok && legacyLoginRes.error && legacyLoginRes.error.code === 'PASSWORD_RESET_REQUIRED');
+    var resolvedSess = (loginRes && loginRes.sessionToken) ? resolveCurrentUser(loginRes.sessionToken) : { authenticated: false };
+
+    // Verify expired session token fails closed
+    var expToken = 'expired-' + Utilities.getUuid();
+    CacheService.getScriptCache().put('sess_' + expToken, JSON.stringify({
+      email: mockEmail, role: 'DEPARTMENT_HEAD', issuedAt: 1000, expiresAt: 2000
+    }), 60);
+    var expResolved = resolveCurrentUser(expToken);
+
+    // Verify brute-force throttle/lockout after repeated wrong attempts
+    var wrongAttemptsOk = true;
+    for (var wa = 0; wa < 5; wa++) {
+      var badAttempt = loginWithPassword(mockEmail, 'WrongPassword#999');
+      if (!badAttempt || badAttempt.ok || (badAttempt.error.code !== 'INVALID_CREDENTIALS' && badAttempt.error.code !== 'RATE_LIMITED')) {
+        wrongAttemptsOk = false;
+      }
+    }
+    var lockedAttempt = loginWithPassword(mockEmail, mockSecret);
+    var rateLimitedOk = Boolean(lockedAttempt && !lockedAttempt.ok && lockedAttempt.error.code === 'RATE_LIMITED');
+    if (typeof clearAccountLoginFailures_ === 'function') clearAccountLoginFailures_(mockEmail);
+    if (typeof clearAccountLoginFailures_ === 'function') clearAccountLoginFailures_(legacyEmail);
+
+    // Verify fail-closed OAuth when OAUTH_CLIENT_ID is empty + GIS endpoint retirement
+    propsHarness.deleteProperty(PROP_KEYS.OAUTH_CLIENT_ID);
+    var oauthChallenge = createAuthChallengeNonce();
+    var oauthEmptyClientRes = verifyGoogleIdToken('dummy.header.sig', oauthChallenge.nonce);
+    var gisRetiredRes = api_verifyGoogleIdToken('dummy.header.sig', oauthChallenge.nonce);
+    var oauthFailClosed = Boolean(
+      oauthEmptyClientRes && !oauthEmptyClientRes.ok && oauthEmptyClientRes.error.code === 'OAUTH_NOT_CONFIGURED' &&
+      gisRetiredRes && !gisRetiredRes.ok && gisRetiredRes.error.code === 'GIS_RETIRED'
+    );
+
+    var logoutRes = (loginRes && loginRes.sessionToken && typeof api_logout === 'function') ? api_logout(loginRes.sessionToken) : { ok: true };
+    var postLogoutResolved = (loginRes && loginRes.sessionToken) ? resolveCurrentUser(loginRes.sessionToken) : { authenticated: true };
+
+    record('Authentication: Salted loginWithPassword(), legacy SHA-256 rejection, session expiry, logout revocation, rate limiting, and fail-closed OAuth',
+      Boolean(loginRes.ok === true && legacyRejectedOk && resolvedSess.authenticated === true && resolvedSess.email === mockEmail &&
+        logoutRes.ok === true && postLogoutResolved.authenticated === false &&
+        expResolved.authenticated === false && wrongAttemptsOk && rateLimitedOk && oauthFailClosed),
+      'Session=' + resolvedSess.authenticated + ', LegacyRejected=' + legacyRejectedOk + ', LogoutRevoked=' + (!postLogoutResolved.authenticated) + ', ExpiredBlocked=' + (!expResolved.authenticated) + ', RateLimited=' + rateLimitedOk + ', OAuthFailClosed=' + oauthFailClosed);
+  } finally {
+    if (prevPwdRaw === null) propsHarness.deleteProperty(PROP_KEYS.USER_PASSWORD_MAP);
+    else propsHarness.setProperty(PROP_KEYS.USER_PASSWORD_MAP, prevPwdRaw);
+    if (prevRolesRaw === null) propsHarness.deleteProperty(PROP_KEYS.USER_ROLE_MAP);
+    else propsHarness.setProperty(PROP_KEYS.USER_ROLE_MAP, prevRolesRaw);
+    if (prevDivsRaw === null) propsHarness.deleteProperty(PROP_KEYS.USER_DIVISION_MAP);
+    else propsHarness.setProperty(PROP_KEYS.USER_DIVISION_MAP, prevDivsRaw);
+    if (prevStatusRaw === null) propsHarness.deleteProperty(PROP_KEYS.USER_STATUS_MAP);
+    else propsHarness.setProperty(PROP_KEYS.USER_STATUS_MAP, prevStatusRaw);
+    if (prevOauthClientId === null) propsHarness.deleteProperty(PROP_KEYS.OAUTH_CLIENT_ID);
+    else propsHarness.setProperty(PROP_KEYS.OAUTH_CLIENT_ID, prevOauthClientId);
+  }
+
+  // 26. Server-Side 95% Financial Stop Guard (uses deterministic sample fixture in cache, restores afterward)
+  var stopCache = CacheService.getScriptCache();
+  var stopCacheKey = 'mfg_finance_order_records_v4';
+  var prevStopCache = stopCache ? stopCache.get(stopCacheKey) : null;
+  try {
+    if (stopCache) {
+      stopCache.put(stopCacheKey, JSON.stringify(getSampleFinanceOrderUtilizationRecords()), 60);
+    }
+    var stopGuardResult = enforceFinancialActionAllowed('PO-2026-PM-06', 'PRODUCTION');
+    var normalGuardResult = enforceFinancialActionAllowed('PO-2026-HSE-07', 'HSE');
+    record('Server Enforcement: enforceFinancialActionAllowed() strictly blocks >=95% orders and permits normal orders',
+      (stopGuardResult !== null) && (stopGuardResult.ok === false) && (stopGuardResult.error.code === 'FINANCIAL_STOP_ACTIVE') && (normalGuardResult === null),
+      'Blocked: ' + Boolean(stopGuardResult) + ', Allowed: ' + (normalGuardResult === null));
+  } finally {
+    if (stopCache) {
+      if (prevStopCache !== null && prevStopCache !== undefined) stopCache.put(stopCacheKey, prevStopCache, 300);
+      else stopCache.remove(stopCacheKey);
+    }
+  }
 
   // 34. Duplicate Prevention Enforcement (mutates ScriptProperties alert stores)
   var simRun1 = checkAndProcessUtilizationAlerts({ dryRun: true });
@@ -1482,16 +1610,26 @@ function runPhase2ASecurityTestSuite(isolatedControl) {
   }, 'kid-2');
   var rHdValid = verifyGoogleIdToken(jwtHdValid, chHdValid.nonce);
 
+  props.setProperty('ALLOWED_GOOGLE_EMAILS', consumerEmail);
+  var chAllowEmail = createAuthChallengeNonce();
+  var jwtAllowEmail = isolatedControl.signJwt({ alg: 'RS256', kid: 'kid-2', typ: 'JWT' }, {
+    sub: 'sub-cons-1', email: consumerEmail, email_verified: true, iss: 'https://accounts.google.com',
+    aud: savedCid, nonce: chAllowEmail.nonce, iat: nowEpoch - 5, exp: futureExp
+  }, 'kid-2');
+  var rAllowEmail = verifyGoogleIdToken(jwtAllowEmail, chAllowEmail.nonce);
+
   props.deleteProperty('ALLOWED_GOOGLE_HD');
+  props.deleteProperty('ALLOWED_GOOGLE_EMAILS');
   deleteUserAssignmentConfig(corpCeoEmail);
   deleteUserAssignmentConfig(consumerEmail);
-  record('12d. Workspace hosted-domain (hd) enforces strict hd match + allowlist without relying on email suffix alone',
+  record('12d. Workspace hosted-domain (hd) enforces strict hd match while ALLOWED_GOOGLE_EMAILS permits allowlisted personal accounts',
     !rHdMissing.ok && rHdMissing.error.code === 'HOSTED_DOMAIN_MISSING' &&
     !rHdWrong.ok && rHdWrong.error.code === 'HOSTED_DOMAIN_MISMATCH' &&
     !rHdConsumer.ok && rHdConsumer.error.code === 'HOSTED_DOMAIN_MISSING' &&
     !rHdUnlisted.ok && rHdUnlisted.error.code === 'ROLE_NOT_ASSIGNED' &&
-    rHdValid.ok && rHdValid.data.role === 'CEO',
-    'Missing=' + (rHdMissing.error && rHdMissing.error.code) + ', Wrong=' + (rHdWrong.error && rHdWrong.error.code) + ', Unlisted=' + (rHdUnlisted.error && rHdUnlisted.error.code) + ', ValidOk=' + rHdValid.ok);
+    rHdValid.ok && rHdValid.data.role === 'CEO' &&
+    rAllowEmail.ok && rAllowEmail.data.role === 'DEPARTMENT_HEAD',
+    'Missing=' + (rHdMissing.error && rHdMissing.error.code) + ', Wrong=' + (rHdWrong.error && rHdWrong.error.code) + ', Unlisted=' + (rHdUnlisted.error && rHdUnlisted.error.code) + ', ValidOk=' + rHdValid.ok + ', PersonalAllowOk=' + rAllowEmail.ok);
 
   // 13 & 14. System Health endpoint unauthenticated & unauthorized rejection vs authorized success
   var purchLogin = api_login(purchEmail, testPw);

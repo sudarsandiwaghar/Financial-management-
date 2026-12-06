@@ -399,12 +399,13 @@ function persistMouldPortalTransaction(tx) {
           'Actual_Cost', 'Remarks', 'Entered_By', 'Entered_At'
         ]);
       }
-      txSheet.appendRow([
+      var rowVals = [
         tx.id, tx.mouldNo, tx.entryType, tx.section, tx.description,
         tx.reason || '', tx.department || '', tx.poNumber || '', tx.poDate || '',
         tx.poCost || 0, tx.actualCost || 0, tx.remarks || '',
         tx.enteredBy || '', tx.enteredAt || ''
-      ]);
+      ];
+      txSheet.appendRow(typeof sanitizeSpreadsheetCell_ === 'function' ? rowVals.map(sanitizeSpreadsheetCell_) : rowVals);
     } catch (e) {
       Logger.log('MouldCosting: Workbook sheet append skipped/read-only (' + e.message + '); saved to Script Properties.');
     }
@@ -1162,8 +1163,13 @@ function getMouldDetailForUser(userProfile, mouldNo) {
  * Actual costs passed here are stored separately and NOT counted toward thresholds or hard stop.
  */
 function addMouldPoEntryForUser(userProfile, payload, options) {
-  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingWriteAccess === 'function')
+    ? enforceMouldCostingWriteAccess(userProfile)
+    : enforceAuth(userProfile);
   if (authErr) return authErr;
+  if (!canViewFullMouldAmount(userProfile)) {
+    return errorResponse('FORBIDDEN', 'Only Finance or Admin users can record Mould PO entries.');
+  }
 
   if (!payload || typeof payload !== 'object') {
     return errorResponse('INVALID_INPUT', 'PO entry payload is required.');
@@ -1308,8 +1314,13 @@ function addMouldPoEntryForUser(userProfile, payload, options) {
  * Actual costs NEVER trigger threshold alerts or the 95% hard stop.
  */
 function addMouldActualCostEntryForUser(userProfile, payload) {
-  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
+  var authErr = (typeof enforceMouldCostingWriteAccess === 'function')
+    ? enforceMouldCostingWriteAccess(userProfile)
+    : enforceAuth(userProfile);
   if (authErr) return authErr;
+  if (!canViewFullMouldAmount(userProfile)) {
+    return errorResponse('FORBIDDEN', 'Only Finance or Admin users can record Mould actual cost entries.');
+  }
 
   if (!payload || typeof payload !== 'object') {
     return errorResponse('INVALID_INPUT', 'Entry payload is required.');
@@ -1372,6 +1383,8 @@ function addMouldActualCostEntryForUser(userProfile, payload) {
  * Restricted to Finance & Admin users.
  */
 function runAllMouldThresholdChecksForUser(userProfile, options) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
   if (!canViewFullMouldAmount(userProfile)) {
     return errorResponse('FORBIDDEN', 'Only Finance or Admin users can run batch mould threshold email checks.');
   }
@@ -1437,13 +1450,16 @@ function buildMouldCostCsvForUser(userProfile, mouldNo) {
   var allMoulds = getAllInternalMouldRecords();
   var history = getMouldAlertHistory();
 
-  var csvEscape = function(v) {
-    var s = String(v === null || v === undefined ? '' : v);
-    if (s.indexOf(',') !== -1 || s.indexOf('"') !== -1 || s.indexOf('\n') !== -1) {
-      return '"' + s.replace(/"/g, '""') + '"';
-    }
-    return s;
-  };
+  var csvEscape = (typeof escapeCsvCell_ === 'function')
+    ? escapeCsvCell_
+    : function(v) {
+        var s = String(v === null || v === undefined ? '' : v);
+        if (/^[\s]*[=+\-@\t\r]/.test(s)) s = "'" + s;
+        if (s.indexOf(',') !== -1 || s.indexOf('"') !== -1 || s.indexOf('\n') !== -1 || s.indexOf('\r') !== -1) {
+          return '"' + s.replace(/"/g, '""') + '"';
+        }
+        return s;
+      };
 
   var lines = [];
 

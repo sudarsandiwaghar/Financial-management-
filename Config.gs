@@ -80,6 +80,7 @@ var PROP_KEYS = {
   KTPL_ACCOUNTS_SEED_VERSION: 'KTPL_ACCOUNTS_SEED_VERSION',
   DISABLE_LEGACY_SHA256_LOGIN: 'DISABLE_LEGACY_SHA256_LOGIN',
   ALLOWED_GOOGLE_HD:           'ALLOWED_GOOGLE_HD',
+  ALLOWED_GOOGLE_EMAILS:       'ALLOWED_GOOGLE_EMAILS',
   OAUTH_CLIENT_ID:             'OAUTH_CLIENT_ID',
   OAUTH_CLIENT_SECRET:         'OAUTH_CLIENT_SECRET',
   DISABLE_EXTERNAL_EMAILS:     'DISABLE_EXTERNAL_EMAILS',
@@ -356,13 +357,18 @@ function inspectPasswordHashFormat_(storedHash) {
   return { format: 'UNKNOWN', validStructure: false, isLegacy: false, needsUpgrade: true };
 }
 
+/**
+ * Legacy unsalted SHA-256 password authentication is permanently disabled.
+ * Accounts retaining legacy hashes must sign in via Google OAuth or receive a
+ * salted PBKDF2 password reset via saveUserAssignmentConfig().
+ */
 function isLegacySha256LoginAllowed_() {
-  return getScriptProp(PROP_KEYS.DISABLE_LEGACY_SHA256_LOGIN) !== 'true';
+  return false;
 }
 
 /**
- * Verifies a plaintext password against a stored PBKDF2-HMAC-SHA256 or legacy SHA-256 record
- * using constant-time comparison. Never auto-mutates Script Properties on read.
+ * Verifies a plaintext password against a stored salted PBKDF2-HMAC-SHA256 hash
+ * using constant-time comparison. Unsalted legacy SHA-256 hashes are strictly rejected.
  */
 function verifyPasswordHash_(password, storedHash) {
   if (!password || typeof password !== 'string' || !storedHash || typeof storedHash !== 'string') {
@@ -387,19 +393,9 @@ function verifyPasswordHash_(password, storedHash) {
   }
 
   if (info.format === 'LEGACY_UNSALTED_SHA256') {
-    var legacyDigest = computeSha256Hex_(password);
-    var legacyMatch = constantTimeEquals_(legacyDigest, storedHash.trim().toLowerCase());
-    if (!isLegacySha256LoginAllowed_()) {
-      return {
-        valid: false,
-        legacyDisabled: true,
-        format: 'LEGACY_UNSALTED_SHA256',
-        isLegacy: true,
-        needsUpgrade: true
-      };
-    }
     return {
-      valid: legacyMatch,
+      valid: false,
+      legacyDisabled: true,
       format: 'LEGACY_UNSALTED_SHA256',
       isLegacy: true,
       needsUpgrade: true
@@ -446,11 +442,49 @@ function getAllowedGoogleHostedDomains() {
 }
 
 /**
+ * Returns explicitly allowlisted Google / Gmail email addresses allowed alongside
+ * (or without) corporate Workspace hosted domains, configured strictly in Script Properties.
+ */
+function getAllowedGoogleEmails() {
+  var raw = getScriptProp(PROP_KEYS.ALLOWED_GOOGLE_EMAILS);
+  var stored = raw ? raw.split(',') : [];
+  return normalizeEmailListDedup_(stored, []);
+}
+
+/**
  * Returns configured password hashes strictly from Script Properties.
  * Zero hardcoded defaults or runtime auto-seeding.
  */
 function getUserPasswordMap() {
   return normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_PASSWORD_MAP, null));
+}
+
+/**
+ * Neutralizes spreadsheet formula injection (DDE / Excel / Sheets formulas) on text values
+ * beginning with =, +, -, @, tab, or CR (including after leading whitespace) while preserving
+ * numeric and boolean primitives.
+ */
+function sanitizeSpreadsheetCell_(val) {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number' || typeof val === 'boolean' || val instanceof Date) return val;
+  var s = String(val);
+  if (/^[\s]*[=+\-@\t\r]/.test(s)) {
+    return "'" + s;
+  }
+  return s;
+}
+
+/**
+ * Escapes and formula-neutralizes a single CSV cell value per RFC 4180 + OWASP CSV injection rules.
+ */
+function escapeCsvCell_(val) {
+  var safe = sanitizeSpreadsheetCell_(val);
+  if (safe instanceof Date) safe = safe.toISOString();
+  var s = String(safe);
+  if (s.indexOf(',') !== -1 || s.indexOf('"') !== -1 || s.indexOf('\n') !== -1 || s.indexOf('\r') !== -1) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
 }
 
 // ─── 8. Script Property Accessors ───────────────────────────────────────────
@@ -1104,9 +1138,13 @@ function saveUserAssignmentConfig(email, divisionKey, roleKey, status, password)
 
   var props = PropertiesService.getScriptProperties();
 
-  // If a password was provided, hash with salted PBKDF2-HMAC-SHA256 and save
+  // If a password was provided, validate minimum strength and store salted PBKDF2 hash
   if (password && typeof password === 'string' && password.trim().length > 0) {
-    pwdMap[email] = hashPassword(password.trim());
+    var trimmedPwd = password.trim();
+    if (trimmedPwd.length < 8) {
+      return { ok: false, error: { code: 'WEAK_PASSWORD', message: 'Password must be at least 8 characters long.' } };
+    }
+    pwdMap[email] = hashPassword(trimmedPwd);
     props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
   }
 
@@ -1217,7 +1255,7 @@ function setupInitialScriptProperties(bootstrapConfig) {
 
 /**
  * Normalizes existing stored Script Property keys without inserting default accounts or passwords,
- * and reports legacy unsalted password hashes requiring rotation.
+ * and reports legacy unsalted password hashes requiring admin reset or Google Sign-In cutover.
  */
 function migrateDefaultUserAssignments() {
   var existingRoles = getUserRoleMap();

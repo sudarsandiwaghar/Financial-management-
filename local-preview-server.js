@@ -610,7 +610,7 @@ function createGasContext() {
           .replace(/SSS/g, pad(ist.getMilliseconds(), 3));
       },
       computeDigest: (alg, val) => {
-        const hash = crypto.createHash(String(alg || 'sha256')).update(String(val || ''), 'utf8').digest();
+        const hash = crypto.createHash(String(alg || 'sha256')).update(fromByteArray(val)).digest();
         return toSignedByteArray(hash);
       },
       computeHmacSha256Signature: (val, key) => {
@@ -738,7 +738,7 @@ function createGasContext() {
       })
     },
     HtmlService: {
-      XFrameOptionsMode: { ALLOWALL: 'ALLOWALL' },
+      XFrameOptionsMode: { ALLOWALL: 'ALLOWALL', DEFAULT: 'DEFAULT' },
       createHtmlOutputFromFile: (name) => ({
         getContent: () => fs.readFileSync(path.join(projectDirectory, name + '.html'), 'utf8')
       }),
@@ -986,43 +986,87 @@ function buildRenderedIndexHtml() {
 
 // ─── HTTP Server ────────────────────────────────────────────────────────────
 
+function getSecurityHeaders(extraHeaders) {
+  return Object.assign({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Referrer-Policy': 'no-referrer'
+  }, extraHeaders || {});
+}
+
+function parseCookies(cookieHeader) {
+  const out = {};
+  if (!cookieHeader || typeof cookieHeader !== 'string') return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) out[k] = decodeURIComponent(v);
+  }
+  return out;
+}
+
 const server = http.createServer((req, res) => {
   const reqUrl = new URL(req.url || '/', 'http://' + HOST + ':' + PORT);
 
   if (req.method === 'GET' && (reqUrl.pathname === '/' || reqUrl.pathname === '/index.html')) {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.writeHead(200, getSecurityHeaders({ 'Content-Type': 'text/html; charset=utf-8' }));
     res.end(buildRenderedIndexHtml());
     return;
   }
   if (req.method === 'GET' && reqUrl.pathname === '/preview.css') {
     const css = unwrapPartial(fs.readFileSync(path.join(projectDirectory, 'Stylesheet.html'), 'utf8'), 'style');
-    res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' });
+    res.writeHead(200, getSecurityHeaders({ 'Content-Type': 'text/css; charset=utf-8' }));
     res.end(css);
     return;
   }
   if (req.method === 'GET' && reqUrl.pathname === '/preview.js') {
     const js = unwrapPartial(fs.readFileSync(path.join(projectDirectory, 'JavaScript.html'), 'utf8'), 'script');
-    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+    res.writeHead(200, getSecurityHeaders({ 'Content-Type': 'text/javascript; charset=utf-8' }));
     res.end(js);
     return;
   }
   if (req.method === 'GET' && reqUrl.pathname.startsWith('/__drive/')) {
+    const cookies = parseCookies(req.headers.cookie);
+    const authHdr = String(req.headers.authorization || '');
+    const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
+    const token = bearer || cookies.ktpl_preview_sess || reqUrl.searchParams.get('token') || '';
+    const user = token ? gas.resolveCurrentUser(token) : null;
+    if (!user || !user.authenticated) {
+      res.writeHead(401, getSecurityHeaders({
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store'
+      }));
+      res.end(JSON.stringify({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required to access local attachments.' } }));
+      return;
+    }
+
     const fileId = reqUrl.pathname.slice('/__drive/'.length);
     const rec = dbState.driveFiles[fileId];
     if (!rec || rec.trashed) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(404, getSecurityHeaders({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }));
       res.end('File not found');
       return;
     }
-    res.writeHead(200, {
+    const safeFileName = String(rec.name || 'attachment').replace(/["\r\n\\/:*?<>|]+/g, '_');
+    res.writeHead(200, getSecurityHeaders({
       'Content-Type': rec.mimeType || 'application/octet-stream',
-      'Content-Disposition': 'inline; filename="' + rec.name.replace(/"/g, '') + '"'
-    });
+      'Content-Disposition': 'attachment; filename="' + safeFileName + '"',
+      'Cache-Control': 'no-store'
+    }));
     res.end(Buffer.from(rec.base64, 'base64'));
     return;
   }
 
   if (req.method === 'POST' && reqUrl.pathname === '/__api') {
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      res.writeHead(415, getSecurityHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }));
+      res.end(JSON.stringify({ ok: false, error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'Content-Type must be application/json.' } }));
+      return;
+    }
+
     let body = '';
     req.on('data', (chunk) => { body += chunk; });
     req.on('end', () => {
@@ -1031,23 +1075,33 @@ const server = http.createServer((req, res) => {
         const fnName = String(parsed.fn || '').trim();
         const args = Array.isArray(parsed.args) ? parsed.args : [];
         if (!fnName.startsWith('api_') || typeof gas[fnName] !== 'function') {
-          res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: false, error: { code: 'NOT_FOUND', message: 'Backend API not found: ' + fnName } }));
+          res.writeHead(404, getSecurityHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }));
+          res.end(JSON.stringify({ ok: false, error: { code: 'NOT_FOUND', message: 'Backend API not found.' } }));
           return;
         }
         const result = gas[fnName].apply(gas, args);
         persistDbNow();
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        const respHeaders = getSecurityHeaders({
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store'
+        });
+        if ((fnName === 'api_login' || fnName === 'api_verifyGoogleIdToken' || fnName === 'api_claimGoogleOAuthSession') && result && result.ok && result.sessionToken) {
+          respHeaders['Set-Cookie'] = 'ktpl_preview_sess=' + encodeURIComponent(result.sessionToken) + '; Path=/; HttpOnly; SameSite=Strict';
+        } else if (fnName === 'api_logout') {
+          respHeaders['Set-Cookie'] = 'ktpl_preview_sess=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0';
+        }
+        res.writeHead(200, respHeaders);
         res.end(JSON.stringify(result === undefined ? null : result));
       } catch (err) {
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: false, error: { code: 'INTERNAL_ERROR', message: err.message } }));
+        console.error('[LocalBackend] /__api error:', err && err.message ? err.message : err);
+        res.writeHead(500, getSecurityHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }));
+        res.end(JSON.stringify({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Internal local server error.' } }));
       }
     });
     return;
   }
 
-  res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.writeHead(405, getSecurityHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }));
   res.end('Method not allowed');
 });
 
