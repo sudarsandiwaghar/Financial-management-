@@ -3782,19 +3782,151 @@ function updateSalesTrackerDownloadUi(source) {
   }
 }
 
+function getKtplBrandLogoAsset_() {
+  try {
+    if (typeof document === 'undefined' || !document.querySelector) return null;
+    var logoEl = document.querySelector('img.ktpl-brand-logo');
+    var src = logoEl ? String(logoEl.getAttribute('src') || logoEl.src || '') : '';
+    var m = /^data:image\/(jpeg|jpg|png);base64,([A-Za-z0-9+/=]+)$/i.exec(src.trim());
+    if (!m) return null;
+    var rawKind = m[1].toLowerCase();
+    var isPng = rawKind === 'png';
+    return {
+      dataUri: src.trim(),
+      format: isPng ? 'PNG' : 'JPEG',
+      ext: isPng ? 'png' : 'jpg',
+      mime: isPng ? 'image/png' : 'image/jpeg',
+      base64: m[2]
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+function decodeBase64ToUint8Array_(b64) {
+  var bin = '';
+  if (typeof atob === 'function') {
+    bin = atob(b64);
+  } else if (typeof Buffer !== 'undefined') {
+    var buf = Buffer.from(b64, 'base64');
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  } else {
+    return null;
+  }
+  var len = bin.length;
+  var out = new Uint8Array(len);
+  for (var i = 0; i < len; i++) {
+    out[i] = bin.charCodeAt(i) & 0xFF;
+  }
+  return out;
+}
+
+function getSalesTrackerStatusMeta_(row) {
+  var st = String((row && row.currentStatus) || '').trim();
+  var low = st.toLowerCase();
+  var pending = Number(row && row.pendingCost) || 0;
+  var received = Number(row && row.receivedCost) || 0;
+  var mouldCost = Number(row && row.mouldCost) || 0;
+
+  if (low.indexOf('hold') !== -1 || low.indexOf('cancel') !== -1 || low.indexOf('stop') !== -1 || low.indexOf('delay') !== -1) {
+    return {
+      key: 'hold',
+      symbol: '!',
+      asciiBadge: '[!] HOLD',
+      unicodeBadge: '! ' + (st || 'Hold'),
+      pdfLabel: (st || 'HOLD').toUpperCase(),
+      rgbFill: [254, 226, 226],
+      rgbText: [185, 28, 28],
+      rgbBorder: [248, 113, 113],
+      xlsxStyleIdx: 10
+    };
+  }
+  if (low.indexOf('complet') !== -1 || low.indexOf('closed') !== -1 || low.indexOf('paid') !== -1 || (mouldCost > 0 && pending <= 0 && received >= mouldCost)) {
+    return {
+      key: 'paid',
+      symbol: '✓',
+      asciiBadge: '[OK] PAID',
+      unicodeBadge: '✓ ' + (st || 'Completed'),
+      pdfLabel: (st || 'COMPLETED').toUpperCase(),
+      rgbFill: [220, 252, 231],
+      rgbText: [21, 128, 61],
+      rgbBorder: [74, 222, 128],
+      xlsxStyleIdx: 8
+    };
+  }
+  if (received > 0) {
+    return {
+      key: 'partial',
+      symbol: '●',
+      asciiBadge: '[●] PARTIAL',
+      unicodeBadge: '● ' + (st || 'Active'),
+      pdfLabel: (st || 'ACTIVE').toUpperCase(),
+      rgbFill: [254, 243, 199],
+      rgbText: [180, 83, 9],
+      rgbBorder: [251, 191, 36],
+      xlsxStyleIdx: 9
+    };
+  }
+  return {
+    key: 'active',
+    symbol: '◆',
+    asciiBadge: '[◆] OPEN',
+    unicodeBadge: '◆ ' + (st || 'Pending'),
+    pdfLabel: (st || 'PENDING').toUpperCase(),
+    rgbFill: [224, 242, 254],
+    rgbText: [3, 105, 161],
+    rgbBorder: [56, 189, 248],
+    xlsxStyleIdx: 11
+  };
+}
+
+function buildSalesTrackerDocMeta_(summary, cfg) {
+  var isEcn = Boolean(cfg && cfg.scope === 'ecn');
+  var todayIso = getSalesTrackerTodayIsoClient();
+  var docPrefix = isEcn ? 'KTPL-ECN' : 'KTPL-BD';
+  var docRef = docPrefix + '-' + todayIso.replace(/-/g, '') + '-' + String(summary.rows.length).padStart(3, '0');
+  var collectionRatio = summary.totalMouldCost > 0
+    ? ((summary.totalReceivedCost / summary.totalMouldCost) * 100).toFixed(1) + '%'
+    : '0.0%';
+  var paidCount = 0;
+  var partialCount = 0;
+  var holdCount = 0;
+  (summary.rows || []).forEach(function(r) {
+    var m = getSalesTrackerStatusMeta_(r);
+    if (m.key === 'paid') paidCount++;
+    else if (m.key === 'hold') holdCount++;
+    else if (m.key === 'partial') partialCount++;
+  });
+  return {
+    isEcn: isEcn,
+    companyName: 'KARTHIGEYA TOOLROOM PRIVATE LIMITED (KTPL)',
+    department: isEcn ? 'ECN & Sales Supervision Commercial Control' : 'Business Development — Sales Project Tracker',
+    reportTitle: isEcn ? 'KTPL — ECN Report' : 'KTPL — Business Development Sales Project Tracker',
+    shortTitle: isEcn ? 'ECN' : 'Sales Project Tracker',
+    docRef: docRef,
+    generatedOn: todayIso,
+    collectionRatio: collectionRatio,
+    paidCount: paidCount,
+    partialCount: partialCount,
+    holdCount: holdCount
+  };
+}
+
 function buildSalesTrackerExportMatrix(summary, cfg) {
   var isEcn = Boolean(cfg && cfg.scope === 'ecn');
   var headers = [
+    'S.No.',
     'Customer Name',
     'Tool Number',
     'Project Name / Description',
     'Quantity',
-    'Mould Cost',
+    'Mould Cost (INR)',
     'Mould Status',
-    'Received Cost',
-    'Pending Cost',
+    'Received Cost (INR)',
+    'Pending Cost (INR)',
     'Advance Payment Progress',
     'Current Status',
+    'Status Sign / Mark',
     'Received in Advance %',
     'Balance %',
     'Period',
@@ -3802,8 +3934,10 @@ function buildSalesTrackerExportMatrix(summary, cfg) {
   ];
   if (isEcn) headers.push('Terms');
   var rows = [headers];
-  summary.rows.forEach(function(r) {
+  summary.rows.forEach(function(r, idx) {
+    var meta = getSalesTrackerStatusMeta_(r);
     var rowArr = [
+      idx + 1,
       sanitizeSalesTrackerExportCell(r.customerName || ''),
       sanitizeSalesTrackerExportCell(r.toolNumber || ''),
       sanitizeSalesTrackerExportCell(r.projectName || ''),
@@ -3814,6 +3948,7 @@ function buildSalesTrackerExportMatrix(summary, cfg) {
       Number(r.pendingCost) || 0,
       sanitizeSalesTrackerExportCell(r.advancePaymentProgress || ''),
       sanitizeSalesTrackerExportCell(r.currentStatus || ''),
+      sanitizeSalesTrackerExportCell(meta.unicodeBadge),
       sanitizeSalesTrackerExportCell(r.receivedInAdvancePct || '0%'),
       sanitizeSalesTrackerExportCell(r.balancePct || '0%'),
       sanitizeSalesTrackerExportCell(r.period || formatSalesTrackerPeriodClient(r.projectDate) || ''),
@@ -3825,6 +3960,7 @@ function buildSalesTrackerExportMatrix(summary, cfg) {
   var totPct = summary.totalMouldCost > 0 ? computeSalesTrackerPctClient(summary.totalMouldCost, summary.totalReceivedCost) : '0%';
   var balPct = summary.totalMouldCost > 0 ? computeSalesTrackerPctClient(summary.totalMouldCost, summary.totalPendingCost) : '0%';
   var totRow = [
+    'Σ',
     'TOTAL (' + summary.rows.length + ' Projects)',
     '',
     '',
@@ -3835,6 +3971,7 @@ function buildSalesTrackerExportMatrix(summary, cfg) {
     summary.totalPendingCost,
     '',
     '',
+    '✓ VERIFIED',
     totPct,
     balPct,
     sanitizeSalesTrackerExportCell(summary.bounds.label),
@@ -3860,6 +3997,7 @@ function triggerClientFileDownload(blob, fileName) {
 }
 
 function buildSalesTrackerCsvText(summary, cfg) {
+  var meta = buildSalesTrackerDocMeta_(summary, cfg);
   var matrix = buildSalesTrackerExportMatrix(summary, cfg);
   var escCsv = function(v) {
     var s = String(v === null || v === undefined ? '' : v);
@@ -3867,7 +4005,525 @@ function buildSalesTrackerCsvText(summary, cfg) {
       ? ('"' + s.replace(/"/g, '""') + '"')
       : s;
   };
-  return matrix.map(function(row) { return row.map(escCsv).join(','); }).join('\r\n');
+  var preRows = [
+    [meta.companyName, '', '', '', '', '', '', '', '', '', '', '', 'DOC REF:', meta.docRef],
+    [meta.reportTitle, '', 'Department:', meta.department, '', 'Period:', summary.bounds.label, '', 'Generated On:', meta.generatedOn],
+    [
+      'EXECUTIVE SUMMARY',
+      'Projects: ' + summary.rows.length,
+      'Mould Cost: ₹' + formatSalesTrackerAmount(summary.totalMouldCost),
+      'Received: ₹' + formatSalesTrackerAmount(summary.totalReceivedCost),
+      'Pending: ₹' + formatSalesTrackerAmount(summary.totalPendingCost),
+      'Collection: ' + meta.collectionRatio,
+      'Marks: ✓ Paid (' + meta.paidCount + ') | ● Partial (' + meta.partialCount + ') | ! Hold (' + meta.holdCount + ')'
+    ],
+    meta.isEcn
+      ? ['COMMERCIAL POLICY NOTE', 'Dispatch & Sales Supervision Commercial Terms Active Across All ECN Rows']
+      : ['LEGEND MARKS', '✓ = Completed / Paid   |   ● = Partial Payment   |   ◆ = Open / Active   |   ! = Hold / Attention'],
+    []
+  ];
+  var postRows = [
+    [],
+    ['OFFICIAL APPROVAL & SIGN-OFF'],
+    ['Prepared By (Sales / BD)', '________________________', 'Date:', '____________', 'Reviewed By (Sales Supervision)', '________________________', 'Date:', '____________'],
+    ['Verified By (Finance & Accounts)', '________________________', 'Date:', '____________', 'Authorized Signatory & Company Seal', '[ KTPL OFFICIAL SEAL / STAMP ]']
+  ];
+  var allLines = preRows.concat(matrix).concat(postRows);
+  return allLines.map(function(row) { return row.map(escCsv).join(','); }).join('\r\n');
+}
+
+function escapeXmlText_(val) {
+  return String(val === null || val === undefined ? '' : val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function xlsxColLetters_(colIndexZeroBased) {
+  var n = colIndexZeroBased + 1;
+  var s = '';
+  while (n > 0) {
+    var rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+var KTPL_CRC32_TABLE_ = null;
+function computeCrc32_(bytes) {
+  if (!KTPL_CRC32_TABLE_) {
+    KTPL_CRC32_TABLE_ = new Uint32Array(256);
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) {
+        c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      }
+      KTPL_CRC32_TABLE_[n] = c >>> 0;
+    }
+  }
+  var crc = 0xFFFFFFFF;
+  for (var i = 0; i < bytes.length; i++) {
+    crc = KTPL_CRC32_TABLE_[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+function encodeUtf8Bytes_(str) {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(str);
+  }
+  if (typeof Buffer !== 'undefined') {
+    var buf = Buffer.from(str, 'utf8');
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  var utf8 = unescape(encodeURIComponent(str));
+  var out = new Uint8Array(utf8.length);
+  for (var i = 0; i < utf8.length; i++) out[i] = utf8.charCodeAt(i);
+  return out;
+}
+
+function buildStoredZipUint8Array_(entries) {
+  // Pure-JS STORED (method 0) ZIP builder: deterministic, zero external dependencies
+  var localChunks = [];
+  var centralChunks = [];
+  var offset = 0;
+
+  entries.forEach(function(entry) {
+    var nameBytes = encodeUtf8Bytes_(entry.name);
+    var dataBytes = (entry.data instanceof Uint8Array) ? entry.data : encodeUtf8Bytes_(String(entry.data || ''));
+    var crc = computeCrc32_(dataBytes);
+    var size = dataBytes.length;
+
+    var lh = new Uint8Array(30 + nameBytes.length);
+    var lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true); // UTF-8 filename flag
+    lv.setUint16(8, 0, true);      // STORE
+    lv.setUint16(10, 0, true);
+    lv.setUint16(12, 0x5421, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, size, true);
+    lv.setUint32(22, size, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    lh.set(nameBytes, 30);
+
+    var cd = new Uint8Array(46 + nameBytes.length);
+    var cv = new DataView(cd.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, 0, true);
+    cv.setUint16(14, 0x5421, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, size, true);
+    cv.setUint32(24, size, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
+    cd.set(nameBytes, 46);
+
+    localChunks.push(lh, dataBytes);
+    centralChunks.push(cd);
+    offset += lh.length + dataBytes.length;
+  });
+
+  var centralSize = 0;
+  centralChunks.forEach(function(c) { centralSize += c.length; });
+  var eocd = new Uint8Array(22);
+  var ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  var totalLen = offset + centralSize + eocd.length;
+  var out = new Uint8Array(totalLen);
+  var pos = 0;
+  localChunks.forEach(function(c) { out.set(c, pos); pos += c.length; });
+  centralChunks.forEach(function(c) { out.set(c, pos); pos += c.length; });
+  out.set(eocd, pos);
+  return out;
+}
+
+function buildKtplStyledXlsxBytes(summary, cfg, logoAsset) {
+  var meta = buildSalesTrackerDocMeta_(summary, cfg);
+  var isEcn = meta.isEcn;
+  var logoBytes = (logoAsset && logoAsset.base64) ? decodeBase64ToUint8Array_(logoAsset.base64) : null;
+  var hasLogo = Boolean(logoBytes && logoBytes.length > 0);
+  var totalCols = isEcn ? 17 : 16;
+  var lastCol = xlsxColLetters_(totalCols - 1);
+
+  // Stylesheet indices (fills 0=none, 1=gray125 mandatory in OOXML):
+  // 0: default body
+  // 1: Banner Title (dark green fill #0C6122, white bold 15pt, left)
+  // 2: Banner Right DocRef (dark green fill #0C6122, mint bold 10pt, right)
+  // 3: Mint Subheader (mint #ECFEEA, dark green bold 10pt, left/wrap)
+  // 4: KPI Card Pill (#D8F3DC, #0C6122 bold 10pt, center, thin border)
+  // 5: Table Header (#0C6122, white bold 10pt, center, wrap, border)
+  // 6: Data Even (white, dark text, thin border, left/wrap)
+  // 7: Data Odd (zebra #F4FAF5, dark text, thin border, left/wrap)
+  // 8: Status PAID (emerald fill #DCFCE7, dark green bold, center, border)
+  // 9: Status PARTIAL (amber fill #FEF3C7, amber bold, center, border)
+  // 10: Status HOLD (rose fill #FEE2E2, red bold, center, border)
+  // 11: Status OPEN (sky fill #E0F2FE, blue bold, center, border)
+  // 12: Currency Even (white, INR format, right, border)
+  // 13: Currency Odd (zebra #F4FAF5, INR format, right, border)
+  // 14: Center Even (white, center, border)
+  // 15: Center Odd (zebra #F4FAF5, center, border)
+  // 16: Total Text (#D8F3DC, #14532D bold, top+bottom green border, left)
+  // 17: Total Currency (#D8F3DC, #14532D bold, INR format, right, green border)
+  // 18: Total Center (#D8F3DC, #14532D bold, center, green border)
+  // 19: ECN Terms Centered (#ECFEEA, #0C6122 bold 9pt, center, wrap, border)
+  // 20: Section / Sign-off Header (#0C6122, white bold 10pt, left)
+  // 21: Sign-off Box Title (#F8FAFC, #0C6122 bold 9.5pt, center, border)
+  // 22: Sign-off Stamp / Seal (#ECFEEA, #0C6122 bold 9.5pt, center, wrap, medium green border)
+  // 23: Sign-off Line (white, #475569 9pt, center, wrap, border)
+  var stylesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<numFmts count="2">' +
+        '<numFmt numFmtId="164" formatCode="&quot;₹&quot;#,##0"/>' +
+        '<numFmt numFmtId="165" formatCode="#,##0"/>' +
+      '</numFmts>' +
+      '<fonts count="11">' +
+        '<font><sz val="10"/><color rgb="FF1E293B"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="15"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="10"/><color rgb="FFDCFCE7"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="10"/><color rgb="FF0C6122"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="10"/><color rgb="FF15803D"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="10"/><color rgb="FFB45309"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="10"/><color rgb="FFB91C1C"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="10"/><color rgb="FF0369A1"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="10"/><color rgb="FF14532D"/><name val="Calibri"/></font>' +
+        '<font><sz val="9"/><color rgb="FF475569"/><name val="Calibri"/></font>' +
+      '</fonts>' +
+      '<fills count="12">' +
+        '<fill><patternFill patternType="none"/></fill>' +
+        '<fill><patternFill patternType="gray125"/></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FF0C6122"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFECFEEA"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFD8F3DC"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFF4FAF5"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFDCFCE7"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFFEE2E2"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFE0F2FE"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFFFFFFF"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFF8FAFC"/></patternFill></fill>' +
+      '</fills>' +
+      '<borders count="5">' +
+        '<border><left/><right/><top/><bottom/><diagonal/></border>' +
+        '<border><left style="thin"><color rgb="FFCBD5E1"/></left><right style="thin"><color rgb="FFCBD5E1"/></right><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border>' +
+        '<border><left style="thin"><color rgb="FF0C6122"/></left><right style="thin"><color rgb="FF0C6122"/></right><top style="medium"><color rgb="FF0C6122"/></top><bottom style="medium"><color rgb="FF0C6122"/></bottom><diagonal/></border>' +
+        '<border><left style="medium"><color rgb="FF0C6122"/></left><right style="medium"><color rgb="FF0C6122"/></right><top style="medium"><color rgb="FF0C6122"/></top><bottom style="medium"><color rgb="FF0C6122"/></bottom><diagonal/></border>' +
+        '<border><left style="thin"><color rgb="FF94A3B8"/></left><right style="thin"><color rgb="FF94A3B8"/></right><top style="thin"><color rgb="FF94A3B8"/></top><bottom style="medium"><color rgb="FF0C6122"/></bottom><diagonal/></border>' +
+      '</borders>' +
+      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+      '<cellXfs count="24">' +
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+        '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="right" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="3" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="3" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="4" fillId="2" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="0" fillId="10" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="5" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="6" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="7" fillId="8" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="8" fillId="9" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="164" fontId="0" fillId="10" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>' +
+        '<xf numFmtId="164" fontId="0" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>' +
+        '<xf numFmtId="0" fontId="0" fillId="10" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="9" fillId="4" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="164" fontId="9" fillId="4" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>' +
+        '<xf numFmtId="0" fontId="9" fillId="4" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="3" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="4" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>' +
+        '<xf numFmtId="0" fontId="3" fillId="11" borderId="4" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="3" fillId="3" borderId="3" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        '<xf numFmtId="0" fontId="10" fillId="10" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+      '</cellXfs>' +
+    '</styleSheet>';
+
+  var colWidths = [7, 17, 13, 28, 8, 16, 14, 16, 16, 22, 15, 16, 13, 11, 24, 34];
+  if (isEcn) colWidths.push(44);
+  var colsXml = '<cols>' + colWidths.map(function(w, i) {
+    return '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>';
+  }).join('') + '</cols>';
+
+  var xmlCell = function(rIdx, cIdx, val, styleIdx, isNum) {
+    var ref = xlsxColLetters_(cIdx) + rIdx;
+    if (isNum) {
+      return '<c r="' + ref + '" s="' + styleIdx + '"><v>' + (Number(val) || 0) + '</v></c>';
+    }
+    return '<c r="' + ref + '" t="inlineStr" s="' + styleIdx + '"><is><t xml:space="preserve">' + escapeXmlText_(val) + '</t></is></c>';
+  };
+
+  var fillSpanRow = function(rIdx, styleIdx, startCol, endCol, valAtStart) {
+    var cells = [];
+    for (var c = startCol; c <= endCol; c++) {
+      cells.push(xmlCell(rIdx, c, c === startCol ? valAtStart : '', styleIdx, false));
+    }
+    return cells.join('');
+  };
+
+  var merges = [];
+  var rowsXml = [];
+
+  // Row 1 & Row 2: Green Banner (col A-B reserved visually when logo present)
+  var bannerTextCol = hasLogo ? 2 : 0;
+  var bannerMidEnd = totalCols - 5;
+  var rightMetaStart = totalCols - 4;
+  rowsXml.push('<row r="1" ht="26" customHeight="1">' +
+    (hasLogo ? fillSpanRow(1, 1, 0, 1, '') : '') +
+    fillSpanRow(1, 1, bannerTextCol, bannerMidEnd, meta.companyName) +
+    fillSpanRow(1, 2, rightMetaStart, totalCols - 1, 'DOC REF: ' + meta.docRef) +
+  '</row>');
+  rowsXml.push('<row r="2" ht="22" customHeight="1">' +
+    (hasLogo ? fillSpanRow(2, 1, 0, 1, '') : '') +
+    fillSpanRow(2, 2, bannerTextCol, bannerMidEnd, meta.reportTitle + '  |  ' + meta.department) +
+    fillSpanRow(2, 2, rightMetaStart, totalCols - 1, 'Generated: ' + meta.generatedOn) +
+  '</row>');
+  if (hasLogo) {
+    merges.push('A1:B2');
+  }
+  merges.push(xlsxColLetters_(bannerTextCol) + '1:' + xlsxColLetters_(bannerMidEnd) + '1');
+  merges.push(xlsxColLetters_(rightMetaStart) + '1:' + lastCol + '1');
+  merges.push(xlsxColLetters_(bannerTextCol) + '2:' + xlsxColLetters_(bannerMidEnd) + '2');
+  merges.push(xlsxColLetters_(rightMetaStart) + '2:' + lastCol + '2');
+
+  // Row 3: Mint Period & Policy Strip
+  var policyNote = isEcn
+    ? ('Period: ' + summary.bounds.label + '   |   Terms (All Rows): ' + ECN_FIXED_TERMS_TEXT)
+    : ('Period: ' + summary.bounds.label + '   |   Signs & Marks: ✓ Paid / Closed   ● Partial Payment   ◆ Active / Open   ! Hold');
+  rowsXml.push('<row r="3" ht="22" customHeight="1">' + fillSpanRow(3, 3, 0, totalCols - 1, policyNote) + '</row>');
+  merges.push('A3:' + lastCol + '3');
+
+  // Row 4: Executive KPI Summary Bar
+  var r4Cells = [];
+  r4Cells.push(fillSpanRow(4, 4, 0, 2, 'PROJECTS: ' + summary.rows.length));
+  r4Cells.push(fillSpanRow(4, 4, 3, 5, 'MOULD COST: ₹' + formatSalesTrackerAmount(summary.totalMouldCost)));
+  r4Cells.push(fillSpanRow(4, 4, 6, 8, 'RECEIVED: ₹' + formatSalesTrackerAmount(summary.totalReceivedCost)));
+  r4Cells.push(fillSpanRow(4, 4, 9, 11, 'PENDING: ₹' + formatSalesTrackerAmount(summary.totalPendingCost)));
+  r4Cells.push(fillSpanRow(4, 4, 12, totalCols - 1, 'COLLECTION: ' + meta.collectionRatio + '  (✓ ' + meta.paidCount + ' | ● ' + meta.partialCount + ' | ! ' + meta.holdCount + ')'));
+  rowsXml.push('<row r="4" ht="24" customHeight="1">' + r4Cells.join('') + '</row>');
+  merges.push('A4:C4', 'D4:F4', 'G4:I4', 'J4:L4', 'M4:' + lastCol + '4');
+
+  // Row 5: Blank spacer
+  rowsXml.push('<row r="5" ht="8" customHeight="1"/>');
+
+  // Row 6: Table Header
+  var matrix = buildSalesTrackerExportMatrix(summary, cfg);
+  var headerRow = matrix[0];
+  rowsXml.push('<row r="6" ht="30" customHeight="1">' +
+    headerRow.map(function(h, cIdx) { return xmlCell(6, cIdx, h, 5, false); }).join('') +
+  '</row>');
+
+  // Data Rows (Rows 7 .. 7+N-1)
+  var dataRowCount = summary.rows.length;
+  for (var i = 1; i <= dataRowCount; i++) {
+    var rowIdx = 6 + i;
+    var vals = matrix[i];
+    var isOdd = (i % 2 === 0);
+    var stMeta = getSalesTrackerStatusMeta_(summary.rows[i - 1]);
+    var cells = vals.map(function(val, cIdx) {
+      if (cIdx === 0 || cIdx === 4) return xmlCell(rowIdx, cIdx, val, isOdd ? 15 : 14, true);
+      if (cIdx === 5 || cIdx === 7 || cIdx === 8) return xmlCell(rowIdx, cIdx, val, isOdd ? 13 : 12, true);
+      if (cIdx === 11) return xmlCell(rowIdx, cIdx, val, stMeta.xlsxStyleIdx, false);
+      if (cIdx === 12 || cIdx === 13 || cIdx === 14) return xmlCell(rowIdx, cIdx, val, isOdd ? 15 : 14, false);
+      if (isEcn && cIdx === 16) return xmlCell(rowIdx, cIdx, val, 19, false);
+      return xmlCell(rowIdx, cIdx, val, isOdd ? 7 : 6, false);
+    });
+    rowsXml.push('<row r="' + rowIdx + '" ht="' + (isEcn ? 30 : 22) + '" customHeight="1">' + cells.join('') + '</row>');
+  }
+
+  // Grand Total Row
+  var totRowIdx = 7 + dataRowCount;
+  var totVals = matrix[matrix.length - 1];
+  rowsXml.push('<row r="' + totRowIdx + '" ht="24" customHeight="1">' +
+    totVals.map(function(val, cIdx) {
+      if (cIdx === 5 || cIdx === 7 || cIdx === 8) return xmlCell(totRowIdx, cIdx, val, 17, true);
+      if (cIdx === 0 || cIdx === 11 || cIdx === 12 || cIdx === 13 || cIdx === 14) return xmlCell(totRowIdx, cIdx, val, 18, false);
+      return xmlCell(totRowIdx, cIdx, val, 16, false);
+    }).join('') +
+  '</row>');
+
+  // Sign-off & Official Stamp Block
+  var spRow = totRowIdx + 1;
+  var sgHdrRow = totRowIdx + 2;
+  var sgTitleRow = totRowIdx + 3;
+  var sgAreaRow = totRowIdx + 4;
+  rowsXml.push('<row r="' + spRow + '" ht="10" customHeight="1"/>');
+  rowsXml.push('<row r="' + sgHdrRow + '" ht="22" customHeight="1">' + fillSpanRow(sgHdrRow, 20, 0, totalCols - 1, 'AUTHORIZED APPROVAL, SIGN-OFF & OFFICIAL KTPL SEAL') + '</row>');
+  merges.push('A' + sgHdrRow + ':' + lastCol + sgHdrRow);
+
+  rowsXml.push('<row r="' + sgTitleRow + '" ht="20" customHeight="1">' +
+    fillSpanRow(sgTitleRow, 21, 0, 3, 'Prepared By (Sales / BD Executive)') +
+    fillSpanRow(sgTitleRow, 21, 4, 7, 'Reviewed By (Sales Supervision)') +
+    fillSpanRow(sgTitleRow, 21, 8, 11, 'Verified By (Finance & Accounts)') +
+    fillSpanRow(sgTitleRow, 21, 12, totalCols - 1, 'Authorized Signatory & Company Seal') +
+  '</row>');
+  merges.push('A' + sgTitleRow + ':D' + sgTitleRow, 'E' + sgTitleRow + ':H' + sgTitleRow, 'I' + sgTitleRow + ':L' + sgTitleRow, 'M' + sgTitleRow + ':' + lastCol + sgTitleRow);
+
+  rowsXml.push('<row r="' + sgAreaRow + '" ht="42" customHeight="1">' +
+    fillSpanRow(sgAreaRow, 23, 0, 3, 'Signature: __________________   Date: _________') +
+    fillSpanRow(sgAreaRow, 23, 4, 7, 'Signature: __________________   Date: _________') +
+    fillSpanRow(sgAreaRow, 23, 8, 11, 'Signature: __________________   Date: _________') +
+    fillSpanRow(sgAreaRow, 22, 12, totalCols - 1, '[ KTPL OFFICIAL SEAL — KARTHIGEYA TOOLROOM PVT. LTD. ]\nVERIFIED & AUTHORIZED') +
+  '</row>');
+  merges.push('A' + sgAreaRow + ':D' + sgAreaRow, 'E' + sgAreaRow + ':H' + sgAreaRow, 'I' + sgAreaRow + ':L' + sgAreaRow, 'M' + sgAreaRow + ':' + lastCol + sgAreaRow);
+
+  var mergeXml = '<mergeCells count="' + merges.length + '">' + merges.map(function(m) { return '<mergeCell ref="' + m + '"/>'; }).join('') + '</mergeCells>';
+  var sheetXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheetViews><sheetView workbookViewId="0"><pane ySplit="6" topLeftCell="A7" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
+      '<sheetFormatPr defaultRowHeight="20"/>' +
+      colsXml +
+      '<sheetData>' + rowsXml.join('') + '</sheetData>' +
+      '<autoFilter ref="A6:' + lastCol + (6 + dataRowCount) + '"/>' +
+      mergeXml +
+      '<pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/>' +
+      (hasLogo ? '<drawing r:id="rId1"/>' : '') +
+    '</worksheet>';
+
+  var safeSheetName = String(meta.shortTitle || 'Report').replace(/[\\/?*[\]:]/g, '').slice(0, 31);
+  var workbookXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheets><sheet name="' + escapeXmlText_(safeSheetName) + '" sheetId="1" r:id="rId1"/></sheets>' +
+    '</workbook>';
+
+  var rootRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+    '</Relationships>';
+
+  var wbRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+    '</Relationships>';
+
+  var logoExt = hasLogo ? logoAsset.ext : '';
+  var logoMime = hasLogo ? logoAsset.mime : '';
+  var contentTypesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      (hasLogo ? '<Default Extension="' + logoExt + '" ContentType="' + logoMime + '"/>' : '') +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+      (hasLogo ? '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' : '') +
+    '</Types>';
+
+  var entries = [
+    { name: '[Content_Types].xml', data: contentTypesXml },
+    { name: '_rels/.rels', data: rootRelsXml },
+    { name: 'xl/workbook.xml', data: workbookXml },
+    { name: 'xl/_rels/workbook.xml.rels', data: wbRelsXml },
+    { name: 'xl/styles.xml', data: stylesXml },
+    { name: 'xl/worksheets/sheet1.xml', data: sheetXml }
+  ];
+
+  if (hasLogo) {
+    var sheetRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>' +
+      '</Relationships>';
+    var drawingRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/logo1.' + logoExt + '"/>' +
+      '</Relationships>';
+    var drawingXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
+        '<xdr:twoCellAnchor>' +
+          '<xdr:from><xdr:col>0</xdr:col><xdr:colOff>114300</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>38100</xdr:rowOff></xdr:from>' +
+          '<xdr:to><xdr:col>1</xdr:col><xdr:colOff>571500</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>228600</xdr:rowOff></xdr:to>' +
+          '<xdr:pic>' +
+            '<xdr:nvPicPr><xdr:cNvPr id="2" name="KTPL Official Logo"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>' +
+            '<xdr:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>' +
+            '<xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>' +
+          '</xdr:pic>' +
+          '<xdr:clientData/>' +
+        '</xdr:twoCellAnchor>' +
+      '</xdr:wsDr>';
+    entries.push(
+      { name: 'xl/worksheets/_rels/sheet1.xml.rels', data: sheetRelsXml },
+      { name: 'xl/drawings/drawing1.xml', data: drawingXml },
+      { name: 'xl/drawings/_rels/drawing1.xml.rels', data: drawingRelsXml },
+      { name: 'xl/media/logo1.' + logoExt, data: logoBytes }
+    );
+  }
+
+  return buildStoredZipUint8Array_(entries);
+}
+
+function drawPdfStatusMark_(doc, key, x, y, r) {
+  // Vector signs (Standard PDF Helvetica lacks Unicode glyphs for checkmarks/dots)
+  if (!doc || typeof doc.circle !== 'function') return;
+  if (key === 'paid') {
+    doc.setFillColor(21, 128, 61);
+    doc.circle(x, y, r, 'F');
+    if (typeof doc.line === 'function') {
+      doc.setDrawColor(255, 255, 255);
+      doc.setLineWidth(1.1);
+      doc.line(x - r * 0.45, y + r * 0.05, x - r * 0.08, y + r * 0.42);
+      doc.line(x - r * 0.08, y + r * 0.42, x + r * 0.48, y - r * 0.35);
+    }
+  } else if (key === 'hold') {
+    doc.setFillColor(185, 28, 28);
+    doc.circle(x, y, r, 'F');
+    if (typeof doc.line === 'function') {
+      doc.setDrawColor(255, 255, 255);
+      doc.setLineWidth(1.2);
+      doc.line(x, y - r * 0.5, x, y + r * 0.12);
+      doc.line(x, y + r * 0.38, x, y + r * 0.52);
+    }
+  } else if (key === 'partial') {
+    doc.setFillColor(180, 83, 9);
+    doc.circle(x, y, r, 'F');
+    doc.setFillColor(255, 255, 255);
+    doc.circle(x, y, r * 0.42, 'F');
+  } else {
+    doc.setFillColor(3, 105, 161);
+    doc.circle(x, y, r, 'F');
+    doc.setFillColor(255, 255, 255);
+    doc.circle(x, y, r * 0.35, 'F');
+  }
+}
+
+function drawKtplVectorSeal_(doc, cx, cy, r) {
+  if (!doc || typeof doc.circle !== 'function') return;
+  doc.setDrawColor(12, 97, 34);
+  doc.setLineWidth(1.4);
+  doc.circle(cx, cy, r, 'D');
+  doc.setLineWidth(0.7);
+  doc.circle(cx, cy, r - 4, 'D');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(5.5);
+  doc.setTextColor(12, 97, 34);
+  doc.text('KARTHIGEYA', cx, cy - 8, { align: 'center' });
+  doc.setFontSize(7.5);
+  doc.text('KTPL', cx, cy + 2, { align: 'center' });
+  doc.setFontSize(5);
+  doc.text('OFFICIAL SEAL', cx, cy + 10, { align: 'center' });
 }
 
 function executeSalesTrackerDownload() {
@@ -3894,62 +4550,42 @@ function executeSalesTrackerDownload() {
     return;
   }
 
-  var isEcn = Boolean(cfg && cfg.scope === 'ecn');
-  var reportTitle = isEcn ? 'KTPL — ECN Report' : 'KTPL — Sales Project Tracker Report';
-  var sheetTitle = isEcn ? 'ECN' : 'Sales Project Tracker';
+  var meta = buildSalesTrackerDocMeta_(summary, cfg);
+  var isEcn = meta.isEcn;
   var slug = (cfg.mode === 'fy' && cfg.fyLabel)
     ? cfg.fyLabel.replace(/[^A-Za-z0-9]+/g, '_')
     : ((summary.bounds.from && summary.bounds.to) ? (summary.bounds.from + '_to_' + summary.bounds.to) : 'All_Periods');
   var baseName = (isEcn ? 'KTPL_ECN_Report_' : 'KTPL_Sales_Project_Tracker_') + slug;
+  var logoAsset = getKtplBrandLogoAsset_();
 
   if (cfg.format === 'csv') {
     var csvText = '\uFEFF' + buildSalesTrackerCsvText(summary, cfg);
     triggerClientFileDownload(new Blob([csvText], { type: 'text/csv;charset=utf-8;' }), baseName + '.csv');
-    showToast('Downloaded ' + summary.rows.length + ' project(s) as CSV.', 'success');
+    showToast('Downloaded ' + summary.rows.length + ' project(s) as branded CSV.', 'success');
     return;
   }
 
   if (cfg.format === 'xlsx') {
-    if (btn) { btn.disabled = true; btn.textContent = 'Preparing Excel…'; }
-    loadExternalScriptOnce(
-      'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
-      function() { return Boolean(window.XLSX); }
-    ).then(function() {
-      if (btn) { btn.disabled = false; updateSalesTrackerDownloadUi('done'); }
-      var matrix = buildSalesTrackerExportMatrix(summary, cfg);
-      var sheetRows = [
-        [reportTitle],
-        ['Period: ' + summary.bounds.label + ' | Generated: ' + getSalesTrackerTodayIsoClient()],
-        []
-      ].concat(matrix);
-      var ws = window.XLSX.utils.aoa_to_sheet(sheetRows);
-      var colWidths = [
-        { wch: 18 }, { wch: 12 }, { wch: 30 }, { wch: 8 },
-        { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 },
-        { wch: 22 }, { wch: 14 }, { wch: 12 }, { wch: 10 },
-        { wch: 24 }, { wch: 44 }
-      ];
-      if (isEcn) colWidths.push({ wch: 52 });
-      ws['!cols'] = colWidths;
-      var wb = window.XLSX.utils.book_new();
-      window.XLSX.utils.book_append_sheet(wb, ws, sheetTitle);
-      var wbArray = window.XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+    if (btn) { btn.disabled = true; btn.textContent = 'Preparing Styled Excel…'; }
+    try {
+      var xlsxBytes = buildKtplStyledXlsxBytes(summary, cfg, logoAsset);
       triggerClientFileDownload(
-        new Blob([wbArray], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+        new Blob([xlsxBytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
         baseName + '.xlsx'
       );
-      showToast('Downloaded ' + summary.rows.length + ' project(s) as Excel (.xlsx).', 'success');
-    }).catch(function(err) {
+      if (btn) { btn.disabled = false; updateSalesTrackerDownloadUi('done'); }
+      showToast('Downloaded ' + summary.rows.length + ' project(s) as styled Excel (.xlsx).', 'success');
+    } catch (err) {
       if (btn) { btn.disabled = false; updateSalesTrackerDownloadUi('err'); }
       if (errEl) {
-        errEl.textContent = (err && err.message ? err.message : 'Unable to load Excel exporter.') + ' Try CSV download instead.';
+        errEl.textContent = (err && err.message ? err.message : 'Unable to build styled Excel workbook.') + ' Try CSV download instead.';
         errEl.style.display = 'block';
       }
-    });
+    }
     return;
   }
 
-  if (btn) { btn.disabled = true; btn.textContent = 'Preparing PDF…'; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Preparing Branded PDF…'; }
   loadExternalScriptOnce(
     'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js',
     function() { return Boolean(window.jspdf && window.jspdf.jsPDF); }
@@ -3959,137 +4595,375 @@ function executeSalesTrackerDownload() {
     var doc = new JsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
     var pageW = doc.internal.pageSize.getWidth();
     var pageH = doc.internal.pageSize.getHeight();
-    var margin = 24;
-    var y = 32;
+    var margin = 20;
+    var usableW = pageW - margin * 2; // 802 pt
+    var hasRound = typeof doc.roundedRect === 'function';
+    var drawBox = function(x, yPos, w, h, r, style) {
+      if (hasRound && r > 0) doc.roundedRect(x, yPos, w, h, r, r, style);
+      else doc.rect(x, yPos, w, h, style);
+    };
 
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(14);
-    doc.setTextColor(12, 97, 34);
-    doc.text(reportTitle, margin, y);
-    y += 15;
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9);
-    doc.setTextColor(71, 85, 105);
-    doc.text('Period: ' + summary.bounds.label + '   |   Projects: ' + summary.rows.length + '   |   Generated: ' + getSalesTrackerTodayIsoClient(), margin, y);
-    y += 14;
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    doc.text(
-      'Total Mould Cost: Rs. ' + formatSalesTrackerAmount(summary.totalMouldCost) +
-      '     |     Total Received: Rs. ' + formatSalesTrackerAmount(summary.totalReceivedCost) +
-      '     |     Total Pending: Rs. ' + formatSalesTrackerAmount(summary.totalPendingCost),
-      margin,
-      y
-    );
-    if (isEcn) {
-      y += 12;
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8.5);
+    var drawFirstHeaderBanner = function() {
+      var y0 = 18;
+      var bh = 72;
+      doc.setFillColor(236, 254, 234);
+      doc.setDrawColor(12, 97, 34);
+      if (typeof doc.setLineWidth === 'function') doc.setLineWidth(1.1);
+      drawBox(margin, y0, usableW, bh, 5, 'FD');
+
+      doc.setFillColor(12, 97, 34);
+      doc.rect(margin, y0, usableW, 6, 'F');
+
+      // Logo badge box
+      var lx = margin + 10;
+      var ly = y0 + 13;
+      doc.setFillColor(255, 255, 255);
+      doc.setDrawColor(187, 247, 208);
+      drawBox(lx, ly, 46, 52, 4, 'FD');
+      if (logoAsset && logoAsset.dataUri && typeof doc.addImage === 'function') {
+        try {
+          doc.addImage(logoAsset.dataUri, logoAsset.format, lx + 3, ly + 3, 40, 46);
+        } catch (eImg) {
+          drawKtplVectorSeal_(doc, lx + 23, ly + 26, 18);
+        }
+      } else {
+        drawKtplVectorSeal_(doc, lx + 23, ly + 26, 18);
+      }
+
+      var tx = lx + 56;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
       doc.setTextColor(12, 97, 34);
-      doc.text('Terms (All Rows): ' + ECN_FIXED_TERMS_TEXT, margin, y);
-    }
-    y += 14;
+      doc.text(meta.companyName, tx, y0 + 23);
+
+      doc.setFontSize(13.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text(isEcn ? 'ECN COMMERCIAL & PAYMENT TRACKER REPORT' : 'BUSINESS DEVELOPMENT — SALES PROJECT TRACKER', tx, y0 + 40);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(71, 85, 105);
+      doc.text('Department: ' + meta.department + '   |   Period: ' + summary.bounds.label, tx, y0 + 55);
+
+      // Right Metadata Box
+      var mx = margin + usableW - 196;
+      doc.setFillColor(255, 255, 255);
+      doc.setDrawColor(196, 216, 200);
+      drawBox(mx, y0 + 13, 186, 52, 4, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(12, 97, 34);
+      doc.text('DOC REF: ' + meta.docRef, mx + 93, y0 + 27, { align: 'center' });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(51, 65, 85);
+      doc.text('Generated: ' + meta.generatedOn, mx + 93, y0 + 40, { align: 'center' });
+      doc.text('Total Records: ' + summary.rows.length + ' Projects', mx + 93, y0 + 53, { align: 'center' });
+
+      // 4 Executive KPI Cards
+      var ky = y0 + bh + 8;
+      var gap = 10;
+      var cardW = (usableW - gap * 3) / 4;
+      var cards = [
+        { label: 'TOTAL MOULD COST', val: 'Rs. ' + formatSalesTrackerAmount(summary.totalMouldCost), accent: [12, 97, 34], sub: summary.rows.length + ' Tracked Tools', mark: 'paid' },
+        { label: 'TOTAL RECEIVED COST', val: 'Rs. ' + formatSalesTrackerAmount(summary.totalReceivedCost), accent: [21, 128, 61], sub: 'Ratio: ' + meta.collectionRatio, mark: 'paid' },
+        { label: 'TOTAL PENDING COST', val: 'Rs. ' + formatSalesTrackerAmount(summary.totalPendingCost), accent: [180, 83, 9], sub: 'Partial: ' + meta.partialCount + '  |  Hold: ' + meta.holdCount, mark: 'partial' },
+        { label: 'PORTFOLIO STATUS SIGNS', val: meta.paidCount + ' OK  /  ' + meta.partialCount + ' PART  /  ' + meta.holdCount + ' HOLD', accent: [3, 105, 161], sub: summary.bounds.label, mark: meta.holdCount > 0 ? 'hold' : 'active' }
+      ];
+      cards.forEach(function(cd, idx) {
+        var cx = margin + idx * (cardW + gap);
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(203, 213, 225);
+        if (typeof doc.setLineWidth === 'function') doc.setLineWidth(0.7);
+        drawBox(cx, ky, cardW, 42, 4, 'FD');
+        doc.setFillColor(cd.accent[0], cd.accent[1], cd.accent[2]);
+        doc.rect(cx, ky, cardW, 3.5, 'F');
+        drawPdfStatusMark_(doc, cd.mark, cx + cardW - 14, ky + 16, 5.2);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.8);
+        doc.setTextColor(100, 116, 139);
+        doc.text(cd.label, cx + 8, ky + 15);
+        doc.setFontSize(idx === 3 ? 8.2 : 10.2);
+        doc.setTextColor(15, 23, 42);
+        doc.text(cd.val, cx + 8, ky + 29);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.5);
+        doc.setTextColor(71, 85, 105);
+        doc.text(cd.sub, cx + 8, ky + 38.5);
+      });
+
+      var stripY = ky + 48;
+      doc.setFillColor(240, 253, 244);
+      doc.setDrawColor(187, 247, 208);
+      drawBox(margin, stripY, usableW, 18, 3, 'FD');
+      drawPdfStatusMark_(doc, 'paid', margin + 12, stripY + 9, 4);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(12, 97, 34);
+      doc.text(
+        isEcn
+          ? ('ECN TERMS (APPLIED TO ALL ROWS): ' + ECN_FIXED_TERMS_TEXT)
+          : 'STATUS MARKS GUIDE:   [Green Check] Paid / Completed     [Amber Ring] Partial Payment     [Blue Dot] Open / Active     [Red !] On Hold',
+        margin + 21,
+        stripY + 11.5
+      );
+      return stripY + 24;
+    };
+
+    var drawContinuationHeader = function() {
+      var cy = 18;
+      doc.setFillColor(12, 97, 34);
+      doc.rect(margin, cy, usableW, 20, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(255, 255, 255);
+      doc.text(meta.companyName + ' — ' + meta.reportTitle + ' (Continued)', margin + 8, cy + 13);
+      doc.text(meta.docRef + ' | ' + summary.bounds.label, margin + usableW - 8, cy + 13, { align: 'right' });
+      return cy + 26;
+    };
 
     var cols = isEcn
       ? [
-          { title: 'Customer', w: 54 },
-          { title: 'Tool', w: 34 },
-          { title: 'Project Name', w: 94 },
-          { title: 'Qty', w: 22 },
-          { title: 'Mould Cost', w: 50 },
-          { title: 'Mould St', w: 42 },
-          { title: 'Received', w: 50 },
-          { title: 'Pending', w: 50 },
-          { title: 'Adv Progress', w: 62 },
-          { title: 'Status', w: 38 },
-          { title: 'Rec%', w: 28 },
-          { title: 'Bal%', w: 28 },
-          { title: 'Period', w: 72 },
-          { title: 'Remark', w: 56 },
-          { title: 'Terms', w: 112 }
+          { title: '#', w: 18, align: 'center' },
+          { title: 'Customer', w: 46, align: 'left' },
+          { title: 'Tool', w: 32, align: 'center' },
+          { title: 'Project Name', w: 78, align: 'left' },
+          { title: 'Qty', w: 20, align: 'center' },
+          { title: 'Mould Cost', w: 48, align: 'right' },
+          { title: 'Mould St', w: 40, align: 'center' },
+          { title: 'Received', w: 48, align: 'right' },
+          { title: 'Pending', w: 48, align: 'right' },
+          { title: 'Adv Progress', w: 54, align: 'left' },
+          { title: 'Status Sign', w: 50, align: 'center' },
+          { title: 'Rec%', w: 26, align: 'center' },
+          { title: 'Bal%', w: 26, align: 'center' },
+          { title: 'Period', w: 64, align: 'center' },
+          { title: 'Remark', w: 94, align: 'left' },
+          { title: 'Terms', w: 110, align: 'center' }
         ]
       : [
-          { title: 'Customer', w: 62 },
-          { title: 'Tool', w: 38 },
-          { title: 'Project Name', w: 112 },
-          { title: 'Qty', w: 24 },
-          { title: 'Mould Cost', w: 58 },
-          { title: 'Mould St', w: 48 },
-          { title: 'Received', w: 56 },
-          { title: 'Pending', w: 56 },
-          { title: 'Adv Progress', w: 72 },
-          { title: 'Status', w: 42 },
-          { title: 'Rec%', w: 32 },
-          { title: 'Bal%', w: 32 },
-          { title: 'Period', w: 82 },
-          { title: 'Remark Split', w: 78 }
+          { title: '#', w: 20, align: 'center' },
+          { title: 'Customer', w: 54, align: 'left' },
+          { title: 'Tool', w: 34, align: 'center' },
+          { title: 'Project Name', w: 98, align: 'left' },
+          { title: 'Qty', w: 22, align: 'center' },
+          { title: 'Mould Cost', w: 54, align: 'right' },
+          { title: 'Mould St', w: 46, align: 'center' },
+          { title: 'Received', w: 54, align: 'right' },
+          { title: 'Pending', w: 54, align: 'right' },
+          { title: 'Adv Progress', w: 64, align: 'left' },
+          { title: 'Status Sign', w: 54, align: 'center' },
+          { title: 'Rec%', w: 30, align: 'center' },
+          { title: 'Bal%', w: 30, align: 'center' },
+          { title: 'Period', w: 76, align: 'center' },
+          { title: 'Remark Breakdown', w: 112, align: 'left' }
         ];
 
-    var drawHeader = function() {
-      doc.setFillColor(240, 249, 242);
-      doc.rect(margin, y, pageW - margin * 2, 18, 'F');
+    var drawTableHeader = function(startY) {
+      doc.setFillColor(12, 97, 34);
+      doc.rect(margin, startY, usableW, 20, 'F');
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.2);
-      doc.setTextColor(15, 23, 42);
-      var cx = margin + 2;
+      doc.setFontSize(6.8);
+      doc.setTextColor(255, 255, 255);
+      var cx = margin;
       cols.forEach(function(col) {
-        doc.text(col.title, cx, y + 12);
+        var tx = col.align === 'right' ? (cx + col.w - 3) : (col.align === 'center' ? (cx + col.w / 2) : (cx + 3));
+        doc.text(col.title, tx, startY + 13, col.align === 'left' ? undefined : { align: col.align });
         cx += col.w;
       });
-      y += 20;
+      return startY + 20;
     };
 
-    drawHeader();
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7);
-
-    var clipTxt = function(txt, maxLen) {
-      var s = String(txt || '');
-      return s.length > maxLen ? (s.slice(0, maxLen - 1) + '…') : s;
+    var y = drawTableHeader(drawFirstHeaderBanner());
+    var splitCell = function(txt, width) {
+      var s = String(txt || '—');
+      if (typeof doc.splitTextToSize === 'function') {
+        return doc.splitTextToSize(s, Math.max(width - 6, 16));
+      }
+      return [s];
     };
 
     summary.rows.forEach(function(r, idx) {
-      if (y + 18 > pageH - 28) {
+      var stMeta = getSalesTrackerStatusMeta_(r);
+      var remShort = 'Adv ' + (r.advancePct || '40%') + ' | Trl ' + (r.trialPct || '30%') + ' | BD ' + (r.beforeDispatchPct || '20%') + ' | SOP ' + (r.sopPct || '10%');
+      var periodShort = String(r.period || r.projectDate || '').replace(' (FY ', '\n(FY ');
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.5);
+      var projLines = splitCell(r.projectName || '', cols[3].w).slice(0, 3);
+      var remLines = splitCell(remShort, cols[14].w).slice(0, 3);
+      var perLines = splitCell(periodShort, cols[13].w).slice(0, 2);
+      var termsLines = isEcn ? splitCell(ECN_FIXED_TERMS_TEXT, cols[15].w).slice(0, 3) : [];
+      var maxLines = Math.max(1, projLines.length, remLines.length, perLines.length, termsLines.length);
+      var rowH = Math.max(18, maxLines * 8.5 + 6);
+
+      if (y + rowH > pageH - 34) {
         doc.addPage();
-        y = 30;
-        drawHeader();
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7);
+        y = drawTableHeader(drawContinuationHeader());
       }
+
       if (idx % 2 === 1) {
-        doc.setFillColor(248, 250, 252);
-        doc.rect(margin, y - 2, pageW - margin * 2, 15, 'F');
+        doc.setFillColor(244, 250, 245);
+      } else {
+        doc.setFillColor(255, 255, 255);
       }
-      doc.setTextColor(30, 41, 59);
-      var remShort = [r.advancePct || '40%', r.trialPct || '30%', r.beforeDispatchPct || '20%', r.sopPct || '10%']
-        .map(function(x) { return String(x).replace('%', ''); }).join('/');
+      doc.rect(margin, y, usableW, rowH, 'F');
+      if (isEcn) {
+        doc.setFillColor(236, 254, 234);
+        doc.rect(margin + usableW - cols[15].w, y, cols[15].w, rowH, 'F');
+      }
+      doc.setDrawColor(226, 232, 240);
+      if (typeof doc.setLineWidth === 'function') doc.setLineWidth(0.4);
+      doc.rect(margin, y, usableW, rowH, 'D');
+
       var cells = [
-        clipTxt(r.customerName, 12),
-        clipTxt(r.toolNumber, 8),
-        clipTxt(r.projectName, 24),
-        String(r.quantity || 1),
-        formatSalesTrackerAmount(r.mouldCost),
-        clipTxt(r.mouldStatus, 10),
-        formatSalesTrackerAmount(r.receivedCost),
-        formatSalesTrackerAmount(r.pendingCost),
-        clipTxt(r.advancePaymentProgress, 15),
-        clipTxt(r.currentStatus, 9),
-        String(r.receivedInAdvancePct || '0%'),
-        String(r.balancePct || '0%'),
-        clipTxt(r.period || r.projectDate || '', 20),
-        remShort
+        [String(idx + 1)],
+        splitCell(r.customerName || '', cols[1].w).slice(0, 2),
+        [String(r.toolNumber || '')],
+        projLines,
+        [String(r.quantity || 1)],
+        ['Rs. ' + formatSalesTrackerAmount(r.mouldCost)],
+        splitCell(r.mouldStatus || '', cols[6].w).slice(0, 2),
+        ['Rs. ' + formatSalesTrackerAmount(r.receivedCost)],
+        ['Rs. ' + formatSalesTrackerAmount(r.pendingCost)],
+        splitCell(r.advancePaymentProgress || '', cols[9].w).slice(0, 2),
+        null, // status pill
+        [String(r.receivedInAdvancePct || '0%')],
+        [String(r.balancePct || '0%')],
+        perLines,
+        remLines
       ];
-      if (isEcn) cells.push(clipTxt(ECN_FIXED_TERMS_TEXT, 26));
-      var cx = margin + 2;
+      if (isEcn) cells.push(termsLines);
+
+      var cx = margin;
       for (var ci = 0; ci < cols.length; ci++) {
-        doc.text(cells[ci], cx, y + 9);
-        cx += cols[ci].w;
+        var col = cols[ci];
+        if (ci === 10) {
+          var pillX = cx + 2;
+          var pillY = y + (rowH - 12) / 2;
+          var pillW = col.w - 4;
+          doc.setFillColor(stMeta.rgbFill[0], stMeta.rgbFill[1], stMeta.rgbFill[2]);
+          doc.setDrawColor(stMeta.rgbBorder[0], stMeta.rgbBorder[1], stMeta.rgbBorder[2]);
+          drawBox(pillX, pillY, pillW, 12, 3, 'FD');
+          drawPdfStatusMark_(doc, stMeta.key, pillX + 6.5, pillY + 6, 3.2);
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(5.7);
+          doc.setTextColor(stMeta.rgbText[0], stMeta.rgbText[1], stMeta.rgbText[2]);
+          doc.text(stMeta.pdfLabel.slice(0, 8), pillX + 12, pillY + 8);
+          cx += col.w;
+          continue;
+        }
+        doc.setFont('helvetica', (isEcn && ci === 15) ? 'bold' : 'normal');
+        doc.setFontSize((isEcn && ci === 15) ? 6.1 : 6.4);
+        if (isEcn && ci === 15) doc.setTextColor(12, 97, 34);
+        else doc.setTextColor(30, 41, 59);
+        var lines = cells[ci] || [''];
+        var blockTop = y + (rowH - lines.length * 8) / 2 + 6;
+        var tx = col.align === 'right' ? (cx + col.w - 3) : (col.align === 'center' ? (cx + col.w / 2) : (cx + 3));
+        lines.forEach(function(ln, li) {
+          doc.text(String(ln), tx, blockTop + li * 8, col.align === 'left' ? undefined : { align: col.align });
+        });
+        cx += col.w;
       }
-      y += 15;
+      y += rowH;
     });
 
+    // Grand Total Row
+    if (y + 22 > pageH - 34) {
+      doc.addPage();
+      y = drawContinuationHeader();
+    }
+    doc.setFillColor(216, 243, 220);
+    doc.setDrawColor(12, 97, 34);
+    if (typeof doc.setLineWidth === 'function') doc.setLineWidth(0.9);
+    doc.rect(margin, y, usableW, 20, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(20, 83, 45);
+    var totPct = summary.totalMouldCost > 0 ? computeSalesTrackerPctClient(summary.totalMouldCost, summary.totalReceivedCost) : '0%';
+    var balPct = summary.totalMouldCost > 0 ? computeSalesTrackerPctClient(summary.totalMouldCost, summary.totalPendingCost) : '0%';
+    var gCx = margin;
+    cols.forEach(function(col, ci) {
+      var val = '';
+      if (ci === 1) val = 'TOTAL (' + summary.rows.length + ')';
+      else if (ci === 5) val = 'Rs. ' + formatSalesTrackerAmount(summary.totalMouldCost);
+      else if (ci === 7) val = 'Rs. ' + formatSalesTrackerAmount(summary.totalReceivedCost);
+      else if (ci === 8) val = 'Rs. ' + formatSalesTrackerAmount(summary.totalPendingCost);
+      else if (ci === 11) val = totPct;
+      else if (ci === 12) val = balPct;
+      else if (ci === 13) val = summary.bounds.label.slice(0, 16);
+      if (val) {
+        var tx = col.align === 'right' ? (gCx + col.w - 3) : (col.align === 'center' ? (gCx + col.w / 2) : (gCx + 3));
+        doc.text(val, tx, y + 13, col.align === 'left' ? undefined : { align: col.align });
+      }
+      gCx += col.w;
+    });
+    y += 28;
+
+    // Sign-off & Official Stamp Block
+    if (y + 84 > pageH - 30) {
+      doc.addPage();
+      y = drawContinuationHeader();
+    }
+    doc.setFillColor(12, 97, 34);
+    doc.rect(margin, y, usableW, 16, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(255, 255, 255);
+    doc.text('AUTHORIZED SIGN-OFF & OFFICIAL KTPL COMPANY SEAL', margin + 8, y + 11);
+    y += 16;
+
+    var sigBoxW = usableW / 4;
+    var sigBoxes = [
+      { title: 'Prepared By (Sales / BD)', role: 'Name / Signature / Date' },
+      { title: 'Reviewed By (Sales Supervision)', role: 'Name / Signature / Date' },
+      { title: 'Verified By (Finance & Accounts)', role: 'Name / Signature / Date' },
+      { title: 'Authorized Signatory & Company Seal', role: '', seal: true }
+    ];
+    sigBoxes.forEach(function(sb, sIdx) {
+      var bx = margin + sIdx * sigBoxW;
+      doc.setFillColor(sb.seal ? 240 : 255, sb.seal ? 253 : 255, sb.seal ? 244 : 255);
+      doc.setDrawColor(187, 247, 208);
+      if (typeof doc.setLineWidth === 'function') doc.setLineWidth(0.7);
+      doc.rect(bx, y, sigBoxW, 60, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
+      doc.setTextColor(12, 97, 34);
+      doc.text(sb.title, bx + sigBoxW / 2, y + 12, { align: 'center' });
+      if (sb.seal) {
+        drawKtplVectorSeal_(doc, bx + sigBoxW / 2, y + 38, 19);
+      } else {
+        if (typeof doc.line === 'function') {
+          doc.setDrawColor(148, 163, 184);
+          doc.line(bx + 18, y + 42, bx + sigBoxW - 18, y + 42);
+        }
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text(sb.role, bx + sigBoxW / 2, y + 52, { align: 'center' });
+      }
+    });
+
+    // Footers across all pages (Page X of Y)
+    var totalPages = (doc.internal && typeof doc.internal.getNumberOfPages === 'function')
+      ? doc.internal.getNumberOfPages()
+      : 1;
+    for (var p = 1; p <= totalPages; p++) {
+      if (typeof doc.setPage === 'function') doc.setPage(p);
+      if (typeof doc.line === 'function') {
+        doc.setDrawColor(203, 213, 225);
+        doc.setLineWidth(0.6);
+        doc.line(margin, pageH - 22, pageW - margin, pageH - 22);
+      }
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7);
+      doc.setTextColor(100, 116, 139);
+      doc.text('KTPL Enterprise Financial Management Portal  |  Confidential Business Report', margin, pageH - 11);
+      doc.text(meta.docRef + '  |  Page ' + p + ' of ' + totalPages, pageW - margin, pageH - 11, { align: 'right' });
+    }
+
     doc.save(baseName + '.pdf');
-    showToast('Downloaded ' + summary.rows.length + ' project(s) as PDF.', 'success');
+    showToast('Downloaded ' + summary.rows.length + ' project(s) as branded PDF.', 'success');
   }).catch(function(err) {
     if (btn) { btn.disabled = false; updateSalesTrackerDownloadUi('err'); }
     if (errEl) {
