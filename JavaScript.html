@@ -27,6 +27,35 @@ function getDivisionSvgIcon(divKey) {
   return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:20px;height:20px;"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>';
 }
 
+function readStoredSessionTokenSafe_() {
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.getItem === 'function') {
+      return sessionStorage.getItem('automould_session_token');
+    }
+  } catch (eReadTok) {
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn('KTPL Startup: sessionStorage unavailable; defaulting to unauthenticated state.');
+    }
+  }
+  return null;
+}
+
+function writeStoredSessionTokenSafe_(token) {
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.setItem === 'function') {
+      sessionStorage.setItem('automould_session_token', token);
+    }
+  } catch (eWriteTok) {}
+}
+
+function clearStoredSessionTokenSafe_() {
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.removeItem === 'function') {
+      sessionStorage.removeItem('automould_session_token');
+    }
+  } catch (eClearTok) {}
+}
+
 var AppState = {
   user: null,
   overviewData: null,
@@ -53,7 +82,7 @@ var AppState = {
   healthData: null,
 
   // Server-issued session token & OAuth 2.0 PKCE transaction state
-  sessionToken: (typeof sessionStorage !== 'undefined') ? sessionStorage.getItem('automould_session_token') : null,
+  sessionToken: readStoredSessionTokenSafe_(),
   oauthConfigured: false,
   oauthConfigInFlight: false,
   oauthMessageListenerBound: false,
@@ -417,36 +446,118 @@ function formatCellData(header, val) {
 
 // ─── Initialization ─────────────────────────────────────────────────────────
 
-document.addEventListener('DOMContentLoaded', function() {
-  initAutoRefreshListeners();
-  var yr = document.getElementById('footer-year');
-  if (yr) yr.textContent = new Date().getFullYear();
+var PORTAL_STARTUP_TIMEOUT_MS = 15000;
+var _portalStartupInitialized = false;
 
-  // If already authenticated with active session token, verify and resume session
-  if (AppState.sessionToken) {
+function setLoadingMessageSafe_(msg) {
+  try {
     var loading = document.getElementById('loading-screen');
-    if (loading) loading.style.display = 'grid';
-    google.script.run
-      .withSuccessHandler(function(response) {
-        if (loading) loading.style.display = 'none';
-        if (response && response.ok) {
-          onProfileLoaded(response);
-        } else {
-          AppState.sessionToken = null;
-          try { sessionStorage.removeItem('automould_session_token'); } catch (e) {}
-          navigateToLanding();
+    if (loading) {
+      var p = loading.querySelector('p');
+      if (p && msg) p.textContent = msg;
+    }
+  } catch (eMsg) {}
+}
+
+function initPortalStartup_() {
+  if (_portalStartupInitialized) return;
+  _portalStartupInitialized = true;
+
+  try {
+    initAutoRefreshListeners();
+    var yr = document.getElementById('footer-year');
+    if (yr) yr.textContent = new Date().getFullYear();
+
+    // If already authenticated with active session token, verify and resume session
+    if (AppState.sessionToken) {
+      var loading = document.getElementById('loading-screen');
+      if (loading) loading.style.display = 'grid';
+
+      if (typeof google === 'undefined' || !google.script || !google.script.run) {
+        if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+          console.warn('KTPL Startup: google.script.run bridge unavailable during session resume.');
         }
-      })
-      .withFailureHandler(function() {
-        if (loading) loading.style.display = 'none';
-        navigateToLanding();
-      })
-      .api_getUserProfile(AppState.sessionToken);
-  } else {
-    // Show Public Landing Page initially
-    navigateToLanding();
+        AppState.sessionToken = null;
+        clearStoredSessionTokenSafe_();
+        showFatalError('CONNECTION_UNAVAILABLE', 'Unable to reach the Apps Script runtime bridge. Please retry the connection.');
+        return;
+      }
+
+      var startupSettled = false;
+      var startupTimer = setTimeout(function() {
+        if (startupSettled) return;
+        startupSettled = true;
+        if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+          console.warn('KTPL Startup: Session verification timed out after ' + PORTAL_STARTUP_TIMEOUT_MS + 'ms.');
+        }
+        AppState.sessionToken = null;
+        clearStoredSessionTokenSafe_();
+        showFatalError('STARTUP_TIMEOUT', 'Session verification timed out while contacting the server. Please retry or sign in again.');
+      }, PORTAL_STARTUP_TIMEOUT_MS);
+
+      google.script.run
+        .withSuccessHandler(function(response) {
+          if (startupSettled) return;
+          startupSettled = true;
+          clearTimeout(startupTimer);
+          if (loading) loading.style.display = 'none';
+          try {
+            if (response && response.ok && response.data && response.data.authenticated) {
+              onProfileLoaded(response);
+            } else {
+              var errCode = (response && response.error && response.error.code) ? response.error.code : 'UNAUTHENTICATED';
+              var errMsg = (response && response.error && response.error.message) ? response.error.message : '';
+              if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+                console.warn('KTPL Startup: Stored session did not verify (' + errCode + '); clearing stale token.');
+              }
+              AppState.sessionToken = null;
+              clearStoredSessionTokenSafe_();
+              if (errCode === 'SESSION_EXPIRED' || errCode === 'ROLE_REVOKED' || errCode === 'INACTIVE') {
+                showSignInError(errCode, errMsg || 'Your session has expired. Please sign in again.');
+              } else {
+                navigateToLanding();
+              }
+            }
+          } catch (eOk) {
+            if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+              console.warn('KTPL Startup: Profile hydration error: ' + (eOk && eOk.message ? eOk.message : 'Unknown error'));
+            }
+            AppState.sessionToken = null;
+            clearStoredSessionTokenSafe_();
+            showFatalError('STARTUP_ERROR', 'An error occurred while loading your workspace. Please retry.');
+          }
+        })
+        .withFailureHandler(function(err) {
+          if (startupSettled) return;
+          startupSettled = true;
+          clearTimeout(startupTimer);
+          if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+            console.warn('KTPL Startup: api_getUserProfile failed (' + ((err && err.message) ? err.message : 'Server error') + ').');
+          }
+          AppState.sessionToken = null;
+          clearStoredSessionTokenSafe_();
+          showFatalError('SERVER_ERROR', (err && err.message) ? ('Session verification failed: ' + err.message) : 'Failed to connect to authentication service. Please retry.');
+        })
+        .api_getUserProfile(AppState.sessionToken);
+    } else {
+      // Show Public Landing Page initially
+      navigateToLanding();
+    }
+  } catch (eBoot) {
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn('KTPL Startup: Fatal initialization exception: ' + (eBoot && eBoot.message ? eBoot.message : 'Unknown error'));
+    }
+    showFatalError('STARTUP_ERROR', 'Portal initialization failed cleanly. Click Retry Connection to reload.');
   }
-});
+}
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initPortalStartup_);
+  } else {
+    initPortalStartup_();
+  }
+}
 
 function navigateToLanding() {
   AppState.currentView = 'landing';
@@ -675,8 +786,33 @@ function submitPasswordLogin() {
   var loading = document.getElementById('loading-screen');
   if (loading) loading.style.display = 'grid';
 
+  if (typeof google === 'undefined' || !google.script || !google.script.run) {
+    if (loading) loading.style.display = 'none';
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = '<span>Sign In</span>';
+    }
+    showSignInError('CONNECTION_UNAVAILABLE', 'Authentication service bridge is unavailable. Please reload the page.');
+    return;
+  }
+
+  var loginSettled = false;
+  var loginTimer = setTimeout(function() {
+    if (loginSettled) return;
+    loginSettled = true;
+    if (loading) loading.style.display = 'none';
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = '<span>Sign In</span>';
+    }
+    showSignInError('SERVER_TIMEOUT', 'Authentication request timed out. Please retry.');
+  }, PORTAL_STARTUP_TIMEOUT_MS);
+
   google.script.run
     .withSuccessHandler(function(res) {
+      if (loginSettled) return;
+      loginSettled = true;
+      clearTimeout(loginTimer);
       if (loading) loading.style.display = 'none';
       if (submitBtn) {
         submitBtn.disabled = false;
@@ -691,19 +827,20 @@ function submitPasswordLogin() {
 
       if (res.sessionToken) {
         AppState.sessionToken = res.sessionToken;
-        try {
-          sessionStorage.setItem('automould_session_token', res.sessionToken);
-        } catch (e) {}
+        writeStoredSessionTokenSafe_(res.sessionToken);
       }
       onProfileLoaded(res);
     })
     .withFailureHandler(function(err) {
+      if (loginSettled) return;
+      loginSettled = true;
+      clearTimeout(loginTimer);
       if (loading) loading.style.display = 'none';
       if (submitBtn) {
         submitBtn.disabled = false;
         submitBtn.innerHTML = '<span>Sign In</span>';
       }
-      showSignInError('SERVER_ERROR', err.message || 'Failed to connect to authentication service.');
+      showSignInError('SERVER_ERROR', (err && err.message) ? err.message : 'Failed to connect to authentication service.');
     })
     .api_login(email, password);
 }
@@ -968,13 +1105,14 @@ function onProfileLoaded(response) {
   var loading = document.getElementById('loading-screen');
   if (loading) loading.style.display = 'none';
 
-  if (!response || !response.ok) {
+  if (!response || !response.ok || !response.data || !response.data.authenticated) {
     var err = (response && response.error) ? response.error : { code: 'UNAUTHORIZED', message: 'Access denied.' };
     showSignInError(err.code, err.message);
     return;
   }
 
-  AppState.user = response.data;
+  try {
+    AppState.user = response.data;
 
   // Complete registry of all 11 plant divisions with full labels
   var CLIENT_DIVISION_REGISTRY = {
@@ -1101,6 +1239,12 @@ function onProfileLoaded(response) {
 
   // Load permitted default landing view
   navigateToDefaultHome();
+  } catch (eProf) {
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn('KTPL Startup: Error rendering workspace after profile verification: ' + (eProf && eProf.message ? eProf.message : 'Unknown error'));
+    }
+    showFatalError('WORKSPACE_LOAD_ERROR', 'Your session was verified, but the workspace UI failed to initialize. Please retry.');
+  }
 }
 
 function showSignInError(code, message) {
@@ -1123,6 +1267,12 @@ function showSignInError(code, message) {
     if (code === 'UNAUTHENTICATED') {
       if (bannerTitle) bannerTitle.textContent = 'Google Account Required';
       bannerText.textContent = message || 'Google Apps Script could not verify your identity. Please ensure you are logged into an authorized Google account.';
+    } else if (code === 'SESSION_EXPIRED') {
+      if (bannerTitle) bannerTitle.textContent = 'Session Expired';
+      bannerText.textContent = message || 'Your previous session expired or was signed out. Please sign in again.';
+    } else if (code === 'ROLE_REVOKED') {
+      if (bannerTitle) bannerTitle.textContent = 'Access Revoked';
+      bannerText.textContent = message || 'Your role or division assignment changed. Please contact your administrator.';
     } else if (code === 'INVALID_CHALLENGE' || code === 'NONCE_MISMATCH') {
       if (bannerTitle) bannerTitle.textContent = 'Security Challenge Expired';
       bannerText.textContent = message || 'The single-use challenge expired or was already consumed. Please click Sign In again.';
@@ -1210,12 +1360,21 @@ function signOutToLanding() {
 
 
 function showFatalError(code, message) {
-  document.getElementById('loading-screen').style.display = 'none';
-  document.getElementById('welcome-screen').style.display = 'none';
-  document.getElementById('app-shell').style.display = 'none';
-  document.getElementById('error-screen').style.display = 'grid';
-  document.getElementById('error-code').textContent = code || 'UNAUTHORIZED';
-  document.getElementById('error-message').textContent = message || 'Access denied by server security policy.';
+  var loading = document.getElementById('loading-screen');
+  var landing = document.getElementById('view-public-landing');
+  var signin = document.getElementById('view-auth-signin');
+  var shell = document.getElementById('app-shell');
+  var errScreen = document.getElementById('error-screen');
+  var errCode = document.getElementById('error-code');
+  var errMsg = document.getElementById('error-message');
+
+  if (loading) loading.style.display = 'none';
+  if (landing) landing.style.display = 'none';
+  if (signin) signin.style.display = 'none';
+  if (shell) shell.style.display = 'none';
+  if (errScreen) errScreen.style.display = 'grid';
+  if (errCode) errCode.textContent = code || 'UNAUTHORIZED';
+  if (errMsg) errMsg.textContent = message || 'Access denied by server security policy.';
 }
 
 // ─── UI Label Formatting & Sidebar Dynamic Navigation Renderer ────────────────
@@ -6415,9 +6574,19 @@ function navigateToDefaultHome() {
       return;
     }
   }
+  if (canUserAccessPurchaseOrders()) {
+    navigateToPurchaseOrdersView();
+    return;
+  }
+  if (canUserAccessDesignBom()) {
+    navigateToDesignBomView();
+    return;
+  }
   if (canUserAccessDeptPr()) {
     navigateToDeptPrView();
+    return;
   }
+  showFatalError('NO_VIEW_ASSIGNED', 'No workspace view is currently assigned to your role or division.');
 }
 
 function navigateToBomCostingView() {
