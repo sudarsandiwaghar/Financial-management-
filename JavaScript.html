@@ -8950,6 +8950,12 @@ function openPurchaseBillDetailModal(billId, isDemo) {
       html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-record-bill-payment', b.billId) + '>Record Payment (' + formatInr(b.balanceDue) + ' Due)</button>';
     }
     if (canFinanceApprove && isLocked && b.recordState !== 'REVERSED') {
+      html += '  <button type="button" class="button button-secondary button-sm" style="color:#b91c1c;" ' + ktplDataActionAttrs('open-reverse-bill', b.billId) + '>Reverse / Correct (Auditable)</button>';
+    }
+    html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Close</button>';
+    html += '</div>';
+  } else {
+    html += renderEntityStatusHistoryHtml('BILL', b.billId, true);
     html += '<div style="display:flex;justify-content:flex-end;gap:8px;"><span style="font-size:11.5px;color:var(--slate);align-self:center;">Demo fixtures cannot be approved or paid.</span><button class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Close</button></div>';
   }
 
