@@ -1827,7 +1827,6 @@ function formatUserProfileForClient(user) {
     isStrictSalesOnly: Boolean(user.isStrictSalesOnly),
     canAccessPurchaseBills: (typeof canAccessPurchaseBills === 'function') ? canAccessPurchaseBills(user) : Boolean(user.isPurchaseDesk),
     canAccessPurchaseRequests: (typeof canAccessPurchaseRequests === 'function') ? canAccessPurchaseRequests(user) : Boolean(user.authenticated && !user.isStrictSalesOnly),
-    canAccessDesignBomUpload: (typeof canAccessDesignBomUpload === 'function') ? canAccessDesignBomUpload(user) : Boolean(user.isAdmin || user.role === 'BOARD' || user.role === 'CEO' || user.role === 'COO' || user.division === 'RND' || user.division === 'FINANCE'),
     canAccessPurchaseOrders: (typeof canAccessPurchaseOrders === 'function') ? canAccessPurchaseOrders(user) : Boolean(user.isAdmin || user.isPurchaseDesk || user.role === 'BOARD' || user.role === 'CEO' || user.role === 'COO' || user.division === 'FINANCE'),
     canAccessOverview: (typeof canAccessOverview === 'function') ? canAccessOverview(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),
     canAccessMouldCosting: (typeof canAccessMouldCosting === 'function') ? canAccessMouldCosting(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),

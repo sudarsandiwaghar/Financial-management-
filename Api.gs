@@ -901,6 +901,16 @@ function api_saveBomJobProjectMapping(payload, sessionToken) {
   }
 }
 
+function api_migrateBomTo3283Reference(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return migrateBomWorkbookTo3283ReferenceForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_migrateBomTo3283Reference error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to migrate BOM workbook to 3283 reference.');
+  }
+}
+
 // ─── Purchase Bills & Purchase Requests Endpoints ───────────────────────────
 
 function api_getPurchaseBillsWorkspace(sessionToken) {
@@ -1207,26 +1217,6 @@ function api_saveSupplierProfile(payload, sessionToken) {
   } catch (e) {
     Logger.log('API: api_saveSupplierProfile error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Failed to save supplier profile.');
-  }
-}
-
-function api_getDesignBomWorkspace(sessionToken) {
-  try {
-    var user = resolveCurrentUser(sessionToken);
-    return getDesignBomUploadWorkspaceForUser(user);
-  } catch (e) {
-    Logger.log('API: api_getDesignBomWorkspace error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to load Design BOM workspace.');
-  }
-}
-
-function api_uploadDesignBom(payload, sessionToken) {
-  try {
-    var user = resolveCurrentUser(sessionToken);
-    return uploadDesignBomRowsForUser(user, payload || {});
-  } catch (e) {
-    Logger.log('API: api_uploadDesignBom error: ' + e.message);
-    return errorResponse('INTERNAL_ERROR', 'Failed to upload Design BOM.');
   }
 }
 

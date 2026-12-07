@@ -22,6 +22,7 @@ const GS_LOAD_ORDER = [
   'MouldWorkbookSeed.gs',
   'MouldCosting.gs',
   'ProjectCosting.gs',
+  'BomReference3283.gs',
   'BomCostingWorkbook.gs',
   'PurchaseSampleFixtures.gs',
   'PurchaseBills.gs',
@@ -921,6 +922,13 @@ function seedLocalWorkbookIfMissing() {
           expiresAt: Date.now() + 60000
         }), 60);
         gas.setupBomCostingWorkbook({ spreadsheetId: bomWbId, sessionToken: localSeedToken });
+        gas.migrateBomWorkbookTo3283ReferenceForUser({
+          authenticated: true,
+          email: adminEmail,
+          role: 'CEO',
+          isAdmin: true,
+          accessibleDivisions: Object.keys(gas.DIVISIONS || {})
+        }, { spreadsheetId: bomWbId, confirmBackupAndReplace: true });
         gas.CacheService.getScriptCache().remove('sess_' + localSeedToken);
       } catch (err) {
         console.warn('[LocalBackend] BOM workbook setup warning:', err.message);

@@ -1501,9 +1501,12 @@ function extractBomItemsFromSheetSafe_(sheet, items, seenKeys, stats) {
   var idxItemNo = col('Source Item Number');
   var idxDesc = col('Description');
   var idxQty = col('Quantity');
+  var idxSourceQty = col('Source Qty (As Printed)');
+  var idxSize = col('Finished Size (As Printed)');
   var idxUom = col('Pricing Basis / UOM');
   if (idxUom === -1) idxUom = col('UOM');
   var idxMat = col('Material');
+  var idxCond = col('Condition');
   var idxRem = col('Remarks');
   var idxExtCost = col('Extended Cost');
   var idxAppStatus = col('Approval Status');
@@ -1518,6 +1521,9 @@ function extractBomItemsFromSheetSafe_(sheet, items, seenKeys, stats) {
     var key = purchaseTrim_(row[idxStableKey]);
     var rowType = idxRowType >= 0 ? purchaseTrim_(row[idxRowType]) : '';
     if (!key || rowType === 'SECTION_HEADING' || seenKeys[key]) continue;
+    var projVal = idxProj >= 0 ? purchaseTrim_(row[idxProj]) : '';
+    var partVal = idxPart >= 0 ? purchaseTrim_(row[idxPart]) : '';
+    if (projVal === 'OCR_HEADER_UNVERIFIED' || partVal === 'OCR_PART_UNVERIFIED') continue;
     seenKeys[key] = true;
     var desc = idxDesc >= 0 ? purchaseTrim_(row[idxDesc]) : '';
     var extCost = idxExtCost >= 0 ? parseMouldNum(row[idxExtCost]) : 0;
@@ -1527,22 +1533,29 @@ function extractBomItemsFromSheetSafe_(sheet, items, seenKeys, stats) {
     var jobVal = idxJob >= 0 ? purchaseTrim_(row[idxJob]) : '';
     var mouldVal = idxMould >= 0 ? purchaseTrim_(row[idxMould]) : '';
     if (!mouldVal && jobVal) mouldVal = jobVal;
-    var qtyNum = idxQty >= 0 ? parseMouldNum(row[idxQty]) : 0;
-    if (!(qtyNum > 0)) qtyNum = 1;
-    var isValidatedForPo = Boolean(desc && qtyNum > 0 && ocrStatus !== 'REVIEW_REQUIRED' && ocrStatus !== 'UNCERTAIN_HEADER');
+    var rawQtyCell = idxQty >= 0 ? row[idxQty] : '';
+    var sourceQtyStr = idxSourceQty >= 0 ? purchaseTrim_(row[idxSourceQty]) : purchaseTrim_(rawQtyCell);
+    var qtyNum = (typeof parseBomSourceQuantity_ === 'function')
+      ? parseBomSourceQuantity_(rawQtyCell !== '' && rawQtyCell !== null ? rawQtyCell : sourceQtyStr)
+      : (idxQty >= 0 ? parseMouldNum(rawQtyCell) : 0);
+    if (qtyNum === null || !(qtyNum > 0)) qtyNum = 0;
+    var isValidatedForPo = Boolean(desc && ocrStatus !== 'REVIEW_REQUIRED' && ocrStatus !== 'UNCERTAIN_HEADER');
     items.push({
       stableKey: key,
       batchId: idxBatchId >= 0 ? purchaseTrim_(row[idxBatchId]) : '',
-      projectName: idxProj >= 0 ? purchaseTrim_(row[idxProj]) : '',
-      partNumber: idxPart >= 0 ? purchaseTrim_(row[idxPart]) : '',
+      projectName: projVal,
+      partNumber: partVal,
       jobNumber: jobVal,
       mouldNo: mouldVal,
       section: idxSec >= 0 ? purchaseTrim_(row[idxSec]) : '',
       itemNo: idxItemNo >= 0 ? purchaseTrim_(row[idxItemNo]) : '',
       description: desc,
-      quantity: purchaseRound2_(qtyNum),
+      qtyRaw: sourceQtyStr,
+      quantity: qtyNum > 0 ? purchaseRound2_(qtyNum) : null,
+      finishedSize: idxSize >= 0 ? purchaseTrim_(row[idxSize]) : '',
       uom: (idxUom >= 0 ? purchaseTrim_(row[idxUom]) : '') || "No's",
       material: idxMat >= 0 ? purchaseTrim_(row[idxMat]) : '',
+      condition: idxCond >= 0 ? purchaseTrim_(row[idxCond]) : '',
       remarks: idxRem >= 0 ? purchaseTrim_(row[idxRem]) : '',
       uploadedBy: idxUploadedBy >= 0 ? purchaseTrim_(row[idxUploadedBy]) : '',
       ocrStatus: ocrStatus,
@@ -1558,6 +1571,7 @@ function loadBomReferenceItemsSafe_() {
     var items = [];
     var seenKeys = {};
     var stats = { approvedEst: 0 };
+    var hasBomWorkbook = false;
 
     if (typeof BOM_COSTING_CONFIG !== 'undefined') {
       var bomId = purchaseTrim_(PropertiesService.getScriptProperties().getProperty(BOM_COSTING_CONFIG.PROP_WORKBOOK_ID));
@@ -1565,6 +1579,7 @@ function loadBomReferenceItemsSafe_() {
         try {
           var bomSs = SpreadsheetApp.openById(bomId);
           if (bomSs) {
+            hasBomWorkbook = true;
             var bomSheetName = (BOM_COSTING_CONFIG.SHEETS && BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS) || 'BOM Items';
             extractBomItemsFromSheetSafe_(bomSs.getSheetByName(bomSheetName), items, seenKeys, stats);
           }
@@ -1574,10 +1589,72 @@ function loadBomReferenceItemsSafe_() {
       }
     }
 
+    var sheetOverlayByKey = {};
+    items.forEach(function(it) {
+      if (it && it.stableKey) sheetOverlayByKey[it.stableKey] = it;
+    });
+
+    // Only append authoritative 3283 reference BOM items when a BOM or Portal workbook is configured
+    // (preserving Staging 19 fail-closed behavior when workbooks are unconfigured).
     var mouldWb = (typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null;
-    if (mouldWb) {
-      var fbSheetName = (typeof DESIGN_BOM_FALLBACK_SHEET !== 'undefined') ? DESIGN_BOM_FALLBACK_SHEET : 'Design_BOM_Items';
-      extractBomItemsFromSheetSafe_(mouldWb.getSheetByName(fbSheetName), items, seenKeys, stats);
+    if ((hasBomWorkbook || mouldWb) && typeof getBom3283ReferenceDataset_ === 'function') {
+      var refDataset = getBom3283ReferenceDataset_();
+      var refMeta = refDataset.meta || {};
+      var refItems = refDataset.items || [];
+      var outItems = [];
+      var usedKeys = {};
+
+      for (var i = 0; i < refItems.length; i++) {
+        var src = refItems[i];
+        var overlay = sheetOverlayByKey[src.stableKey] || null;
+        var ocrSt = overlay ? purchaseTrim_(overlay.ocrStatus) : 'VERIFIED';
+        var appSt = overlay ? purchaseTrim_(overlay.approvalStatus) : 'Pending';
+        var extCost = overlay ? purchaseRound2_(overlay.extendedCost || 0) : 0;
+        var qNum = (src.qtyNumeric !== undefined && src.qtyNumeric !== null) ? src.qtyNumeric : null;
+        if (appSt === 'Approved' && extCost > 0 && !overlay) stats.approvedEst += extCost;
+        usedKeys[src.stableKey] = true;
+        outItems.push({
+          stableKey: src.stableKey,
+          batchId: '3283-REF',
+          projectName: refMeta.partName || 'D5 - SHELL-PAINTED',
+          partNumber: refMeta.partNumber || 'SPM01040043',
+          jobNumber: refMeta.jobNumber || '3283',
+          mouldNo: refMeta.jobNumber || '3283',
+          section: src.section || '',
+          itemNo: src.pNo || '',
+          description: src.description || '',
+          qtyRaw: src.qtyRaw || '',
+          quantity: qNum !== null ? purchaseRound2_(qNum) : null,
+          finishedSize: src.finishedSize || '',
+          uom: (overlay && overlay.uom) || "No's",
+          material: src.material || '',
+          condition: src.condition || '',
+          remarks: src.remarks || '',
+          uploadedBy: '3283_D5-SHELL_BOM_23MAR26.xlsx',
+          ocrStatus: ocrSt,
+          isValidatedForPo: Boolean(src.description && ocrSt !== 'REVIEW_REQUIRED' && ocrSt !== 'UNCERTAIN_HEADER'),
+          extendedCost: extCost,
+          approvalStatus: appSt
+        });
+      }
+
+      // Preserve any custom/historical sheet BOM items (non-stale) after 3283 items so linked POs never break
+      items.forEach(function(it) {
+        if (it && it.stableKey && !usedKeys[it.stableKey] && it.stableKey.indexOf('3283-B') !== 0) {
+          usedKeys[it.stableKey] = true;
+          outItems.push(it);
+        }
+      });
+
+      if (mouldWb) {
+        var fbSheet = mouldWb.getSheetByName('Design_BOM_Items');
+        if (fbSheet) {
+          var legacyFb = [];
+          extractBomItemsFromSheetSafe_(fbSheet, legacyFb, usedKeys, stats);
+          legacyFb.forEach(function(it) { outItems.push(it); });
+        }
+      }
+      items = outItems;
     }
 
     return { items: items, approvedEstimatedTotal: purchaseRound2_(stats.approvedEst) };

@@ -410,40 +410,6 @@ function enforceFinancePolicyAdminAccess(userProfile, actionLabel) {
 }
 
 /**
- * Design BOM Upload scope: permits R&D / Product Design (RND), Finance,
- * Executive roles (BOARD, CEO, COO), and Admin; excludes strict Purchase Desk & Sales.
- */
-function canAccessDesignBomUpload(userProfile) {
-  if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
-    return false;
-  }
-  if (isStrictPurchaseOnlyScope(userProfile) || isStrictSalesOnlyScope(userProfile)) {
-    return false;
-  }
-  if (userProfile.isAdmin === true || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.role === 'COO') {
-    return true;
-  }
-  return userProfile.division === 'RND' || userProfile.division === 'FINANCE';
-}
-
-function enforceDesignBomUploadAccess(userProfile) {
-  var authErr = enforceAuth(userProfile);
-  if (authErr) return authErr;
-  if (!canAccessDesignBomUpload(userProfile)) {
-    emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'DESIGN_BOM_UPLOAD', '',
-      'Unauthorized account attempted Design BOM upload.', 'WARN');
-    return {
-      ok: false,
-      error: {
-        code: 'FORBIDDEN',
-        message: 'Design BOM upload requires R&D / Design, Finance, Executive, or Admin permissions.'
-      }
-    };
-  }
-  return null;
-}
-
-/**
  * Purchase Order Management scope: permits Purchase Desk (cross-department PO creation),
  * Finance (verification), Plant Head / COO (stage 2 approval), and Directors (BOARD / CEO).
  */

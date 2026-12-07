@@ -3129,7 +3129,7 @@ function runPhase2BRbacTests(isolatedControl) {
       deskWs.data.requests.length === 1 && deskWs.data.requests[0].department === 'SUPPLY_CHAIN' &&
       deskWs.data.payments.length === 0 &&
       deskWs.data.auditLog.length === 0 &&
-      deskWs.data.catalogs.bomItems.length === 0 &&
+      (deskWs.data.catalogs.bomItems || []).every(function(bi) { return (bi.extendedCost || 0) === 0 && !bi.unitRate && !bi.financeNotes; }) &&
       deskBill0.isRedactedForDesk === true &&
       deskBill0.paidAmount === undefined &&
       deskBill0.balanceDue === undefined &&
@@ -5394,8 +5394,9 @@ function runPhase3Module1SupplierTests(options) {
 }
 
 /**
- * Isolated Module 2 verification suite for Design BOM Upload (RND) and
- * PO-ready technical BOM retrieval (with Finance cost redaction for Purchase Desk).
+ * Isolated Module 2 verification suite validating removal of Design BOM Upload,
+ * authoritative 3283_D5-SHELL_BOM_23MAR26.xlsx BOM & Costing structure, backup-first migration,
+ * and PO-ready technical BOM retrieval (with Finance cost redaction for Purchase Desk).
  */
 function runPhase3Module2DesignBomTests(options) {
   options = options || {};
@@ -5422,48 +5423,46 @@ function runPhase3Module2DesignBomTests(options) {
 
   try {
     var rndUser = { authenticated: true, email: 'design.rnd@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'RND', accessibleDivisions: ['RND'], isAdmin: false };
-    var salesUser = { authenticated: true, email: 'sales.m2@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SALES', accessibleDivisions: ['SALES'], isStrictSalesOnly: true, isAdmin: false };
-    var prodUser = { authenticated: true, email: 'prod.m2@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+    var finUser = { authenticated: true, email: 'fin.m2@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
     var purchUser = { authenticated: true, email: 'purch.m2@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
 
-    // 1. Unauthorized roles cannot upload Design BOM, while RND cannot open Finance BOM Costing ledger
-    var salesDeny = uploadDesignBomRowsForUser(salesUser, { rows: [{ mouldNo: '3299', description: 'Plate', quantity: 1 }] });
-    var prodDeny = uploadDesignBomRowsForUser(prodUser, { rows: [{ mouldNo: '3299', description: 'Plate', quantity: 1 }] });
-    var purchUploadDeny = uploadDesignBomRowsForUser(purchUser, { rows: [{ mouldNo: '3299', description: 'Plate', quantity: 1 }] });
+    // 1. Design BOM Upload handlers removed & Finance BOM Costing strictly Finance-only
+    var uploadRemoved = (typeof api_getDesignBomWorkspace === 'undefined') &&
+      (typeof api_uploadDesignBom === 'undefined') &&
+      (typeof getDesignBomUploadWorkspaceForUser === 'undefined') &&
+      (typeof uploadDesignBomRowsForUser === 'undefined');
     rootGlobal.resolveCurrentUser = function() { return rndUser; };
     var rndFinBomDeny = getBomCostingWorkspaceData({ sessionToken: 'tok-rnd' });
-    record('1. Design BOM upload strictly enforces RND/Finance ACLs and keeps Finance BOM costing Finance-only',
-      Boolean(salesDeny && !salesDeny.ok && salesDeny.error.code === 'FORBIDDEN' &&
-        prodDeny && !prodDeny.ok && prodDeny.error.code === 'FORBIDDEN' &&
-        purchUploadDeny && !purchUploadDeny.ok && purchUploadDeny.error.code === 'FORBIDDEN' &&
-        rndFinBomDeny && !rndFinBomDeny.ok && rndFinBomDeny.error.code === 'FORBIDDEN'),
-      'Sales=' + (salesDeny.error && salesDeny.error.code) + ', RndFin=' + (rndFinBomDeny.error && rndFinBomDeny.error.code));
+    rootGlobal.resolveCurrentUser = function() { return finUser; };
+    var finBomWs = getBomCostingWorkspaceData({ sessionToken: 'tok-fin' });
+    record('1. Design BOM Upload handlers are removed & BOM Costing stays strictly Finance-only',
+      Boolean(uploadRemoved &&
+        rndFinBomDeny && !rndFinBomDeny.ok && rndFinBomDeny.error.code === 'FORBIDDEN' &&
+        finBomWs && finBomWs.ok && finBomWs.data),
+      'UploadRemoved=' + uploadRemoved + ', RndFin=' + (rndFinBomDeny.error && rndFinBomDeny.error.code));
 
-    // 2. Design CSV upload parses mould number, quantity, UOM, description, formula-safe storage
-    var csvBody = 'Mould No,Item No,Description,Quantity,UOM,Material\n3262,1,3262 Mould Base Precision Plate,2,No\'s,P20\n=3281,2,Core Insert Block,4,Set,H13\n';
-    var upRes = uploadDesignBomRowsForUser(rndUser, {
-      fileType: 'csv',
-      csvText: csvBody,
-      projectName: 'Garnish Floor Console RR'
+    // 2. Authoritative 3283_D5-SHELL_BOM_23MAR26.xlsx structure, compound qty & missing-qty accuracy
+    var itemRows = ((finBomWs && finBomWs.data && finBomWs.data.rows) || []).filter(function(r) {
+      return r && r.rowType === BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM;
     });
-    var rndWs = getDesignBomUploadWorkspaceForUser(rndUser);
-    var loadedItems = (rndWs && rndWs.data && rndWs.data.items) || [];
-    var uploadedMould = loadedItems.filter(function(i) { return String(i.description || '').indexOf('3262 Mould Base Precision Plate') !== -1; })[0];
-    record('2. RND CSV Design BOM upload persists mould, quantity, UOM & formula-neutralized cells into BOM Items',
-      Boolean(upRes && upRes.ok && upRes.data.importedCount === 2 &&
-        rndWs && rndWs.ok && uploadedMould &&
-        Number(uploadedMould.quantity) === 2 &&
-        uploadedMould.uom === "No's" &&
-        uploadedMould.mouldNo === '3262' &&
-        uploadedMould.uploadedBy === 'design.rnd@karthigeya.com'),
-      'Imported=' + (upRes.data && upRes.data.importedCount) + ', Qty=' + (uploadedMould && uploadedMould.quantity));
+    var item1 = itemRows.filter(function(r) { return r.itemNo === '1' && r.description === 'CAVITY BOLSTER'; })[0];
+    var item101 = itemRows.filter(function(r) { return r.itemNo === '101' && r.description === 'LIFTER'; })[0];
+    var item403 = itemRows.filter(function(r) { return r.itemNo === '403' && r.description === 'MALE ADAPTER'; })[0];
+    var migRequireConfirm = migrateBomWorkbookTo3283ReferenceForUser(finUser, { confirmBackupAndReplace: false });
+    record('2. BOM & Costing loads 195 rows from 3283_D5-SHELL_BOM_23MAR26.xlsx with exact source cols & qty rules',
+      Boolean(itemRows.length === 195 &&
+        item1 && item1.finishedSize === '700 X 700 X 300' && item1.material === 'C-45' && item1.remarks === 'MOULD BASE' &&
+        item101 && item101.qtyRaw === '1+1' && item101.quantity === 2 &&
+        item403 && item403.qtyRaw === '' && item403.quantity === null && item403.costingStatus === 'MISSING_QTY' &&
+        migRequireConfirm && !migRequireConfirm.ok && migRequireConfirm.error.code === 'CONFIRMATION_REQUIRED'),
+      'Count=' + itemRows.length + ', 101=' + (item101 && item101.qtyRaw + '/' + item101.quantity) + ', 403=' + (item403 && item403.costingStatus));
 
-    // 3. Purchase Desk workspace receives technical BOM items cleanly with Finance cost redacted (0)
+    // 3. Purchase Desk workspace receives rebuilt BOM & Costing technical items with Finance cost redacted (0)
     var deskWs = getPurchaseBillsWorkspaceData(purchUser);
     var deskBom = (deskWs && deskWs.data && deskWs.data.catalogs && deskWs.data.catalogs.bomItems) || [];
-    var deskItem = deskBom.filter(function(i) { return String(i.description || '').indexOf('3262 Mould Base Precision Plate') !== -1; })[0];
-    record('3. Purchase Desk workspace receives uploaded Design BOM items for PO creation without Finance cost exposure',
-      Boolean(deskWs && deskWs.ok && deskItem && deskItem.mouldNo === '3262' && deskItem.uom === "No's" && deskItem.extendedCost === 0),
+    var deskItem = deskBom.filter(function(i) { return i.stableKey === '3283-B01-R008-1'; })[0];
+    record('3. Purchase Desk workspace receives rebuilt 3283 BOM items for PO creation without Finance cost exposure',
+      Boolean(deskWs && deskWs.ok && deskItem && deskItem.mouldNo === '3283' && deskItem.description === 'CAVITY BOLSTER' && deskItem.extendedCost === 0),
       'DeskBomCount=' + deskBom.length);
   } finally {
     if (origResolveUser === undefined) delete rootGlobal.resolveCurrentUser;
@@ -5555,14 +5554,11 @@ function runPhase3Module3PoWorkflowTests(options) {
       creditDays: 30,
       activeStatus: 'INACTIVE'
     });
-    var bomUp = uploadDesignBomRowsForUser(rndUser, {
-      projectName: 'Garnish Console',
-      rows: [
-        { mouldNo: '3262', itemNo: '1', description: '3262 Mould Base', quantity: 1, uom: "No's" },
-        { mouldNo: '3281', itemNo: '2', description: '3281 Mould Base', quantity: 1, uom: "No's" }
-      ]
-    });
-    var bomItems = (bomUp && bomUp.data && bomUp.data.items) || [];
+    var refItems = (loadBomReferenceItemsSafe_().items || []);
+    var bomItems = [
+      refItems.filter(function(x) { return x.stableKey === '3283-B01-R008-1'; })[0],
+      refItems.filter(function(x) { return x.stableKey === '3283-B01-R009-2'; })[0]
+    ].filter(Boolean);
 
     // 1. Draft PO creation from multi-mould BOM, auto math, Indian words & inactive supplier block
     var inactiveErr = savePurchaseOrderForUser(purchUser, {
@@ -5582,7 +5578,7 @@ function runPhase3Module3PoWorkflowTests(options) {
       ]
     });
     var po1 = draftRes && draftRes.data;
-    record('1. Draft PO calculates multi-mould totals (7,00,000), Indian words, 120d terms & blocks INACTIVE supplier',
+    record('1. Draft PO calculates multi-item 3283 totals (7,00,000), Indian words, 120d terms & blocks INACTIVE supplier',
       Boolean(inactiveErr && !inactiveErr.ok && inactiveErr.error.code === 'SUPPLIER_INACTIVE' &&
         draftRes && draftRes.ok &&
         po1.status === 'DRAFT' &&
@@ -5590,7 +5586,7 @@ function runPhase3Module3PoWorkflowTests(options) {
         po1.totalPoValue === 700000 &&
         po1.amountInWords === 'Rupees Seven Lakhs Only' &&
         po1.creditDays === 120 &&
-        po1.mouldNumbersSummary === '3262/3281' &&
+        po1.mouldNumbersSummary === '3283' &&
         po1.lines.length === 2),
       'PO=' + (po1 && po1.poNumber) + ', Val=' + (po1 && po1.totalPoValue) + ', Words=' + (po1 && po1.amountInWords));
 
@@ -5667,32 +5663,42 @@ function runPhase3Module3PoWorkflowTests(options) {
         persistPurchaseRequest_(seedPrObj, allPrsSeed);
       }
     }
-    var reviewBomUp = uploadDesignBomRowsForUser(rndUser, {
-      projectName: 'Garnish Review Guard',
-      rows: [{ mouldNo: '3288', itemNo: '9', description: 'Unvalidated Part', quantity: 1, uom: "No's" }]
-    });
-    var reviewBomKey = reviewBomUp && reviewBomUp.data && reviewBomUp.data.items && reviewBomUp.data.items[0] && reviewBomUp.data.items[0].stableKey;
-    var bomStorage = reviewBomKey ? resolveDesignBomStorage_(true) : null;
-    if (bomStorage && bomStorage.sheet && reviewBomKey) {
-      var bSheet = bomStorage.sheet;
-      var bVals = bSheet.getDataRange().getValues();
-      var idxKey = bVals[0].indexOf('Stable Key');
-      var idxOcr = bVals[0].indexOf('OCR Review Status');
-      if (idxKey !== -1 && idxOcr !== -1) {
-        for (var bi = 1; bi < bVals.length; bi++) {
-          if (String(bVals[bi][idxKey]) === String(reviewBomKey)) {
-            bSheet.getRange(bi + 1, idxOcr + 1).setValue('REVIEW_REQUIRED');
-            break;
+    var reviewBomKey = '3283-B01-R013-11';
+    var prevOcrVal = null;
+    var bSheet = null;
+    var bRowIdx = -1;
+    var bColOcr = -1;
+    try {
+      var bomWbIdTest = props.getProperty(BOM_COSTING_CONFIG.PROP_WORKBOOK_ID);
+      if (bomWbIdTest) {
+        var bSsTest = SpreadsheetApp.openById(bomWbIdTest);
+        bSheet = bSsTest ? bSsTest.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS) : null;
+        if (bSheet && bSheet.getLastRow() > 1) {
+          var bVals = bSheet.getDataRange().getValues();
+          var idxKey = bVals[0].indexOf('Stable Key');
+          bColOcr = bVals[0].indexOf('OCR Review Status');
+          if (idxKey !== -1 && bColOcr !== -1) {
+            for (var bi = 1; bi < bVals.length; bi++) {
+              if (String(bVals[bi][idxKey]) === reviewBomKey) {
+                bRowIdx = bi + 1;
+                prevOcrVal = bVals[bi][bColOcr];
+                bSheet.getRange(bRowIdx, bColOcr + 1).setValue('REVIEW_REQUIRED');
+                break;
+              }
+            }
           }
         }
       }
-    }
-    var unvalidatedErr = reviewBomKey ? savePurchaseOrderForUser(purchUser, {
+    } catch (eRev) {}
+    var unvalidatedErr = (bRowIdx > 0) ? savePurchaseOrderForUser(purchUser, {
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'Q-REV-1',
       quotationDate: '2026-09-25',
       lines: [{ bomStableKey: reviewBomKey, poQty: 1, unitPrice: 1000 }]
     }) : null;
+    if (bSheet && bRowIdx > 0 && bColOcr !== -1) {
+      bSheet.getRange(bRowIdx, bColOcr + 1).setValue(prevOcrVal || 'VERIFIED');
+    }
     var adminDeptHead = { authenticated: true, email: 'admin.head@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: true };
     var unlistedCeo = { authenticated: true, email: 'unlisted.ceo@karthigeya.com', role: 'CEO', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
     var seqPoCreate = savePurchaseOrderForUser(purchUser, {
@@ -6130,15 +6136,13 @@ function runPurchaseOrderEndToEndTests(options) {
     var cooUser = { authenticated: true, email: 'plant.e2e@karthigeya.com', role: 'COO', division: null, accessibleDivisions: ['PRODUCTION'], isAdmin: false };
     var boardUser = { authenticated: true, email: 'director.e2e@karthigeya.com', role: 'BOARD', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
 
-    // 1. Design uploads BOM & Approved PR exists; Supplier enriched with 60d terms
-    var bomRes = uploadDesignBomRowsForUser(rndUser, {
-      projectName: 'E2E Automotive Tooling',
-      rows: [
-        { mouldNo: '3219', itemNo: '1', description: 'Telescopic Cylinder Bore 80mm', quantity: 2, uom: "No's", material: 'Alloy Steel' },
-        { mouldNo: '3220', itemNo: '2', description: 'Manifold Block', quantity: 1, uom: 'Set', material: 'P20' }
-      ]
-    });
-    var bomItems = (bomRes && bomRes.data && bomRes.data.items) || [];
+    // 1. Load rebuilt 3283 BOM & Costing reference items & Approved PR; enrich Supplier with 60d terms
+    var refE2e = loadBomReferenceItemsSafe_().items || [];
+    var bomItems = [
+      refE2e.filter(function(x) { return x.stableKey === '3283-B01-R017-21'; })[0],
+      refE2e.filter(function(x) { return x.stableKey === '3283-B04-R194-251'; })[0]
+    ].filter(Boolean);
+    var bomRes = { ok: bomItems.length === 2 };
     saveSupplierProfileForUser(purchUser, {
       supplierName: 'Fluid Power Hydraulic Systems.',
       legalName: 'Fluid Power Hydraulic Systems',
@@ -6233,10 +6237,13 @@ function runPurchaseOrderEndToEndTests(options) {
         poAfterRev.totalBilledAmount === 40000 && poAfterRev.remainingPoAmount === 15000 && poAfterRev.remainingPoQty === 1),
       'FullRem=' + poFull.remainingPoAmount + ', AfterRevRem=' + poAfterRev.remainingPoAmount + ', RemQty=' + poAfterRev.remainingPoQty);
 
-    // 4. Company header & UI view/PDF markers present in rendered HTML
+    // 4. Company header, rebuilt BOM & Costing view, PO view & complete removal of Design BOM Upload
     var uiHtml = typeof options.renderedHtml === 'string' ? options.renderedHtml : '';
     var hasUi = !uiHtml || Boolean(
-      uiHtml.indexOf('view-design-bom') !== -1 &&
+      uiHtml.indexOf('view-design-bom') === -1 &&
+      uiHtml.indexOf('nav-item-design-bom') === -1 &&
+      uiHtml.indexOf('Design BOM Upload') === -1 &&
+      uiHtml.indexOf('view-bom-costing') !== -1 &&
       uiHtml.indexOf('view-purchase-orders') !== -1 &&
       uiHtml.indexOf('downloadKtplPoPdf') !== -1 &&
       uiHtml.indexOf('KARTHIGEYA TOOLROOM PVT.LTD.') !== -1 &&

@@ -91,7 +91,6 @@ var AppState = {
 
 var AUTO_REFRESH_COOLDOWN_MS = 2500;
 var AutoRefreshMeta = {
-  'design-bom': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
   'bom-costing': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
   'purchase-orders': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
   'purchase-bills': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
@@ -174,9 +173,7 @@ function triggerAutoRefreshForCurrentView() {
   if (!meta || meta.inFlight) return;
   if (meta.lastSuccessAt && (Date.now() - meta.lastSuccessAt) < AUTO_REFRESH_COOLDOWN_MS) return;
 
-  if (viewKey === 'design-bom' && typeof loadDesignBomView === 'function') {
-    loadDesignBomView();
-  } else if (viewKey === 'bom-costing' && typeof loadBomCostingView === 'function') {
+  if (viewKey === 'bom-costing' && typeof loadBomCostingView === 'function') {
     loadBomCostingView();
   } else if (viewKey === 'purchase-orders' && typeof loadPurchaseOrdersView === 'function') {
     loadPurchaseOrdersView();
@@ -1185,10 +1182,6 @@ function onProfileLoaded(response) {
   }
 
   // Finance BOM / Approvals stay Finance-only; Purchase Bills supports Finance OR Purchase Desk
-  var designBomNavItem = document.getElementById('nav-item-design-bom');
-  if (designBomNavItem) {
-    designBomNavItem.style.display = canUserAccessDesignBom() ? 'flex' : 'none';
-  }
   var bomNavItem = document.getElementById('nav-item-bom-costing');
   if (bomNavItem) {
     bomNavItem.style.display = canUserAccessFinanceBom() ? 'flex' : 'none';
@@ -1330,16 +1323,11 @@ function signOutToLanding() {
   if (typeof FinanceApprovalsState !== 'undefined') {
     FinanceApprovalsState.banner = null;
   }
-  if (typeof DesignBomState !== 'undefined') {
-    DesignBomState.data = null;
-  }
   if (typeof PurchaseOrdersState !== 'undefined') {
     PurchaseOrdersState.data = null;
     PurchaseOrdersState.poById = {};
   }
   resetAutoRefreshMeta();
-  var dbomNav = document.getElementById('nav-item-design-bom');
-  if (dbomNav) dbomNav.style.display = 'none';
   var bomNav = document.getElementById('nav-item-bom-costing');
   if (bomNav) bomNav.style.display = 'none';
   var poNav = document.getElementById('nav-item-purchase-orders');
@@ -4082,7 +4070,6 @@ function hideAllViews() {
   var vSheet = document.getElementById('view-sheet');
   var vMouldCost = document.getElementById('view-mould-costing');
   var vProjectDetail = document.getElementById('view-project-detail');
-  var vDesignBom = document.getElementById('view-design-bom');
   var vBomCost = document.getElementById('view-bom-costing');
   var vPurchaseOrders = document.getElementById('view-purchase-orders');
   var vPurchaseBills = document.getElementById('view-purchase-bills');
@@ -4097,7 +4084,6 @@ function hideAllViews() {
   if (vSheet) vSheet.style.display = 'none';
   if (vMouldCost) vMouldCost.style.display = 'none';
   if (vProjectDetail) vProjectDetail.style.display = 'none';
-  if (vDesignBom) vDesignBom.style.display = 'none';
   if (vBomCost) vBomCost.style.display = 'none';
   if (vPurchaseOrders) vPurchaseOrders.style.display = 'none';
   if (vPurchaseBills) vPurchaseBills.style.display = 'none';
@@ -4119,8 +4105,6 @@ function refreshCurrentView() {
     loadMouldCostDashboard();
   } else if (AppState.currentView === 'project-detail') {
     loadProjectDetailPage(AppState.currentProjectId);
-  } else if (AppState.currentView === 'design-bom') {
-    loadDesignBomView();
   } else if (AppState.currentView === 'bom-costing') {
     loadBomCostingView();
   } else if (AppState.currentView === 'purchase-orders') {
@@ -6491,8 +6475,7 @@ var BomCostState = {
     material: 'ALL',
     costingStatus: 'ALL',
     approvalStatus: 'ALL',
-    ocrStatus: 'ALL',
-    includeHeadings: false
+    includeHeadings: true
   }
 };
 
@@ -6512,13 +6495,6 @@ function canUserAccessPurchaseBills() {
   if (canUserAccessFinanceBom()) return true;
   var u = AppState && AppState.user;
   return Boolean(u && u.authenticated && (u.isPurchaseDesk === true || u.canAccessPurchaseBills === true));
-}
-
-function canUserAccessDesignBom() {
-  var u = AppState && AppState.user;
-  if (!u || !u.authenticated) return false;
-  if (typeof u.canAccessDesignBomUpload === 'boolean') return u.canAccessDesignBomUpload;
-  return Boolean(u.isAdmin || u.role === 'BOARD' || u.role === 'CEO' || u.role === 'COO' || u.division === 'RND' || canUserAccessFinanceBom());
 }
 
 function canUserAccessPurchaseOrders() {
@@ -6576,10 +6552,6 @@ function navigateToDefaultHome() {
   }
   if (canUserAccessPurchaseOrders()) {
     navigateToPurchaseOrdersView();
-    return;
-  }
-  if (canUserAccessDesignBom()) {
-    navigateToDesignBomView();
     return;
   }
   if (canUserAccessDeptPr()) {
@@ -6711,12 +6683,12 @@ function applyBomClientFilters(rows, filters) {
     if (filters.material !== 'ALL' && String(r.material || '') !== String(filters.material)) continue;
     if (filters.costingStatus !== 'ALL' && String(r.costingStatus || '') !== String(filters.costingStatus)) continue;
     if (filters.approvalStatus !== 'ALL' && String(r.approvalStatus || '') !== String(filters.approvalStatus)) continue;
-    if (filters.ocrStatus !== 'ALL' && String(r.ocrStatus || '') !== String(filters.ocrStatus)) continue;
 
     if (q) {
       var hay = [
-        r.stableKey, r.itemNo, r.description, r.finishedSize, r.material,
-        r.condition, r.remarks, r.bomSection, r.supplierRef, r.financeNotes, r.jobNumber
+        r.stableKey, r.itemNo, r.description, r.qtyRaw, r.finishedSize, r.material,
+        r.condition, r.remarks, r.bomSection, r.docType, r.supplierRef, r.financeNotes,
+        r.jobNumber, (r.linkedPoNumbers || []).join(' ')
       ].join(' ').toLowerCase();
       if (hay.indexOf(q) === -1) continue;
     }
@@ -6726,11 +6698,24 @@ function applyBomClientFilters(rows, filters) {
   return out;
 }
 
-function formatBomPageReviewBreakdownText(byPage) {
-  if (!byPage || typeof byPage !== 'object') return 'None';
-  var keys = Object.keys(byPage).sort(function(a, b) { return Number(a) - Number(b); });
-  if (keys.length === 0) return 'None';
-  return keys.map(function(k) { return 'P' + k + ': ' + byPage[k]; }).join(' · ');
+function confirmMigrateBom3283Ui() {
+  if (!window.confirm('This will archive your current "BOM Items" (and any legacy "Design_BOM_Items") worksheet into timestamped backup tabs first, preserve matched Finance costing entries, and apply the 195 rows from 3283_D5-SHELL_BOM_23MAR26.xlsx without touching Purchase Orders, Bills, PRs, or other sheets. Proceed?')) {
+    return;
+  }
+  showToast('Backing up existing BOM worksheet and applying 3283 BOM…', 'info');
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok) {
+        showToast((res && res.error) ? res.error.message : 'BOM worksheet migration failed.', 'error');
+        return;
+      }
+      showToast(res.message || 'BOM workbook updated from 3283_D5-SHELL_BOM_23MAR26.xlsx.', 'success');
+      loadBomCostingView();
+    })
+    .withFailureHandler(function(err) {
+      showToast('BOM migration error: ' + err.message, 'error');
+    })
+    .api_migrateBomTo3283Reference({ confirmBackupAndReplace: true }, AppState.sessionToken);
 }
 
 function buildBomSelectOptionsHtml(list, selectedVal, emptyLabel) {
@@ -6753,6 +6738,10 @@ function renderBomCostingView(data) {
   if (!container || !data) return;
 
   var wb = data.workbook || {};
+  var meta = data.workbookMeta || {};
+  var hdrMeta = data.headerMeta || {};
+  var mig = data.sheetMigrationInfo || {};
+  var proc = data.procurementLinks || {};
   var sum = data.summary || {};
   var fo = data.filterOptions || {};
   var f = BomCostState.filters;
@@ -6761,13 +6750,13 @@ function renderBomCostingView(data) {
 
   var html = '';
 
-  // Compact Expandable BOM Header & Workbook Actions
   var bomMetaParts = [];
-  if (data.lastImport && data.lastImport.runId) {
-    bomMetaParts.push('Last Import: <code>' + escapeHtml(data.lastImport.runId) + '</code> (' + escapeHtml(data.lastImport.status || '') + ')');
-  }
+  bomMetaParts.push('Source: <code>' + escapeHtml(meta.sourceFileName || '3283_D5-SHELL_BOM_23MAR26.xlsx') + '</code> (' + escapeHtml(meta.sourceSheetName || 'BOM') + ')');
+  bomMetaParts.push('Part: <strong>' + escapeHtml(hdrMeta.partName || meta.partName || 'D5 - SHELL-PAINTED') + '</strong>');
+  bomMetaParts.push('Part No: <code>' + escapeHtml(hdrMeta.partNumber || meta.partNumber || 'SPM01040043') + '</code>');
+  bomMetaParts.push('Job No: <code>' + escapeHtml(hdrMeta.jobNumber || meta.jobNumber || '3283') + '</code>');
   if (wb.hasBackupSheet) {
-    bomMetaParts.push('Backup: <code>' + escapeHtml(wb.backupSheetName) + '</code>');
+    bomMetaParts.push('Backup: <code>' + escapeHtml(wb.backupSheetName || ('BOM_Items_Backup (' + (mig.backupSheetCount || 1) + ')')) + '</code>');
   }
   var bomMetaHtml = bomMetaParts.join(' · ');
   var bomActionsHtml = '';
@@ -6784,61 +6773,79 @@ function renderBomCostingView(data) {
   });
   html += '<div id="bom-costing-refresh-slot">' + renderAutoRefreshNoticeHtml('bom-costing', 'loadBomCostingView') + '</div>';
 
-  // Summary KPI Grid (heading + primary value only)
+  // Source Workbook Document Header & Revision Log Strip
+  var revChips = (meta.revisionHistory || []).map(function(rv) {
+    var dTxt = rv.date ? rv.date : (rv.blockNote || 'No date');
+    return '<span class="bom-status-pill bom-pill-neutral" style="font-size:11px;">REV ' + escapeHtml(rv.rev) + ': ' + escapeHtml(dTxt) + '</span>';
+  }).join(' ');
+  html += '<div class="bom-section-card" style="padding:12px 16px;margin-bottom:14px;">';
+  html += '  <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;">';
+  html += '    <div>';
+  html += '      <div style="font-size:12px;font-weight:750;color:var(--navy);">BILL OF MATERIAL — ' + escapeHtml(hdrMeta.partName || 'D5 - SHELL-PAINTED') + ' <span style="font-weight:500;color:var(--slate);">(' + escapeHtml(hdrMeta.docRef || meta.docRef || 'DIN/STR/F/07') + ')</span></div>';
+  html += '      <div style="font-size:11.5px;color:var(--slate);margin-top:4px;">Blocks: ' + (meta.totalBlocks || 13) + ' · Line Items: ' + (meta.totalItems || sum.totalBomItems || 195) + ' · Workbook Formulas: ' + (meta.formulaCountInWorkbook || 0) + ' (Costing columns calculated live by KTPL Finance)</div>';
+  html += '    </div>';
+  html += '    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">' + revChips + '</div>';
+  html += '  </div>';
+  if (Array.isArray(meta.unmappedNotes) && meta.unmappedNotes.length > 0) {
+    html += '  <details style="margin-top:8px;font-size:11.5px;color:var(--slate);"><summary style="cursor:pointer;font-weight:600;color:var(--navy);">Workbook Source &amp; Field Mapping Notes (' + meta.unmappedNotes.length + ')</summary><ul style="margin:6px 0 0 18px;padding:0;">' + meta.unmappedNotes.map(function(n) { return '<li style="margin-bottom:3px;">' + escapeHtml(n) + '</li>'; }).join('') + '</ul></details>';
+  }
+  html += '</div>';
+
+  // Explicit Backup-First Sheet Migration Banner (only when connected Google Sheet hasn't migrated to 3283 yet)
+  if (mig.requiresExplicitMigration) {
+    html += '<div class="bom-review-banner" style="padding:12px 16px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">';
+    html += '  <div style="font-size:12px;color:#92400e;flex:1;min-width:260px;">';
+    html += '    <strong>Worksheet Sync Pending (Read-Only Protection Active):</strong> Displaying authoritative <code>3283_D5-SHELL_BOM_23MAR26.xlsx</code> structure above without overwriting your live Google Sheet. ';
+    html += '    Connected sheet <code>' + escapeHtml(mig.targetSheetName || 'BOM Items') + '</code> currently holds <strong>' + escapeHtml(String(mig.existingSheetItemCount || 0)) + '</strong> row(s)';
+    if ((mig.existingLegacyOrStaleCount || 0) > 0) html += ' (' + escapeHtml(String(mig.existingLegacyOrStaleCount)) + ' legacy/OCR row(s))';
+    if ((mig.designBomFallbackCount || 0) > 0) html += ' and <code>Design_BOM_Items</code> holds ' + escapeHtml(String(mig.designBomFallbackCount)) + ' legacy row(s)';
+    html += '. Click to archive existing sheet rows into a timestamped backup tab and apply the 3283 BOM before saving Finance costing edits.';
+    html += '  </div>';
+    html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('bom-migrate-3283') + '>Backup Existing Sheet &amp; Apply 3283 BOM</button>';
+    html += '</div>';
+  }
+
+  // Summary KPI Grid
   html += '<div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:14px;margin-bottom:18px;">';
   html += '  <div class="division-kpi-card" style="border-top:3px solid var(--navy);">';
-  html += '    <div class="division-kpi-label">BOM Item Count</div>';
-  html += '    <div class="division-kpi-value" style="font-size:22px;">' + (sum.totalBomItems || 0) + '</div>';
+  html += '    <div class="division-kpi-label">Source BOM Items (Job 3283)</div>';
+  html += '    <div class="division-kpi-value" style="font-size:22px;">' + (sum.totalBomItems || 0) + ' <span style="font-size:12px;color:var(--slate);">across ' + (sum.sectionHeadingsCount || 0) + ' sections</span></div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="border-top:3px solid var(--accent-blue);">';
-  html += '    <div class="division-kpi-label">Estimated BOM Cost</div>';
+  html += '    <div class="division-kpi-label">Estimated BOM Cost (Calc)</div>';
   html += '    <div class="division-kpi-value" style="font-size:22px;">' + formatInr(sum.estimatedBomCostTotal || 0) + '</div>';
   html += '  </div>';
   html += '  <div class="division-kpi-card" style="border-top:3px solid var(--success);">';
   html += '    <div class="division-kpi-label">Costed / Uncosted Items</div>';
   html += '    <div class="division-kpi-value" style="font-size:22px;">' + (sum.costedItemsCount || 0) + ' <span style="font-size:13px;color:var(--slate);">costed</span> / <span style="color:#b45309;">' + (sum.uncostedItemsCount || 0) + '</span> <span style="font-size:13px;color:var(--slate);">uncosted</span></div>';
   html += '  </div>';
-  html += '  <div class="division-kpi-card" style="border-top:3px solid #dc2626;">';
-  html += '    <div class="division-kpi-label">Rows Requiring OCR Review</div>';
-  html += '    <div class="division-kpi-value" style="font-size:22px;color:' + ((sum.reviewRequiredItemsCount || 0) > 0 ? '#b91c1c' : 'var(--success)') + ';">' + (sum.reviewRequiredItemsCount || 0) + '</div>';
+  html += '  <div class="division-kpi-card" style="border-top:3px solid var(--primary);">';
+  html += '    <div class="division-kpi-label">Linked POs / Committed (Calc)</div>';
+  html += '    <div class="division-kpi-value" style="font-size:22px;">' + (sum.linkedPoCount || 0) + ' POs <span style="font-size:12px;color:var(--slate);">· ' + formatInr(sum.committedAmountTotal || 0) + '</span></div>';
   html += '  </div>';
   html += '</div>';
 
-  // Compact OCR Review Control
-  if ((sum.reviewRequiredItemsCount || 0) > 0) {
-    html += '<div class="bom-review-banner bom-review-compact">';
-    html += '  <div class="bom-review-compact-left">';
-    html += '    <svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" style="width:18px;height:18px;flex-shrink:0;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 1 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
-    html += '    <span class="bom-review-compact-title">OCR Review</span>';
-    html += '    <span class="bom-review-count-pill">' + sum.reviewRequiredItemsCount + ' live rows</span>';
-    html += '  </div>';
-    html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('filter-bom-review-only') + ' style="white-space:nowrap;">Show Review Rows</button>';
-    html += '</div>';
-  }
-
-  // Filter Bar & BOM Items Table
+  // Filter Bar & Source-Aligned BOM Items Table
   html += '<div class="table-card">';
   html += '  <div class="filter-panel">';
   html += '    <div class="filter-row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;">';
   html += '      <div class="search-input-wrap" style="width:320px;max-width:100%;">';
   html += '        <svg viewBox="0 0 24 24" fill="none" stroke="var(--slate)" stroke-width="2" style="width:14px;height:14px;flex-shrink:0;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
-  html += '        <input type="text" id="bom-search-input" placeholder="Search item no., description, size, material, supplier…" value="' + escapeHtml(f.search) + '" ' + ktplDataEventAttrs('keyup', 'bom-filter') + '>';
+  html += '        <input type="text" id="bom-search-input" placeholder="Search P No., description, size, material, condition, PO…" value="' + escapeHtml(f.search) + '" ' + ktplDataEventAttrs('keyup', 'bom-filter') + '>';
   html += '      </div>';
   html += '      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">';
-  html += '        <label style="font-size:12px;color:var(--slate);display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="bom-filter-headings"' + (f.includeHeadings ? ' checked' : '') + ' ' + ktplDataEventAttrs('change', 'bom-filter') + '> Show Section Headings</label>';
+  html += '        <label style="font-size:12px;color:var(--slate);display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="bom-filter-headings"' + (f.includeHeadings ? ' checked' : '') + ' ' + ktplDataEventAttrs('change', 'bom-filter') + '> Show Workbook Sections</label>';
   html += '        <button class="button button-secondary button-sm" ' + ktplDataActionAttrs('reset-bom-filters') + '>Reset Filters</button>';
   html += '        <span style="font-size:12px;color:var(--slate);">Showing <strong>' + filteredItemCount + '</strong> of <strong>' + (sum.totalBomItems || 0) + '</strong> items</span>';
   html += '      </div>';
   html += '    </div>';
 
   html += '    <div class="bom-filter-grid">';
-  html += renderBomFilterSelectHtml('bom-filter-job', 'Project / Job', fo.jobs || [], f.job);
+  html += renderBomFilterSelectHtml('bom-filter-page', 'Workbook Page / Block', fo.pages || [], f.page);
   html += renderBomFilterSelectHtml('bom-filter-section', 'BOM Section', fo.sections || [], f.section);
-  html += renderBomFilterSelectHtml('bom-filter-page', 'Source Page', fo.pages || [], f.page);
   html += renderBomFilterSelectHtml('bom-filter-material', 'Material', fo.materials || [], f.material);
   html += renderBomFilterSelectHtml('bom-filter-costing', 'Costing Status', fo.costingStatuses || [], f.costingStatus);
   html += renderBomFilterSelectHtml('bom-filter-approval', 'Approval Status', fo.approvalStatuses || [], f.approvalStatus);
-  html += renderBomFilterSelectHtml('bom-filter-ocr', 'OCR Review Status', fo.ocrStatuses || [], f.ocrStatus);
   html += '    </div>';
   html += '  </div>';
 
@@ -6850,54 +6857,73 @@ function renderBomCostingView(data) {
   } else {
     html += '  <div class="util-table-wrap">';
     html += '    <table class="util-table">';
-    html += '      <thead><tr>';
-    html += '        <th>Item No.</th>';
-    html += '        <th>Page / Section</th>';
-    html += '        <th>Description</th>';
-    html += '        <th style="text-align:right;">Qty</th>';
-    html += '        <th>Finished Size</th>';
-    html += '        <th>Material</th>';
-    html += '        <th>Condition</th>';
-    html += '        <th>Remarks</th>';
-    html += '        <th style="text-align:right;">Finance Rate</th>';
-    html += '        <th>UOM</th>';
-    html += '        <th style="text-align:right;">Extended Cost</th>';
-    html += '        <th>Costing Status</th>';
-    html += '        <th>Approval</th>';
-    html += '        <th>OCR Review</th>';
-    html += '        <th style="text-align:right;">Action</th>';
-    html += '      </tr></thead><tbody>';
+    html += '      <thead>';
+    html += '        <tr style="background:var(--surface-subtle);font-size:10.5px;text-transform:uppercase;letter-spacing:0.04em;">';
+    html += '          <th colspan="7" style="color:var(--navy);border-right:2px solid var(--line-strong);">Source Workbook Columns (3283_D5-SHELL_BOM_23MAR26.xlsx · Sheet: BOM)</th>';
+    html += '          <th colspan="6" style="color:var(--primary);">Calculated Costing &amp; Linked Procurement</th>';
+    html += '        </tr>';
+    html += '        <tr>';
+    html += '          <th>P NO.</th>';
+    html += '          <th>DESCRIPTION</th>';
+    html += '          <th style="text-align:right;">QTY (Source / Calc)</th>';
+    html += '          <th>FINISHED SIZE</th>';
+    html += '          <th>MATERIAL</th>';
+    html += '          <th>CONDITION</th>';
+    html += '          <th style="border-right:2px solid var(--line-strong);">REMARKS</th>';
+    html += '          <th style="text-align:right;">Finance Rate</th>';
+    html += '          <th>UOM</th>';
+    html += '          <th style="text-align:right;">Extended Cost (Calc)</th>';
+    html += '          <th>Costing / Approval</th>';
+    html += '          <th>PO / PR Links</th>';
+    html += '          <th style="text-align:right;">Action</th>';
+    html += '        </tr>';
+    html += '      </thead><tbody>';
 
     for (var i = 0; i < filteredRows.length; i++) {
       var row = filteredRows[i];
       if (row.rowType === 'SECTION_HEADING') {
-        html += '<tr class="bom-row-heading"><td colspan="15">SECTION: ' + escapeHtml(row.description || row.bomSection) + ' (Page ' + escapeHtml(row.sourcePage || '—') + ')</td></tr>';
+        html += '<tr class="bom-row-heading"><td colspan="13">SECTION: ' + escapeHtml(row.description || row.bomSection) + ' <span style="font-weight:500;color:var(--slate);">(' + escapeHtml(row.sourcePage || '') + (row.revisionDate ? (' · ' + escapeHtml(row.revisionDate)) : '') + ')</span></td></tr>';
         continue;
       }
 
-      var isReview = row.needsOcrReview;
-      var ocrPillClass = isReview ? 'bom-pill-review' : 'bom-pill-verified';
       var costPillClass = row.costingStatus === 'COSTED'
         ? 'bom-pill-costed'
-        : (row.costingStatus === 'REVIEW_REQUIRED' || row.costingStatus === 'INVALID_QTY' || row.costingStatus === 'INCOMPATIBLE_UOM' ? 'bom-pill-review' : 'bom-pill-uncosted');
+        : (row.costingStatus === 'MISSING_QTY' || row.costingStatus === 'INVALID_QTY' || row.costingStatus === 'INCOMPATIBLE_UOM' ? 'bom-pill-review' : 'bom-pill-uncosted');
       var appPillClass = row.approvalStatus === 'Approved' ? 'bom-pill-verified' : (row.approvalStatus === 'Rejected' ? 'bom-pill-review' : 'bom-pill-neutral');
-      var encodedKey = encodeURIComponent(row.stableKey);
 
-      html += '<tr class="' + (isReview ? 'bom-row-review' : '') + '">';
-      html += '  <td><strong>' + escapeHtml(row.itemNo || '—') + '</strong></td>';
-      html += '  <td><span class="bom-status-pill bom-pill-neutral">P' + escapeHtml(row.sourcePage || '?') + '</span><br><span style="font-size:11px;color:var(--slate);">' + escapeHtml(row.bomSection || '') + '</span></td>';
-      html += '  <td style="min-width:170px;">' + (row.description ? escapeHtml(row.description) : '<span style="color:#b91c1c;font-style:italic;">Missing/Interleaved (Review OCR)</span>') + '</td>';
-      html += '  <td style="text-align:right;font-family:var(--font-mono);">' + escapeHtml(row.quantity !== '' && row.quantity !== null && row.quantity !== undefined ? row.quantity : '—') + '</td>';
-      html += '  <td style="font-family:var(--font-mono);font-size:11.5px;">' + (row.finishedSize ? escapeHtml(row.finishedSize) : (isReview ? '<span style="color:#b45309;font-size:11px;">Blank (Review)</span>' : '—')) + '</td>';
+      var qtyCellHtml = '';
+      if (row.isBlankSourceQty) {
+        qtyCellHtml = '<span style="color:#b45309;font-size:11px;">Blank in BOM</span>';
+      } else if (row.isCompoundQty) {
+        qtyCellHtml = '<strong>' + escapeHtml(row.qtyRaw) + '</strong><br><span style="font-size:10.5px;color:var(--slate);">= ' + escapeHtml(String(row.quantity)) + ' calc</span>';
+      } else {
+        qtyCellHtml = escapeHtml(row.qtyRaw || (row.quantity !== null && row.quantity !== undefined ? String(row.quantity) : '—'));
+      }
+
+      var linksHtml = [];
+      if (Array.isArray(row.linkedPoNumbers) && row.linkedPoNumbers.length > 0) {
+        linksHtml.push('<span class="bom-status-pill bom-pill-verified">' + escapeHtml(row.linkedPoNumbers.join(', ')) + '</span>');
+      }
+      if (Array.isArray(row.linkedPrIds) && row.linkedPrIds.length > 0) {
+        linksHtml.push('<span class="bom-status-pill bom-pill-neutral">PR: ' + escapeHtml(row.linkedPrIds.join(', ')) + '</span>');
+      }
+      if (row.linkedProjectId) {
+        linksHtml.push('<span style="font-size:10.5px;color:var(--slate);">Proj: ' + escapeHtml(row.linkedProjectId) + '</span>');
+      }
+
+      html += '<tr>';
+      html += '  <td><strong>' + escapeHtml(row.itemNo || '—') + '</strong><br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(row.sourcePage || '') + '</span></td>';
+      html += '  <td style="min-width:185px;">' + escapeHtml(row.description || '—') + '<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(row.bomSection || '') + (row.revNote && row.revNote !== row.bomSection ? (' · ' + escapeHtml(row.revNote)) : '') + '</span></td>';
+      html += '  <td style="text-align:right;font-family:var(--font-mono);white-space:nowrap;">' + qtyCellHtml + '</td>';
+      html += '  <td style="font-family:var(--font-mono);font-size:11.5px;min-width:130px;">' + escapeHtml(row.finishedSize || '—') + '</td>';
       html += '  <td>' + escapeHtml(row.material || '—') + '</td>';
       html += '  <td style="font-size:11.5px;">' + escapeHtml(row.condition || '—') + '</td>';
-      html += '  <td style="font-size:11.5px;">' + escapeHtml(row.remarks || '—') + '</td>';
+      html += '  <td style="font-size:11.5px;border-right:2px solid var(--line-strong);">' + escapeHtml(row.remarks || '—') + '</td>';
       html += '  <td style="text-align:right;font-family:var(--font-mono);">' + (row.unitRate !== null && row.unitRate !== undefined ? (escapeHtml(row.currency || 'INR') + ' ' + Number(row.unitRate).toLocaleString('en-IN')) : '<span style="color:var(--slate);">—</span>') + '</td>';
       html += '  <td style="font-size:11.5px;">' + escapeHtml(row.pricingUom || '—') + '</td>';
       html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + (row.extendedCost !== null && row.extendedCost !== undefined ? formatInr(row.extendedCost) : '—') + '</td>';
-      html += '  <td><span class="bom-status-pill ' + costPillClass + '">' + escapeHtml(row.costingStatus || 'UNCOSTED') + '</span></td>';
-      html += '  <td><span class="bom-status-pill ' + appPillClass + '">' + escapeHtml(row.approvalStatus || 'Pending') + '</span></td>';
-      html += '  <td><span class="bom-status-pill ' + ocrPillClass + '">' + escapeHtml(row.ocrStatus || '—') + '</span></td>';
+      html += '  <td><span class="bom-status-pill ' + costPillClass + '">' + escapeHtml(row.costingStatus || 'UNCOSTED') + '</span> <span class="bom-status-pill ' + appPillClass + '">' + escapeHtml(row.approvalStatus || 'Pending') + '</span></td>';
+      html += '  <td>' + (linksHtml.length > 0 ? linksHtml.join('<br>') : '<span style="color:var(--slate);font-size:11px;">Unlinked</span>') + '</td>';
       html += '  <td style="text-align:right;white-space:nowrap;"><button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11px;" ' + ktplDataActionAttrs('open-bom-edit', row.stableKey) + '>Cost / Details</button></td>';
       html += '</tr>';
     }
@@ -6925,13 +6951,11 @@ function onBomFilterChanged() {
   var g = function(id) { var el = document.getElementById(id); return el ? el.value : null; };
   var hCb = document.getElementById('bom-filter-headings');
   BomCostState.filters.search = g('bom-search-input') || '';
-  BomCostState.filters.job = g('bom-filter-job') || 'ALL';
   BomCostState.filters.section = g('bom-filter-section') || 'ALL';
   BomCostState.filters.page = g('bom-filter-page') || 'ALL';
   BomCostState.filters.material = g('bom-filter-material') || 'ALL';
   BomCostState.filters.costingStatus = g('bom-filter-costing') || 'ALL';
   BomCostState.filters.approvalStatus = g('bom-filter-approval') || 'ALL';
-  BomCostState.filters.ocrStatus = g('bom-filter-ocr') || 'ALL';
   BomCostState.filters.includeHeadings = Boolean(hCb && hCb.checked);
   if (BomCostState.data) {
     var focusEl = document.activeElement && document.activeElement.id === 'bom-search-input';
@@ -6943,23 +6967,18 @@ function onBomFilterChanged() {
   }
 }
 
-function filterBomReviewOnly() {
-  BomCostState.filters.ocrStatus = 'REVIEW_REQUIRED';
-  if (BomCostState.data) renderBomCostingView(BomCostState.data);
-}
-
 function resetBomFilters() {
   BomCostState.filters = {
     search: '', job: 'ALL', section: 'ALL', page: 'ALL', material: 'ALL',
-    costingStatus: 'ALL', approvalStatus: 'ALL', ocrStatus: 'ALL', includeHeadings: false
+    costingStatus: 'ALL', approvalStatus: 'ALL', includeHeadings: true
   };
   if (BomCostState.data) renderBomCostingView(BomCostState.data);
 }
 
 function previewBomRowCostingStatusUi(row, unitRateVal, uomVal, convVal) {
   if (!row) return { costingStatus: '', extendedCost: null };
-  if (row.ocrStatus === 'REVIEW_REQUIRED' || row.ocrStatus === 'UNCERTAIN_HEADER') {
-    return { costingStatus: 'REVIEW_REQUIRED', extendedCost: null };
+  if (row.isBlankSourceQty || row.quantity === null || row.quantity === undefined || row.quantity === '') {
+    return { costingStatus: 'MISSING_QTY', extendedCost: null };
   }
   var q = Number(row.quantity);
   if (!isFinite(q) || q <= 0) return { costingStatus: 'INVALID_QTY', extendedCost: null };
@@ -6984,42 +7003,43 @@ function updateBomEditModalCostPreview(stableKey) {
   var uomEl = document.getElementById('bom-edit-uom');
   var convEl = document.getElementById('bom-edit-conv');
   var prev = previewBomRowCostingStatusUi(row, rateEl ? rateEl.value : '', uomEl ? uomEl.value : '', convEl ? convEl.value : '');
-  el.innerHTML = '<strong>Workbook Formula Preview:</strong> Costing Status = <code>' + escapeHtml(prev.costingStatus) + '</code> · Extended Cost = <strong>' + (prev.extendedCost !== null ? formatInr(prev.extendedCost) : '—') + '</strong>';
+  el.innerHTML = '<strong>Calculated Costing Formula Preview:</strong> Costing Status = <code>' + escapeHtml(prev.costingStatus) + '</code> · Extended Cost = <strong>' + (prev.extendedCost !== null ? formatInr(prev.extendedCost) : '—') + '</strong>';
 }
 
 function openBomItemEditModal(stableKey) {
   var row = BomCostState.rowByKey[stableKey];
   if (!row || !BomCostState.data) return;
   var dd = (BomCostState.data && BomCostState.data.dropdowns) || {};
-  var encodedKey = encodeURIComponent(stableKey);
 
   var html = '';
   html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px;">';
-  html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">BOM Item Detail &amp; Finance Costing — Item ' + escapeHtml(row.itemNo || 'N/A') + '</h3>';
+  html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">BOM Item Detail &amp; Finance Costing — P No. ' + escapeHtml(row.itemNo || 'N/A') + '</h3>';
   html += '  <button ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   html += '</div>';
 
-  if (row.needsOcrReview) {
-    html += '<div class="bom-review-banner" style="padding:10px 12px;margin-bottom:12px;">';
-    html += '  <div style="font-size:12px;color:#92400e;"><strong>OCR Review Warning (' + escapeHtml(row.ocrStatus) + '):</strong> This row is flagged for OCR review against the source PDF. Workbook formulas will keep Costing Status at <code>REVIEW_REQUIRED</code> until OCR status is verified in the workbook.</div>';
-    html += '</div>';
-  }
-
-  // Read-only PDF-extracted source fields
+  // Read-only Excel source fields
   html += '<div class="bom-readonly-box">';
-  html += '  <div style="font-size:11.5px;font-weight:750;color:var(--navy);margin-bottom:8px;">PDF-Extracted Source Data (Read-Only)</div>';
+  html += '  <div style="font-size:11.5px;font-weight:750;color:var(--navy);margin-bottom:8px;">Source Workbook Data (Read-Only · 3283_D5-SHELL_BOM_23MAR26.xlsx Row ' + escapeHtml(String(row.sourceRow || '?')) + ')</div>';
   html += '  <div class="bom-readonly-grid">';
   html += '    <div><div class="bom-readonly-label">Stable Key</div><code>' + escapeHtml(row.stableKey) + '</code></div>';
-  html += '    <div><div class="bom-readonly-label">Page / Section</div>P' + escapeHtml(row.sourcePage || '?') + ' · ' + escapeHtml(row.bomSection || '') + '</div>';
-  html += '    <div><div class="bom-readonly-label">Item No.</div>' + escapeHtml(row.itemNo || '—') + '</div>';
-  html += '    <div><div class="bom-readonly-label">Description</div>' + escapeHtml(row.description || '—') + '</div>';
-  html += '    <div><div class="bom-readonly-label">Quantity</div>' + escapeHtml(row.quantity !== '' && row.quantity !== null ? row.quantity : '—') + '</div>';
-  html += '    <div><div class="bom-readonly-label">Finished Size (As Printed)</div>' + escapeHtml(row.finishedSize || 'Blank') + '</div>';
-  html += '    <div><div class="bom-readonly-label">Material</div>' + escapeHtml(row.material || '—') + '</div>';
-  html += '    <div><div class="bom-readonly-label">Condition / Remarks</div>' + escapeHtml([row.condition, row.remarks].filter(Boolean).join(' · ') || '—') + '</div>';
+  html += '    <div><div class="bom-readonly-label">Page / Section</div>' + escapeHtml(row.sourcePage || '?') + ' · ' + escapeHtml(row.bomSection || '') + '</div>';
+  html += '    <div><div class="bom-readonly-label">P NO.</div>' + escapeHtml(row.itemNo || '—') + '</div>';
+  html += '    <div><div class="bom-readonly-label">DESCRIPTION</div>' + escapeHtml(row.description || '—') + '</div>';
+  html += '    <div><div class="bom-readonly-label">QTY (Source / Calc)</div>' + escapeHtml(row.qtyRaw || 'Blank in BOM') + (row.quantity !== null && row.quantity !== undefined ? (' (Calc: ' + escapeHtml(String(row.quantity)) + ')') : '') + '</div>';
+  html += '    <div><div class="bom-readonly-label">FINISHED SIZE</div>' + escapeHtml(row.finishedSize || '—') + '</div>';
+  html += '    <div><div class="bom-readonly-label">MATERIAL</div>' + escapeHtml(row.material || '—') + '</div>';
+  html += '    <div><div class="bom-readonly-label">CONDITION / REMARKS</div>' + escapeHtml([row.condition, row.remarks].filter(Boolean).join(' · ') || '—') + '</div>';
   html += '  </div>';
-  if (row.originalOcrText) {
-    html += '  <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line);font-size:11px;color:var(--slate);"><span class="bom-readonly-label">Original OCR Text:</span> <code>' + escapeHtml(row.originalOcrText) + '</code></div>';
+  if (row.cadSizeRef) {
+    html += '  <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line);font-size:11px;color:var(--slate);"><span class="bom-readonly-label">CAD Ref (Non-Print Col AL):</span> <code>' + escapeHtml(row.cadSizeRef) + '</code></div>';
+  }
+  if ((row.linkedPoNumbers && row.linkedPoNumbers.length > 0) || (row.linkedPrIds && row.linkedPrIds.length > 0) || row.linkedProjectId) {
+    html += '  <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line);font-size:11.5px;color:var(--navy);"><strong>Procurement &amp; Project Links:</strong> ' +
+      escapeHtml([
+        row.linkedProjectId ? ('Project: ' + row.linkedProjectId) : '',
+        (row.linkedPoNumbers && row.linkedPoNumbers.length) ? ('POs: ' + row.linkedPoNumbers.join(', ') + ' (Qty: ' + (row.poAllocatedQty || 0) + ')') : '',
+        (row.linkedPrIds && row.linkedPrIds.length) ? ('PRs: ' + row.linkedPrIds.join(', ')) : ''
+      ].filter(Boolean).join(' · ')) + '</div>';
   }
   html += '</div>';
 
@@ -9014,31 +9034,6 @@ function openPurchaseBillDetailModal(billId, isDemo) {
   html += '  <div><div class="bom-readonly-label">8. Web Link</div>' + modalAttHtml + '</div>';
   html += '  <div><div class="bom-readonly-label">9. PO / PR Link</div>' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(b.poBilledToDate) + ' / ' + formatInr(b.poApprovedAmountLive) + ')') : escapeHtml(b.nonPoReason || 'Non-PO')) + (b.projectId ? ('<br>Project: <code>' + escapeHtml(b.projectId) + '</code>' + (b.projectName ? (' · ' + escapeHtml(b.projectName)) : '')) : '') + (linkedPr ? ('<br>PR: <code>' + escapeHtml(linkedPr.prId) + '</code> (' + escapeHtml(linkedPr.status) + ')') : (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '')) + '</div>';
   html += '  <div><div class="bom-readonly-label">10. Bill Dates</div>Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: <strong>' + escapeHtml(b.creditDueDate || b.dueDate || '—') + '</strong></div>';
-  html += '  <div><div class="bom-readonly-label">11. Total / Balance Due</div>Payable: <strong>' + formatInr(b.totalAmount) + '</strong> · Paid: ' + formatInr(b.paidAmount) + '<br><strong>Bal Due: ' + formatInr(b.balanceDue) + '</strong><br><span style="font-size:10.5px;color:var(--slate);">Taxable ' + formatInr(b.baseAmount) + ' + GST ' + formatInr(b.taxAmount || 0) + '</span>' + (b.reverseChargeTaxAmount > 0 ? ('<br><strong style="color:#b45309;">RCM Tax: ' + formatInr(b.reverseChargeTaxAmount) + '</strong>') : '') + '</div>';
-  html += '  <div><div class="bom-readonly-label">12. Approval / Payment</div><span class="bom-status-pill ' + getPurchaseApprovalPillClass(appSt) + '">' + escapeHtml(appSt) + '</span><br><span class="bom-status-pill ' + getPurchaseBillStatusPillClass(b) + '" style="margin-top:3px;">Pay: ' + escapeHtml(paySt) + '</span></div>';
-  html += '  <div><div class="bom-readonly-label">13. Bill Status / Credit Terms</div><span class="bom-status-pill ' + getSupplierBillStatePillClass(supBillSt) + '">' + escapeHtml(supBillSt) + '</span><br>Terms: ' + escapeHtml(credLabel) + '</div>';
-  html += '  <div><div class="bom-readonly-label">14. Review Status</div>' + renderPurchaseBillReviewBadgeHtml(b) + '</div>';
-  html += '</div></div>';
-
-  if (b.poLines && b.poLines.length > 0) {
-    html += '<div style="margin-bottom:12px;"><strong style="font-size:12px;color:var(--navy);">PO Line-Level Breakdown (' + escapeHtml(b.poRef) + ')</strong><table class="util-table" style="margin-top:6px;"><thead><tr><th>PO Line</th><th>Mould No.</th><th>Description</th><th style="text-align:right;">PO Amt (Before Tax)</th><th>Status</th></tr></thead><tbody>';
-    b.poLines.forEach(function(pl) {
-      html += '<tr><td><code>' + escapeHtml(pl.poLineRef) + '</code></td><td>' + escapeHtml(pl.mouldNo || '—') + '</td><td>' + escapeHtml(pl.description) + '</td><td style="text-align:right;">' + formatInr(pl.poAmountBeforeTax || 0) + '</td><td><span class="bom-status-pill ' + (pl.status === 'OPEN_REMAINING' ? 'bom-pill-uncosted' : 'bom-pill-costed') + '">' + escapeHtml(pl.status) + '</span></td></tr>';
-    });
-    html += '</tbody></table></div>';
-  }
-
-  if (b.lines && b.lines.length > 0) {
-    html += '<div style="margin-bottom:12px;"><strong style="font-size:12px;color:var(--navy);">Bill Line Items (' + b.lines.length + ')</strong><table class="util-table" style="margin-top:6px;"><thead><tr><th>#</th><th>Description</th><th style="text-align:right;">Qty</th><th style="text-align:right;">Rate</th><th style="text-align:right;">Line Total</th><th>OCR</th></tr></thead><tbody>';
-    b.lines.forEach(function(ln) {
-      html += '<tr class="' + (ln.ocrUncertain ? 'bom-row-review' : '') + '"><td>' + escapeHtml(ln.lineNo) + '</td><td>' + escapeHtml(ln.description) + '</td><td style="text-align:right;">' + (ln.qty !== null && ln.qty !== undefined ? escapeHtml(ln.qty + ' ' + (ln.uom || '')) : 'OCR ?') + '</td><td style="text-align:right;">' + (ln.unitRate !== null && ln.unitRate !== undefined ? formatInr(ln.unitRate) : 'OCR ?') + '</td><td style="text-align:right;">' + (ln.lineTotal !== null && ln.lineTotal !== undefined ? formatInr(ln.lineTotal) : '—') + '</td><td>' + (ln.ocrUncertain ? '<span class="bom-status-pill bom-pill-uncosted">OCR REVIEW</span>' : 'OK') + '</td></tr>';
-    });
-    html += '</tbody></table></div>';
-  }
-
-  if (b.supportingDocs && b.supportingDocs.length > 0) {
-    html += '<div style="margin-bottom:12px;"><strong style="font-size:12px;color:var(--navy);">Bundled Supporting Documents (' + b.supportingDocs.length + ' kept under 1 bill)</strong><table class="util-table" style="margin-top:6px;"><thead><tr><th>Doc Type</th><th>Title / Ref</th><th>Source File &amp; Pages</th></tr></thead><tbody>';
-    b.supportingDocs.forEach(function(sd) {
       html += '<tr><td><code>' + escapeHtml(sd.docType) + '</code></td><td>' + escapeHtml(sd.title) + (sd.docDate ? (' (' + escapeHtml(sd.docDate) + ')') : '') + '</td><td style="font-size:11px;">' + escapeHtml([sd.sourceFileName, sd.pageRefs].filter(Boolean).join(' · ')) + '</td></tr>';
     });
     html += '</tbody></table></div>';
@@ -12273,271 +12268,12 @@ function downloadPurchaseAttachmentUi(entityType, entityId, attachmentKind) {
     }, AppState.sessionToken);
 }
 
-// ─── Design BOM Upload & PO-Ready Handoff UI ────────────────────────────────
-
-var DesignBomState = {
-  data: null,
-  selectedKeys: {},
-  draftRows: [
-    { mouldNo: '', itemNo: '1', description: '', quantity: 1, uom: "No's", material: '', remarks: '' }
-  ]
-};
-
-function navigateToDesignBomView() {
-  if (!canUserAccessDesignBom()) {
-    showToast('Design (R&D), Finance, or Executive authorization is required for Design BOM Upload.', 'error');
-    return;
-  }
-  AppState.currentView = 'design-bom';
-  AppState.currentDivisionKey = null;
-  AppState.currentSheetName = null;
-  closeMobileSidebar();
-  hideAllViews();
-  setActiveSidebarItem('nav-item-design-bom');
-  updateTopbarBreadcrumb('Design / BOM Upload');
-  var vEl = document.getElementById('view-design-bom');
-  if (vEl) vEl.style.display = 'block';
-  loadDesignBomView();
-}
-
-function loadDesignBomView() {
-  var container = document.getElementById('design-bom-content');
-  if (!container) return;
-  if (!canUserAccessDesignBom()) {
-    container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Access Denied</div><div class="empty-state-desc">Design BOM upload requires R&amp;D, Finance, or Executive role.</div></div>';
-    return;
-  }
-  var meta = AutoRefreshMeta['design-bom'];
-  if (meta.inFlight) return;
-  meta.inFlight = true;
-  meta.seq += 1;
-  var reqSeq = meta.seq;
-  if (!DesignBomState.data) {
-    container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading uploaded BOM items…</span></div>';
-  }
-  google.script.run
-    .withSuccessHandler(function(res) {
-      meta.inFlight = false;
-      if (reqSeq !== meta.seq) return;
-      if (!res || !res.ok || !res.data) {
-        meta.lastError = (res && res.error) ? res.error.message : 'Unable to load Design BOM workspace.';
-        showToast(meta.lastError, 'error');
-        return;
-      }
-      meta.lastError = '';
-      meta.lastSuccessAt = Date.now();
-      DesignBomState.data = res.data;
-      if (AppState.currentView === 'design-bom') renderDesignBomView();
-    })
-    .withFailureHandler(function(err) {
-      meta.inFlight = false;
-      meta.lastError = (err && err.message) ? err.message : 'Error loading Design BOM.';
-      showToast(meta.lastError, 'error');
-    })
-    .api_getDesignBomWorkspace(AppState.sessionToken);
-}
-
-function addDesignBomDraftRow() {
-  DesignBomState.draftRows.push({
-    mouldNo: '',
-    itemNo: String(DesignBomState.draftRows.length + 1),
-    description: '',
-    quantity: 1,
-    uom: "No's",
-    material: '',
-    remarks: ''
-  });
-  renderDesignBomView();
-}
-
-function removeDesignBomDraftRow(idx) {
-  if (DesignBomState.draftRows.length <= 1) return;
-  DesignBomState.draftRows.splice(idx, 1);
-  renderDesignBomView();
-}
-
-function onDesignBomDraftFieldChange(idx, field, value) {
-  if (!DesignBomState.draftRows[idx]) return;
-  DesignBomState.draftRows[idx][field] = (field === 'quantity') ? Number(value) : value;
-}
-
-function handleDesignBomFileSelect(inputEl) {
-  if (!inputEl || !inputEl.files || !inputEl.files[0]) return;
-  var file = inputEl.files[0];
-  var nameLower = String(file.name || '').toLowerCase();
-  var mouldNoEl = document.getElementById('dbom-hdr-mould');
-  var projEl = document.getElementById('dbom-hdr-project');
-  var statusEl = document.getElementById('dbom-upload-status');
-  if (statusEl) statusEl.textContent = 'Reading ' + file.name + '…';
-
-  var reader = new FileReader();
-  if (nameLower.slice(-4) === '.csv') {
-    reader.onload = function(ev) {
-      submitDesignBomPayloadUi({
-        fileType: 'csv',
-        fileName: file.name,
-        csvText: String(ev.target.result || ''),
-        mouldNo: mouldNoEl ? mouldNoEl.value : '',
-        projectName: projEl ? projEl.value : ''
-      });
-    };
-    reader.readAsText(file);
-  } else if (nameLower.slice(-5) === '.xlsx') {
-    reader.onload = function(ev) {
-      var dataUrl = String(ev.target.result || '');
-      var b64 = dataUrl.indexOf(',') !== -1 ? dataUrl.split(',')[1] : dataUrl;
-      submitDesignBomPayloadUi({
-        fileType: 'xlsx',
-        fileName: file.name,
-        fileBase64: b64,
-        mouldNo: mouldNoEl ? mouldNoEl.value : '',
-        projectName: projEl ? projEl.value : ''
-      });
-    };
-    reader.readAsDataURL(file);
-  } else {
-    showToast('Upload .csv or .xlsx BOM file (or enter BOM lines in the table below).', 'error');
-    if (statusEl) statusEl.textContent = 'Unsupported format — use .csv or .xlsx.';
-  }
-}
-
-function submitDesignBomManualUpload() {
-  var mouldNoEl = document.getElementById('dbom-hdr-mould');
-  var projEl = document.getElementById('dbom-hdr-project');
-  var cleanRows = DesignBomState.draftRows.filter(function(r) {
-    return r && String(r.description || '').trim().length > 0;
-  });
-  if (cleanRows.length === 0) {
-    showToast('Enter at least one BOM line description.', 'error');
-    return;
-  }
-  submitDesignBomPayloadUi({
-    mouldNo: mouldNoEl ? mouldNoEl.value : '',
-    projectName: projEl ? projEl.value : '',
-    rows: cleanRows
-  });
-}
-
-function submitDesignBomPayloadUi(payload) {
-  var statusEl = document.getElementById('dbom-upload-status');
-  if (statusEl) statusEl.textContent = 'Uploading Design BOM to workbook…';
-  google.script.run
-    .withSuccessHandler(function(res) {
-      if (!res || !res.ok) {
-        var msg = (res && res.error) ? res.error.message : 'Design BOM upload failed.';
-        if (statusEl) statusEl.textContent = msg;
-        showToast(msg, 'error');
-        return;
-      }
-      if (statusEl) statusEl.textContent = res.message || 'Design BOM uploaded.';
-      showToast(res.message || 'Design BOM uploaded.', 'success');
-      DesignBomState.draftRows = [{ mouldNo: '', itemNo: '1', description: '', quantity: 1, uom: "No's", material: '', remarks: '' }];
-      loadDesignBomView();
-    })
-    .withFailureHandler(function(err) {
-      var msg = (err && err.message) ? err.message : 'BOM upload error.';
-      if (statusEl) statusEl.textContent = msg;
-      showToast(msg, 'error');
-    })
-    .api_uploadDesignBom(payload, AppState.sessionToken);
-}
-
-function toggleDesignBomSelectItem(stableKey, checked) {
-  if (!stableKey) return;
-  if (checked) DesignBomState.selectedKeys[stableKey] = true;
-  else delete DesignBomState.selectedKeys[stableKey];
-}
-
-function createPoFromSelectedDesignBom() {
-  var keys = Object.keys(DesignBomState.selectedKeys);
-  if (keys.length === 0) {
-    showToast('Select at least one BOM item checkbox to create a Purchase Order.', 'error');
-    return;
-  }
-  PurchaseOrdersState.prefillBomKeys = keys.slice();
-  PurchaseOrdersState.activeTab = 'create';
-  navigateToPurchaseOrdersView();
-}
-
-function renderDesignBomView() {
-  var container = document.getElementById('design-bom-content');
-  if (!container) return;
-  var data = DesignBomState.data || { items: [], batches: [] };
-  var items = Array.isArray(data.items) ? data.items : [];
-  var h = '';
-
-  h += '<div class="view-header">';
-  h += '  <div><div class="landing-badge" style="margin-bottom:8px;">Design → Purchase Handoff</div>';
-  h += '  <h1 class="view-header-title">Design <span>BOM Upload</span></h1>';
-  h += '  <p class="view-header-desc">Upload mould Bills of Materials (.csv / .xlsx) or enter structured BOM line items. Uploaded items flow directly into BOM Items for PO creation without duplicating BOM entry.</p></div>';
-  h += '  <div class="view-header-actions">';
-  if (canUserAccessPurchaseOrders()) {
-    h += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('dbom-create-po') + '>Create PO from Selected BOM Items →</button>';
-  }
-  h += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('load-design-bom') + '>↻ Refresh</button>';
-  h += '  </div></div>';
-
-  h += '<div class="bom-section-card" style="padding:16px;margin-bottom:16px;">';
-  h += '  <h3 style="margin:0 0 10px 0;font-size:15px;color:var(--navy);">Upload BOM File (.csv / .xlsx) or Enter Line Items</h3>';
-  h += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:10px;margin-bottom:12px;">';
-  h += '    <div><label style="font-size:11.5px;font-weight:700;">Default Mould Number</label><input id="dbom-hdr-mould" class="form-control" placeholder="e.g. 3262"></div>';
-  h += '    <div><label style="font-size:11.5px;font-weight:700;">Project / Customer Name</label><input id="dbom-hdr-project" class="form-control" placeholder="e.g. Garnish Floor Console"></div>';
-  h += '    <div><label style="font-size:11.5px;font-weight:700;">Upload CSV / XLSX BOM</label><input id="dbom-file-input" type="file" accept=".csv,.xlsx" class="form-control" ' + ktplDataEventAttrs('change', 'dbom-file-select') + '></div>';
-  h += '  </div>';
-  h += '  <div id="dbom-upload-status" style="font-size:12px;color:var(--primary);font-weight:600;margin-bottom:10px;"></div>';
-
-  h += '  <table class="data-table" style="font-size:12px;margin-bottom:10px;"><thead><tr><th>Mould No *</th><th>Item No</th><th>Description *</th><th>Qty *</th><th>UOM</th><th>Material</th><th>Remarks</th><th></th></tr></thead><tbody>';
-  DesignBomState.draftRows.forEach(function(r, idx) {
-    h += '<tr>';
-    h += '  <td><input class="form-control" value="' + escapeHtml(r.mouldNo) + '" placeholder="3262" ' + ktplDataEventAttrs('input', 'dbom-draft-field', idx, 'mouldNo') + '></td>';
-    h += '  <td><input class="form-control" style="width:70px;" value="' + escapeHtml(r.itemNo) + '" ' + ktplDataEventAttrs('input', 'dbom-draft-field', idx, 'itemNo') + '></td>';
-    h += '  <td><input class="form-control" value="' + escapeHtml(r.description) + '" placeholder="Mould Base / Steel / Component" ' + ktplDataEventAttrs('input', 'dbom-draft-field', idx, 'description') + '></td>';
-    h += '  <td><input type="number" step="0.01" min="0.01" class="form-control" style="width:82px;" value="' + escapeHtml(String(r.quantity)) + '" ' + ktplDataEventAttrs('input', 'dbom-draft-field', idx, 'quantity') + '></td>';
-    h += '  <td><input class="form-control" style="width:82px;" value="' + escapeHtml(r.uom) + '" ' + ktplDataEventAttrs('input', 'dbom-draft-field', idx, 'uom') + '></td>';
-    h += '  <td><input class="form-control" value="' + escapeHtml(r.material) + '" placeholder="P20 / H13" ' + ktplDataEventAttrs('input', 'dbom-draft-field', idx, 'material') + '></td>';
-    h += '  <td><input class="form-control" value="' + escapeHtml(r.remarks) + '" ' + ktplDataEventAttrs('input', 'dbom-draft-field', idx, 'remarks') + '></td>';
-    h += '  <td><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('dbom-remove-row', idx) + '>✕</button></td>';
-    h += '</tr>';
-  });
-  h += '  </tbody></table>';
-  h += '  <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;">';
-  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('dbom-add-row') + '>+ Add BOM Line</button>';
-  h += '    <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('dbom-submit-manual') + '>Upload Entered BOM Items</button>';
-  h += '  </div></div>';
-
-  h += '<div class="bom-section-card" style="padding:16px;">';
-  h += '  <h3 style="margin:0 0 10px 0;font-size:15px;color:var(--navy);">Uploaded &amp; Workbook BOM Items (' + items.length + ')</h3>';
-  if (items.length === 0) {
-    h += '  <div class="empty-state-box"><div class="empty-state-title">No BOM items uploaded yet</div><div class="empty-state-desc">Upload a CSV/XLSX BOM or add rows above to make BOM items available for Purchase Order creation.</div></div>';
-  } else {
-    h += '  <div class="table-responsive"><table class="data-table" style="font-size:12px;"><thead><tr><th>Select</th><th>Mould No</th><th>Item No</th><th>Description</th><th>Qty</th><th>UOM</th><th>Material</th><th>Batch / Key</th><th>Uploaded By</th></tr></thead><tbody>';
-    items.slice().reverse().slice(0, 120).forEach(function(it) {
-      var chk = Boolean(DesignBomState.selectedKeys[it.stableKey]);
-      h += '<tr>';
-      h += '  <td><input type="checkbox"' + (chk ? ' checked' : '') + ' ' + ktplDataEventAttrs('change', 'dbom-select-item', it.stableKey) + '></td>';
-      h += '  <td><strong>' + escapeHtml(it.mouldNo || it.jobNumber || '—') + '</strong></td>';
-      h += '  <td>' + escapeHtml(it.itemNo || '—') + '</td>';
-      h += '  <td>' + escapeHtml(it.description || '') + '</td>';
-      h += '  <td>' + escapeHtml(String(it.quantity || 0)) + '</td>';
-      h += '  <td>' + escapeHtml(it.uom || "No's") + '</td>';
-      h += '  <td>' + escapeHtml(it.material || '—') + '</td>';
-      h += '  <td style="font-family:var(--font-mono);font-size:11px;">' + escapeHtml(it.stableKey) + '</td>';
-      h += '  <td>' + escapeHtml(it.uploadedBy || 'Workbook') + '</td>';
-      h += '</tr>';
-    });
-    h += '  </tbody></table></div>';
-  }
-  h += '</div>';
-  container.innerHTML = h;
-}
-
 // ─── Purchase Orders Workspace, KTPL Preview/PDF, Workflow & Supplier Master ─
 
 var PurchaseOrdersState = {
   data: null,
   poById: {},
   activeTab: 'dashboard', // 'dashboard' | 'create' | 'suppliers'
-  prefillBomKeys: [],
   supplierFilter: '',
   filters: {
     poNumber: '',
@@ -12679,10 +12415,6 @@ function loadPurchaseOrdersView() {
       if (!PurchaseOrdersState.draft) {
         PurchaseOrdersState.draft = createFreshPoDraft(null);
       }
-      if (Array.isArray(PurchaseOrdersState.prefillBomKeys) && PurchaseOrdersState.prefillBomKeys.length > 0) {
-        applyBomKeysToPoDraft(PurchaseOrdersState.prefillBomKeys);
-        PurchaseOrdersState.prefillBomKeys = [];
-      }
       if (AppState.currentView === 'purchase-orders') renderPurchaseOrdersWorkspace();
     })
     .withFailureHandler(function(err) {
@@ -12691,35 +12423,6 @@ function loadPurchaseOrdersView() {
       showToast(meta.lastError, 'error');
     })
     .api_getPurchaseOrdersWorkspace(AppState.sessionToken);
-}
-
-function applyBomKeysToPoDraft(keys) {
-  if (!PurchaseOrdersState.data || !PurchaseOrdersState.data.catalogs) return;
-  var bomItems = PurchaseOrdersState.data.catalogs.bomItems || [];
-  var byKey = {};
-  bomItems.forEach(function(bi) { if (bi && bi.stableKey) byKey[bi.stableKey] = bi; });
-  var lines = [];
-  keys.forEach(function(k) {
-    var bi = byKey[k];
-    if (!bi) return;
-    lines.push({
-      bomStableKey: bi.stableKey,
-      bomBatchId: bi.batchId || '',
-      mouldNo: bi.mouldNo || bi.jobNumber || '',
-      partNumber: bi.partNumber || '',
-      description: bi.description || '',
-      poQty: Number(bi.quantity) || 1,
-      uom: bi.uom || "No's",
-      unitPrice: 0,
-      remarks: bi.remarks || '',
-      hasExistingPo: (bi.poAllocatedQty || 0) > 0,
-      linkedPoNumbers: bi.linkedPoNumbers || []
-    });
-  });
-  if (lines.length > 0) {
-    PurchaseOrdersState.draft = createFreshPoDraft(null);
-    PurchaseOrdersState.draft.lines = lines;
-  }
 }
 
 function formatPoAmountInWordsClient(amt) {
@@ -12840,19 +12543,23 @@ function addBomItemToPoDraft(stableKey) {
   if (cur.length === 1 && !cur[0].description && !cur[0].bomStableKey) {
     cur = [];
   }
+  var qtyNum = (item.quantity !== null && item.quantity !== undefined && item.quantity !== '' && Number(item.quantity) > 0) ? Number(item.quantity) : '';
   cur.push({
     bomStableKey: item.stableKey,
     bomBatchId: item.batchId || '',
     mouldNo: item.mouldNo || item.jobNumber || '',
     partNumber: item.partNumber || '',
     description: item.description || '',
-    poQty: Number(item.quantity) || 1,
+    poQty: qtyNum,
     uom: item.uom || "No's",
     unitPrice: 0,
     remarks: item.remarks || '',
     hasExistingPo: (item.poAllocatedQty || 0) > 0,
     linkedPoNumbers: item.linkedPoNumbers || []
   });
+  if (qtyNum === '') {
+    showToast('Source BOM QTY is blank for P No. ' + (item.itemNo || item.description) + '; please enter PO Quantity explicitly.', 'warning');
+  }
   PurchaseOrdersState.draft.lines = cur;
   renderPurchaseOrdersWorkspace();
 }
@@ -13486,7 +13193,7 @@ function renderPurchaseOrdersWorkspace() {
   var h = '';
   h += '<div class="view-header"><div><div class="landing-badge" style="margin-bottom:8px;">BOM → PO → Approvals → Purchase Bills</div>';
   h += '<h1 class="view-header-title">Purchase Order <span>Management</span></h1>';
-  h += '<p class="view-header-desc">Create KTPL Purchase Orders from Design BOMs or Approved PRs, route through Finance → Plant Head → Directors approvals, and auto-link issued POs into Purchase Bills.</p></div>';
+  h += '<p class="view-header-desc">Create KTPL Purchase Orders from BOM &amp; Costing items or Approved PRs, route through Finance → Plant Head → Directors approvals, and auto-link issued POs into Purchase Bills.</p></div>';
   h += '<div class="view-header-actions">';
   if (caps.canCreatePo) {
     h += '<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-new-draft') + '>+ New Purchase Order</button>';
@@ -13578,9 +13285,9 @@ function renderPurchaseOrdersWorkspace() {
     var hasDupLines = (d.lines || []).some(function(l) { return Boolean(l.hasExistingPo); });
 
     h += '<div class="bom-section-card" style="padding:16px;margin-bottom:14px;">';
-    h += '  <h3 style="margin:0 0 10px 0;font-size:15px;color:var(--navy);">1. Pull From Design BOM or Approved Purchase Request</h3>';
+    h += '  <h3 style="margin:0 0 10px 0;font-size:15px;color:var(--navy);">1. Pull From BOM &amp; Costing or Approved Purchase Request</h3>';
     h += '  <div class="admin-form-grid" style="grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">';
-    h += '    <div><label style="font-size:11.5px;font-weight:700;">Add BOM Item to PO</label><select id="po-bom-picker" class="form-control" ' + ktplDataEventAttrs('change', 'po-add-bom-item') + '><option value="">-- Select uploaded Design BOM item --</option>' + bomList.map(function(b) { var tag = (b.poAllocatedQty > 0) ? (' [ALREADY ORDERED: ' + (b.linkedPoNumbers || []).join(', ') + ']') : ''; return '<option value="' + escapeHtml(b.stableKey) + '">' + escapeHtml('Mould ' + (b.mouldNo || b.jobNumber || '—') + ' | ' + b.description + ' (' + b.quantity + ' ' + b.uom + ')' + tag) + '</option>'; }).join('') + '</select></div>';
+    h += '    <div><label style="font-size:11.5px;font-weight:700;">Add BOM Item to PO</label><select id="po-bom-picker" class="form-control" ' + ktplDataEventAttrs('change', 'po-add-bom-item') + '><option value="">-- Select BOM &amp; Costing item --</option>' + bomList.map(function(b) { var qLbl = (b.qtyRaw ? b.qtyRaw : (b.quantity !== null && b.quantity !== undefined ? String(b.quantity) : 'Blank Qty')); var tag = (b.poAllocatedQty > 0) ? (' [ALREADY ORDERED: ' + (b.linkedPoNumbers || []).join(', ') + ']') : ''; return '<option value="' + escapeHtml(b.stableKey) + '">' + escapeHtml('Job ' + (b.mouldNo || b.jobNumber || '—') + ' | P No. ' + (b.itemNo || '—') + ' | ' + b.description + ' (' + qLbl + (b.finishedSize ? (' · ' + b.finishedSize) : '') + ')' + tag) + '</option>'; }).join('') + '</select></div>';
     h += '    <div><label style="font-size:11.5px;font-weight:700;">Link Approved Purchase Request (PR)</label><select class="form-control" ' + ktplDataEventAttrs('change', 'po-draft-field', 'prId') + '><option value="">-- Optional PR Link --</option>' + prs.map(function(r) { return '<option value="' + escapeHtml(r.prId) + '"' + (d.prId === r.prId ? ' selected' : '') + '>' + escapeHtml(r.prId + ' — ' + r.itemTitle + ' (' + r.department + ')') + '</option>'; }).join('') + '</select></div>';
     h += '  </div>';
     if (hasDupLines) {
@@ -13722,15 +13429,10 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'nav-default-home': navigateToDefaultHome(); break;
       case 'nav-overview': navigateToOverview(); break;
       case 'nav-mould-costing': navigateToMouldCostingView(); break;
-      case 'nav-design-bom': navigateToDesignBomView(); break;
       case 'nav-bom-costing': navigateToBomCostingView(); break;
       case 'nav-purchase-orders': navigateToPurchaseOrdersView(); break;
       case 'nav-purchase-bills': navigateToPurchaseBillsView(); break;
-      case 'load-design-bom': loadDesignBomView(); break;
-      case 'dbom-add-row': addDesignBomDraftRow(); break;
-      case 'dbom-remove-row': removeDesignBomDraftRow(Number(a0)); break;
-      case 'dbom-submit-manual': submitDesignBomManualUpload(); break;
-      case 'dbom-create-po': createPoFromSelectedDesignBom(); break;
+      case 'bom-migrate-3283': confirmMigrateBom3283Ui(); break;
       case 'load-po-view': loadPurchaseOrdersView(); break;
       case 'po-set-tab': PurchaseOrdersState.activeTab = a0 || 'dashboard'; renderPurchaseOrdersWorkspace(); break;
       case 'po-new-draft': PurchaseOrdersState.draft = createFreshPoDraft(null); PurchaseOrdersState.activeTab = 'create'; renderPurchaseOrdersWorkspace(); break;
@@ -13793,7 +13495,6 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'confirm-project-import': confirmProjectImport(); break;
       case 'load-bom-view': loadBomCostingView(); break;
       case 'open-add-bom-val': openAddBomValidationOptionModal(); break;
-      case 'filter-bom-review-only': filterBomReviewOnly(); break;
       case 'reset-bom-filters': resetBomFilters(); break;
       case 'load-pb-view': loadPurchaseBillsView(); break;
       case 'open-pb-import': openPurchaseBillImportModal(); break;
@@ -13949,8 +13650,6 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'fa-filter': onFinanceApprovalFilterChange(); break;
       case 'toggle-pb-import-row': toggleImportRowSelection(Number(a0), el.checked); break;
       case 'pbf-poline-calc': recalcPbPoLinesAndBase(); break;
-      case 'dbom-file-select': handleDesignBomFileSelect(el); break;
-      case 'dbom-select-item': toggleDesignBomSelectItem(a0, el.checked); break;
       case 'po-filter': onPoFilterChanged(); break;
       case 'po-add-bom-item': addBomItemToPoDraft(el.value); el.value = ''; break;
       case 'po-draft-field': onPoDraftFieldChanged(a0, el.value); break;
@@ -13983,7 +13682,6 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'pr-item-field': onPrItemFieldChange(Number(a0), a1, el.value); break;
       case 'pr-item-qty': onPrItemQtyInput(Number(a0), el); break;
       case 'pbf-poline-calc': recalcPbPoLinesAndBase(); break;
-      case 'dbom-draft-field': onDesignBomDraftFieldChange(Number(a0), a1, el.value); break;
       case 'po-filter': onPoFilterChanged(); break;
       case 'po-draft-field': onPoDraftFieldChanged(a0, el.value); break;
       case 'po-line-field': onPoLineFieldChange(Number(a0), a1, el.value); break;
