@@ -2666,7 +2666,7 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
   } else {
     html += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line);">';
     html += '    <div style="font-size:14px;font-weight:700;color:var(--navy);">Sales Project Tracker Mirror (Read-Only)</div>';
-    html += '    <span style="font-size:11.5px;color:var(--primary);font-weight:600;background:var(--surface-low);border:1px solid var(--primary-border);padding:3px 10px;border-radius:999px;">Terms: ' + escapeHtml(ECN_FIXED_TERMS_TEXT) + '</span>';
+    html += '    <span style="font-size:11.5px;color:var(--primary);font-weight:600;background:var(--surface-low);border:1px solid var(--primary-border);padding:3px 10px;border-radius:999px;">Remark: ' + escapeHtml(ECN_FIXED_TERMS_TEXT) + '</span>';
     html += '  </div>';
   }
 
@@ -2696,15 +2696,13 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
   html += '    <th style="text-align:center;">Balance %</th>';
   html += '    <th style="text-align:center;">Period</th>';
   html += '    <th style="text-align:center;">Remark</th>';
-  if (isEcn) {
-    html += '    <th style="text-align:center;">Terms</th>';
-  } else {
+  if (!isEcn) {
     html += '    <th aria-label="Edit"></th>';
   }
   html += '  </tr></thead><tbody>';
 
   if (filteredRows.length === 0) {
-    html += '<tr><td colspan="15" style="padding:24px;text-align:center;color:var(--slate);">' + (allRows.length === 0 ? 'No project rows yet.' + (isEcn ? '' : ' Click <strong>+ Create Project</strong> or <strong>Upload Excel / CSV / PDF</strong>.') : 'No project rows match the selected filters.') + '</td></tr>';
+    html += '<tr><td colspan="' + (isEcn ? 14 : 15) + '" style="padding:24px;text-align:center;color:var(--slate);">' + (allRows.length === 0 ? 'No project rows yet.' + (isEcn ? '' : ' Click <strong>+ Create Project</strong> or <strong>Upload Excel / CSV / PDF</strong>.') : 'No project rows match the selected filters.') + '</td></tr>';
   } else {
     filteredRows.forEach(function(r) {
       var advP = r.advancePct || '40%';
@@ -2729,10 +2727,10 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
       html += '  <td style="text-align:center;font-family:var(--font-mono);font-weight:700;">' + escapeHtml(r.receivedInAdvancePct) + '</td>';
       html += '  <td style="text-align:center;font-family:var(--font-mono);font-weight:700;">' + escapeHtml(r.balancePct) + '</td>';
       html += '  <td style="text-align:center;white-space:nowrap;font-size:12px;" title="' + escapeHtml(r.period || '') + '"><div style="font-weight:600;color:var(--ink);">' + escapeHtml(rowShortDate) + '</div>' + (rowFyLabel ? '<div style="font-size:10.5px;color:var(--slate);">' + escapeHtml(rowFyLabel) + '</div>' : '') + '</td>';
-      html += '  <td style="text-align:center;white-space:nowrap;"><button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;font-family:var(--font-mono);" title="' + escapeHtml(r.remark || '') + '" ' + ktplDataActionAttrs('open-sales-tracker-remark', r.trackerId) + '>' + escapeHtml(remarkSummary) + ' · View</button></td>';
       if (isEcn) {
         html += '  <td style="text-align:center;min-width:250px;font-size:12px;color:var(--navy);font-weight:500;">' + escapeHtml(ECN_FIXED_TERMS_TEXT) + '</td>';
       } else {
+        html += '  <td style="text-align:center;white-space:nowrap;"><button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;font-family:var(--font-mono);" title="' + escapeHtml(r.remark || '') + '" ' + ktplDataActionAttrs('open-sales-tracker-remark', r.trackerId) + '>' + escapeHtml(remarkSummary) + ' · View</button></td>';
         html += '  <td style="text-align:right;white-space:nowrap;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-sales-tracker', r.trackerId) + '>Edit</button></td>';
       }
       html += '</tr>';
@@ -3987,7 +3985,6 @@ function buildSalesTrackerExportMatrix(summary, cfg) {
     'Period',
     'Remark'
   ];
-  if (isEcn) headers.push('Terms');
   var rows = [headers];
   summary.rows.forEach(function(r, idx) {
     var meta = getSalesTrackerStatusMeta_(r);
@@ -4007,9 +4004,8 @@ function buildSalesTrackerExportMatrix(summary, cfg) {
       sanitizeSalesTrackerExportCell(r.receivedInAdvancePct || '0%'),
       sanitizeSalesTrackerExportCell(r.balancePct || '0%'),
       sanitizeSalesTrackerExportCell(r.period || formatSalesTrackerPeriodClient(r.projectDate) || ''),
-      sanitizeSalesTrackerExportCell(r.remark || '')
+      sanitizeSalesTrackerExportCell(isEcn ? ECN_FIXED_TERMS_TEXT : (r.remark || ''))
     ];
-    if (isEcn) rowArr.push(sanitizeSalesTrackerExportCell(ECN_FIXED_TERMS_TEXT));
     rows.push(rowArr);
   });
   var totPct = summary.totalMouldCost > 0 ? computeSalesTrackerPctClient(summary.totalMouldCost, summary.totalReceivedCost) : '0%';
@@ -4032,7 +4028,6 @@ function buildSalesTrackerExportMatrix(summary, cfg) {
     sanitizeSalesTrackerExportCell(summary.bounds.label),
     ''
   ];
-  if (isEcn) totRow.push('');
   rows.push(totRow);
   return rows;
 }
@@ -4073,7 +4068,6 @@ function buildSalesTrackerCsvText(summary, cfg) {
     'Period',
     'Remark'
   ];
-  if (meta.isEcn) matrix[0].push('Terms');
 
   var escCsv = function(v) {
     var s = String(v === null || v === undefined ? '' : v);
@@ -4248,7 +4242,7 @@ function buildKtplStyledXlsxBytes(summary, cfg, logoAsset) {
   var isEcn = meta.isEcn;
   var logoBytes = (logoAsset && logoAsset.base64) ? decodeBase64ToUint8Array_(logoAsset.base64) : null;
   var hasLogo = Boolean(logoBytes && logoBytes.length > 0);
-  var totalCols = isEcn ? 17 : 16;
+  var totalCols = 16;
   var lastCol = xlsxColLetters_(totalCols - 1);
 
   // Stylesheet indices (fills 0=none, 1=gray125 mandatory in OOXML):
@@ -4345,8 +4339,7 @@ function buildKtplStyledXlsxBytes(summary, cfg, logoAsset) {
       '</cellXfs>' +
     '</styleSheet>';
 
-  var colWidths = [7, 17, 13, 28, 8, 16, 14, 16, 16, 22, 15, 16, 13, 11, 24, 34];
-  if (isEcn) colWidths.push(44);
+  var colWidths = [7, 17, 13, 28, 8, 16, 14, 16, 16, 22, 15, 16, 13, 11, 24, isEcn ? 44 : 34];
   var colsXml = '<cols>' + colWidths.map(function(w, i) {
     return '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>';
   }).join('') + '</cols>';
@@ -4394,7 +4387,7 @@ function buildKtplStyledXlsxBytes(summary, cfg, logoAsset) {
 
   // Row 3: Mint Period & Policy Strip
   var policyNote = isEcn
-    ? ('Period: ' + summary.bounds.label + '   |   Terms (All Rows): ' + ECN_FIXED_TERMS_TEXT)
+    ? ('Period: ' + summary.bounds.label + '   |   Remark / Terms (All Rows): ' + ECN_FIXED_TERMS_TEXT)
     : ('Period: ' + summary.bounds.label + '   |   Signs & Marks: ✓ Paid / Closed   ● Partial Payment   ◆ Active / Open   ! Hold');
   rowsXml.push('<row r="3" ht="22" customHeight="1">' + fillSpanRow(3, 3, 0, totalCols - 1, policyNote) + '</row>');
   merges.push('A3:' + lastCol + '3');
@@ -4431,7 +4424,7 @@ function buildKtplStyledXlsxBytes(summary, cfg, logoAsset) {
       if (cIdx === 5 || cIdx === 7 || cIdx === 8) return xmlCell(rowIdx, cIdx, val, isOdd ? 13 : 12, true);
       if (cIdx === 11) return xmlCell(rowIdx, cIdx, val, stMeta.xlsxStyleIdx, false);
       if (cIdx === 12 || cIdx === 13 || cIdx === 14) return xmlCell(rowIdx, cIdx, val, isOdd ? 15 : 14, false);
-      if (isEcn && cIdx === 16) return xmlCell(rowIdx, cIdx, val, 19, false);
+      if (isEcn && cIdx === 15) return xmlCell(rowIdx, cIdx, val, 19, false);
       return xmlCell(rowIdx, cIdx, val, isOdd ? 7 : 6, false);
     });
     rowsXml.push('<row r="' + rowIdx + '" ht="' + (isEcn ? 30 : 22) + '" customHeight="1">' + cells.join('') + '</row>');
@@ -4785,7 +4778,7 @@ function executeSalesTrackerDownload() {
       doc.setTextColor(12, 97, 34);
       doc.text(
         isEcn
-          ? ('ECN TERMS (APPLIED TO ALL ROWS): ' + ECN_FIXED_TERMS_TEXT)
+          ? ('ECN REMARK (APPLIED TO ALL ROWS): ' + ECN_FIXED_TERMS_TEXT)
           : 'STATUS MARKS GUIDE:   [Green Check] Paid / Completed     [Amber Ring] Partial Payment     [Blue Dot] Open / Active     [Red !] On Hold',
         margin + 21,
         stripY + 11.5
@@ -4805,42 +4798,23 @@ function executeSalesTrackerDownload() {
       return cy + 26;
     };
 
-    var cols = isEcn
-      ? [
-          { title: '#', w: 18, align: 'center' },
-          { title: 'Customer', w: 46, align: 'left' },
-          { title: 'Tool', w: 32, align: 'center' },
-          { title: 'Project Name', w: 78, align: 'left' },
-          { title: 'Qty', w: 20, align: 'center' },
-          { title: 'Mould Cost', w: 48, align: 'right' },
-          { title: 'Mould St', w: 40, align: 'center' },
-          { title: 'Received', w: 48, align: 'right' },
-          { title: 'Pending', w: 48, align: 'right' },
-          { title: 'Adv Progress', w: 54, align: 'left' },
-          { title: 'Status Sign', w: 50, align: 'center' },
-          { title: 'Rec%', w: 26, align: 'center' },
-          { title: 'Bal%', w: 26, align: 'center' },
-          { title: 'Period', w: 64, align: 'center' },
-          { title: 'Remark', w: 94, align: 'left' },
-          { title: 'Terms', w: 110, align: 'center' }
-        ]
-      : [
-          { title: '#', w: 20, align: 'center' },
-          { title: 'Customer', w: 54, align: 'left' },
-          { title: 'Tool', w: 34, align: 'center' },
-          { title: 'Project Name', w: 98, align: 'left' },
-          { title: 'Qty', w: 22, align: 'center' },
-          { title: 'Mould Cost', w: 54, align: 'right' },
-          { title: 'Mould St', w: 46, align: 'center' },
-          { title: 'Received', w: 54, align: 'right' },
-          { title: 'Pending', w: 54, align: 'right' },
-          { title: 'Adv Progress', w: 64, align: 'left' },
-          { title: 'Status Sign', w: 54, align: 'center' },
-          { title: 'Rec%', w: 30, align: 'center' },
-          { title: 'Bal%', w: 30, align: 'center' },
-          { title: 'Period', w: 76, align: 'center' },
-          { title: 'Remark Breakdown', w: 112, align: 'left' }
-        ];
+    var cols = [
+      { title: '#', w: 18, align: 'center' },
+      { title: 'Customer', w: 50, align: 'left' },
+      { title: 'Tool', w: 34, align: 'center' },
+      { title: 'Project Name', w: 92, align: 'left' },
+      { title: 'Qty', w: 22, align: 'center' },
+      { title: 'Mould Cost', w: 52, align: 'right' },
+      { title: 'Mould St', w: 44, align: 'center' },
+      { title: 'Received', w: 52, align: 'right' },
+      { title: 'Pending', w: 52, align: 'right' },
+      { title: 'Adv Progress', w: 60, align: 'left' },
+      { title: 'Status Sign', w: 52, align: 'center' },
+      { title: 'Rec%', w: 28, align: 'center' },
+      { title: 'Bal%', w: 28, align: 'center' },
+      { title: 'Period', w: 70, align: 'center' },
+      { title: isEcn ? 'Remark' : 'Remark Breakdown', w: 148, align: isEcn ? 'center' : 'left' }
+    ];
 
     var drawTableHeader = function(startY) {
       doc.setFillColor(12, 97, 34);
@@ -4874,10 +4848,9 @@ function executeSalesTrackerDownload() {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(6.5);
       var projLines = splitCell(r.projectName || '', cols[3].w).slice(0, 3);
-      var remLines = splitCell(remShort, cols[14].w).slice(0, 3);
+      var remLines = splitCell(isEcn ? ECN_FIXED_TERMS_TEXT : remShort, cols[14].w).slice(0, 3);
       var perLines = splitCell(periodShort, cols[13].w).slice(0, 2);
-      var termsLines = isEcn ? splitCell(ECN_FIXED_TERMS_TEXT, cols[15].w).slice(0, 3) : [];
-      var maxLines = Math.max(1, projLines.length, remLines.length, perLines.length, termsLines.length);
+      var maxLines = Math.max(1, projLines.length, remLines.length, perLines.length);
       var rowH = Math.max(18, maxLines * 8.5 + 6);
 
       if (y + rowH > pageH - 34) {
@@ -4893,7 +4866,7 @@ function executeSalesTrackerDownload() {
       doc.rect(margin, y, usableW, rowH, 'F');
       if (isEcn) {
         doc.setFillColor(236, 254, 234);
-        doc.rect(margin + usableW - cols[15].w, y, cols[15].w, rowH, 'F');
+        doc.rect(margin + usableW - cols[14].w, y, cols[14].w, rowH, 'F');
       }
       doc.setDrawColor(226, 232, 240);
       if (typeof doc.setLineWidth === 'function') doc.setLineWidth(0.4);
@@ -4916,7 +4889,6 @@ function executeSalesTrackerDownload() {
         perLines,
         remLines
       ];
-      if (isEcn) cells.push(termsLines);
 
       var cx = margin;
       for (var ci = 0; ci < cols.length; ci++) {
@@ -4936,9 +4908,9 @@ function executeSalesTrackerDownload() {
           cx += col.w;
           continue;
         }
-        doc.setFont('helvetica', (isEcn && ci === 15) ? 'bold' : 'normal');
-        doc.setFontSize((isEcn && ci === 15) ? 6.1 : 6.4);
-        if (isEcn && ci === 15) doc.setTextColor(12, 97, 34);
+        doc.setFont('helvetica', (isEcn && ci === 14) ? 'bold' : 'normal');
+        doc.setFontSize((isEcn && ci === 14) ? 6.1 : 6.4);
+        if (isEcn && ci === 14) doc.setTextColor(12, 97, 34);
         else doc.setTextColor(30, 41, 59);
         var lines = cells[ci] || [''];
         var blockTop = y + (rowH - lines.length * 8) / 2 + 6;
