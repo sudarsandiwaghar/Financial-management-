@@ -2366,7 +2366,8 @@ var SalesTrackerState = {
     customerName: 'ALL',
     toolNumber: '',
     currentStatus: 'ALL',
-    financialYear: 'ALL'
+    financialYear: 'ALL',
+    month: 'ALL'
   },
   importPreview: null,
   importInclude: {},
@@ -2381,7 +2382,8 @@ var EcnTrackerState = {
     customerName: 'ALL',
     toolNumber: '',
     currentStatus: 'ALL',
-    financialYear: 'ALL'
+    financialYear: 'ALL',
+    month: 'ALL'
   }
 };
 
@@ -2478,6 +2480,34 @@ function getSalesTrackerAvailableFyList(rows) {
   return Object.keys(map).sort().reverse();
 }
 
+var SALES_TRACKER_MONTH_FILTER_OPTIONS = [
+  { val: '04', label: 'April' },
+  { val: '05', label: 'May' },
+  { val: '06', label: 'June' },
+  { val: '07', label: 'July' },
+  { val: '08', label: 'August' },
+  { val: '09', label: 'September' },
+  { val: '10', label: 'October' },
+  { val: '11', label: 'November' },
+  { val: '12', label: 'December' },
+  { val: '01', label: 'January' },
+  { val: '02', label: 'February' },
+  { val: '03', label: 'March' }
+];
+
+function getSalesTrackerRowMonthCode_(r) {
+  if (!r) return '';
+  var iso = parseSalesTrackerIsoClient(r.projectDate);
+  if (iso && iso.length >= 7) return iso.slice(5, 7);
+  var per = String(r.period || '');
+  for (var i = 0; i < SALES_TRACKER_MONTH_NAMES_CLIENT.length; i++) {
+    if (per.indexOf(' ' + SALES_TRACKER_MONTH_NAMES_CLIENT[i] + ' ') !== -1) {
+      return (i + 1 < 10 ? '0' : '') + (i + 1);
+    }
+  }
+  return '';
+}
+
 function applySalesTrackerFilters(rows, f) {
   rows = Array.isArray(rows) ? rows : [];
   f = f || SalesTrackerState.filters;
@@ -2485,6 +2515,7 @@ function applySalesTrackerFilters(rows, f) {
   var toolQ = String(f.toolNumber || '').toLowerCase().trim();
   var st = String(f.currentStatus || 'ALL');
   var fy = String(f.financialYear || 'ALL');
+  var mo = String(f.month || 'ALL');
   return rows.filter(function(r) {
     if (!r) return false;
     if (cust && cust !== 'ALL' && String(r.customerName || '') !== cust) return false;
@@ -2493,6 +2524,9 @@ function applySalesTrackerFilters(rows, f) {
     if (fy && fy !== 'ALL') {
       var rowFy = r.financialYear || getSalesTrackerFyForDateClient(r.projectDate);
       if (String(rowFy || '') !== fy) return false;
+    }
+    if (mo && mo !== 'ALL') {
+      if (getSalesTrackerRowMonthCode_(r) !== mo) return false;
     }
     return true;
   });
@@ -2506,10 +2540,12 @@ function onSalesTrackerFilterChange(scope) {
   var tEl = document.getElementById(prefix + '-filter-tool');
   var sEl = document.getElementById(prefix + '-filter-status');
   var fyEl = document.getElementById(prefix + '-filter-fy');
+  var moEl = document.getElementById(prefix + '-filter-month');
   stateObj.filters.customerName = cEl ? cEl.value : 'ALL';
   stateObj.filters.toolNumber = tEl ? tEl.value : '';
   stateObj.filters.currentStatus = sEl ? sEl.value : 'ALL';
   stateObj.filters.financialYear = fyEl ? fyEl.value : 'ALL';
+  stateObj.filters.month = moEl ? moEl.value : 'ALL';
   if (isEcn) renderEcnView(stateObj.data);
   else renderSalesProjectTracker(stateObj.data);
   var activeId = document.activeElement && document.activeElement.id;
@@ -2525,7 +2561,7 @@ function onSalesTrackerFilterChange(scope) {
 function resetSalesTrackerFilters(scope) {
   var isEcn = (scope === 'ecn');
   var stateObj = isEcn ? EcnTrackerState : SalesTrackerState;
-  stateObj.filters = { customerName: 'ALL', toolNumber: '', currentStatus: 'ALL', financialYear: 'ALL' };
+  stateObj.filters = { customerName: 'ALL', toolNumber: '', currentStatus: 'ALL', financialYear: 'ALL', month: 'ALL' };
   if (isEcn) renderEcnView(stateObj.data);
   else renderSalesProjectTracker(stateObj.data);
 }
@@ -2562,6 +2598,7 @@ function loadSalesProjectTracker() {
         return;
       }
       SalesTrackerState.data = res.data;
+      EcnTrackerState.data = res.data;
       SalesTrackerState.rows = Array.isArray(res.data.rows) ? res.data.rows : [];
       SalesTrackerState.rowById = {};
       SalesTrackerState.rows.forEach(function(r) {
@@ -2633,12 +2670,13 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
     html += '  </div>';
   }
 
-  // Filter options: Customer Name, Tool Number, Current Status, Financial Year (Apr-Mar)
+  // Filter options: Customer Name, Tool Number, Current Status, Financial Year (Apr-Mar), Month
   html += '  <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--surface-muted);">';
-  html += '    <div style="min-width:160px;"><label for="' + prefix + '-filter-customer" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Customer Name</label><select id="' + prefix + '-filter-customer" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Customers</option>' + customerList.map(function(c) { return '<option value="' + escapeHtml(c) + '"' + (f.customerName === c ? ' selected' : '') + '>' + escapeHtml(c) + '</option>'; }).join('') + '</select></div>';
-  html += '    <div style="min-width:150px;"><label for="' + prefix + '-filter-tool" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Tool Number</label><input id="' + prefix + '-filter-tool" type="text" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Filter tool no…" value="' + escapeHtml(f.toolNumber || '') + '" ' + ktplDataEventAttrs('input', filterAction) + '></div>';
-  html += '    <div style="min-width:150px;"><label for="' + prefix + '-filter-status" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Current Status</label><select id="' + prefix + '-filter-status" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Statuses</option>' + currentStatuses.map(function(s) { return '<option value="' + escapeHtml(s) + '"' + (f.currentStatus === s ? ' selected' : '') + '>' + escapeHtml(s) + '</option>'; }).join('') + '</select></div>';
-  html += '    <div style="min-width:150px;"><label for="' + prefix + '-filter-fy" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Period (Apr–Mar FY)</label><select id="' + prefix + '-filter-fy" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Periods</option>' + fyList.map(function(fy) { return '<option value="' + escapeHtml(fy) + '"' + (f.financialYear === fy ? ' selected' : '') + '>' + escapeHtml(fy) + '</option>'; }).join('') + '</select></div>';
+  html += '    <div style="min-width:150px;"><label for="' + prefix + '-filter-customer" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Customer Name</label><select id="' + prefix + '-filter-customer" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Customers</option>' + customerList.map(function(c) { return '<option value="' + escapeHtml(c) + '"' + (f.customerName === c ? ' selected' : '') + '>' + escapeHtml(c) + '</option>'; }).join('') + '</select></div>';
+  html += '    <div style="min-width:140px;"><label for="' + prefix + '-filter-tool" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Tool Number</label><input id="' + prefix + '-filter-tool" type="text" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Filter tool no…" value="' + escapeHtml(f.toolNumber || '') + '" ' + ktplDataEventAttrs('input', filterAction) + '></div>';
+  html += '    <div style="min-width:140px;"><label for="' + prefix + '-filter-status" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Current Status</label><select id="' + prefix + '-filter-status" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Statuses</option>' + currentStatuses.map(function(s) { return '<option value="' + escapeHtml(s) + '"' + (f.currentStatus === s ? ' selected' : '') + '>' + escapeHtml(s) + '</option>'; }).join('') + '</select></div>';
+  html += '    <div style="min-width:140px;"><label for="' + prefix + '-filter-fy" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Period (Apr–Mar FY)</label><select id="' + prefix + '-filter-fy" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Periods</option>' + fyList.map(function(fy) { return '<option value="' + escapeHtml(fy) + '"' + (f.financialYear === fy ? ' selected' : '') + '>' + escapeHtml(fy) + '</option>'; }).join('') + '</select></div>';
+  html += '    <div style="min-width:130px;"><label for="' + prefix + '-filter-month" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Month</label><select id="' + prefix + '-filter-month" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Months</option>' + SALES_TRACKER_MONTH_FILTER_OPTIONS.map(function(mo) { return '<option value="' + escapeHtml(mo.val) + '"' + (f.month === mo.val ? ' selected' : '') + '>' + escapeHtml(mo.label) + '</option>'; }).join('') + '</select></div>';
   html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs(resetAction) + '>Reset</button>';
   html += '    <span id="' + prefix + '-filter-count" style="font-size:12px;color:var(--slate);margin-left:auto;">Showing <strong>' + filteredRows.length + '</strong> of <strong>' + allRows.length + '</strong> rows</span>';
   html += '  </div>';
@@ -2778,6 +2816,7 @@ function loadEcnView() {
       AutoRefreshMeta.ecn.lastSuccessAt = Date.now();
       EcnTrackerState.data = res.data;
       SalesTrackerState.data = res.data;
+      EcnTrackerState.data = res.data;
       SalesTrackerState.rows = Array.isArray(res.data.rows) ? res.data.rows : [];
       SalesTrackerState.rowById = {};
       SalesTrackerState.rows.forEach(function(r) {
@@ -3283,6 +3322,11 @@ function submitSalesProjectTrackerForm() {
       if (SalesTrackerState.data) {
         SalesTrackerState.data.rows = SalesTrackerState.rows;
       }
+      if (EcnTrackerState.data) {
+        EcnTrackerState.data.rows = SalesTrackerState.rows;
+      } else {
+        EcnTrackerState.data = res.data;
+      }
       closeMouldModal();
       renderSalesProjectTracker(SalesTrackerState.data);
       showToast(res.message || 'Saved Sales Project Tracker row.', 'success');
@@ -3513,6 +3557,11 @@ function confirmSalesTrackerImportUi() {
       });
       if (SalesTrackerState.data) {
         SalesTrackerState.data.rows = SalesTrackerState.rows;
+      }
+      if (EcnTrackerState.data) {
+        EcnTrackerState.data.rows = SalesTrackerState.rows;
+      } else {
+        EcnTrackerState.data = res.data;
       }
       closeMouldModal();
       renderSalesProjectTracker(SalesTrackerState.data);
