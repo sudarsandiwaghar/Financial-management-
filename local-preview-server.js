@@ -25,6 +25,7 @@ const GS_LOAD_ORDER = [
   'BomCostingWorkbook.gs',
   'PurchaseSampleFixtures.gs',
   'PurchaseBills.gs',
+  'PurchaseOrders.gs',
   'SalesProjectTracker.gs',
   'FinanceAlerts.gs',
   'Reports.gs',

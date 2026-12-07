@@ -1198,5 +1198,87 @@ function api_getInfrastructureSecurityStatus(sessionToken) {
   }
 }
 
+// ─── Supplier Profiles & Purchase Order Management Endpoints ──────────────
+
+function api_saveSupplierProfile(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return saveSupplierProfileForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_saveSupplierProfile error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save supplier profile.');
+  }
+}
+
+function api_getDesignBomWorkspace(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getDesignBomUploadWorkspaceForUser(user);
+  } catch (e) {
+    Logger.log('API: api_getDesignBomWorkspace error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load Design BOM workspace.');
+  }
+}
+
+function api_uploadDesignBom(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return uploadDesignBomRowsForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_uploadDesignBom error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to upload Design BOM.');
+  }
+}
+
+function api_getPurchaseOrdersWorkspace(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getPurchaseOrdersWorkspaceData(user);
+  } catch (e) {
+    Logger.log('API: api_getPurchaseOrdersWorkspace error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load Purchase Orders workspace.');
+  }
+}
+
+function api_savePurchaseOrder(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return savePurchaseOrderForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_savePurchaseOrder error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save Purchase Order.');
+  }
+}
+
+function api_transitionPurchaseOrder(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return transitionPurchaseOrderForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_transitionPurchaseOrder error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to update Purchase Order status.');
+  }
+}
+
+function api_amendPurchaseOrder(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return amendPurchaseOrderForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_amendPurchaseOrder error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to amend Purchase Order.');
+  }
+}
+
+function api_reconcilePurchaseSyncQueue(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return reconcilePendingCrossWorkbookSyncs(user);
+  } catch (e) {
+    Logger.log('API: api_reconcilePurchaseSyncQueue error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to reconcile pending cross-workbook sync queue.');
+  }
+}
+
 
 

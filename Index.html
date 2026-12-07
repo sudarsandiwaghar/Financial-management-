@@ -474,10 +474,22 @@
           <span class="sidebar-link-text">Project Cost Control</span>
         </div>
 
+        <!-- Design Team BOM Upload Link -->
+        <div class="sidebar-link" id="nav-item-design-bom" style="display:none;" data-ktpl-action="nav-design-bom">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></span>
+          <span class="sidebar-link-text">Design BOM Upload</span>
+        </div>
+
         <!-- Finance-Only BOM & Costing Link -->
         <div class="sidebar-link" id="nav-item-bom-costing" style="display:none;" data-ktpl-action="nav-bom-costing">
           <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h6"/></svg></span>
           <span class="sidebar-link-text">BOM &amp; Costing</span>
+        </div>
+
+        <!-- Purchase Orders Link -->
+        <div class="sidebar-link" id="nav-item-purchase-orders" style="display:none;" data-ktpl-action="nav-purchase-orders">
+          <span class="sidebar-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:18px;height:18px;"><path d="M9 12h6M9 16h6M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg></span>
+          <span class="sidebar-link-text">Purchase Orders</span>
         </div>
 
         <!-- Finance-Only Purchase Bills & PR Link -->
@@ -760,6 +772,18 @@
         </section>
 
         <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 3D-0: DESIGN TEAM BOM UPLOAD & PO HANDOFF
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-design-bom" class="landing-view" style="display:none;">
+          <div id="design-bom-content">
+            <div class="view-loading-box">
+              <div class="view-loading-spinner"></div>
+              <span>Loading Design BOM workspace…</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══════════════════════════════════════════════════════════════════
              VIEW 3D: FINANCE-ONLY BOM & COSTING CONTROL WORKSPACE
              ══════════════════════════════════════════════════════════════════ -->
         <section id="view-bom-costing" class="landing-view" style="display:none;">
@@ -767,6 +791,18 @@
             <div class="view-loading-box">
               <div class="view-loading-spinner"></div>
               <span>Loading BOM workbook items, validation lists, and costing metrics…</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══════════════════════════════════════════════════════════════════
+             VIEW 3D-2: PURCHASE ORDERS MANAGEMENT & APPROVAL DASHBOARD
+             ══════════════════════════════════════════════════════════════════ -->
+        <section id="view-purchase-orders" class="landing-view" style="display:none;">
+          <div id="purchase-orders-content">
+            <div class="view-loading-box">
+              <div class="view-loading-spinner"></div>
+              <span>Loading Purchase Orders, BOM sources, and supplier profiles…</span>
             </div>
           </div>
         </section>

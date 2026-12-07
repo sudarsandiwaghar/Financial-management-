@@ -103,9 +103,15 @@ var PROP_KEYS = {
   PROJECT_ALERT_HISTORY:    'PROJECT_ALERT_HISTORY',    // Deduplicated per-project threshold alerts
   PROJECT_IN_APP_ALERTS:    'PROJECT_IN_APP_ALERTS',    // Persistent project alert feed
   PROJECT_DELETED_IDS:      'PROJECT_DELETED_IDS',      // Deleted project IDs (prevents re-sync from untouched Customer_POs)
-  // Purchase Bills, Purchase Requests, Payments, Policy & Audit Stores
+  // Purchase Bills, Purchase Requests, Purchase Orders, Supplier Profiles, Payments, Policy & Audit Stores
   PURCHASE_BILLS_STORE:     'PURCHASE_BILLS_STORE',     // Finance Purchase Bills ledger
   PURCHASE_REQUESTS_STORE:  'PURCHASE_REQUESTS_STORE',  // Department & Finance Purchase Requests
+  PURCHASE_ORDERS_STORE:    'PURCHASE_ORDERS_STORE',    // Bounded cache backed by Purchase_Orders sheet
+  PURCHASE_ORDER_LINES_STORE:'PURCHASE_ORDER_LINES_STORE', // Bounded cache backed by Purchase_Order_Lines sheet
+  PURCHASE_ORDER_COUNTER:   'PURCHASE_ORDER_COUNTER',   // Atomic KTPL/PUR/<SEQ>/<FY> sequence map
+  PURCHASE_SYNC_RECOVERY_QUEUE: 'PURCHASE_SYNC_RECOVERY_QUEUE', // Cross-workbook sync recovery queue
+  AUTHORIZED_DIRECTOR_EMAILS:'AUTHORIZED_DIRECTOR_EMAILS', // Optional explicit email allowlist for final Directors PO approval
+  SUPPLIER_PROFILES_STORE:  'SUPPLIER_PROFILES_STORE',  // Bounded cache backed by Supplier_Profiles sheet
   PURCHASE_PAYMENTS_STORE:  'PURCHASE_PAYMENTS_STORE',  // Bill settlement / credit-transfer payment records
   PURCHASE_AUDIT_LOG_STORE: 'PURCHASE_AUDIT_LOG_STORE', // Immutable lifecycle audit trail
   PURCHASE_ATTACHMENT_META_STORE: 'PURCHASE_ATTACHMENT_META_STORE', // Private attachment provenance & folder scope
@@ -116,6 +122,16 @@ var PROP_KEYS = {
   SECURITY_AUDIT_SPREADSHEET_ID: 'SECURITY_AUDIT_SPREADSHEET_ID', // Dedicated restricted audit spreadsheet (must be provisioned separately)
   SECURITY_AUDIT_FEED:           'SECURITY_AUDIT_FEED',           // Bounded application-level FIFO buffer of sanitized recent security events
   SECURITY_ALERT_FEED:           'SECURITY_ALERT_FEED'            // Bounded application-level FIFO buffer of recent security alerts
+};
+
+var KTPL_COMPANY_PROFILE = {
+  legalName: 'KARTHIGEYA TOOLROOM PVT.LTD.',
+  shortName: 'KTPL',
+  address: 'Plot No - 45 A & 46 Sidco Industrial Estate, Thirumudivakkam, Chennai - 600 044',
+  email: 'purchase@karthigeya.com',
+  phone: '8939990805',
+  gstin: '33AAKCK3187F1ZH',
+  shipTo: 'Karthigeya Tool Room'
 };
 
 // ─── 6b. Finance Order Utilization & Alert Thresholds ────────────────────────

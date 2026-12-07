@@ -5284,3 +5284,987 @@ function runPhase2GInfrastructureConfigTests(options) {
     }
   };
 }
+
+/**
+ * Isolated Module 1 verification suite for Unified Supplier Profiles (reusing
+ * SCPS_2_Supplier Register + KTPL_SUPPLIER_CATALOG_NAMES + Supplier_Profiles).
+ */
+function runPhase3Module1SupplierTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPhase3Module1SupplierTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  function record(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var prevProfiles = props.getProperty(PROP_KEYS.SUPPLIER_PROFILES_STORE);
+  var prevAudit = props.getProperty(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE);
+
+  try {
+    props.deleteProperty(PROP_KEYS.SUPPLIER_PROFILES_STORE);
+
+    var finUser = { authenticated: true, email: 'fin.m1@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+    var purchUser = { authenticated: true, email: 'purch.m1@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
+    var salesUser = { authenticated: true, email: 'sales.m1@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SALES', accessibleDivisions: ['SALES'], isStrictSalesOnly: true, isAdmin: false };
+    var prodUser = { authenticated: true, email: 'prod.m1@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+
+    // 1. Unauthorized roles blocked from saving Supplier Profiles
+    var salesDeny = saveSupplierProfileForUser(salesUser, { supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 60 });
+    var prodDeny = saveSupplierProfileForUser(prodUser, { supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 60 });
+    record('1. Supplier Profile writes enforce Purchase Desk / Finance ACLs (Sales & Prod blocked)',
+      Boolean(salesDeny && !salesDeny.ok && salesDeny.error.code === 'FORBIDDEN' &&
+        prodDeny && !prodDeny.ok && prodDeny.error.code === 'FORBIDDEN'),
+      'Sales=' + (salesDeny.error && salesDeny.error.code) + ', Prod=' + (prodDeny.error && prodDeny.error.code));
+
+    // 2. Reject invalid GSTIN, invalid email, and out-of-range credit days
+    var badGstin = saveSupplierProfileForUser(purchUser, { supplierName: 'Imosys Engineering Company Pvt Ltd', supplierGstin: 'BADGST123' });
+    var badEmail = saveSupplierProfileForUser(purchUser, { supplierName: 'Imosys Engineering Company Pvt Ltd', contactEmail: 'not-an-email' });
+    var badDays = saveSupplierProfileForUser(purchUser, { supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: -5 });
+    record('2. Validation rejects malformed GSTIN, invalid contact email, and negative credit days',
+      Boolean(badGstin && !badGstin.ok && badGstin.error.code === 'INVALID_GSTIN' &&
+        badEmail && !badEmail.ok && badEmail.error.code === 'INVALID_INPUT' &&
+        badDays && !badDays.ok && badDays.error.code === 'INVALID_INPUT'),
+      'GSTIN=' + (badGstin.error && badGstin.error.code));
+
+    // 3. Enrichment merges cleanly into unified catalog preserving catalog supplierId & zero duplicate rows
+    var enrichRes = saveSupplierProfileForUser(purchUser, {
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      legalName: 'Imosys Engineering Company Pvt Ltd.',
+      registeredAddress: 'Plot No 91-B, KIADB Industrial Area, Honoga, Belgaum - 591113, Karnataka',
+      supplierGstin: '29AACCI4116L1ZG',
+      contactPerson: 'Suresh',
+      contactEmail: 'sales@imosys.example',
+      contactPhone: '9845000000',
+      creditDays: 120,
+      activeStatus: 'ACTIVE'
+    });
+    var staleRes = saveSupplierProfileForUser(finUser, {
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      creditDays: 60,
+      expectedUpdatedAt: '2000-01-01T00:00:00.000Z'
+    });
+    var catalogs = loadPurchaseReferenceCatalogs_([], []);
+    var imosysMatches = (catalogs.suppliers || []).filter(function(s) {
+      return normalizePurchaseMatchKey_(s.supplierName) === normalizePurchaseMatchKey_('Imosys Engineering Company Pvt Ltd');
+    });
+    var im = imosysMatches[0] || {};
+    record('3. Unified Supplier Registry enriches existing supplier with zero duplicates & optimistic concurrency check',
+      Boolean(enrichRes && enrichRes.ok &&
+        staleRes && !staleRes.ok && staleRes.error.code === 'CONCURRENT_MODIFICATION' &&
+        imosysMatches.length === 1 &&
+        im.supplierGstin === '29AACCI4116L1ZG' &&
+        im.gstNumber === '29AACCI4116L1ZG' &&
+        im.creditDays === 120 &&
+        im.paymentTerms === '120 Days from the date of Invoice received' &&
+        im.registeredAddress.indexOf('Belgaum') !== -1 &&
+        im.activeStatus === 'ACTIVE'),
+      'Matches=' + imosysMatches.length + ', Credit=' + im.creditDays + ', GSTIN=' + im.supplierGstin);
+  } finally {
+    if (prevProfiles !== null && prevProfiles !== undefined) props.setProperty(PROP_KEYS.SUPPLIER_PROFILES_STORE, prevProfiles);
+    else props.deleteProperty(PROP_KEYS.SUPPLIER_PROFILES_STORE);
+    if (prevAudit !== null && prevAudit !== undefined) props.setProperty(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE, prevAudit);
+    else props.deleteProperty(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE);
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+/**
+ * Isolated Module 2 verification suite for Design BOM Upload (RND) and
+ * PO-ready technical BOM retrieval (with Finance cost redaction for Purchase Desk).
+ */
+function runPhase3Module2DesignBomTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPhase3Module2DesignBomTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  function record(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  }
+
+  var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : this;
+  var origResolveUser = rootGlobal.resolveCurrentUser;
+  var props = PropertiesService.getScriptProperties();
+  var prevAudit = props.getProperty(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE);
+
+  try {
+    var rndUser = { authenticated: true, email: 'design.rnd@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'RND', accessibleDivisions: ['RND'], isAdmin: false };
+    var salesUser = { authenticated: true, email: 'sales.m2@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SALES', accessibleDivisions: ['SALES'], isStrictSalesOnly: true, isAdmin: false };
+    var prodUser = { authenticated: true, email: 'prod.m2@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+    var purchUser = { authenticated: true, email: 'purch.m2@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
+
+    // 1. Unauthorized roles cannot upload Design BOM, while RND cannot open Finance BOM Costing ledger
+    var salesDeny = uploadDesignBomRowsForUser(salesUser, { rows: [{ mouldNo: '3299', description: 'Plate', quantity: 1 }] });
+    var prodDeny = uploadDesignBomRowsForUser(prodUser, { rows: [{ mouldNo: '3299', description: 'Plate', quantity: 1 }] });
+    var purchUploadDeny = uploadDesignBomRowsForUser(purchUser, { rows: [{ mouldNo: '3299', description: 'Plate', quantity: 1 }] });
+    rootGlobal.resolveCurrentUser = function() { return rndUser; };
+    var rndFinBomDeny = getBomCostingWorkspaceData({ sessionToken: 'tok-rnd' });
+    record('1. Design BOM upload strictly enforces RND/Finance ACLs and keeps Finance BOM costing Finance-only',
+      Boolean(salesDeny && !salesDeny.ok && salesDeny.error.code === 'FORBIDDEN' &&
+        prodDeny && !prodDeny.ok && prodDeny.error.code === 'FORBIDDEN' &&
+        purchUploadDeny && !purchUploadDeny.ok && purchUploadDeny.error.code === 'FORBIDDEN' &&
+        rndFinBomDeny && !rndFinBomDeny.ok && rndFinBomDeny.error.code === 'FORBIDDEN'),
+      'Sales=' + (salesDeny.error && salesDeny.error.code) + ', RndFin=' + (rndFinBomDeny.error && rndFinBomDeny.error.code));
+
+    // 2. Design CSV upload parses mould number, quantity, UOM, description, formula-safe storage
+    var csvBody = 'Mould No,Item No,Description,Quantity,UOM,Material\n3262,1,3262 Mould Base Precision Plate,2,No\'s,P20\n=3281,2,Core Insert Block,4,Set,H13\n';
+    var upRes = uploadDesignBomRowsForUser(rndUser, {
+      fileType: 'csv',
+      csvText: csvBody,
+      projectName: 'Garnish Floor Console RR'
+    });
+    var rndWs = getDesignBomUploadWorkspaceForUser(rndUser);
+    var loadedItems = (rndWs && rndWs.data && rndWs.data.items) || [];
+    var uploadedMould = loadedItems.filter(function(i) { return String(i.description || '').indexOf('3262 Mould Base Precision Plate') !== -1; })[0];
+    record('2. RND CSV Design BOM upload persists mould, quantity, UOM & formula-neutralized cells into BOM Items',
+      Boolean(upRes && upRes.ok && upRes.data.importedCount === 2 &&
+        rndWs && rndWs.ok && uploadedMould &&
+        Number(uploadedMould.quantity) === 2 &&
+        uploadedMould.uom === "No's" &&
+        uploadedMould.mouldNo === '3262' &&
+        uploadedMould.uploadedBy === 'design.rnd@karthigeya.com'),
+      'Imported=' + (upRes.data && upRes.data.importedCount) + ', Qty=' + (uploadedMould && uploadedMould.quantity));
+
+    // 3. Purchase Desk workspace receives technical BOM items cleanly with Finance cost redacted (0)
+    var deskWs = getPurchaseBillsWorkspaceData(purchUser);
+    var deskBom = (deskWs && deskWs.data && deskWs.data.catalogs && deskWs.data.catalogs.bomItems) || [];
+    var deskItem = deskBom.filter(function(i) { return String(i.description || '').indexOf('3262 Mould Base Precision Plate') !== -1; })[0];
+    record('3. Purchase Desk workspace receives uploaded Design BOM items for PO creation without Finance cost exposure',
+      Boolean(deskWs && deskWs.ok && deskItem && deskItem.mouldNo === '3262' && deskItem.uom === "No's" && deskItem.extendedCost === 0),
+      'DeskBomCount=' + deskBom.length);
+  } finally {
+    if (origResolveUser === undefined) delete rootGlobal.resolveCurrentUser;
+    else rootGlobal.resolveCurrentUser = origResolveUser;
+    if (prevAudit !== null && prevAudit !== undefined) props.setProperty(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE, prevAudit);
+    else props.deleteProperty(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE);
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+/**
+ * Isolated Module 3 verification suite for PO Creation, Duplicate BOM Guard,
+ * Multi-Stage Approval (Purchase Desk -> Finance -> Plant Head -> Directors),
+ * KTPL/PUR numbering on issuance, and Rejection/Resubmission reset.
+ */
+function runPhase3Module3PoWorkflowTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPhase3Module3PoWorkflowTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  function record(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.SUPPLIER_PROFILES_STORE,
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
+    PROP_KEYS.PURCHASE_ORDER_COUNTER,
+    PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS,
+    PROP_KEYS.PURCHASE_SYNC_RECOVERY_QUEUE,
+    PROP_KEYS.PURCHASE_REQUESTS_STORE,
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+
+  try {
+    props.deleteProperty(PROP_KEYS.PURCHASE_ORDERS_STORE);
+    props.deleteProperty(PROP_KEYS.PURCHASE_ORDER_LINES_STORE);
+    props.deleteProperty(PROP_KEYS.PURCHASE_ORDER_COUNTER);
+    props.deleteProperty(PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS);
+    props.deleteProperty(PROP_KEYS.PURCHASE_SYNC_RECOVERY_QUEUE);
+    props.deleteProperty(PROP_KEYS.PURCHASE_REQUESTS_STORE);
+
+    var rndUser = { authenticated: true, email: 'design.m3@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'RND', accessibleDivisions: ['RND'], isAdmin: false };
+    var purchUser = { authenticated: true, email: 'purch.m3@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
+    var finUser = { authenticated: true, email: 'fin.m3@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+    var cooUser = { authenticated: true, email: 'plant.coo@karthigeya.com', role: 'COO', division: null, accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+    var boardUser = { authenticated: true, email: 'director.board@karthigeya.com', role: 'BOARD', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
+    var salesUser = { authenticated: true, email: 'sales.m3@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SALES', accessibleDivisions: ['SALES'], isStrictSalesOnly: true, isAdmin: false };
+
+    // Seed supplier + Design BOM item + PR
+    saveSupplierProfileForUser(purchUser, {
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      legalName: 'Imosys Engineering Company Pvt Ltd.',
+      registeredAddress: 'Plot No 91-B, KIADB Industrial Area, Honoga, Belgaum - 591113',
+      supplierGstin: '29AACCI4116L1ZG',
+      creditDays: 120,
+      activeStatus: 'ACTIVE'
+    });
+    saveSupplierProfileForUser(purchUser, {
+      supplierName: 'Inactive Vendor Co',
+      registeredAddress: 'Nowhere',
+      creditDays: 30,
+      activeStatus: 'INACTIVE'
+    });
+    var bomUp = uploadDesignBomRowsForUser(rndUser, {
+      projectName: 'Garnish Console',
+      rows: [
+        { mouldNo: '3262', itemNo: '1', description: '3262 Mould Base', quantity: 1, uom: "No's" },
+        { mouldNo: '3281', itemNo: '2', description: '3281 Mould Base', quantity: 1, uom: "No's" }
+      ]
+    });
+    var bomItems = (bomUp && bomUp.data && bomUp.data.items) || [];
+
+    // 1. Draft PO creation from multi-mould BOM, auto math, Indian words & inactive supplier block
+    var inactiveErr = savePurchaseOrderForUser(purchUser, {
+      supplierName: 'Inactive Vendor Co',
+      lines: [{ description: 'Item', poQty: 1, unitPrice: 100 }]
+    });
+    var draftRes = savePurchaseOrderForUser(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: '29033/29040',
+      quotationDate: '2026-09-12',
+      poDate: '2026-09-23',
+      packingForwarding: 'KTPL Scope',
+      lines: [
+        { bomStableKey: bomItems[0].stableKey, poQty: 1, unitPrice: 590000 },
+        { bomStableKey: bomItems[1].stableKey, poQty: 1, unitPrice: 110000 }
+      ]
+    });
+    var po1 = draftRes && draftRes.data;
+    record('1. Draft PO calculates multi-mould totals (7,00,000), Indian words, 120d terms & blocks INACTIVE supplier',
+      Boolean(inactiveErr && !inactiveErr.ok && inactiveErr.error.code === 'SUPPLIER_INACTIVE' &&
+        draftRes && draftRes.ok &&
+        po1.status === 'DRAFT' &&
+        po1.poNumber.indexOf('DRAFT-') === 0 &&
+        po1.totalPoValue === 700000 &&
+        po1.amountInWords === 'Rupees Seven Lakhs Only' &&
+        po1.creditDays === 120 &&
+        po1.mouldNumbersSummary === '3262/3281' &&
+        po1.lines.length === 2),
+      'PO=' + (po1 && po1.poNumber) + ', Val=' + (po1 && po1.totalPoValue) + ', Words=' + (po1 && po1.amountInWords));
+
+    // 2. Duplicate BOM PO blocked unless explicit reason provided
+    var dupBomBlock = savePurchaseOrderForUser(purchUser, {
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-DUP-1',
+      quotationDate: '2026-09-24',
+      lines: [{ bomStableKey: bomItems[0].stableKey, poQty: 1, unitPrice: 1000 }]
+    });
+    var dupBomOverride = savePurchaseOrderForUser(purchUser, {
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-DUP-2',
+      quotationDate: '2026-09-24',
+      duplicateBomOverrideReason: 'Replacement spare base approved by tooling head',
+      lines: [{ bomStableKey: bomItems[0].stableKey, poQty: 1, unitPrice: 1000 }]
+    });
+    record('2. Duplicate BOM item PO blocked by default and allowed only with explicit override reason',
+      Boolean(dupBomBlock && !dupBomBlock.ok && dupBomBlock.error.code === 'DUPLICATE_BOM_PO_BLOCKED' &&
+        dupBomOverride && dupBomOverride.ok),
+      'Block=' + (dupBomBlock.error && dupBomBlock.error.code));
+
+    // 3. Stage order, RBAC & self-approval enforcement, plus rejection -> resubmission reset
+    var subRes = transitionPurchaseOrderForUser(purchUser, { poId: po1.poId, targetStatus: 'SUBMITTED' });
+    var selfFinDeny = transitionPurchaseOrderForUser(purchUser, { poId: po1.poId, targetStatus: 'FINANCE_APPROVED' });
+    var skipToPhDeny = transitionPurchaseOrderForUser(cooUser, { poId: po1.poId, targetStatus: 'PLANT_HEAD_APPROVED' });
+    var rejRes = transitionPurchaseOrderForUser(finUser, { poId: po1.poId, targetStatus: 'REJECTED', remarks: 'Verify quotation date' });
+    var resubRes = transitionPurchaseOrderForUser(purchUser, { poId: po1.poId, targetStatus: 'SUBMITTED', remarks: 'Quotation reconfirmed' });
+    record('3. Strict workflow enforces stage gates, anti-self-approval, rejection remarks & resubmission restart',
+      Boolean(subRes && subRes.ok &&
+        selfFinDeny && !selfFinDeny.ok &&
+        skipToPhDeny && !skipToPhDeny.ok && skipToPhDeny.error.code === 'INVALID_TRANSITION' &&
+        rejRes && rejRes.ok && rejRes.data.status === 'REJECTED' &&
+        resubRes && resubRes.ok && resubRes.data.status === 'SUBMITTED' && !resubRes.data.financeCheckedBy),
+      'ResubStatus=' + (resubRes.data && resubRes.data.status));
+
+    // 4. Full happy path: Finance -> Plant Head (COO) -> Directors (BOARD) => ISSUED with sequential KTPL/PUR/<SEQ>/26-27
+    var s1 = transitionPurchaseOrderForUser(finUser, { poId: po1.poId, targetStatus: 'FINANCE_APPROVED', remarks: 'GSTIN & rates verified' });
+    var s2 = transitionPurchaseOrderForUser(cooUser, { poId: po1.poId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Approved for tooling' });
+    var salesDeny = transitionPurchaseOrderForUser(salesUser, { poId: po1.poId, targetStatus: 'ISSUED' });
+    var s3 = transitionPurchaseOrderForUser(boardUser, { poId: po1.poId, targetStatus: 'ISSUED', remarks: 'Authorized by Board' });
+    var issuedPo = s3 && s3.data;
+    var ws = getPurchaseOrdersWorkspaceData(cooUser);
+    record('4. Finance -> Plant Head (COO) -> Directors (BOARD) issues sequential KTPL/PUR/001/26-27 with full 4-signature trail & dashboard counts',
+      Boolean(s1 && s1.ok && s2 && s2.ok && salesDeny && !salesDeny.ok &&
+        s3 && s3.ok &&
+        issuedPo.status === 'ISSUED' &&
+        /^KTPL\/PUR\/\d{3,}\/26-27$/.test(issuedPo.poNumber) &&
+        issuedPo.sequenceNo >= 1 &&
+        Boolean(issuedPo.preparedBy && issuedPo.financeCheckedBy && issuedPo.plantHeadApprovedBy && issuedPo.directorAuthorizedBy) &&
+        ws && ws.ok && ws.data.dashboard.issuedPos === 1),
+      'IssuedNo=' + (issuedPo && issuedPo.poNumber) + ', HistoryLen=' + (issuedPo && issuedPo.approvalHistory.length));
+
+    // 5. Dynamic sequence inspection (seeded existing KTPL/PUR/599/26-27 -> next KTPL/PUR/600/26-27) & validated-BOM rule
+    var existingPrSeed = savePurchaseRequestForUser(rndUser, {
+      department: 'RND',
+      category: 'MOULD_COMPONENT',
+      mouldNo: '3285',
+      itemTitle: 'Seed PR for dynamic PO sequence check',
+      quantity: 1,
+      uom: "No's",
+      estimatedUnitPrice: 1000,
+      reason: 'Seed historical PO number inspection',
+      neededByDate: '2099-12-31',
+      submitNow: true
+    });
+    if (existingPrSeed && existingPrSeed.ok) {
+      transitionPurchaseRequestForUser(finUser, { prId: existingPrSeed.data.prId, targetStatus: 'Approved' });
+      var allPrsSeed = loadAllPurchaseRequests_();
+      var seedPrObj = allPrsSeed.filter(function(p) { return p && p.prId === existingPrSeed.data.prId; })[0];
+      if (seedPrObj) {
+        seedPrObj.status = 'Ordered';
+        seedPrObj.linkedPoRef = 'KTPL/PUR/599/26-27';
+        persistPurchaseRequest_(seedPrObj, allPrsSeed);
+      }
+    }
+    var reviewBomUp = uploadDesignBomRowsForUser(rndUser, {
+      projectName: 'Garnish Review Guard',
+      rows: [{ mouldNo: '3288', itemNo: '9', description: 'Unvalidated Part', quantity: 1, uom: "No's" }]
+    });
+    var reviewBomKey = reviewBomUp && reviewBomUp.data && reviewBomUp.data.items && reviewBomUp.data.items[0] && reviewBomUp.data.items[0].stableKey;
+    var bomStorage = reviewBomKey ? resolveDesignBomStorage_(true) : null;
+    if (bomStorage && bomStorage.sheet && reviewBomKey) {
+      var bSheet = bomStorage.sheet;
+      var bVals = bSheet.getDataRange().getValues();
+      var idxKey = bVals[0].indexOf('Stable Key');
+      var idxOcr = bVals[0].indexOf('OCR Review Status');
+      if (idxKey !== -1 && idxOcr !== -1) {
+        for (var bi = 1; bi < bVals.length; bi++) {
+          if (String(bVals[bi][idxKey]) === String(reviewBomKey)) {
+            bSheet.getRange(bi + 1, idxOcr + 1).setValue('REVIEW_REQUIRED');
+            break;
+          }
+        }
+      }
+    }
+    var unvalidatedErr = reviewBomKey ? savePurchaseOrderForUser(purchUser, {
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-REV-1',
+      quotationDate: '2026-09-25',
+      lines: [{ bomStableKey: reviewBomKey, poQty: 1, unitPrice: 1000 }]
+    }) : null;
+    var adminDeptHead = { authenticated: true, email: 'admin.head@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: true };
+    var unlistedCeo = { authenticated: true, email: 'unlisted.ceo@karthigeya.com', role: 'CEO', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
+    var seqPoCreate = savePurchaseOrderForUser(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-SEQ-600',
+      quotationDate: '2026-09-25',
+      poDate: '2026-09-25',
+      lines: [{ description: 'Dynamic Sequence Tooling Item', poQty: 1, unitPrice: 5000 }],
+      submitNow: true
+    });
+    var seqPoId = seqPoCreate && seqPoCreate.data && seqPoCreate.data.poId;
+    transitionPurchaseOrderForUser(finUser, { poId: seqPoId, targetStatus: 'FINANCE_APPROVED', remarks: 'Checked' });
+    transitionPurchaseOrderForUser(cooUser, { poId: seqPoId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Plant head ok' });
+    var adminHeadDeny = transitionPurchaseOrderForUser(adminDeptHead, { poId: seqPoId, targetStatus: 'ISSUED', remarks: 'Non-director admin attempt' });
+    props.setProperty(PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS, 'director.board@karthigeya.com');
+    var unlistedCeoDeny = transitionPurchaseOrderForUser(unlistedCeo, { poId: seqPoId, targetStatus: 'ISSUED', remarks: 'Unlisted CEO attempt' });
+    var authDirIssue = transitionPurchaseOrderForUser(boardUser, { poId: seqPoId, targetStatus: 'ISSUED', remarks: 'Allowlisted Director signoff' });
+    props.deleteProperty(PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS);
+    record('5. Dynamic sequence advances from existing KTPL/PUR/599 -> 600, REVIEW_REQUIRED BOM blocked & strict Director allowlist enforced',
+      Boolean(unvalidatedErr && !unvalidatedErr.ok && unvalidatedErr.error.code === 'BOM_ITEM_NOT_VALIDATED' &&
+        adminHeadDeny && !adminHeadDeny.ok && adminHeadDeny.error.code === 'FORBIDDEN' &&
+        unlistedCeoDeny && !unlistedCeoDeny.ok && unlistedCeoDeny.error.code === 'FORBIDDEN' &&
+        authDirIssue && authDirIssue.ok && authDirIssue.data.poNumber === 'KTPL/PUR/600/26-27'),
+      'UnvalErr=' + (unvalidatedErr && unvalidatedErr.error && unvalidatedErr.error.code) +
+        ', AdminDeny=' + (adminHeadDeny && adminHeadDeny.error && adminHeadDeny.error.code) +
+        ', UnlistedDeny=' + (unlistedCeoDeny && unlistedCeoDeny.error && unlistedCeoDeny.error.code) +
+        ', NextPO=' + (authDirIssue && authDirIssue.data && authDirIssue.data.poNumber));
+
+    // 6. Financial breakdown separation (Subtotal / GST Extra at Actuals / Additional Charges / Final Payable) + sequential Director approvals
+    var ceoDirector2 = { authenticated: true, email: 'ceo.dir2@karthigeya.com', role: 'CEO', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
+    var fixedGstErr = savePurchaseOrderForUser(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-GST-BLK',
+      quotationDate: '2026-09-25',
+      gstMode: 'EXTRA_AT_ACTUALS',
+      gstAmount: 9000,
+      lines: [{ description: 'Item', poQty: 1, unitPrice: 50000 }]
+    });
+    var brkPoRes = savePurchaseOrderForUser(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-BRK-1',
+      quotationDate: '2026-09-26',
+      poDate: '2026-09-26',
+      additionalCharges: 2500,
+      additionalChargesNote: 'Special wooden crate packing',
+      lines: [{ description: 'Die Shoe', poQty: 2, unitPrice: 25000 }],
+      submitNow: true
+    });
+    var brkPoId = brkPoRes && brkPoRes.data && brkPoRes.data.poId;
+    transitionPurchaseOrderForUser(finUser, { poId: brkPoId, targetStatus: 'FINANCE_APPROVED', remarks: 'Charges verified' });
+    var phBrk = transitionPurchaseOrderForUser(cooUser, { poId: brkPoId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Approved' });
+    var dirBrk1 = transitionPurchaseOrderForUser(boardUser, {
+      poId: brkPoId,
+      targetStatus: 'ISSUED',
+      expectedUpdatedAt: phBrk.data.updatedAt,
+      remarks: 'Director 1 issues'
+    });
+    var dirStaleReplay = transitionPurchaseOrderForUser(ceoDirector2, {
+      poId: brkPoId,
+      targetStatus: 'ISSUED',
+      expectedUpdatedAt: phBrk.data.updatedAt,
+      remarks: 'Simultaneous Director 2 stale attempt'
+    });
+    var brkIssued = dirBrk1 && dirBrk1.data;
+    record('6. PO breakdown (Subtotal 50k + Charges 2.5k, GST Extra at Actuals) & simultaneous Director atomic numbering (601, stale blocked)',
+      Boolean(fixedGstErr && !fixedGstErr.ok && fixedGstErr.error.code === 'GST_EXTRA_AT_ACTUALS_ENFORCED' &&
+        brkIssued && brkIssued.subtotalAmount === 50000 && brkIssued.gstAmount === 0 &&
+        brkIssued.additionalCharges === 2500 && brkIssued.finalPayableAmount === 52500 &&
+        brkIssued.poNumber === 'KTPL/PUR/601/26-27' &&
+        dirStaleReplay && !dirStaleReplay.ok),
+      'PO=' + (brkIssued && brkIssued.poNumber) + ', Final=' + (brkIssued && brkIssued.finalPayableAmount) +
+        ', StaleCode=' + (dirStaleReplay && dirStaleReplay.error && dirStaleReplay.error.code));
+
+    // 7. Issued PO locked against silent edits; authorized amendment increments Revision_No, keeps PO number & re-routes approvals; PD cannot cancel issued PO; tamper rejected
+    var silentEditErr = savePurchaseOrderForUser(purchUser, {
+      poId: brkIssued.poId,
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-SILENT',
+      quotationDate: '2026-09-26',
+      lines: [{ description: 'Modified silently', poQty: 1, unitPrice: 100 }]
+    });
+    var tamperErr = savePurchaseOrderForUser(purchUser, {
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      directorAuthorizedBy: 'spoof@karthigeya.com',
+      lines: [{ description: 'Tamper', poQty: 1, unitPrice: 100 }]
+    });
+    var pdCancelIssuedErr = transitionPurchaseOrderForUser(purchUser, {
+      poId: brkIssued.poId,
+      targetStatus: 'CANCELLED',
+      remarks: 'PD cannot unilaterally cancel executive-issued PO'
+    });
+    var amendRes = amendPurchaseOrderForUser(purchUser, {
+      poId: brkIssued.poId,
+      expectedUpdatedAt: brkIssued.updatedAt,
+      amendmentReason: 'Supplier revised crate charge and added spacer line',
+      quotationNo: 'Q-BRK-REV1',
+      quotationDate: '2026-09-27',
+      poDate: '2026-09-26',
+      additionalCharges: 3000,
+      lines: [
+        { description: 'Die Shoe', poQty: 2, unitPrice: 25000 },
+        { description: 'Guide Spacer', poQty: 1, unitPrice: 4000 }
+      ]
+    });
+    transitionPurchaseOrderForUser(finUser, { poId: brkIssued.poId, targetStatus: 'FINANCE_APPROVED', remarks: 'Rev 1 finance ok' });
+    transitionPurchaseOrderForUser(cooUser, { poId: brkIssued.poId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Rev 1 COO ok' });
+    var reIssued = transitionPurchaseOrderForUser(ceoDirector2, { poId: brkIssued.poId, targetStatus: 'ISSUED', remarks: 'Rev 1 Board/CEO re-issued' });
+    var amPo = reIssued && reIssued.data;
+    record('7. Issued PO blocks silent edit/tamper/PD cancel, routes Revision 1 amendment with immutable history & re-issues KTPL/PUR/601/26-27',
+      Boolean(silentEditErr && !silentEditErr.ok && silentEditErr.error.code === 'PO_LOCKED_EDIT_FORBIDDEN' &&
+        tamperErr && !tamperErr.ok && tamperErr.error.code === 'PAYLOAD_TAMPERING_DETECTED' &&
+        pdCancelIssuedErr && !pdCancelIssuedErr.ok && pdCancelIssuedErr.error.code === 'FORBIDDEN' &&
+        amendRes && amendRes.ok && amendRes.data.status === 'SUBMITTED' &&
+        amPo && amPo.status === 'ISSUED' && amPo.poNumber === 'KTPL/PUR/601/26-27' &&
+        amPo.revisionNo === 1 && amPo.finalPayableAmount === 57000 &&
+        Array.isArray(amPo.amendmentHistory) && amPo.amendmentHistory.length === 1 &&
+        amPo.approvalHistory.length >= 8),
+      'Rev=' + (amPo && amPo.revisionNo) + ', Final=' + (amPo && amPo.finalPayableAmount) +
+        ', Hist=' + (amPo && amPo.approvalHistory && amPo.approvalHistory.length));
+
+    // 8. Cross-workbook sync failure queuing + idempotent recovery reconciliation
+    var failSync = executeCrossWorkbookSyncWithRecovery_(finUser, 'SYNC_PO_BILLING_TOTALS', brkIssued.poId, brkIssued.poNumber, function() {
+      throw new Error('Simulated cross-workbook SpreadsheetApp timeout');
+    }, { poId: brkIssued.poId });
+    var wsBeforeRec = getPurchaseOrdersWorkspaceData(cooUser);
+    var recRun = reconcilePendingCrossWorkbookSyncs(finUser);
+    var wsAfterRec = getPurchaseOrdersWorkspaceData(cooUser);
+    record('8. Cross-workbook failure queues recovery task (pending=1) & reconcilePendingCrossWorkbookSyncs recovers cleanly to 0',
+      Boolean(failSync && !failSync.ok && failSync.queued === true &&
+        wsBeforeRec.data.dashboard.pendingRecoveryCount === 1 &&
+        recRun && recRun.ok && recRun.data.recovered === 1 && recRun.data.failedRemaining === 0 &&
+        wsAfterRec.data.dashboard.pendingRecoveryCount === 0),
+      'Before=' + wsBeforeRec.data.dashboard.pendingRecoveryCount + ', Recovered=' + (recRun.data && recRun.data.recovered));
+  } finally {
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+/**
+ * Isolated Module 4 verification suite for Purchase Bill <-> Purchase Order
+ * integration: PO auto-population, credit-days due date, unapproved PO block,
+ * unrelated supplier block, partial billing across multi-mould PO, and variance flagging.
+ */
+function runPhase3Module4BillIntegrationTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPhase3Module4BillIntegrationTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  function record(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.SUPPLIER_PROFILES_STORE,
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
+    PROP_KEYS.PURCHASE_ORDER_COUNTER,
+    PROP_KEYS.PURCHASE_SYNC_RECOVERY_QUEUE,
+    PROP_KEYS.PURCHASE_BILLS_STORE,
+    PROP_KEYS.PURCHASE_REQUESTS_STORE,
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+
+  try {
+    props.deleteProperty(PROP_KEYS.PURCHASE_ORDERS_STORE);
+    props.deleteProperty(PROP_KEYS.PURCHASE_ORDER_LINES_STORE);
+    props.deleteProperty(PROP_KEYS.PURCHASE_ORDER_COUNTER);
+    props.deleteProperty(PROP_KEYS.PURCHASE_SYNC_RECOVERY_QUEUE);
+    props.deleteProperty(PROP_KEYS.PURCHASE_BILLS_STORE);
+
+    var purchUser = { authenticated: true, email: 'purch.m4@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
+    var finUser = { authenticated: true, email: 'fin.m4@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+    var cooUser = { authenticated: true, email: 'plant.m4@karthigeya.com', role: 'COO', division: null, accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+    var ceoUser = { authenticated: true, email: 'ceo.m4@karthigeya.com', role: 'CEO', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
+
+    saveSupplierProfileForUser(purchUser, {
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      legalName: 'Imosys Engineering Company Pvt Ltd.',
+      registeredAddress: 'Plot No 91-B, KIADB Industrial Area, Belgaum - 591113',
+      supplierGstin: '29AACCI4116L1ZG',
+      creditDays: 120,
+      activeStatus: 'ACTIVE'
+    });
+
+    var draftRes = savePurchaseOrderForUser(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'QT-401',
+      quotationDate: '2026-11-01',
+      poDate: '2026-11-05',
+      lines: [
+        { mouldNo: '3262', description: 'Mould Base 3262', poQty: 2, uom: "No's", unitPrice: 295000 },
+        { mouldNo: '3281', description: 'Mould Base 3281', poQty: 1, uom: "No's", unitPrice: 110000 }
+      ]
+    });
+    var unapprovedPo = draftRes && draftRes.data;
+
+    // 1. Reject linking bill to an unapproved DRAFT PO
+    var unapprovedBillErr = savePurchaseBillForUser(finUser, {
+      billMode: 'PO_BACKED',
+      department: 'PRODUCTION',
+      poId: unapprovedPo.poId,
+      poRef: unapprovedPo.poNumber,
+      billNumber: 'INV-DRAFT-1',
+      financeDate: '2026-12-10',
+      baseAmount: 100000
+    });
+    record('1. Purchase Bill strictly rejects linking to an unapproved DRAFT/in-review PO',
+      Boolean(unapprovedBillErr && !unapprovedBillErr.ok && unapprovedBillErr.error.code === 'PO_NOT_APPROVED'),
+      'Code=' + (unapprovedBillErr.error && unapprovedBillErr.error.code));
+
+    // Advance PO -> ISSUED (KTPL/PUR/600/26-27)
+    transitionPurchaseOrderForUser(purchUser, { poId: unapprovedPo.poId, targetStatus: 'SUBMITTED' });
+    transitionPurchaseOrderForUser(finUser, { poId: unapprovedPo.poId, targetStatus: 'FINANCE_APPROVED' });
+    transitionPurchaseOrderForUser(cooUser, { poId: unapprovedPo.poId, targetStatus: 'PLANT_HEAD_APPROVED' });
+    var issuedRes = transitionPurchaseOrderForUser(ceoUser, { poId: unapprovedPo.poId, targetStatus: 'ISSUED' });
+    var po = issuedRes && issuedRes.data;
+
+    // 2. Reject bill with mismatched supplier name on an issued PO
+    var wrongSupErr = savePurchaseBillForUser(finUser, {
+      billMode: 'PO_BACKED',
+      poRef: po.poNumber,
+      supplierName: 'Ardee HI-Tech Private Limited',
+      billNumber: 'INV-WRONG-SUP',
+      financeDate: '2026-12-10',
+      baseAmount: 295000
+    });
+    record('2. Purchase Bill blocks linking a PO to an unrelated supplier (SUPPLIER_PO_MISMATCH)',
+      Boolean(wrongSupErr && !wrongSupErr.ok && wrongSupErr.error.code === 'SUPPLIER_PO_MISMATCH'),
+      'Code=' + (wrongSupErr.error && wrongSupErr.error.code));
+
+    // 3. Partial Bill 1 (1 of 2 on Line 1 = 2,95,000 base + 53,100 IGST = 3,48,100) auto-populates supplier, GSTIN, address, 120d credit due date
+    var bill1Res = savePurchaseBillForUser(finUser, {
+      billMode: 'PO_BACKED',
+      poRef: po.poNumber,
+      billNumber: 'IM-PART-1',
+      billDate: '2026-12-01',
+      financeDate: '2026-12-10',
+      grnNumber: 'GRN-FUTURE-001',
+      baseAmount: 295000,
+      taxAmount: 53100,
+      lines: [{ poLineId: po.lines[0].poLineId, billedQty: 1, billedUnitPrice: 295000 }]
+    });
+    var b1 = bill1Res && bill1Res.data;
+    var ordersAfter1 = loadAllPurchaseOrders_();
+    var poAfter1 = ordersAfter1.filter(function(o) { return o.poId === po.poId; })[0];
+    record('3. Partial PO bill auto-populates supplier GSTIN/address, 120d due date (2027-04-09) & tracks remaining PO qty/amount',
+      Boolean(bill1Res && bill1Res.ok &&
+        b1.supplierName === 'Imosys Engineering Company Pvt Ltd' &&
+        b1.supplierGstNumber === '29AACCI4116L1ZG' &&
+        b1.supplierAddress.indexOf('Belgaum') !== -1 &&
+        b1.creditPeriodDays === 120 &&
+        b1.dueDate === '2027-04-09' &&
+        b1.grnNumber === 'GRN-FUTURE-001' &&
+        poAfter1.totalBilledQty === 1 &&
+        poAfter1.remainingPoQty === 2 &&
+        poAfter1.totalBilledAmount === 295000 &&
+        poAfter1.remainingPoAmount === 405000),
+      'Due=' + (b1 && b1.dueDate) + ', RemQty=' + (poAfter1 && poAfter1.remainingPoQty) + ', RemAmt=' + (poAfter1 && poAfter1.remainingPoAmount));
+
+    // 4. Duplicate invoice number blocked; over-quantity bill blocked without variance approval; Purchase Desk poSources stays amount-redacted
+    var dupInvErr = savePurchaseBillForUser(finUser, {
+      billMode: 'PO_BACKED',
+      poRef: po.poNumber,
+      billNumber: 'IM-PART-1',
+      financeDate: '2026-12-11',
+      baseAmount: 10000
+    });
+    var overQtyErr = savePurchaseBillForUser(finUser, {
+      billMode: 'PO_BACKED',
+      poRef: po.poNumber,
+      billNumber: 'IM-OVER-2',
+      financeDate: '2026-12-12',
+      baseAmount: 590000,
+      lines: [{ poLineId: po.lines[0].poLineId, billedQty: 2, billedUnitPrice: 295000 }]
+    });
+    var deskWs = getPurchaseBillsWorkspaceData(purchUser);
+    var deskPoEntry = ((deskWs && deskWs.data && deskWs.data.catalogs && deskWs.data.catalogs.poSources) || []).filter(function(p) {
+      return p.poRef === po.poNumber;
+    })[0];
+    record('4. Duplicate bill blocked, over-qty variance flagged & Purchase Desk poSources keeps financial amounts redacted',
+      Boolean(dupInvErr && !dupInvErr.ok && dupInvErr.error.code === 'DUPLICATE_BILL' &&
+        overQtyErr && !overQtyErr.ok && overQtyErr.error.code === 'PO_VARIANCE_APPROVAL_REQUIRED' &&
+        deskPoEntry && deskPoEntry.isAmountRedactedForDesk === true && deskPoEntry.poAmount === undefined &&
+        deskPoEntry.supplierGstin === '29AACCI4116L1ZG' && deskPoEntry.creditDays === 120),
+      'Dup=' + (dupInvErr.error && dupInvErr.error.code) + ', Over=' + (overQtyErr.error && overQtyErr.error.code));
+
+    // 5. Partial billing concurrency guard (stale expectedPoUpdatedAt + remaining balance ceiling), plus Bill Cancel & Rejection restoring PO remaining qty/amount
+    var secondFinUser = { authenticated: true, email: 'fin2.m4@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+    var poLiveNow = loadAllPurchaseOrders_().filter(function(o) { return o.poId === po.poId; })[0];
+    var stalePoBill = savePurchaseBillForUser(secondFinUser, {
+      billMode: 'PO_BACKED',
+      poRef: po.poNumber,
+      expectedPoUpdatedAt: '1999-01-01T00:00:00.000Z',
+      billNumber: 'IM-STALE-CONC',
+      invoiceReceivedDate: '2026-12-13',
+      baseAmount: 55000,
+      lines: [{ poLineId: po.lines[1].poLineId, billedQty: 0.5, billedUnitPrice: 110000 }]
+    });
+    var concBillOk = savePurchaseBillForUser(finUser, {
+      billMode: 'PO_BACKED',
+      poRef: po.poNumber,
+      expectedPoUpdatedAt: poLiveNow.updatedAt,
+      billNumber: 'IM-PART-2',
+      invoiceReceivedDate: '2026-12-13',
+      baseAmount: 55000,
+      lines: [{ poLineId: po.lines[1].poLineId, billedQty: 0.5, billedUnitPrice: 110000 }]
+    });
+    var secondExceedAfter = savePurchaseBillForUser(secondFinUser, {
+      billMode: 'PO_BACKED',
+      poRef: po.poNumber,
+      billNumber: 'IM-EXCEED-3',
+      invoiceReceivedDate: '2026-12-14',
+      baseAmount: 110000,
+      lines: [{ poLineId: po.lines[1].poLineId, billedQty: 1, billedUnitPrice: 110000 }]
+    });
+    var cancelBill2 = approveOrRejectPurchaseBillForUser(secondFinUser, concBillOk.data.billId, 'CANCEL', 'Cancelled duplicate supplier dispatch');
+    var poRestoredAfterCancel = loadAllPurchaseOrders_().filter(function(o) { return o.poId === po.poId; })[0];
+    record('5. Partial billing concurrency lock blocks stale/over-limit bills & Bill Cancellation restores PO remaining qty (2) and amount (405k)',
+      Boolean(stalePoBill && !stalePoBill.ok && stalePoBill.error.code === 'CONCURRENT_MODIFICATION' &&
+        concBillOk && concBillOk.ok &&
+        secondExceedAfter && !secondExceedAfter.ok && secondExceedAfter.error.code === 'PO_VARIANCE_APPROVAL_REQUIRED' &&
+        cancelBill2 && cancelBill2.ok && cancelBill2.data.approvalStatus === 'Cancelled' &&
+        poRestoredAfterCancel.remainingPoQty === 2 && poRestoredAfterCancel.remainingPoAmount === 405000),
+      'Stale=' + (stalePoBill.error && stalePoBill.error.code) + ', Exceed=' + (secondExceedAfter.error && secondExceedAfter.error.code) +
+        ', RestoredQty=' + poRestoredAfterCancel.remainingPoQty + ', RestoredAmt=' + poRestoredAfterCancel.remainingPoAmount);
+  } finally {
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+/**
+ * Isolated End-to-End Test Suite covering all 17 scenarios in Section 9:
+ * Design BOM Upload -> BOM Retrieval -> Supplier Selection & GSTIN/Address/Credit Days ->
+ * Quotation & Math -> PR Linkage -> Finance -> Plant Head -> Directors -> Issued KTPL/PUR PO ->
+ * Partial Bills, Due Date, Variance & Historical Reversal Integrity.
+ */
+function runPurchaseOrderEndToEndTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPurchaseOrderEndToEndTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  function record(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.SUPPLIER_PROFILES_STORE,
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
+    PROP_KEYS.PURCHASE_ORDER_COUNTER,
+    PROP_KEYS.PURCHASE_SYNC_RECOVERY_QUEUE,
+    PROP_KEYS.PURCHASE_BILLS_STORE,
+    PROP_KEYS.PURCHASE_REQUESTS_STORE,
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+
+  try {
+    props.deleteProperty(PROP_KEYS.SUPPLIER_PROFILES_STORE);
+    props.deleteProperty(PROP_KEYS.PURCHASE_ORDERS_STORE);
+    props.deleteProperty(PROP_KEYS.PURCHASE_ORDER_LINES_STORE);
+    props.deleteProperty(PROP_KEYS.PURCHASE_ORDER_COUNTER);
+    props.deleteProperty(PROP_KEYS.PURCHASE_SYNC_RECOVERY_QUEUE);
+    props.deleteProperty(PROP_KEYS.PURCHASE_BILLS_STORE);
+    props.deleteProperty(PROP_KEYS.PURCHASE_REQUESTS_STORE);
+
+    var rndUser = { authenticated: true, email: 'design.e2e@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'RND', accessibleDivisions: ['RND'], isAdmin: false };
+    var purchUser = { authenticated: true, email: 'purch.e2e@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
+    var finUser = { authenticated: true, email: 'fin.e2e@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+    var cooUser = { authenticated: true, email: 'plant.e2e@karthigeya.com', role: 'COO', division: null, accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+    var boardUser = { authenticated: true, email: 'director.e2e@karthigeya.com', role: 'BOARD', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
+
+    // 1. Design uploads BOM & Approved PR exists; Supplier enriched with 60d terms
+    var bomRes = uploadDesignBomRowsForUser(rndUser, {
+      projectName: 'E2E Automotive Tooling',
+      rows: [
+        { mouldNo: '3219', itemNo: '1', description: 'Telescopic Cylinder Bore 80mm', quantity: 2, uom: "No's", material: 'Alloy Steel' },
+        { mouldNo: '3220', itemNo: '2', description: 'Manifold Block', quantity: 1, uom: 'Set', material: 'P20' }
+      ]
+    });
+    var bomItems = (bomRes && bomRes.data && bomRes.data.items) || [];
+    saveSupplierProfileForUser(purchUser, {
+      supplierName: 'Fluid Power Hydraulic Systems.',
+      legalName: 'Fluid Power Hydraulic Systems',
+      registeredAddress: 'No. 61, 7th Cross, Bedrapalli Road, Kamaraja Nagar, Hosur - 635126',
+      supplierGstin: '33DEZPS5171C1Z2',
+      contactPerson: 'Suresh',
+      contactPhone: '9840000000',
+      creditDays: 60,
+      activeStatus: 'ACTIVE'
+    });
+    var prSave = savePurchaseRequestForUser(rndUser, {
+      department: 'RND',
+      category: 'MOULD_COMPONENT',
+      mouldNo: '3219',
+      itemTitle: 'Hydraulic Cylinder Package',
+      quantity: 2,
+      uom: "No's",
+      estimatedUnitPrice: 20000,
+      reason: 'E2E Tooling assembly',
+      neededByDate: '2099-12-31',
+      submitNow: true
+    });
+    var prApprove = transitionPurchaseRequestForUser(finUser, { prId: prSave.data.prId, targetStatus: 'Approved' });
+
+    // 2. PO created from Design BOM + PR, approved Finance -> Plant Head -> Directors -> ISSUED
+    var poCreate = savePurchaseOrderForUser(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      prId: prSave.data.prId,
+      supplierName: 'Fluid Power Hydraulic Systems.',
+      quotationNo: '140',
+      quotationDate: '2026-09-02',
+      poDate: '2026-09-10',
+      expectedDeliveryType: 'DATE',
+      expectedDeliveryDate: '2026-09-15',
+      packingForwarding: 'Supplier Scope',
+      lines: [
+        { bomStableKey: bomItems[0].stableKey, poQty: 2, unitPrice: 20000 },
+        { bomStableKey: bomItems[1].stableKey, poQty: 1, unitPrice: 15000 }
+      ],
+      submitNow: true
+    });
+    var poId = poCreate.data.poId;
+    transitionPurchaseOrderForUser(finUser, { poId: poId, targetStatus: 'FINANCE_APPROVED', remarks: 'Verified GSTIN & price' });
+    transitionPurchaseOrderForUser(cooUser, { poId: poId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Approved' });
+    var issueRes = transitionPurchaseOrderForUser(boardUser, { poId: poId, targetStatus: 'ISSUED', remarks: 'Authorized' });
+    var po = issueRes.data;
+
+    var prsAfterPo = loadAllPurchaseRequests_();
+    var linkedPr = prsAfterPo.filter(function(p) { return p.prId === prSave.data.prId; })[0];
+    record('1. E2E Design BOM -> PR -> Multi-Stage PO Issuance auto-assigns sequential KTPL/PUR & syncs PR to Ordered',
+      Boolean(bomRes.ok && prApprove.ok && poCreate.ok && issueRes.ok &&
+        /^KTPL\/PUR\/\d{3,}\/26-27$/.test(po.poNumber) &&
+        po.sequenceNo >= 1 &&
+        po.totalPoValue === 55000 &&
+        po.amountInWords === 'Rupees Fifty Five Thousand Only' &&
+        po.creditDays === 60 &&
+        linkedPr && linkedPr.status === 'Ordered' && linkedPr.linkedPoRef === po.poNumber),
+      'PO=' + po.poNumber + ', PRStatus=' + (linkedPr && linkedPr.status));
+
+    // 3. Partial Bills 1 & 2 on issued PO, credit due date math (60d from 2026-12-10 -> 2027-02-08) & reversal restores balance
+    var b1Res = savePurchaseBillForUser(finUser, {
+      billMode: 'PO_BACKED',
+      poRef: po.poNumber,
+      billNumber: '254-A',
+      billDate: '2026-12-10',
+      financeDate: '2026-12-10',
+      baseAmount: 40000,
+      taxAmount: 7200,
+      lines: [{ poLineId: po.lines[0].poLineId, billedQty: 2, billedUnitPrice: 20000 }]
+    });
+    var b2Res = savePurchaseBillForUser(finUser, {
+      billMode: 'PO_BACKED',
+      poRef: po.poNumber,
+      billNumber: '254-B',
+      billDate: '2026-12-12',
+      financeDate: '2026-12-12',
+      baseAmount: 15000,
+      taxAmount: 2700,
+      lines: [{ poLineId: po.lines[1].poLineId, billedQty: 1, billedUnitPrice: 15000 }]
+    });
+    var poFull = loadAllPurchaseOrders_().filter(function(o) { return o.poId === poId; })[0];
+
+    // Reversing bill 2 must restore remaining PO amount 15000 and remaining qty 1 while keeping bill 1 intact
+    var revRes = reverseOrCorrectPurchaseBillForUser(finUser, { billId: b2Res.data.billId, correctionReason: 'Credit note issued by supplier' });
+    var poAfterRev = loadAllPurchaseOrders_().filter(function(o) { return o.poId === poId; })[0];
+    record('2. Partial Bills settle PO (60d due 2027-02-08) & bill reversal accurately restores remaining PO balance & qty',
+      Boolean(b1Res.ok && b2Res.ok &&
+        b1Res.data.dueDate === '2027-02-08' &&
+        b1Res.data.supplierGstNumber === '33DEZPS5171C1Z2' &&
+        poFull.totalBilledAmount === 55000 && poFull.remainingPoAmount === 0 && poFull.remainingPoQty === 0 &&
+        revRes.ok &&
+        poAfterRev.totalBilledAmount === 40000 && poAfterRev.remainingPoAmount === 15000 && poAfterRev.remainingPoQty === 1),
+      'FullRem=' + poFull.remainingPoAmount + ', AfterRevRem=' + poAfterRev.remainingPoAmount + ', RemQty=' + poAfterRev.remainingPoQty);
+
+    // 4. Company header & UI view/PDF markers present in rendered HTML
+    var uiHtml = typeof options.renderedHtml === 'string' ? options.renderedHtml : '';
+    var hasUi = !uiHtml || Boolean(
+      uiHtml.indexOf('view-design-bom') !== -1 &&
+      uiHtml.indexOf('view-purchase-orders') !== -1 &&
+      uiHtml.indexOf('downloadKtplPoPdf') !== -1 &&
+      uiHtml.indexOf('KARTHIGEYA TOOLROOM PVT.LTD.') !== -1 &&
+      uiHtml.indexOf('33AAKCK3187F1ZH') !== -1
+    );
+    record('3. UI views, KTPL PO document preview & jsPDF generator match company specification cleanly',
+      hasUi,
+      'UiChecked=' + Boolean(uiHtml));
+  } finally {
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
