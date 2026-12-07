@@ -939,7 +939,39 @@ function seedLocalWorkbookIfMissing() {
   persistDbNow();
 }
 
+function ensureLocalPreviewAuth() {
+  const props = gas.PropertiesService.getScriptProperties();
+  const previewEmail = 'local-admin@preview.invalid';
+  if (!String(props.getProperty('ADMIN_EMAILS') || '').trim()) {
+    props.setProperty('ADMIN_EMAILS', previewEmail);
+  }
+  const roleMap = JSON.parse(props.getProperty('USER_ROLE_MAP') || '{}');
+  if (!roleMap[previewEmail]) {
+    roleMap[previewEmail] = 'CEO';
+    props.setProperty('USER_ROLE_MAP', JSON.stringify(roleMap));
+  }
+  const statusMap = JSON.parse(props.getProperty('USER_STATUS_MAP') || '{}');
+  if (statusMap[previewEmail] !== 'ACTIVE') {
+    statusMap[previewEmail] = 'ACTIVE';
+    props.setProperty('USER_STATUS_MAP', JSON.stringify(statusMap));
+  }
+  const pwdMap = JSON.parse(props.getProperty('USER_PASSWORD_MAP') || '{}');
+  const envPass = String(process.env.KTPL_LOCAL_PREVIEW_PASSWORD || '').trim();
+  let localPreviewCredsNotice = null;
+  if (envPass || !pwdMap[previewEmail]) {
+    const localPass = envPass || ('Ktpl!' + crypto.randomBytes(6).toString('hex'));
+    if (typeof gas.hashPassword === 'function') {
+      pwdMap[previewEmail] = gas.hashPassword(localPass);
+      props.setProperty('USER_PASSWORD_MAP', JSON.stringify(pwdMap));
+      localPreviewCredsNotice = { email: previewEmail, password: localPass };
+    }
+  }
+  persistDbNow();
+  return localPreviewCredsNotice;
+}
+
 seedLocalWorkbookIfMissing();
+const seededLocalPreviewCreds = ensureLocalPreviewAuth();
 
 // ─── HTML / Asset Serving Helpers ───────────────────────────────────────────
 
@@ -1122,6 +1154,9 @@ function startServer(port = PORT, host = HOST) {
     const sheetCount = wb ? wb.sheetOrder.length : 0;
     console.log('Local full-stack server: http://' + host + ':' + port);
     console.log('Loaded ' + GS_LOAD_ORDER.length + ' Apps Script (.gs) modules | Workbook sheets: ' + sheetCount + ' | DB: ' + DB_PATH);
+    if (seededLocalPreviewCreds) {
+      console.log('Local preview account ready: ' + seededLocalPreviewCreds.email + ' | Temporary password: ' + seededLocalPreviewCreds.password);
+    }
   });
 }
 

@@ -315,7 +315,7 @@ function getSampleHeaders(sheetName) {
   if (sheetName.indexOf('SMCR_6') === 0) {
     return (typeof SALES_PROJECT_TRACKER_HEADERS !== 'undefined')
       ? SALES_PROJECT_TRACKER_HEADERS.slice()
-      : ['Customer Name', 'Tool Number', 'Project Name / Description', 'Quantity', 'Mould Cost', 'Mould Status', 'Received Cost', 'Pending Cost', 'Advance Trial', 'Before Dispatch', 'SOP', 'Advance Payment Progress', 'Current Status', 'Received in Advance %', 'Balance %'];
+      : ['Customer Name', 'Tool Number', 'Project Name / Description', 'Quantity', 'Mould Cost', 'Mould Status', 'Received Cost', 'Pending Cost', 'Advance Payment Progress', 'Current Status', 'Received in Advance %', 'Balance %', 'Period', 'Remark'];
   }
   return ['Record_ID', 'Date', 'Department', 'Item_Name', 'Quantity', 'Status', 'Supervisor'];
 }

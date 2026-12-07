@@ -687,16 +687,89 @@ function runAllAccessPolicyTests() {
   var sptPctCheck = (typeof computeSalesTrackerPercentages_ === 'function') ? computeSalesTrackerPercentages_(1700000, 510000, 1190000) : null;
   var sptPurErr = enforceDivisionAccess(purUser, 'SALES');
   var sptProdErr = enforceDivisionAccess(prodUser, 'SALES');
-  record('Sales Project Tracker: 15-attribute schema, safe percentage math, and strict Sales access verified (read-only)',
-    Boolean(typeof SALES_PROJECT_TRACKER_HEADERS !== 'undefined' && SALES_PROJECT_TRACKER_HEADERS.length === 15 &&
+  var sptRemDefault = (typeof resolveSalesTrackerRemarkFields_ === 'function') ? resolveSalesTrackerRemarkFields_({}) : null;
+  var sptRemParsed = (typeof parseSalesTrackerRemarkString_ === 'function') ? parseSalesTrackerRemarkString_('Advance: 60% | Trial: 10% | Before Dispatch: 10% | SOP: 20%') : null;
+  var sptAddSumRes = (typeof validateAndBuildSalesTrackerRow_ === 'function')
+    ? validateAndBuildSalesTrackerRow_({
+        customerName: 'Demo Customer',
+        toolNumber: 'T-150',
+        projectName: 'Bumper',
+        quantity: 1,
+        mouldCost: 150000,
+        mouldStatus: 'Design',
+        addedReceivedCost: 50000,
+        remarkPreset: '40_30_20_10',
+        advancePaymentProgress: 'Second Advance Paid',
+        currentStatus: 'Active'
+      }, { trackerId: 'SPT-ADD-1', receivedCost: 50000, pendingCost: 100000, createdAt: '2026-12-01T00:00:00Z' }, 'sales.only@example.invalid', '2026-12-07T00:00:00Z')
+    : null;
+  var sptAddOverRes = (typeof validateAndBuildSalesTrackerRow_ === 'function')
+    ? validateAndBuildSalesTrackerRow_({
+        customerName: 'Demo Customer',
+        toolNumber: 'T-150',
+        projectName: 'Bumper',
+        quantity: 1,
+        mouldCost: 150000,
+        mouldStatus: 'Design',
+        addedReceivedCost: 120000,
+        remarkPreset: '40_30_20_10',
+        advancePaymentProgress: 'Fully Paid',
+        currentStatus: 'Active'
+      }, { trackerId: 'SPT-ADD-1', receivedCost: 50000, pendingCost: 100000, createdAt: '2026-12-01T00:00:00Z' }, 'sales.only@example.invalid', '2026-12-07T00:00:00Z')
+    : null;
+  var sptPeriodMar = (typeof getSalesTrackerFinancialYearLabel_ === 'function') ? getSalesTrackerFinancialYearLabel_('2026-03-31') : '';
+  var sptPeriodApr = (typeof getSalesTrackerFinancialYearLabel_ === 'function') ? getSalesTrackerFinancialYearLabel_('2026-04-01') : '';
+  var sptPeriodEdit = (typeof validateAndBuildSalesTrackerRow_ === 'function')
+    ? validateAndBuildSalesTrackerRow_({
+        customerName: 'Demo Customer',
+        toolNumber: 'T-150',
+        projectName: 'Bumper',
+        quantity: 1,
+        mouldCost: 150000,
+        mouldStatus: 'Design',
+        receivedCost: 50000,
+        pendingCost: 100000,
+        projectDate: '2025-05-15',
+        remarkPreset: '40_30_20_10',
+        advancePaymentProgress: 'First Advance Paid',
+        currentStatus: 'Active'
+      }, { trackerId: 'SPT-ADD-1', receivedCost: 50000, pendingCost: 100000, projectDate: '2026-12-01', createdAt: '2026-12-01T00:00:00Z' }, 'sales.only@example.invalid', '2026-12-07T00:00:00Z')
+    : null;
+  record('Sales Project Tracker: 14-attribute Period (Apr-Mar FY) before Remark, presets, Mould Status options, safe math, installment auto-sum, and strict Sales access verified (read-only)',
+    Boolean(typeof SALES_PROJECT_TRACKER_HEADERS !== 'undefined' && SALES_PROJECT_TRACKER_HEADERS.length === 14 &&
+      SALES_PROJECT_TRACKER_HEADERS[SALES_PROJECT_TRACKER_HEADERS.length - 2] === 'Period' &&
+      SALES_PROJECT_TRACKER_HEADERS[SALES_PROJECT_TRACKER_HEADERS.length - 1] === 'Remark' &&
+      sptPeriodMar === 'FY 2025–26' && sptPeriodApr === 'FY 2026–27' &&
+      sptPeriodEdit && sptPeriodEdit.ok === true &&
+      sptPeriodEdit.row.projectDate === '2025-05-15' &&
+      sptPeriodEdit.row.financialYear === 'FY 2025–26' &&
+      sptPeriodEdit.row.period === '15 May 2025 (FY 2025–26)' &&
       typeof SALES_TRACKER_PERCENT_OPTIONS !== 'undefined' && SALES_TRACKER_PERCENT_OPTIONS.length === 10 &&
+      typeof SALES_TRACKER_REMARK_PRESETS !== 'undefined' && SALES_TRACKER_REMARK_PRESETS.length >= 5 &&
+      sptRemDefault && sptRemDefault.advancePct === '40%' && sptRemDefault.trialPct === '30%' && sptRemDefault.beforeDispatchPct === '20%' && sptRemDefault.sopPct === '10%' &&
+      sptRemParsed && sptRemParsed.advancePct === '60%' && sptRemParsed.sopPct === '20%' &&
+      sptAddSumRes && sptAddSumRes.ok === true &&
+      sptAddSumRes.row.receivedCost === 100000 && sptAddSumRes.row.pendingCost === 50000 &&
+      sptAddSumRes.row.receivedInAdvancePct === '66.67%' && sptAddSumRes.row.balancePct === '33.33%' &&
+      sptAddOverRes && sptAddOverRes.ok === false && sptAddOverRes.error.error.code === 'INVALID_INPUT' &&
+      typeof SALES_TRACKER_MOULD_STATUS_OPTIONS !== 'undefined' &&
+      SALES_TRACKER_MOULD_STATUS_OPTIONS.indexOf('TRAIL') !== -1 &&
+      SALES_TRACKER_MOULD_STATUS_OPTIONS.indexOf('Hold') !== -1 &&
+      SALES_TRACKER_MOULD_STATUS_OPTIONS.indexOf('Design') !== -1 &&
+      SALES_TRACKER_MOULD_STATUS_OPTIONS.indexOf('Manufacturing') !== -1 &&
+      typeof normalizeSalesTrackerMouldStatus_ === 'function' &&
+      normalizeSalesTrackerMouldStatus_('design', '') === 'Design' &&
+      normalizeSalesTrackerMouldStatus_('manufacturing', '') === 'Manufacturing' &&
       typeof SALES_PROJECT_TRACKER_PDF_SEED !== 'undefined' && SALES_PROJECT_TRACKER_PDF_SEED.length === 8 &&
       enforceDivisionAccess(salesUser, 'SALES') === null &&
       sptPurErr && sptPurErr.error.code === 'FORBIDDEN' &&
       sptProdErr && sptProdErr.error.code === 'FORBIDDEN' &&
       sptPctZero && sptPctZero.receivedInAdvancePct === '0%' && sptPctZero.balancePct === '0%' &&
       sptPctCheck && sptPctCheck.receivedInAdvancePct === '30%' && sptPctCheck.balancePct === '70%'),
-    'Headers=' + (typeof SALES_PROJECT_TRACKER_HEADERS !== 'undefined' ? SALES_PROJECT_TRACKER_HEADERS.length : 0));
+    'Headers=' + (typeof SALES_PROJECT_TRACKER_HEADERS !== 'undefined' ? SALES_PROJECT_TRACKER_HEADERS.length : 0) +
+    ', PeriodCheck=' + sptPeriodMar + '/' + sptPeriodApr +
+    ', AddSumRc=' + (sptAddSumRes && sptAddSumRes.row ? sptAddSumRes.row.receivedCost : 'err') +
+    ', MouldStatuses=' + (typeof SALES_TRACKER_MOULD_STATUS_OPTIONS !== 'undefined' ? SALES_TRACKER_MOULD_STATUS_OPTIONS.join('|') : ''));
 
   // 42. Finance Admin Policy Boundary & Segregation-of-Duties Anti-Self-Approval Guard (Read-Only)
   var cooPolErr = (typeof enforceFinancePolicyAdminAccess === 'function') ? enforceFinancePolicyAdminAccess(cooNonAdmin, 'policy update') : null;
