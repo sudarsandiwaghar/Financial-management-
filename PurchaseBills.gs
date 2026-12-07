@@ -1508,6 +1508,9 @@ function extractBomItemsFromSheetSafe_(sheet, items, seenKeys, stats) {
   var idxMat = col('Material');
   var idxCond = col('Condition');
   var idxRem = col('Remarks');
+  var idxPage = col('Source Page');
+  var idxRev = col('Revision / Date');
+  var idxOcrText = col('Original OCR Text');
   var idxExtCost = col('Extended Cost');
   var idxAppStatus = col('Approval Status');
   var idxOcrStatus = col('OCR Review Status');
@@ -1557,6 +1560,9 @@ function extractBomItemsFromSheetSafe_(sheet, items, seenKeys, stats) {
       material: idxMat >= 0 ? purchaseTrim_(row[idxMat]) : '',
       condition: idxCond >= 0 ? purchaseTrim_(row[idxCond]) : '',
       remarks: idxRem >= 0 ? purchaseTrim_(row[idxRem]) : '',
+      sourcePage: idxPage >= 0 ? purchaseTrim_(row[idxPage]) : '',
+      revisionDate: idxRev >= 0 ? purchaseTrim_(row[idxRev]) : '',
+      originalOcrText: idxOcrText >= 0 ? purchaseTrim_(row[idxOcrText]) : '',
       uploadedBy: idxUploadedBy >= 0 ? purchaseTrim_(row[idxUploadedBy]) : '',
       ocrStatus: ocrStatus,
       isValidatedForPo: isValidatedForPo,
@@ -1607,32 +1613,35 @@ function loadBomReferenceItemsSafe_() {
       for (var i = 0; i < refItems.length; i++) {
         var src = refItems[i];
         var overlay = sheetOverlayByKey[src.stableKey] || null;
+        var useOverlaySrc = Boolean(overlay && overlay.originalOcrText && overlay.originalOcrText.indexOf('UPDATED_FROM_BOM_UPLOAD') === 0);
         var ocrSt = overlay ? purchaseTrim_(overlay.ocrStatus) : 'VERIFIED';
         var appSt = overlay ? purchaseTrim_(overlay.approvalStatus) : 'Pending';
         var extCost = overlay ? purchaseRound2_(overlay.extendedCost || 0) : 0;
-        var qNum = (src.qtyNumeric !== undefined && src.qtyNumeric !== null) ? src.qtyNumeric : null;
+        var qNum = useOverlaySrc ? overlay.quantity : ((src.qtyNumeric !== undefined && src.qtyNumeric !== null) ? src.qtyNumeric : null);
         if (appSt === 'Approved' && extCost > 0 && !overlay) stats.approvedEst += extCost;
         usedKeys[src.stableKey] = true;
         outItems.push({
           stableKey: src.stableKey,
           batchId: '3283-REF',
-          projectName: refMeta.partName || 'D5 - SHELL-PAINTED',
-          partNumber: refMeta.partNumber || 'SPM01040043',
-          jobNumber: refMeta.jobNumber || '3283',
-          mouldNo: refMeta.jobNumber || '3283',
-          section: src.section || '',
-          itemNo: src.pNo || '',
-          description: src.description || '',
-          qtyRaw: src.qtyRaw || '',
+          projectName: (useOverlaySrc && overlay.projectName) || refMeta.partName || 'D5 - SHELL-PAINTED',
+          partNumber: (useOverlaySrc && overlay.partNumber) || refMeta.partNumber || 'SPM01040043',
+          jobNumber: (useOverlaySrc && overlay.jobNumber) || refMeta.jobNumber || '3283',
+          mouldNo: (useOverlaySrc && overlay.mouldNo) || refMeta.jobNumber || '3283',
+          section: (useOverlaySrc && overlay.section) || src.section || '',
+          itemNo: (useOverlaySrc && overlay.itemNo) || src.pNo || '',
+          description: (useOverlaySrc && overlay.description) || src.description || '',
+          qtyRaw: useOverlaySrc ? overlay.qtyRaw : (src.qtyRaw || ''),
           quantity: qNum !== null ? purchaseRound2_(qNum) : null,
-          finishedSize: src.finishedSize || '',
+          finishedSize: useOverlaySrc ? overlay.finishedSize : (src.finishedSize || ''),
           uom: (overlay && overlay.uom) || "No's",
-          material: src.material || '',
-          condition: src.condition || '',
-          remarks: src.remarks || '',
+          material: useOverlaySrc ? overlay.material : (src.material || ''),
+          condition: useOverlaySrc ? overlay.condition : (src.condition || ''),
+          remarks: useOverlaySrc ? overlay.remarks : (src.remarks || ''),
+          sourcePage: (useOverlaySrc && overlay.sourcePage) || src.pageLabel || '',
+          revisionDate: (useOverlaySrc && overlay.revisionDate) || src.revNote || '',
           uploadedBy: '3283_D5-SHELL_BOM_23MAR26.xlsx',
           ocrStatus: ocrSt,
-          isValidatedForPo: Boolean(src.description && ocrSt !== 'REVIEW_REQUIRED' && ocrSt !== 'UNCERTAIN_HEADER'),
+          isValidatedForPo: Boolean(((useOverlaySrc && overlay.description) || src.description) && ocrSt !== 'REVIEW_REQUIRED' && ocrSt !== 'UNCERTAIN_HEADER'),
           extendedCost: extCost,
           approvalStatus: appSt
         });

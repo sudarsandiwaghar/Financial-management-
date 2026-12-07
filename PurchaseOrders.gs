@@ -1097,6 +1097,25 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
   }
   try {
     var existingOrders = loadAllPurchaseOrders_();
+    var clientNonce = purchaseTrim_(payload.clientSubmitNonce).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+    if (clientNonce) {
+      try {
+        var nonceCacheKey = 'po_nonce_' + purchaseTrim_(userProfile && userProfile.email).toLowerCase().slice(0, 40) + '_' + clientNonce;
+        var priorPoId = CacheService.getScriptCache().get(nonceCacheKey);
+        if (priorPoId) {
+          var dupSaved = existingOrders.filter(function(o) { return o && o.poId === priorPoId; })[0];
+          if (dupSaved) {
+            return {
+              ok: true,
+              deduplicated: true,
+              data: dupSaved,
+              message: 'Purchase Order ' + dupSaved.poNumber + ' was already submitted.'
+            };
+          }
+        }
+      } catch (eNonceRead) {}
+    }
+
     var existingPo = null;
     if (editPoId) {
       for (var i = 0; i < existingOrders.length; i++) {
@@ -1171,7 +1190,10 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     var allocMap = computeBomAllocationsFromOrders_(existingOrders, editPoId);
     var nowIso = purchaseNowIso_();
     var poId = existingPo ? existingPo.poId : purchaseGenId_('PO');
-    var poNumber = existingPo ? existingPo.poNumber : ('DRAFT-' + poId);
+    var poNumber = existingPo ? existingPo.poNumber : ((submitNow ? 'SUB-' : 'DRAFT-') + poId);
+    if (submitNow && (!poNumber || poNumber.indexOf('DRAFT-') === 0)) {
+      poNumber = 'SUB-' + poId;
+    }
 
     var builtLines = [];
     var usedDuplicateOverride = false;
@@ -1409,6 +1431,13 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     var persistRes = persistPurchaseOrderWithLines_(record, existingOrders);
     if (!persistRes.ok) return persistRes.error;
 
+    if (clientNonce) {
+      try {
+        var nonceStoreKey = 'po_nonce_' + purchaseTrim_(userProfile && userProfile.email).toLowerCase().slice(0, 40) + '_' + clientNonce;
+        CacheService.getScriptCache().put(nonceStoreKey, record.poId, 60);
+      } catch (eNonceWrite) {}
+    }
+
     if (isAmendment && (existingPo.totalBilledAmount > 0 || existingPo.billCount > 0)) {
       executeCrossWorkbookSyncWithRecovery_(
         userProfile, 'SYNC_PO_BILLING_TOTALS', record.poId, record.poNumber,
@@ -1555,6 +1584,10 @@ function transitionPurchaseOrderForUser(userProfile, payload) {
       updated.preparedBy = userProfile.email;
       updated.preparedName = actorName;
       updated.preparedAt = nowIso;
+      if (!updated.poNumber || updated.poNumber.indexOf('DRAFT-') === 0) {
+        updated.poNumber = 'SUB-' + updated.poId;
+        (updated.lines || []).forEach(function(l) { l.poNumber = updated.poNumber; });
+      }
       updated.financeCheckedBy = '';
       updated.financeCheckedName = '';
       updated.financeCheckedAt = '';
@@ -1615,7 +1648,7 @@ function transitionPurchaseOrderForUser(userProfile, payload) {
         updated.directorAuthorizedAt = nowIso;
         if (remarks) updated.directorRemarks = remarks;
 
-        if (!updated.poNumber || updated.poNumber.indexOf('DRAFT-') === 0) {
+        if (!updated.poNumber || updated.poNumber.indexOf('DRAFT-') === 0 || updated.poNumber.indexOf('SUB-') === 0) {
           var alloc = allocateNextKtplPoNumber_(updated.fiscalYear || computeIndianFiscalYearCode_(updated.poDate), existingOrders);
           allocatedNewSeq = true;
           updated.poNumber = alloc.poNumber;
@@ -1820,12 +1853,20 @@ function getPurchaseOrdersWorkspaceData(userProfile) {
     };
   });
 
+  var svcUrl = '';
+  try {
+    if (typeof ScriptApp !== 'undefined' && ScriptApp && typeof ScriptApp.getService === 'function') {
+      svcUrl = purchaseTrim_(ScriptApp.getService().getUrl() || '');
+    }
+  } catch (eSvcUrl) {}
+
   return {
     ok: true,
     data: {
       orders: orders,
       dashboard: dashboard,
       permissions: caps,
+      webAppUrl: svcUrl,
       companyProfile: (typeof KTPL_COMPANY_PROFILE !== 'undefined') ? KTPL_COMPANY_PROFILE : {},
       catalogs: {
         suppliers: (catalogs.suppliers || []).map(sanitizePurchaseAttachmentFieldsForClient_),
@@ -2245,4 +2286,144 @@ function reconcilePendingCrossWorkbookSyncs(userProfile) {
   } finally {
     lock.releaseLock();
   }
+}
+
+function getPoVerificationRecordForUser(userProfile, poRef) {
+  var authErr = enforcePurchaseOrdersAccess(userProfile);
+  if (authErr) return authErr;
+
+  var cleanRef = purchaseTrim_(poRef);
+  if (!cleanRef) {
+    return errorResponse('INVALID_INPUT', 'Purchase Order reference is required for verification.');
+  }
+
+  var refUpper = cleanRef.toUpperCase();
+  var orders = loadAllPurchaseOrders_();
+  var matched = null;
+  for (var i = 0; i < orders.length; i++) {
+    var o = orders[i];
+    if (!o) continue;
+    if (String(o.poId || '').trim().toUpperCase() === refUpper ||
+        String(o.poNumber || '').trim().toUpperCase() === refUpper) {
+      matched = o;
+      break;
+    }
+  }
+  if (!matched) {
+    return errorResponse('NOT_FOUND', 'Purchase Order "' + cleanRef + '" was not found in KTPL records.');
+  }
+
+  var cleanGstin = purchaseTrim_(matched.supplierGstin).toUpperCase();
+  var hasGstin = Boolean(cleanGstin);
+  var gstinFormatValid = hasGstin && isValidIndianGstinFormat_(cleanGstin);
+
+  return {
+    ok: true,
+    data: {
+      poId: matched.poId,
+      poNumber: matched.poNumber,
+      poDate: matched.poDate,
+      status: matched.status,
+      revisionNo: Number(matched.revisionNo) || 0,
+      buyerDepartment: matched.buyerDepartment,
+      mouldNumbersSummary: matched.mouldNumbersSummary || '',
+      supplierName: matched.supplierName,
+      supplierLegalName: matched.supplierLegalName || matched.supplierName,
+      supplierGstin: cleanGstin,
+      hasGstin: hasGstin,
+      gstinFormatValid: gstinFormatValid,
+      gstinDisclaimer: 'PO record and GSTIN format verified against internal KTPL portal records only; not verified against government GST portal.',
+      subtotalAmount: matched.subtotalAmount || 0,
+      additionalCharges: matched.additionalCharges || 0,
+      taxNote: matched.taxNote || 'Extra at Actuals',
+      finalPayableAmount: matched.finalPayableAmount || matched.totalPoValue || 0,
+      totalPoValue: matched.totalPoValue || 0,
+      amountInWords: matched.amountInWords || '',
+      lineCount: matched.lineCount || (matched.lines ? matched.lines.length : 0),
+      totalPoQty: matched.totalPoQty || 0,
+      preparedName: matched.preparedName || '',
+      preparedAt: matched.preparedAt || '',
+      financeCheckedName: matched.financeCheckedName || '',
+      financeCheckedAt: matched.financeCheckedAt || '',
+      plantHeadApprovedName: matched.plantHeadApprovedName || '',
+      plantHeadApprovedAt: matched.plantHeadApprovedAt || '',
+      directorAuthorizedName: matched.directorAuthorizedName || '',
+      directorAuthorizedAt: matched.directorAuthorizedAt || '',
+      issuedAt: matched.issuedAt || ''
+    }
+  };
+}
+
+function escapePoCsvCell_(val) {
+  var s = String(val === null || val === undefined ? '' : val);
+  if (typeof sanitizeSpreadsheetCell_ === 'function') {
+    s = String(sanitizeSpreadsheetCell_(s));
+  } else if (/^[=+\-@\t\r]/.test(s)) {
+    s = "'" + s;
+  }
+  if (s.indexOf('"') !== -1 || s.indexOf(',') !== -1 || s.indexOf('\n') !== -1 || s.indexOf('\r') !== -1) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
+}
+
+function buildPurchaseOrdersCsvForUser(userProfile, filtersOpt) {
+  var authErr = enforcePurchaseOrdersAccess(userProfile);
+  if (authErr) return authErr;
+
+  var flt = filtersOpt || {};
+  var orders = loadAllPurchaseOrders_().filter(function(po) {
+    if (!po) return false;
+    if (flt.poNumber && String(po.poNumber || '').toLowerCase().indexOf(String(flt.poNumber).toLowerCase()) === -1) return false;
+    if (flt.supplierName && String(po.supplierName || '').toLowerCase().indexOf(String(flt.supplierName).toLowerCase()) === -1) return false;
+    if (flt.supplierGstin && String(po.supplierGstin || '').toLowerCase().indexOf(String(flt.supplierGstin).toLowerCase()) === -1) return false;
+    if (flt.mouldNo && String(po.mouldNumbersSummary || '').toLowerCase().indexOf(String(flt.mouldNo).toLowerCase()) === -1) return false;
+    if (flt.department && flt.department !== 'ALL' && po.buyerDepartment !== flt.department) return false;
+    if (flt.status && flt.status !== 'ALL' && po.status !== flt.status) return false;
+    if (flt.dateFrom && po.poDate && po.poDate < flt.dateFrom) return false;
+    if (flt.dateTo && po.poDate && po.poDate > flt.dateTo) return false;
+    return true;
+  });
+
+  var header = [
+    'PO Number', 'PO ID', 'PO Date', 'Status', 'Revision', 'Department',
+    'Supplier Name', 'Supplier GSTIN', 'Quotation No', 'Quotation Date',
+    'Mould Numbers', 'Credit Days', 'Subtotal (INR)', 'Additional Charges (INR)',
+    'GST Terms', 'Final Payable (INR)', 'Billed Amount (INR)', 'Remaining Amount (INR)'
+  ];
+  var lines = [header.map(escapePoCsvCell_).join(',')];
+  orders.forEach(function(po) {
+    lines.push([
+      po.poNumber || '',
+      po.poId || '',
+      po.poDate || '',
+      po.status || '',
+      po.revisionNo || 0,
+      po.buyerDepartment || '',
+      po.supplierName || '',
+      po.supplierGstin || '',
+      po.quotationNo || '',
+      po.quotationDate || '',
+      po.mouldNumbersSummary || '',
+      po.creditDays || 0,
+      po.subtotalAmount || 0,
+      po.additionalCharges || 0,
+      po.taxNote || 'Extra at Actuals',
+      po.finalPayableAmount || po.totalPoValue || 0,
+      po.totalBilledAmount || 0,
+      po.remainingPoAmount !== undefined ? po.remainingPoAmount : (po.totalPoValue || 0)
+    ].map(escapePoCsvCell_).join(','));
+  });
+
+  var stamp = (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.formatDate === 'function')
+    ? Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyyMMdd_HHmm')
+    : String(new Date().getTime());
+  return {
+    ok: true,
+    data: {
+      filename: 'ktpl_purchase_orders_register_' + stamp + '.csv',
+      rowCount: orders.length,
+      csvText: lines.join('\r\n')
+    }
+  };
 }

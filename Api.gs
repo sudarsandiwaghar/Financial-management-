@@ -11,6 +11,8 @@
 
 function doGet(e) {
   var template = HtmlService.createTemplateFromFile('Index');
+  var rawVerify = (e && e.parameter && e.parameter.poVerify) ? String(e.parameter.poVerify).trim() : '';
+  template.initialPoVerifyRef = /^[A-Za-z0-9/_-]{4,80}$/.test(rawVerify) ? rawVerify : '';
   var output = template.evaluate()
     .setTitle('Manufacturing Strategic Reporting Portal')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
@@ -911,6 +913,28 @@ function api_migrateBomTo3283Reference(payload, sessionToken) {
   }
 }
 
+function api_previewBomImport(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    if (!user.authenticated) return errorResponse('UNAUTHENTICATED', 'Authentication is required to preview a BOM upload.');
+    return previewBomImportForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_previewBomImport error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to preview BOM upload.');
+  }
+}
+
+function api_confirmBomImport(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    if (!user.authenticated) return errorResponse('UNAUTHENTICATED', 'Authentication is required to import BOM rows.');
+    return confirmBomImportForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_confirmBomImport error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to apply BOM import.');
+  }
+}
+
 // ─── Purchase Bills & Purchase Requests Endpoints ───────────────────────────
 
 function api_getPurchaseBillsWorkspace(sessionToken) {
@@ -1267,6 +1291,26 @@ function api_reconcilePurchaseSyncQueue(sessionToken) {
   } catch (e) {
     Logger.log('API: api_reconcilePurchaseSyncQueue error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Failed to reconcile pending cross-workbook sync queue.');
+  }
+}
+
+function api_verifyPurchaseOrderQr(poRef, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getPoVerificationRecordForUser(user, poRef);
+  } catch (e) {
+    Logger.log('API: api_verifyPurchaseOrderQr error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to verify Purchase Order QR reference.');
+  }
+}
+
+function api_exportPurchaseOrdersCsv(filters, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return buildPurchaseOrdersCsvForUser(user, filters || {});
+  } catch (e) {
+    Logger.log('API: api_exportPurchaseOrdersCsv error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to export Purchase Orders CSV.');
   }
 }
 

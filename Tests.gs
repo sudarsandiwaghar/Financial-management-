@@ -5537,6 +5537,100 @@ function runPhase3Module2DesignBomTests(options) {
     record('3. Purchase Desk workspace receives rebuilt 3283 BOM items for PO creation without Finance cost exposure',
       Boolean(deskWs && deskWs.ok && deskItem && deskItem.mouldNo === '3283' && deskItem.description === 'CAVITY BOLSTER' && deskItem.extendedCost === 0),
       'DeskBomCount=' + deskBom.length);
+
+    // 4. BOM Upload preview: format validation, custom mapping, duplicate-in-file & existing-match handling, confirmation guard
+    var badFmtPrev = previewBomImportForUser(finUser, { fileName: 'scan.pdf', fileKind: 'PDF' });
+    var rndUploadDeny = previewBomImportForUser(rndUser, { fileName: 'extra.csv', csvText: 'P NO.,DESCRIPTION,QTY\n901,SPECIAL PIN,2' });
+    var csvPrev = previewBomImportForUser(finUser, {
+      fileName: 'bom_additions.csv',
+      csvText: 'Part Item,Comp Desc,Qty Req,Size Spec,Grade,Cond,Note,Group,Job No\n' +
+        '1,CAVITY BOLSTER,1,700 X 700 X 300,C-45,FINISHED SIZE,MOULD BASE,MOULD BASE,3283\n' +
+        '901,SPECIAL SPRUE PIN,4,20 X 120,H-13,HARDENED,IMPORTED TEST,CUSTOM INSERTS,3283\n' +
+        '901,SPECIAL SPRUE PIN,4,20 X 120,H-13,HARDENED,IMPORTED TEST,CUSTOM INSERTS,3283\n',
+      columnMapping: { 0: 'itemNo', 1: 'description', 2: 'qtyRaw', 3: 'finishedSize', 4: 'material', 5: 'condition', 6: 'remarks', 7: 'bomSection', 8: 'jobNumber' }
+    });
+    var unconfirmedImp = confirmBomImportForUser(finUser, { fileName: 'bom_additions.csv', confirmImport: false, confirmDuplicatePolicyAck: false, rows: [] });
+    rootGlobal.resolveCurrentUser = function() { return { authenticated: false }; };
+    var unauthPrevApi = api_previewBomImport({ fileName: 'extra.csv', csvText: 'DESCRIPTION,QTY\nPIN,1' }, 'invalid-token');
+    rootGlobal.resolveCurrentUser = function() { return finUser; };
+    record('4. BOM Upload preview enforces auth/formats, maps columns, flags duplicates & requires confirmation',
+      Boolean(badFmtPrev && !badFmtPrev.ok && badFmtPrev.error.code === 'UNSUPPORTED_FILE_FORMAT' &&
+        rndUploadDeny && !rndUploadDeny.ok && rndUploadDeny.error.code === 'FORBIDDEN' &&
+        unauthPrevApi && !unauthPrevApi.ok && unauthPrevApi.error.code === 'UNAUTHENTICATED' &&
+        unconfirmedImp && !unconfirmedImp.ok && unconfirmedImp.error.code === 'CONFIRMATION_REQUIRED' &&
+        csvPrev && csvPrev.ok && csvPrev.data &&
+        csvPrev.data.counts.existingCount === 1 &&
+        csvPrev.data.counts.readyCount === 1 &&
+        csvPrev.data.counts.duplicateInFileCount === 1 &&
+        csvPrev.data.previewRows[2].include === false),
+      'PrevCounts=' + JSON.stringify(csvPrev && csvPrev.data && csvPrev.data.counts));
+
+    // 5. Confirmed BOM import creates backup, adds uploaded item without overwriting 3283, surfaces in BOM & PO catalog
+    var confirmImp = confirmBomImportForUser(finUser, {
+      fileName: 'bom_additions.csv',
+      duplicateMode: 'SKIP_EXISTING',
+      confirmImport: true,
+      confirmDuplicatePolicyAck: true,
+      rows: (csvPrev && csvPrev.data && csvPrev.data.previewRows) || []
+    });
+    var replayImp = confirmBomImportForUser(finUser, {
+      fileName: 'bom_additions.csv',
+      duplicateMode: 'SKIP_EXISTING',
+      confirmImport: true,
+      confirmDuplicatePolicyAck: true,
+      rows: (csvPrev && csvPrev.data && csvPrev.data.previewRows) || []
+    });
+    rootGlobal.resolveCurrentUser = function() { return finUser; };
+    var finAfterImp = getBomCostingWorkspaceData({ sessionToken: 'tok-fin' });
+    var uploadedBomRow = ((finAfterImp && finAfterImp.data && finAfterImp.data.rows) || []).filter(function(r) {
+      return r && r.itemNo === '901' && r.description === 'SPECIAL SPRUE PIN';
+    })[0];
+    var deskAfterImp = getPurchaseOrdersWorkspaceData(purchUser);
+    var poCatUploaded = ((deskAfterImp && deskAfterImp.data && deskAfterImp.data.catalogs && deskAfterImp.data.catalogs.bomItems) || []).filter(function(i) {
+      return i && i.itemNo === '901' && i.description === 'SPECIAL SPRUE PIN';
+    })[0];
+    record('5. Confirmed BOM import backs up sheet, blocks replay duplicates & surfaces uploaded item in BOM and PO catalogs',
+      Boolean(confirmImp && confirmImp.ok && confirmImp.data.backupSheetName &&
+        confirmImp.data.importedCount === 1 && confirmImp.data.skippedUncheckedCount === 2 &&
+        replayImp && replayImp.ok && replayImp.data.importedCount === 0 && replayImp.data.skippedDuplicateCount >= 1 &&
+        uploadedBomRow && uploadedBomRow.isUploadedItem === true && uploadedBomRow.material === 'H-13' &&
+        poCatUploaded && poCatUploaded.stableKey === uploadedBomRow.stableKey),
+      'Imp=' + JSON.stringify(confirmImp && confirmImp.data) + ', Replay=' + JSON.stringify(replayImp && replayImp.data));
+
+    // 6. UPDATE_SOURCE_KEEP_COSTING preserves Finance costing & approval on re-import
+    var costSave901 = saveBomItemCostingFields({
+      stableKey: uploadedBomRow ? uploadedBomRow.stableKey : '',
+      unitRate: 1250,
+      currency: 'INR',
+      pricingUom: 'PER_PC',
+      conversionFactor: 1,
+      supplierRef: 'QUOTE-901',
+      approvalStatus: 'Approved',
+      approvedBy: finUser.email,
+      approvedDate: '2026-12-07'
+    }, { sessionToken: 'tok-fin' });
+    var updPrev = previewBomImportForUser(finUser, {
+      fileName: 'bom_update.csv',
+      duplicateMode: 'UPDATE_SOURCE_KEEP_COSTING',
+      csvText: 'P NO.,DESCRIPTION,QTY,FINISHED SIZE,MATERIAL,CONDITION,REMARKS,BOM Section,Job No.\n901,SPECIAL SPRUE PIN,6,22 X 125,H-13,NITRIDED,REV-B TEST,CUSTOM INSERTS,3283\n'
+    });
+    var updConfirm = confirmBomImportForUser(finUser, {
+      fileName: 'bom_update.csv',
+      duplicateMode: 'UPDATE_SOURCE_KEEP_COSTING',
+      confirmImport: true,
+      confirmDuplicatePolicyAck: true,
+      rows: (updPrev && updPrev.data && updPrev.data.previewRows) || []
+    });
+    var finAfterUpd = getBomCostingWorkspaceData({ sessionToken: 'tok-fin' });
+    var updated901 = ((finAfterUpd && finAfterUpd.data && finAfterUpd.data.rows) || []).filter(function(r) {
+      return r && uploadedBomRow && r.stableKey === uploadedBomRow.stableKey;
+    })[0];
+    record('6. Updating matched BOM source preserves Finance costing, approval status & updates source columns',
+      Boolean(costSave901 && costSave901.ok &&
+        updConfirm && updConfirm.ok && updConfirm.data.updatedCount === 1 && updConfirm.data.importedCount === 0 &&
+        updated901 && updated901.qtyRaw === '6' && updated901.finishedSize === '22 X 125' &&
+        updated901.unitRate === 1250 && updated901.approvalStatus === 'Approved' && updated901.extendedCost === 7500),
+      'Upd=' + JSON.stringify(updConfirm && updConfirm.data) + ', PostRate=' + (updated901 && updated901.unitRate) + ', PostExt=' + (updated901 && updated901.extendedCost));
   } finally {
     if (origResolveUser === undefined) delete rootGlobal.resolveCurrentUser;
     else rootGlobal.resolveCurrentUser = origResolveUser;
@@ -5908,6 +6002,41 @@ function runPhase3Module3PoWorkflowTests(options) {
         recRun && recRun.ok && recRun.data.recovered === 1 && recRun.data.failedRemaining === 0 &&
         wsAfterRec.data.dashboard.pendingRecoveryCount === 0),
       'Before=' + wsBeforeRec.data.dashboard.pendingRecoveryCount + ', Recovered=' + (recRun.data && recRun.data.recovered));
+
+    // 9. Duplicate-submit nonce idempotency, unique SUB-PO number (no auto-approve), PO QR Verification RBAC & CSV register export
+    var nonceStr = 'NONCE-PO-SUBMIT-' + new Date().getTime();
+    var subCreate1 = savePurchaseOrderForUser(purchUser, {
+      clientSubmitNonce: nonceStr,
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-NONCE-1',
+      quotationDate: '2026-10-01',
+      poDate: '2026-10-01',
+      lines: [{ description: 'Ejector Guide Bush', poQty: 4, unitPrice: 2500 }],
+      submitNow: true
+    });
+    var subCreate2 = savePurchaseOrderForUser(purchUser, {
+      clientSubmitNonce: nonceStr,
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-NONCE-1',
+      quotationDate: '2026-10-01',
+      poDate: '2026-10-01',
+      lines: [{ description: 'Ejector Guide Bush', poQty: 4, unitPrice: 2500 }],
+      submitNow: true
+    });
+    var subPo = subCreate1 && subCreate1.data;
+    var qrFinRes = getPoVerificationRecordForUser(finUser, subPo && subPo.poNumber);
+    var qrSalesDeny = getPoVerificationRecordForUser(salesUser, subPo && subPo.poNumber);
+    var csvExportRes = buildPurchaseOrdersCsvForUser(finUser, { supplierGstin: '29AACCI4116L1ZG' });
+    record('9. Submit assigns unique SUB-PO number (no auto-approve), prevents duplicate nonce submits, and secures QR verify & CSV export',
+      Boolean(subCreate1 && subCreate1.ok && subPo && subPo.status === 'SUBMITTED' &&
+        subPo.poNumber.indexOf('SUB-PO-') === 0 && !subPo.financeCheckedBy &&
+        subCreate2 && subCreate2.ok && subCreate2.deduplicated === true && subCreate2.data.poId === subPo.poId &&
+        qrFinRes && qrFinRes.ok && qrFinRes.data.poNumber === subPo.poNumber &&
+        qrFinRes.data.gstinFormatValid === true &&
+        String(qrFinRes.data.gstinDisclaimer || '').toLowerCase().indexOf('not verified against government') !== -1 &&
+        qrSalesDeny && !qrSalesDeny.ok && qrSalesDeny.error.code === 'FORBIDDEN' &&
+        csvExportRes && csvExportRes.ok && String(csvExportRes.data.csvText || '').indexOf(subPo.poNumber) !== -1),
+      'SubNo=' + (subPo && subPo.poNumber) + ', Dedup=' + (subCreate2 && subCreate2.deduplicated) + ', Rows=' + (csvExportRes.data && csvExportRes.data.rowCount));
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];

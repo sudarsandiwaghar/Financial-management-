@@ -468,6 +468,32 @@ function initPortalStartup_() {
     var yr = document.getElementById('footer-year');
     if (yr) yr.textContent = new Date().getFullYear();
 
+      try {
+        if (typeof google !== 'undefined' && google.script && google.script.url && typeof google.script.url.getLocation === 'function') {
+          google.script.url.getLocation(function(loc) {
+            var qRef = loc && loc.parameter && loc.parameter.poVerify ? String(loc.parameter.poVerify).trim() : '';
+            if (!qRef && loc && loc.hash) {
+              var hm = /poVerify=([^&]+)/.exec(String(loc.hash));
+              if (hm) qRef = decodeURIComponent(hm[1]);
+            }
+            if (qRef && typeof PurchaseOrdersState !== 'undefined') {
+              PurchaseOrdersState.pendingQrVerifyRef = qRef;
+              if (AppState && AppState.user && AppState.user.authenticated && typeof openPoQrVerifyModal === 'function') {
+                PurchaseOrdersState.pendingQrVerifyRef = '';
+                openPoQrVerifyModal(qRef);
+              }
+            }
+          });
+        } else if (typeof window !== 'undefined' && window.location) {
+          var sMatch = /[?&]poVerify=([^&]+)/.exec(String(window.location.search || ''));
+          var hMatch = /poVerify=([^&]+)/.exec(String(window.location.hash || ''));
+          var rawRef = sMatch ? decodeURIComponent(sMatch[1]) : (hMatch ? decodeURIComponent(hMatch[1]) : '');
+          if (rawRef && typeof PurchaseOrdersState !== 'undefined') {
+            PurchaseOrdersState.pendingQrVerifyRef = rawRef;
+          }
+        }
+      } catch (eQrInit) {}
+
     // If already authenticated with active session token, verify and resume session
     if (AppState.sessionToken) {
       var loading = document.getElementById('loading-screen');
@@ -1239,6 +1265,11 @@ function onProfileLoaded(response) {
 
   // Load permitted default landing view
   navigateToDefaultHome();
+  if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.pendingQrVerifyRef && typeof openPoQrVerifyModal === 'function') {
+    var pendingRef = PurchaseOrdersState.pendingQrVerifyRef;
+    PurchaseOrdersState.pendingQrVerifyRef = '';
+    openPoQrVerifyModal(pendingRef);
+  }
   } catch (eProf) {
     if (typeof console !== 'undefined' && typeof console.warn === 'function') {
       console.warn('KTPL Startup: Error rendering workspace after profile verification: ' + (eProf && eProf.message ? eProf.message : 'Unknown error'));
@@ -8354,6 +8385,10 @@ function openMouldModalShell(innerHtml, maxWidth) {
 
 function closeMouldModal() {
   if (typeof closePrItemDropdown === 'function') closePrItemDropdown();
+  if (typeof PurchaseOrdersState !== 'undefined') {
+    PurchaseOrdersState.modalOpen = false;
+    PurchaseOrdersState.returnToPoModal = false;
+  }
   var modal = document.getElementById('mould-cost-modal');
   if (modal) modal.style.display = 'none';
 }
@@ -8632,6 +8667,20 @@ var BomCostState = {
     costingStatus: 'ALL',
     approvalStatus: 'ALL',
     includeHeadings: true
+  },
+  selectedPoKeys: {},
+  uploadState: {
+    fileName: '',
+    fileKind: '',
+    fileBase64: '',
+    csvText: '',
+    duplicateMode: 'SKIP_EXISTING',
+    columnMapping: {},
+    forceTabularMapping: false,
+    preview: null,
+    rowIncludes: {},
+    confirmDuplicateAck: false,
+    error: ''
   }
 };
 
@@ -8874,6 +8923,371 @@ function confirmMigrateBom3283Ui() {
     .api_migrateBomTo3283Reference({ confirmBackupAndReplace: true }, AppState.sessionToken);
 }
 
+function getBomSelectedKeysArray() {
+  var sel = (BomCostState && BomCostState.selectedPoKeys) || {};
+  return Object.keys(sel).filter(function(k) { return Boolean(sel[k]); });
+}
+
+function toggleBomPoSelection(stableKey, checked) {
+  if (!stableKey) return;
+  if (!BomCostState.selectedPoKeys) BomCostState.selectedPoKeys = {};
+  if (checked) BomCostState.selectedPoKeys[stableKey] = true;
+  else delete BomCostState.selectedPoKeys[stableKey];
+  if (BomCostState.data) renderBomCostingView(BomCostState.data);
+}
+
+function clearBomPoSelection() {
+  BomCostState.selectedPoKeys = {};
+  if (BomCostState.data) renderBomCostingView(BomCostState.data);
+}
+
+function buildPoDraftLineFromBomRow_(item) {
+  var qtyNum = (item.quantity !== null && item.quantity !== undefined && item.quantity !== '' && Number(item.quantity) > 0)
+    ? Number(item.quantity)
+    : '';
+  return {
+    bomStableKey: item.stableKey,
+    bomBatchId: item.isUploadedItem ? 'BOM-UPLOAD' : (item.batchId || '3283-REF'),
+    bomItemNo: item.itemNo || '',
+    bomSection: item.bomSection || item.section || '',
+    bomSourcePage: item.sourcePage || '',
+    mouldNo: item.mouldNo || item.jobNumber || '3283',
+    partNumber: item.partNumber || '',
+    description: item.description || '',
+    finishedSize: item.finishedSize || '',
+    material: item.material || '',
+    condition: item.condition || '',
+    bomOriginalQty: qtyNum !== '' ? qtyNum : null,
+    poQty: qtyNum,
+    uom: item.pricingUom || item.uom || "No's",
+    unitPrice: (item.unitRate !== null && item.unitRate !== undefined && Number(item.unitRate) > 0) ? Number(item.unitRate) : 0,
+    remarks: item.remarks || '',
+    hasExistingPo: (item.poAllocatedQty || 0) > 0,
+    linkedPoNumbers: item.linkedPoNumbers || []
+  };
+}
+
+function sendSelectedBomItemsToPoDraft(singleStableKeyOpt) {
+  if (!canUserAccessPurchaseOrders()) {
+    showToast('Purchase Order creation permission is required to move BOM items to PO.', 'error');
+    return;
+  }
+  var allRows = (BomCostState.data && Array.isArray(BomCostState.data.rows)) ? BomCostState.data.rows : [];
+  var byKey = {};
+  allRows.forEach(function(r) {
+    if (r && r.rowType === 'BOM_ITEM' && r.stableKey) byKey[r.stableKey] = r;
+  });
+  var keys = singleStableKeyOpt ? [singleStableKeyOpt] : getBomSelectedKeysArray();
+  var chosen = [];
+  keys.forEach(function(k) {
+    var r = byKey[k];
+    if (r && r.approvalStatus === 'Approved') chosen.push(r);
+  });
+  if (chosen.length === 0) {
+    showToast('Select at least one Finance-Approved BOM item first.', 'warning');
+    return;
+  }
+  if (!PurchaseOrdersState.draft) {
+    PurchaseOrdersState.draft = createFreshPoDraft(null);
+  }
+  var curLines = (PurchaseOrdersState.draft.lines || []).slice();
+  if (curLines.length === 1 && !curLines[0].description && !curLines[0].bomStableKey) {
+    curLines = [];
+  }
+  var existingKeys = {};
+  curLines.forEach(function(l) {
+    if (l && l.bomStableKey) existingKeys[l.bomStableKey] = true;
+  });
+  var addedCount = 0;
+  var blankQtyItems = [];
+  chosen.forEach(function(item) {
+    if (existingKeys[item.stableKey]) return;
+    existingKeys[item.stableKey] = true;
+    var ln = buildPoDraftLineFromBomRow_(item);
+    if (ln.poQty === '') blankQtyItems.push(item.itemNo || item.description);
+    curLines.push(ln);
+    addedCount++;
+  });
+  PurchaseOrdersState.draft.lines = curLines;
+  PurchaseOrdersState.draft.poId = '';
+  PurchaseOrdersState.activeTab = 'dashboard';
+  PurchaseOrdersState.openModalOnLoad = true;
+  if (!singleStableKeyOpt) BomCostState.selectedPoKeys = {};
+  navigateToPurchaseOrdersView();
+  if (PurchaseOrdersState.data && typeof openPoFormModal === 'function') {
+    PurchaseOrdersState.openModalOnLoad = false;
+    openPoFormModal({ preserveDraft: true, isDirty: true });
+  }
+  if (blankQtyItems.length > 0) {
+    showToast('Added ' + addedCount + ' Approved BOM item(s) to PO Draft. Enter PO Quantity explicitly for blank-qty item(s): ' + blankQtyItems.join(', '), 'warning');
+  } else {
+    showToast('Loaded ' + addedCount + ' Approved BOM item(s) into PO Draft. Review supplier, rates, and Save/Submit when ready.', 'success');
+  }
+}
+
+function openBomUploadModal() {
+  BomCostState.uploadState = {
+    fileName: '',
+    fileKind: '',
+    fileBase64: '',
+    csvText: '',
+    duplicateMode: 'SKIP_EXISTING',
+    columnMapping: {},
+    forceTabularMapping: false,
+    preview: null,
+    rowIncludes: {},
+    confirmDuplicateAck: false,
+    error: ''
+  };
+  openMouldModalShell(renderBomUploadModalContent(), '980px');
+}
+
+function renderBomUploadModalContent() {
+  var st = BomCostState.uploadState || {};
+  var prev = st.preview;
+  var html = '';
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:12px;">';
+  html += '  <div><h3 style="margin:0;color:var(--navy);">Upload BOM Workbook (.xlsx / .csv)</h3><div style="font-size:11.5px;color:var(--slate);">Preview rows, map columns, and review duplicate handling before importing. Existing BOM items and unrelated modules are never cleared.</div></div>';
+  html += '  <button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  html += '</div>';
+
+  html += '<div class="bom-section-card" style="padding:12px 14px;margin-bottom:12px;background:#f8fafc;">';
+  html += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">';
+  html += '    <div><label for="bom-upload-file-input" style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Select Excel (.xlsx) or CSV (.csv) BOM File</label>';
+  html += '      <input type="file" id="bom-upload-file-input" accept=".xlsx,.csv" ' + ktplDataEventAttrs('change', 'bom-upload-file') + '></div>';
+  html += '    <div style="min-width:250px;">';
+  html += '      <label for="bom-upload-dup-mode" style="font-size:11.5px;font-weight:700;display:block;margin-bottom:4px;">Matching / Duplicate Row Policy</label>';
+  html += '      <select id="bom-upload-dup-mode" class="form-control" style="font-size:12px;" ' + ktplDataEventAttrs('change', 'bom-upload-dup-mode') + '>';
+  html += '        <option value="SKIP_EXISTING"' + (st.duplicateMode !== 'UPDATE_SOURCE_KEEP_COSTING' ? ' selected' : '') + '>Skip Existing Matches (Recommended — Add New Only)</option>';
+  html += '        <option value="UPDATE_SOURCE_KEEP_COSTING"' + (st.duplicateMode === 'UPDATE_SOURCE_KEEP_COSTING' ? ' selected' : '') + '>Update Source Fields on Matches (Keep Finance Costing)</option>';
+  html += '      </select>';
+  html += '    </div>';
+  html += '  </div>';
+  if (st.error) {
+    html += '  <div style="margin-top:10px;padding:8px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;color:#b91c1c;font-size:12px;"><strong>Upload Error:</strong> ' + escapeHtml(st.error) + '</div>';
+  }
+  html += '</div>';
+
+  if (prev) {
+    var cnt = prev.counts || {};
+    var metaD = prev.metadataDetected || {};
+    html += '<div style="margin-bottom:10px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;">';
+    html += '  <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center;">';
+    html += '    <div style="font-size:12px;"><strong>File:</strong> <code>' + escapeHtml(prev.fileName || st.fileName) + '</code> · <strong>Format:</strong> <span class="bom-status-pill bom-pill-neutral">' + escapeHtml(prev.formatDetected || '') + '</span>' + (metaD.jobNumber ? (' · Job: <code>' + escapeHtml(metaD.jobNumber) + '</code>') : '') + (metaD.partName ? (' · ' + escapeHtml(metaD.partName)) : '') + '</div>';
+    html += '    <div style="display:flex;gap:6px;flex-wrap:wrap;">';
+    html += '      <span class="bom-status-pill bom-pill-verified">Ready New: ' + (cnt.readyCount || 0) + '</span>';
+    html += '      <span class="bom-status-pill bom-pill-neutral">Existing Matches: ' + (cnt.existingCount || 0) + '</span>';
+    html += '      <span class="bom-status-pill bom-pill-uncosted">In-File Duplicates: ' + (cnt.duplicateInFileCount || 0) + '</span>';
+    html += '      <span class="bom-status-pill bom-pill-review">Errors: ' + (cnt.errorCount || 0) + '</span>';
+    html += '    </div>';
+    html += '  </div>';
+    if (prev.duplicatePolicyExplanation) {
+      html += '  <div style="margin-top:6px;font-size:11.5px;color:var(--slate);">' + escapeHtml(prev.duplicatePolicyExplanation) + '</div>';
+    }
+    html += '</div>';
+
+    if (prev.mappingError) {
+      html += '<div style="margin-bottom:10px;padding:8px 10px;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;color:#92400e;font-size:12px;">' + escapeHtml(prev.mappingError) + '</div>';
+    }
+
+    if (prev.formatDetected === 'TABULAR_BOM' && Array.isArray(prev.headers) && prev.headers.length > 0) {
+      var labels = prev.targetLabels || {};
+      var allowed = prev.allowedTargets || [];
+      html += '<div style="margin-bottom:10px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#f8fafc;">';
+      html += '  <div style="font-size:12px;font-weight:700;color:var(--navy);margin-bottom:6px;">Column Mapping (Source File Column → BOM Field)</div>';
+      html += '  <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(195px, 1fr));gap:8px;">';
+      prev.headers.forEach(function(hdr, ci) {
+        var curMap = (prev.columnMapping && prev.columnMapping[ci]) || '';
+        html += '    <div><label style="font-size:11px;color:var(--slate);display:block;">Col ' + (ci + 1) + ': <strong>' + escapeHtml(hdr || '(blank)') + '</strong></label>';
+        html += '      <select class="form-control" style="font-size:11.5px;padding:4px 6px;" ' + ktplDataEventAttrs('change', 'bom-upload-map', String(ci)) + '>';
+        html += '        <option value="">-- Ignore Column --</option>';
+        allowed.forEach(function(t) {
+          html += '        <option value="' + escapeHtml(t) + '"' + (curMap === t ? ' selected' : '') + '>' + escapeHtml(labels[t] || t) + '</option>';
+        });
+        html += '      </select></div>';
+      });
+      html += '  </div></div>';
+    }
+
+    var pRows = prev.previewRows || [];
+    if (pRows.length > 0) {
+      html += '<div class="bom-upload-preview-wrap"><table class="util-table" style="font-size:11.5px;"><thead><tr><th>Include</th><th>Row</th><th>Status</th><th>P NO.</th><th>DESCRIPTION</th><th>QTY</th><th>FINISHED SIZE</th><th>MATERIAL</th><th>CONDITION</th><th>REMARKS</th><th>Match / Validation Note</th></tr></thead><tbody>';
+      pRows.forEach(function(pr, idx) {
+        var r = pr.mappedRecord || {};
+        var isInc = st.rowIncludes.hasOwnProperty(idx) ? st.rowIncludes[idx] : Boolean(pr.include);
+        var disabledCb = (pr.status === 'ERROR' || pr.status === 'DUPLICATE_IN_FILE');
+        var stClass = pr.status === 'READY' ? 'bom-pill-verified' : (pr.status === 'EXISTING_MATCH' ? 'bom-pill-neutral' : (pr.status === 'DUPLICATE_IN_FILE' ? 'bom-pill-uncosted' : 'bom-pill-review'));
+        var notes = (pr.errors || []).concat(pr.warnings || []).join(' ');
+        html += '<tr>';
+        html += '  <td><input type="checkbox"' + (isInc && !disabledCb ? ' checked' : '') + (disabledCb ? ' disabled' : '') + ' ' + ktplDataEventAttrs('change', 'bom-upload-row-inc', String(idx)) + '></td>';
+        html += '  <td>' + escapeHtml(String(pr.rowNumber || (idx + 1))) + '</td>';
+        html += '  <td><span class="bom-status-pill ' + stClass + '">' + escapeHtml(pr.status) + '</span></td>';
+        html += '  <td>' + escapeHtml(r.itemNo || '—') + '</td>';
+        html += '  <td>' + escapeHtml(r.description || '—') + '</td>';
+        html += '  <td>' + escapeHtml(r.qtyRaw !== '' ? r.qtyRaw : '(blank)') + '</td>';
+        html += '  <td>' + escapeHtml(r.finishedSize || '—') + '</td>';
+        html += '  <td>' + escapeHtml(r.material || '—') + '</td>';
+        html += '  <td>' + escapeHtml(r.condition || '—') + '</td>';
+        html += '  <td>' + escapeHtml(r.remarks || '—') + '</td>';
+        html += '  <td style="max-width:240px;font-size:11px;color:var(--slate);">' + escapeHtml(notes || 'OK') + '</td>';
+        html += '</tr>';
+      });
+      html += '</tbody></table></div>';
+
+      var selectedToApply = pRows.filter(function(pr, idx) {
+        if (pr.status === 'ERROR' || pr.status === 'DUPLICATE_IN_FILE') return false;
+        return st.rowIncludes.hasOwnProperty(idx) ? Boolean(st.rowIncludes[idx]) : Boolean(pr.include);
+      }).length;
+
+      html += '<div style="margin-top:12px;padding:10px 12px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;">';
+      html += '  <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;">';
+      html += '    <input type="checkbox" id="bom-upload-confirm-ack"' + (st.confirmDuplicateAck ? ' checked' : '') + ' ' + ktplDataEventAttrs('change', 'bom-upload-ack') + '>';
+      html += '    <span>I confirm applying <strong>' + selectedToApply + '</strong> selected BOM row(s). A backup sheet will be created first and existing unmatched BOM rows will remain untouched.</span>';
+      html += '  </label>';
+      html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">';
+      html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Cancel</button>';
+      html += '    <button type="button" class="button button-primary button-sm"' + (selectedToApply === 0 ? ' disabled' : '') + ' ' + ktplDataActionAttrs('bom-confirm-import') + '>Confirm &amp; Import (' + selectedToApply + ')</button>';
+      html += '  </div>';
+      html += '</div>';
+    }
+  } else {
+    html += '<div style="display:flex;justify-content:flex-end;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Close</button></div>';
+  }
+  return html;
+}
+
+function handleBomUploadFileSelect(inputEl) {
+  if (!inputEl || !inputEl.files || !inputEl.files[0]) return;
+  var file = inputEl.files[0];
+  var name = String(file.name || '');
+  var lower = name.toLowerCase();
+  var st = BomCostState.uploadState;
+  st.fileName = name;
+  st.preview = null;
+  st.rowIncludes = {};
+  st.columnMapping = {};
+  st.confirmDuplicateAck = false;
+  st.error = '';
+
+  if (lower.slice(-4) !== '.csv' && lower.slice(-5) !== '.xlsx') {
+    st.error = 'Unsupported file "' + name + '". Only Excel (.xlsx) and CSV (.csv) BOM files are supported.';
+    openMouldModalShell(renderBomUploadModalContent(), '980px');
+    return;
+  }
+
+  var reader = new FileReader();
+  if (lower.slice(-4) === '.csv') {
+    st.fileKind = 'CSV';
+    st.fileBase64 = '';
+    reader.onload = function(ev) {
+      st.csvText = String((ev && ev.target && ev.target.result) || '');
+      runBomUploadPreview();
+    };
+    reader.readAsText(file);
+  } else {
+    st.fileKind = 'XLSX';
+    st.csvText = '';
+    reader.onload = function(ev) {
+      var dataUrl = String((ev && ev.target && ev.target.result) || '');
+      st.fileBase64 = dataUrl.indexOf(',') !== -1 ? dataUrl.split(',')[1] : dataUrl;
+      runBomUploadPreview();
+    };
+    reader.readAsDataURL(file);
+  }
+}
+
+function runBomUploadPreview() {
+  var st = BomCostState.uploadState;
+  var reqPayload = {
+    fileName: st.fileName,
+    fileKind: st.fileKind,
+    csvText: st.csvText,
+    base64Data: st.fileBase64,
+    duplicateMode: st.duplicateMode,
+    columnMapping: Object.keys(st.columnMapping || {}).length > 0 ? st.columnMapping : null,
+    matrix: (st.preview && Array.isArray(st.preview.matrix) && st.preview.matrix.length > 0) ? st.preview.matrix : undefined
+  };
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok || !res.data) {
+        st.error = (res && res.error) ? res.error.message : 'Unable to parse BOM upload file.';
+        st.preview = null;
+        openMouldModalShell(renderBomUploadModalContent(), '980px');
+        return;
+      }
+      st.error = '';
+      st.preview = res.data;
+      st.columnMapping = res.data.columnMapping || {};
+      st.rowIncludes = {};
+      (res.data.previewRows || []).forEach(function(pr, idx) {
+        st.rowIncludes[idx] = Boolean(pr.include);
+      });
+      openMouldModalShell(renderBomUploadModalContent(), '980px');
+    })
+    .withFailureHandler(function(err) {
+      st.error = (err && err.message) ? err.message : 'BOM preview error.';
+      openMouldModalShell(renderBomUploadModalContent(), '980px');
+    })
+    .api_previewBomImport(reqPayload, AppState.sessionToken);
+}
+
+function onBomUploadMappingChange(colIdx, targetField) {
+  var st = BomCostState.uploadState;
+  if (!st.columnMapping) st.columnMapping = {};
+  st.columnMapping[colIdx] = targetField || '';
+  runBomUploadPreview();
+}
+
+function onBomUploadDuplicateModeChange(mode) {
+  BomCostState.uploadState.duplicateMode = mode === 'UPDATE_SOURCE_KEEP_COSTING' ? 'UPDATE_SOURCE_KEEP_COSTING' : 'SKIP_EXISTING';
+  if (BomCostState.uploadState.fileName) runBomUploadPreview();
+}
+
+function toggleBomUploadRowInclude(idx, checked) {
+  BomCostState.uploadState.rowIncludes[idx] = Boolean(checked);
+  openMouldModalShell(renderBomUploadModalContent(), '980px');
+}
+
+function confirmBomUploadImportUi() {
+  var st = BomCostState.uploadState;
+  if (!st.preview || !Array.isArray(st.preview.previewRows)) return;
+  if (!st.confirmDuplicateAck) {
+    showToast('Please tick the confirmation checkbox before importing BOM rows.', 'warning');
+    return;
+  }
+  var rowsToSubmit = st.preview.previewRows.map(function(pr, idx) {
+    var inc = (pr.status !== 'ERROR' && pr.status !== 'DUPLICATE_IN_FILE') &&
+      (st.rowIncludes.hasOwnProperty(idx) ? Boolean(st.rowIncludes[idx]) : Boolean(pr.include));
+    return {
+      rowNumber: pr.rowNumber,
+      include: inc,
+      matchedStableKey: pr.matchedStableKey,
+      mappedRecord: pr.mappedRecord
+    };
+  });
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok) {
+        showToast((res && res.error) ? res.error.message : 'BOM import failed.', 'error');
+        return;
+      }
+      closeMouldModal();
+      showToast(res.message || 'BOM rows imported cleanly.', 'success');
+      if (typeof PurchaseOrdersState !== 'undefined') PurchaseOrdersState.data = null;
+      loadBomCostingView();
+    })
+    .withFailureHandler(function(err) {
+      showToast('BOM import error: ' + err.message, 'error');
+    })
+    .api_confirmBomImport({
+      fileName: st.fileName,
+      duplicateMode: st.duplicateMode,
+      confirmImport: true,
+      confirmDuplicatePolicyAck: true,
+      rows: rowsToSubmit
+    }, AppState.sessionToken);
+}
+
 function buildBomSelectOptionsHtml(list, selectedVal, emptyLabel) {
   var html = '<option value="">' + escapeHtml(emptyLabel || '-- Select --') + '</option>';
   var seen = {};
@@ -8919,6 +9333,7 @@ function renderBomCostingView(data) {
   if (wb.spreadsheetUrl) {
     bomActionsHtml += renderSafeExternalLinkHtml(wb.spreadsheetUrl, 'Open Source Workbook ↗', 'button button-secondary button-sm');
   }
+  bomActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-open-upload-modal') + '>Upload BOM (.xlsx / .csv)</button>';
   bomActionsHtml += '<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-add-bom-val') + '>+ Add Approved List Option</button>';
   html += renderCompactExpandHeaderHtml({
     cardId: 'bom-header-card',
@@ -9011,34 +9426,59 @@ function renderBomCostingView(data) {
     html += '    <button class="button button-secondary button-sm" ' + ktplDataActionAttrs('reset-bom-filters') + '>Clear All Filters</button>';
     html += '  </div>';
   } else {
-    html += '  <div class="util-table-wrap">';
-    html += '    <table class="util-table">';
+    var canPoFlow = Boolean(data.userCanCreatePo || canUserAccessPurchaseOrders());
+    var selectedCount = getBomSelectedKeysArray().length;
+    if (canPoFlow) {
+      html += '  <div class="bom-po-select-bar">';
+      html += '    <div style="font-size:12px;color:#14532d;"><strong>BOM → Purchase Order Handoff:</strong> ' + selectedCount + ' approved BOM item(s) selected.' + (selectedCount === 0 ? ' Tick Finance-Approved BOM rows below to carry source details into a PO Draft.' : '') + '</div>';
+      html += '    <div style="display:flex;gap:8px;flex-wrap:wrap;">';
+      if (selectedCount > 0) {
+        html += '      <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-clear-po-selection') + '>Clear Selection</button>';
+        html += '      <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('bom-send-selected-to-po') + '>Prepare PO Draft from Selected (' + selectedCount + ') →</button>';
+      }
+      html += '    </div>';
+      html += '  </div>';
+    }
+    var srcColSpan = canPoFlow ? 9 : 8;
+    var totalCols = srcColSpan + 7;
+    html += '  <div class="bom-table-wrap">';
+    html += '    <table class="util-table bom-source-table">';
     html += '      <thead>';
-    html += '        <tr style="background:var(--surface-subtle);font-size:10.5px;text-transform:uppercase;letter-spacing:0.04em;">';
-    html += '          <th colspan="7" style="color:var(--navy);border-right:2px solid var(--line-strong);">Source Workbook Columns (3283_D5-SHELL_BOM_23MAR26.xlsx · Sheet: BOM)</th>';
-    html += '          <th colspan="6" style="color:var(--primary);">Calculated Costing &amp; Linked Procurement</th>';
+    html += '        <tr>';
+    html += '          <th colspan="' + srcColSpan + '" class="bom-th-excel">Source Excel BOM Structure (3283_D5-SHELL_BOM_23MAR26.xlsx · Sheet: BOM)</th>';
+    html += '          <th colspan="7" class="bom-th-calc">KTPL Finance Costing &amp; PO Traceability (Calculated — Not in Original Excel)</th>';
     html += '        </tr>';
     html += '        <tr>';
+    if (canPoFlow) html += '<th style="width:42px;">PO</th>';
     html += '          <th>P NO.</th>';
     html += '          <th>DESCRIPTION</th>';
-    html += '          <th style="text-align:right;">QTY (Source / Calc)</th>';
+    html += '          <th style="text-align:right;">QTY</th>';
     html += '          <th>FINISHED SIZE</th>';
     html += '          <th>MATERIAL</th>';
     html += '          <th>CONDITION</th>';
-    html += '          <th style="border-right:2px solid var(--line-strong);">REMARKS</th>';
-    html += '          <th style="text-align:right;">Finance Rate</th>';
-    html += '          <th>UOM</th>';
-    html += '          <th style="text-align:right;">Extended Cost (Calc)</th>';
-    html += '          <th>Costing / Approval</th>';
-    html += '          <th>PO / PR Links</th>';
-    html += '          <th style="text-align:right;">Action</th>';
+    html += '          <th>REMARKS</th>';
+    html += '          <th class="bom-col-source-end">PAGE / SECTION / REV</th>';
+    html += '          <th class="bom-th-calc-col" style="text-align:right;">Calc Qty</th>';
+    html += '          <th class="bom-th-calc-col" style="text-align:right;">Finance Rate</th>';
+    html += '          <th class="bom-th-calc-col">Pricing UOM</th>';
+    html += '          <th class="bom-th-calc-col" style="text-align:right;">Extended Cost (Calc)</th>';
+    html += '          <th class="bom-th-calc-col">Costing / Approval</th>';
+    html += '          <th class="bom-th-calc-col">PO / PR Links</th>';
+    html += '          <th class="bom-th-calc-col" style="text-align:right;">Action</th>';
     html += '        </tr>';
     html += '      </thead><tbody>';
 
+    var selMap = BomCostState.selectedPoKeys || {};
     for (var i = 0; i < filteredRows.length; i++) {
       var row = filteredRows[i];
       if (row.rowType === 'SECTION_HEADING') {
-        html += '<tr class="bom-row-heading"><td colspan="13">SECTION: ' + escapeHtml(row.description || row.bomSection) + ' <span style="font-weight:500;color:var(--slate);">(' + escapeHtml(row.sourcePage || '') + (row.revisionDate ? (' · ' + escapeHtml(row.revisionDate)) : '') + ')</span></td></tr>';
+        var blkMetaParts = [];
+        if (row.sourcePage) blkMetaParts.push(row.sourcePage);
+        if (row.docType) blkMetaParts.push(row.docType);
+        if (row.revisionDate) blkMetaParts.push(row.revisionDate);
+        if (row.docRef) blkMetaParts.push(row.docRef + (row.docRev ? (' · ' + row.docRev) : ''));
+        if (row.preparedBy) blkMetaParts.push('Prep: ' + row.preparedBy);
+        html += '<tr class="bom-row-heading"><td colspan="' + totalCols + '">SECTION: ' + escapeHtml(row.description || row.bomSection) + (blkMetaParts.length ? (' <span style="font-weight:500;color:var(--slate);">(' + escapeHtml(blkMetaParts.join(' · ')) + ')</span>') : '') + '</td></tr>';
         continue;
       }
 
@@ -9047,14 +9487,14 @@ function renderBomCostingView(data) {
         : (row.costingStatus === 'MISSING_QTY' || row.costingStatus === 'INVALID_QTY' || row.costingStatus === 'INCOMPATIBLE_UOM' ? 'bom-pill-review' : 'bom-pill-uncosted');
       var appPillClass = row.approvalStatus === 'Approved' ? 'bom-pill-verified' : (row.approvalStatus === 'Rejected' ? 'bom-pill-review' : 'bom-pill-neutral');
 
-      var qtyCellHtml = '';
-      if (row.isBlankSourceQty) {
-        qtyCellHtml = '<span style="color:#b45309;font-size:11px;">Blank in BOM</span>';
-      } else if (row.isCompoundQty) {
-        qtyCellHtml = '<strong>' + escapeHtml(row.qtyRaw) + '</strong><br><span style="font-size:10.5px;color:var(--slate);">= ' + escapeHtml(String(row.quantity)) + ' calc</span>';
-      } else {
-        qtyCellHtml = escapeHtml(row.qtyRaw || (row.quantity !== null && row.quantity !== undefined ? String(row.quantity) : '—'));
-      }
+      var isApprovedForPo = row.approvalStatus === 'Approved';
+      var isChecked = Boolean(selMap[row.stableKey]);
+      var qtySourceHtml = row.isBlankSourceQty
+        ? '<span class="bom-blank-src">(blank)</span>'
+        : escapeHtml(row.qtyRaw || '');
+      var calcQtyText = (row.isBlankSourceQty || row.quantity === null || row.quantity === undefined)
+        ? '—'
+        : String(row.quantity);
 
       var linksHtml = [];
       if (Array.isArray(row.linkedPoNumbers) && row.linkedPoNumbers.length > 0) {
@@ -9067,20 +9507,44 @@ function renderBomCostingView(data) {
         linksHtml.push('<span style="font-size:10.5px;color:var(--slate);">Proj: ' + escapeHtml(row.linkedProjectId) + '</span>');
       }
 
+      var srcContextParts = [];
+      if (row.sourcePage) srcContextParts.push(escapeHtml(row.sourcePage));
+      if (row.bomSection) srcContextParts.push(escapeHtml(row.bomSection));
+      var srcContextHtml = srcContextParts.join(' · ');
+      if (row.revisionDate) srcContextHtml += '<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(row.revisionDate) + '</span>';
+      if (row.cadSizeRef) srcContextHtml += '<br><span style="font-size:10px;color:#475569;font-family:var(--font-mono);">CAD AL: ' + escapeHtml(row.cadSizeRef) + '</span>';
+      if (row.isUploadedItem) srcContextHtml += '<br><span class="bom-status-pill bom-pill-neutral" style="font-size:10px;">Uploaded BOM</span>';
+
       html += '<tr>';
-      html += '  <td><strong>' + escapeHtml(row.itemNo || '—') + '</strong><br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(row.sourcePage || '') + '</span></td>';
-      html += '  <td style="min-width:185px;">' + escapeHtml(row.description || '—') + '<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(row.bomSection || '') + (row.revNote && row.revNote !== row.bomSection ? (' · ' + escapeHtml(row.revNote)) : '') + '</span></td>';
-      html += '  <td style="text-align:right;font-family:var(--font-mono);white-space:nowrap;">' + qtyCellHtml + '</td>';
-      html += '  <td style="font-family:var(--font-mono);font-size:11.5px;min-width:130px;">' + escapeHtml(row.finishedSize || '—') + '</td>';
-      html += '  <td>' + escapeHtml(row.material || '—') + '</td>';
-      html += '  <td style="font-size:11.5px;">' + escapeHtml(row.condition || '—') + '</td>';
-      html += '  <td style="font-size:11.5px;border-right:2px solid var(--line-strong);">' + escapeHtml(row.remarks || '—') + '</td>';
-      html += '  <td style="text-align:right;font-family:var(--font-mono);">' + (row.unitRate !== null && row.unitRate !== undefined ? (escapeHtml(row.currency || 'INR') + ' ' + Number(row.unitRate).toLocaleString('en-IN')) : '<span style="color:var(--slate);">—</span>') + '</td>';
-      html += '  <td style="font-size:11.5px;">' + escapeHtml(row.pricingUom || '—') + '</td>';
-      html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + (row.extendedCost !== null && row.extendedCost !== undefined ? formatInr(row.extendedCost) : '—') + '</td>';
-      html += '  <td><span class="bom-status-pill ' + costPillClass + '">' + escapeHtml(row.costingStatus || 'UNCOSTED') + '</span> <span class="bom-status-pill ' + appPillClass + '">' + escapeHtml(row.approvalStatus || 'Pending') + '</span></td>';
-      html += '  <td>' + (linksHtml.length > 0 ? linksHtml.join('<br>') : '<span style="color:var(--slate);font-size:11px;">Unlinked</span>') + '</td>';
-      html += '  <td style="text-align:right;white-space:nowrap;"><button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11px;" ' + ktplDataActionAttrs('open-bom-edit', row.stableKey) + '>Cost / Details</button></td>';
+      if (canPoFlow) {
+        html += '  <td style="text-align:center;">';
+        if (isApprovedForPo) {
+          html += '    <input type="checkbox" title="Select approved BOM item for PO"' + (isChecked ? ' checked' : '') + ' ' + ktplDataEventAttrs('change', 'bom-po-select', row.stableKey) + '>';
+        } else {
+          html += '    <input type="checkbox" disabled title="Approve BOM item in Finance before sending to PO">';
+        }
+        html += '  </td>';
+      }
+      html += '  <td style="white-space:nowrap;"><strong>' + escapeHtml(row.itemNo || '') + '</strong></td>';
+      html += '  <td style="min-width:210px;">' + escapeHtml(row.description || '') + '</td>';
+      html += '  <td style="text-align:right;font-family:var(--font-mono);white-space:nowrap;">' + qtySourceHtml + '</td>';
+      html += '  <td style="font-family:var(--font-mono);font-size:11.5px;min-width:140px;white-space:nowrap;">' + escapeHtml(row.finishedSize || '') + '</td>';
+      html += '  <td style="white-space:nowrap;">' + escapeHtml(row.material || '') + '</td>';
+      html += '  <td style="font-size:11.5px;min-width:110px;">' + escapeHtml(row.condition || '') + '</td>';
+      html += '  <td style="font-size:11.5px;min-width:120px;">' + escapeHtml(row.remarks || '') + '</td>';
+      html += '  <td class="bom-col-source-end" style="font-size:11px;min-width:170px;">' + srcContextHtml + '</td>';
+      html += '  <td class="bom-col-calc" style="text-align:right;font-family:var(--font-mono);white-space:nowrap;">' + escapeHtml(calcQtyText) + '</td>';
+      html += '  <td class="bom-col-calc" style="text-align:right;font-family:var(--font-mono);white-space:nowrap;">' + (row.unitRate !== null && row.unitRate !== undefined ? (escapeHtml(row.currency || 'INR') + ' ' + Number(row.unitRate).toLocaleString('en-IN')) : '<span style="color:var(--slate);">—</span>') + '</td>';
+      html += '  <td class="bom-col-calc" style="font-size:11.5px;">' + escapeHtml(row.pricingUom || '—') + '</td>';
+      html += '  <td class="bom-col-calc" style="text-align:right;font-family:var(--font-mono);font-weight:700;white-space:nowrap;">' + (row.extendedCost !== null && row.extendedCost !== undefined ? formatInr(row.extendedCost) : '—') + '</td>';
+      html += '  <td class="bom-col-calc" style="white-space:nowrap;"><span class="bom-status-pill ' + costPillClass + '">' + escapeHtml(row.costingStatus || 'UNCOSTED') + '</span> <span class="bom-status-pill ' + appPillClass + '">' + escapeHtml(row.approvalStatus || 'Pending') + '</span></td>';
+      html += '  <td class="bom-col-calc">' + (linksHtml.length > 0 ? linksHtml.join('<br>') : '<span style="color:var(--slate);font-size:11px;">Unlinked</span>') + '</td>';
+      html += '  <td class="bom-col-calc" style="text-align:right;white-space:nowrap;">';
+      html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11px;" ' + ktplDataActionAttrs('open-bom-edit', row.stableKey) + '>Cost / Details</button>';
+      if (canPoFlow && isApprovedForPo) {
+        html += '    <button type="button" class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;margin-left:4px;" ' + ktplDataActionAttrs('bom-send-single-to-po', row.stableKey) + '>→ PO Draft</button>';
+      }
+      html += '  </td>';
       html += '</tr>';
     }
     html += '      </tbody></table>';
@@ -14456,9 +14920,18 @@ var PurchaseOrdersState = {
   poById: {},
   activeTab: 'dashboard', // 'dashboard' | 'create' | 'suppliers'
   supplierFilter: '',
+  bomPickerFilter: '',
+  modalOpen: false,
+  openModalOnLoad: false,
+  submitting: false,
+  formError: '',
+  draftBaselineJson: '',
+  submitNonce: '',
+  pendingQrVerifyRef: '',
   filters: {
     poNumber: '',
     supplierName: '',
+    supplierGstin: '',
     department: 'ALL',
     mouldNo: '',
     dateFrom: '',
@@ -14597,6 +15070,10 @@ function loadPurchaseOrdersView() {
         PurchaseOrdersState.draft = createFreshPoDraft(null);
       }
       if (AppState.currentView === 'purchase-orders') renderPurchaseOrdersWorkspace();
+      if (PurchaseOrdersState.openModalOnLoad) {
+        PurchaseOrdersState.openModalOnLoad = false;
+        openPoFormModal({ preserveDraft: true, isDirty: true });
+      }
     })
     .withFailureHandler(function(err) {
       meta.inFlight = false;
@@ -14639,6 +15116,7 @@ function onPoFilterChanged() {
   var g = function(id, def) { var el = document.getElementById(id); return el ? el.value : def; };
   PurchaseOrdersState.filters.poNumber = g('po-flt-num', '');
   PurchaseOrdersState.filters.supplierName = g('po-flt-sup', '');
+  PurchaseOrdersState.filters.supplierGstin = g('po-flt-gstin', '');
   PurchaseOrdersState.filters.department = g('po-flt-dept', 'ALL');
   PurchaseOrdersState.filters.mouldNo = g('po-flt-mould', '');
   PurchaseOrdersState.filters.dateFrom = g('po-flt-from', '');
@@ -14647,27 +15125,145 @@ function onPoFilterChanged() {
   renderPurchaseOrdersWorkspace();
 }
 
-function onPoDraftFieldChanged(field, val) {
-  if (!PurchaseOrdersState.draft) PurchaseOrdersState.draft = createFreshPoDraft(null);
-  PurchaseOrdersState.draft[field] = val;
-  if (field === 'supplierName' && PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs) {
-    var sups = PurchaseOrdersState.data.catalogs.suppliers || [];
-    var norm = String(val || '').trim().toLowerCase();
-    for (var i = 0; i < sups.length; i++) {
-      if (sups[i] && String(sups[i].supplierName || '').trim().toLowerCase() === norm) {
-        var s = sups[i];
-        PurchaseOrdersState.draft.supplierId = s.supplierId || '';
-        PurchaseOrdersState.draft.supplierName = s.supplierName || '';
-        PurchaseOrdersState.draft.supplierLegalName = s.legalName || s.supplierName || '';
-        PurchaseOrdersState.draft.supplierAddress = s.registeredAddress || '';
-        PurchaseOrdersState.draft.supplierGstin = s.supplierGstin || s.gstNumber || '';
-        PurchaseOrdersState.draft.supplierContact = s.contactInfo || '';
-        PurchaseOrdersState.draft.creditDays = Number(s.creditDays) || 0;
-        PurchaseOrdersState.draft.paymentTerms = s.paymentTerms || ((s.creditDays > 0) ? (s.creditDays + ' Days from the date of Invoice received') : 'Immediate / Against Delivery');
-        renderPurchaseOrdersWorkspace();
-        return;
-      }
+function getPoDraftComparableSnapshot_(d) {
+  d = d || {};
+  return JSON.stringify({
+    poId: d.poId || '',
+    amendmentMode: Boolean(d.amendmentMode),
+    amendmentReason: d.amendmentReason || '',
+    poDate: d.poDate || '',
+    buyerDepartment: d.buyerDepartment || '',
+    prId: d.prId || '',
+    supplierId: d.supplierId || '',
+    supplierName: d.supplierName || '',
+    supplierAddress: d.supplierAddress || '',
+    supplierGstin: d.supplierGstin || '',
+    quotationNo: d.quotationNo || '',
+    quotationDate: d.quotationDate || '',
+    expectedDeliveryType: d.expectedDeliveryType || 'IMMEDIATE',
+    expectedDeliveryDate: d.expectedDeliveryDate || '',
+    packingForwarding: d.packingForwarding || '',
+    additionalCharges: Number(d.additionalCharges) || 0,
+    additionalChargesNote: d.additionalChargesNote || '',
+    duplicateBomOverrideReason: d.duplicateBomOverrideReason || '',
+    lines: (d.lines || []).map(function(l) {
+      return {
+        bomStableKey: l.bomStableKey || '',
+        mouldNo: l.mouldNo || '',
+        description: l.description || '',
+        poQty: l.poQty,
+        uom: l.uom || '',
+        unitPrice: l.unitPrice,
+        remarks: l.remarks || ''
+      };
+    })
+  });
+}
+
+function isPoDraftDirty_() {
+  if (!PurchaseOrdersState.modalOpen || !PurchaseOrdersState.draft) return false;
+  if (!PurchaseOrdersState.draftBaselineJson) return false;
+  return getPoDraftComparableSnapshot_(PurchaseOrdersState.draft) !== PurchaseOrdersState.draftBaselineJson;
+}
+
+function refreshPoModalInPlace_() {
+  if (!PurchaseOrdersState.modalOpen) return;
+  var bodyEl = document.querySelector('#mould-cost-modal .po-modal-body');
+  var prevScroll = bodyEl ? bodyEl.scrollTop : 0;
+  openMouldModalShell(renderPoFormModalHtml(), '980px');
+  var newBodyEl = document.querySelector('#mould-cost-modal .po-modal-body');
+  if (newBodyEl && prevScroll > 0) newBodyEl.scrollTop = prevScroll;
+}
+
+function openPoFormModal(opts) {
+  opts = opts || {};
+  if (!canUserAccessPurchaseOrders()) {
+    showToast('Purchase Order access is required.', 'error');
+    return;
+  }
+  PurchaseOrdersState.formError = '';
+  PurchaseOrdersState.submitting = false;
+  PurchaseOrdersState.submitNonce = 'PON-' + Date.now() + '-' + Math.floor(1000 + Math.random() * 9000);
+  if (!opts.preserveDraft || !PurchaseOrdersState.draft) {
+    PurchaseOrdersState.draft = createFreshPoDraft(opts.existingPo || null, { amendmentMode: Boolean(opts.amendmentMode) });
+  }
+  PurchaseOrdersState.modalOpen = true;
+  PurchaseOrdersState.draftBaselineJson = opts.isDirty
+    ? '__FORCE_DIRTY__'
+    : getPoDraftComparableSnapshot_(PurchaseOrdersState.draft);
+  openMouldModalShell(renderPoFormModalHtml(), '980px');
+  if (!PurchaseOrdersState.data) {
+    loadPurchaseOrdersView();
+    PurchaseOrdersState.openModalOnLoad = true;
+  }
+}
+
+function requestClosePoModal() {
+  if (PurchaseOrdersState.submitting) {
+    showToast('Submission is in progress. Please wait for the server response.', 'info');
+    return;
+  }
+  if (PurchaseOrdersState.modalOpen && isPoDraftDirty_()) {
+    if (!window.confirm('Discard unsaved Purchase Order changes and close?')) {
+      return;
     }
+  }
+  PurchaseOrdersState.modalOpen = false;
+  PurchaseOrdersState.formError = '';
+  closeMouldModal();
+}
+
+function matchSupplierByInput_(val) {
+  var sups = (PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs && PurchaseOrdersState.data.catalogs.suppliers) || [];
+  var q = String(val || '').trim().toLowerCase();
+  if (!q) return null;
+  for (var i = 0; i < sups.length; i++) {
+    var s = sups[i];
+    if (!s) continue;
+    var nameL = String(s.supplierName || '').trim().toLowerCase();
+    var gstL = String(s.supplierGstin || '').trim().toLowerCase();
+    if (nameL === q || (gstL && q === (nameL + ' · ' + gstL))) return s;
+  }
+  return null;
+}
+
+function onPoDraftFieldChanged(field, val, skipRefresh) {
+  if (!PurchaseOrdersState.draft) PurchaseOrdersState.draft = createFreshPoDraft(null);
+  PurchaseOrdersState.formError = '';
+  if (field === 'supplierName') {
+    var rawName = String(val || '').trim();
+    var sepIdx = rawName.indexOf(' · ');
+    if (sepIdx !== -1 && matchSupplierByInput_(rawName)) {
+      rawName = rawName.slice(0, sepIdx).trim();
+    }
+    PurchaseOrdersState.draft.supplierName = rawName;
+    var matchedSup = matchSupplierByInput_(rawName);
+    if (matchedSup) {
+      PurchaseOrdersState.draft.supplierId = matchedSup.supplierId || '';
+      PurchaseOrdersState.draft.supplierName = matchedSup.supplierName || '';
+      PurchaseOrdersState.draft.supplierLegalName = matchedSup.legalName || matchedSup.supplierName || '';
+      PurchaseOrdersState.draft.supplierAddress = matchedSup.registeredAddress || '';
+      PurchaseOrdersState.draft.supplierGstin = matchedSup.supplierGstin || matchedSup.gstNumber || '';
+      PurchaseOrdersState.draft.supplierContact = matchedSup.contactInfo || '';
+      PurchaseOrdersState.draft.creditDays = Number(matchedSup.creditDays) || 0;
+      PurchaseOrdersState.draft.paymentTerms = matchedSup.paymentTerms || ((matchedSup.creditDays > 0) ? (matchedSup.creditDays + ' Days from the date of Invoice received') : 'Immediate / Against Delivery');
+      if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_();
+      else renderPurchaseOrdersWorkspace();
+      return;
+    } else {
+      PurchaseOrdersState.draft.supplierId = '';
+    }
+    if (PurchaseOrdersState.modalOpen && !skipRefresh) {
+      updatePoGstinBadgeOnly_();
+    }
+    return;
+  }
+
+  PurchaseOrdersState.draft[field] = val;
+  if (field === 'supplierGstin') {
+    PurchaseOrdersState.draft.supplierGstin = String(val || '').toUpperCase();
+    updatePoGstinBadgeOnly_();
+    return;
   }
   if (field === 'prId' && val && PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs) {
     var prs = PurchaseOrdersState.data.catalogs.approvedPrs || [];
@@ -14698,16 +15294,37 @@ function onPoDraftFieldChanged(field, val) {
               remarks: ''
             }];
         PurchaseOrdersState.draft.lines = prLines;
-        renderPurchaseOrdersWorkspace();
+        if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_();
+        else renderPurchaseOrdersWorkspace();
         return;
       }
     }
   }
   if (field === 'expectedDeliveryType' || field === 'packingForwarding') {
-    renderPurchaseOrdersWorkspace();
+    if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_();
+    else renderPurchaseOrdersWorkspace();
   } else if (field === 'additionalCharges') {
     PurchaseOrdersState.draft.additionalCharges = Math.max(0, Number(val) || 0);
     updatePoDraftTotalsOnly();
+  }
+}
+
+function getPoGstinFormatBadgeHtml_(gstin) {
+  var clean = String(gstin || '').trim().toUpperCase();
+  if (!clean) {
+    return '<span class="bom-status-pill bom-pill-uncosted" style="font-size:10.5px;">GSTIN Needs Review / Not Provided</span>';
+  }
+  var ok = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(clean);
+  if (!ok) {
+    return '<span class="bom-status-pill bom-pill-review" style="font-size:10.5px;">Invalid 15-Char GSTIN Format</span>';
+  }
+  return '<span class="bom-status-pill bom-pill-verified" style="font-size:10.5px;">Valid Format</span> <span style="font-size:10.5px;color:var(--slate);">Format check only (not verified with govt GST portal)</span>';
+}
+
+function updatePoGstinBadgeOnly_() {
+  var slot = document.getElementById('po-gstin-status-slot');
+  if (slot && PurchaseOrdersState.draft) {
+    slot.innerHTML = getPoGstinFormatBadgeHtml_(PurchaseOrdersState.draft.supplierGstin);
   }
 }
 
@@ -14728,9 +15345,16 @@ function addBomItemToPoDraft(stableKey) {
   cur.push({
     bomStableKey: item.stableKey,
     bomBatchId: item.batchId || '',
+    bomItemNo: item.itemNo || '',
+    bomSection: item.section || '',
+    bomSourcePage: item.sourcePage || '',
     mouldNo: item.mouldNo || item.jobNumber || '',
     partNumber: item.partNumber || '',
     description: item.description || '',
+    finishedSize: item.finishedSize || '',
+    material: item.material || '',
+    condition: item.condition || '',
+    bomOriginalQty: qtyNum !== '' ? qtyNum : null,
     poQty: qtyNum,
     uom: item.uom || "No's",
     unitPrice: 0,
@@ -14742,7 +15366,8 @@ function addBomItemToPoDraft(stableKey) {
     showToast('Source BOM QTY is blank for P No. ' + (item.itemNo || item.description) + '; please enter PO Quantity explicitly.', 'warning');
   }
   PurchaseOrdersState.draft.lines = cur;
-  renderPurchaseOrdersWorkspace();
+  if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_();
+  else renderPurchaseOrdersWorkspace();
 }
 
 function onPoLineFieldChange(idx, field, val) {
@@ -14836,6 +15461,286 @@ function buildDraftAsPoPreviewObject() {
   };
 }
 
+function generateKtplQrMatrix_(text) {
+  var bytes = [];
+  var s = String(text || '');
+  for (var i = 0; i < s.length; i++) {
+    var code = s.charCodeAt(i);
+    if (code < 128) bytes.push(code);
+    else if (code < 2048) { bytes.push(192 | (code >> 6)); bytes.push(128 | (code & 63)); }
+    else { bytes.push(224 | (code >> 12)); bytes.push(128 | ((code >> 6) & 63)); bytes.push(128 | (code & 63)); }
+  }
+  var VERSIONS = [
+    null,
+    [19, 7, 1, 19, 0, 0, []],
+    [34, 10, 1, 34, 0, 0, [6, 18]],
+    [55, 15, 1, 55, 0, 0, [6, 22]],
+    [80, 20, 1, 80, 0, 0, [6, 26]],
+    [108, 26, 1, 108, 0, 0, [6, 30]],
+    [136, 18, 2, 68, 0, 0, [6, 34]],
+    [156, 20, 2, 78, 0, 0, [6, 22, 38]],
+    [194, 24, 2, 97, 0, 0, [6, 24, 42]],
+    [232, 30, 2, 116, 0, 0, [6, 26, 46]],
+    [274, 18, 2, 68, 2, 69, [6, 28, 50]]
+  ];
+  var ver = 1;
+  for (; ver <= 10; ver++) {
+    var capBits = VERSIONS[ver][0] * 8;
+    var hdrBits = ver < 10 ? 12 : 20;
+    if (bytes.length * 8 + hdrBits <= capBits) break;
+  }
+  if (ver > 10) ver = 10;
+  var spec = VERSIONS[ver];
+  var totalDataBytes = spec[0];
+  var eccLen = spec[1];
+
+  var GF_EXP = new Array(512);
+  var GF_LOG = new Array(256);
+  var x = 1;
+  for (var gi = 0; gi < 255; gi++) {
+    GF_EXP[gi] = x;
+    GF_EXP[gi + 255] = x;
+    GF_LOG[x] = gi;
+    x <<= 1;
+    if (x & 256) x ^= 0x11D;
+  }
+  function gfMul(a, b) { return (a === 0 || b === 0) ? 0 : GF_EXP[GF_LOG[a] + GF_LOG[b]]; }
+  function rsGenPoly(deg) {
+    var g = [1];
+    for (var r1 = 0; r1 < deg; r1++) {
+      var next = [];
+      for (var z = 0; z < g.length + 1; z++) next.push(0);
+      for (var j1 = 0; j1 < g.length; j1++) {
+        next[j1] ^= g[j1];
+        next[j1 + 1] ^= gfMul(g[j1], GF_EXP[r1]);
+      }
+      g = next;
+    }
+    return g;
+  }
+  function rsEncode(data, nEcc) {
+    var gen = rsGenPoly(nEcc);
+    var res = [];
+    for (var z2 = 0; z2 < nEcc; z2++) res.push(0);
+    for (var i2 = 0; i2 < data.length; i2++) {
+      var factor = data[i2] ^ res[0];
+      res.shift();
+      res.push(0);
+      if (factor !== 0) {
+        for (var j2 = 0; j2 < nEcc; j2++) res[j2] ^= gfMul(gen[j2 + 1], factor);
+      }
+    }
+    return res;
+  }
+
+  var bits = [];
+  function pushBits(val, count) {
+    for (var b = count - 1; b >= 0; b--) bits.push((val >> b) & 1);
+  }
+  pushBits(4, 4);
+  pushBits(bytes.length, ver < 10 ? 8 : 16);
+  for (var bi = 0; bi < bytes.length && bits.length < totalDataBytes * 8; bi++) pushBits(bytes[bi], 8);
+  var maxBits = totalDataBytes * 8;
+  for (var t = 0; t < 4 && bits.length < maxBits; t++) bits.push(0);
+  while (bits.length % 8 !== 0) bits.push(0);
+  var padBytes = [0xEC, 0x11];
+  var pIdx = 0;
+  while (bits.length < maxBits) { pushBits(padBytes[pIdx % 2], 8); pIdx++; }
+
+  var codewords = [];
+  for (var ci = 0; ci < bits.length; ci += 8) {
+    var cVal = 0;
+    for (var b2 = 0; b2 < 8; b2++) cVal = (cVal << 1) | bits[ci + b2];
+    codewords.push(cVal);
+  }
+  var blocks = [];
+  var eccBlocks = [];
+  var offset = 0;
+  for (var b1 = 0; b1 < spec[2]; b1++) {
+    var blk = codewords.slice(offset, offset + spec[3]);
+    blocks.push(blk);
+    eccBlocks.push(rsEncode(blk, eccLen));
+    offset += spec[3];
+  }
+  for (var b3 = 0; b3 < spec[4]; b3++) {
+    var blk2 = codewords.slice(offset, offset + spec[5]);
+    blocks.push(blk2);
+    eccBlocks.push(rsEncode(blk2, eccLen));
+    offset += spec[5];
+  }
+  var finalStream = [];
+  var maxDataLen = Math.max(spec[3], spec[5]);
+  for (var k = 0; k < maxDataLen; k++) {
+    for (var bl = 0; bl < blocks.length; bl++) { if (k < blocks[bl].length) finalStream.push(blocks[bl][k]); }
+  }
+  for (var ek = 0; ek < eccLen; ek++) {
+    for (var bl2 = 0; bl2 < eccBlocks.length; bl2++) finalStream.push(eccBlocks[bl2][ek]);
+  }
+
+  var size = ver * 4 + 17;
+  var mod = [];
+  var isFunc = [];
+  for (var r = 0; r < size; r++) {
+    var mr = [], fr = [];
+    for (var c = 0; c < size; c++) { mr.push(0); fr.push(false); }
+    mod.push(mr);
+    isFunc.push(fr);
+  }
+  function setFunc(rr, cc, v) {
+    if (rr >= 0 && rr < size && cc >= 0 && cc < size) { mod[rr][cc] = v ? 1 : 0; isFunc[rr][cc] = true; }
+  }
+  function drawFinder(top, left) {
+    for (var dr = -1; dr <= 7; dr++) {
+      for (var dc = -1; dc <= 7; dc++) {
+        var rr = top + dr, cc = left + dc;
+        if (rr < 0 || rr >= size || cc < 0 || cc >= size) continue;
+        var inSep = (dr === -1 || dr === 7 || dc === -1 || dc === 7);
+        var inOuter = (dr === 0 || dr === 6 || dc === 0 || dc === 6);
+        var inCenter = (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4);
+        setFunc(rr, cc, !inSep && (inOuter || inCenter));
+      }
+    }
+  }
+  drawFinder(0, 0);
+  drawFinder(0, size - 7);
+  drawFinder(size - 7, 0);
+  for (var tp = 8; tp < size - 8; tp++) { setFunc(6, tp, tp % 2 === 0); setFunc(tp, 6, tp % 2 === 0); }
+  var align = spec[6];
+  for (var ai = 0; ai < align.length; ai++) {
+    for (var aj = 0; aj < align.length; aj++) {
+      var ar = align[ai], ac = align[aj];
+      if ((ar <= 8 && ac <= 8) || (ar <= 8 && ac >= size - 9) || (ar >= size - 9 && ac <= 8)) continue;
+      for (var dr2 = -2; dr2 <= 2; dr2++) {
+        for (var dc2 = -2; dc2 <= 2; dc2++) {
+          setFunc(ar + dr2, ac + dc2, Math.max(Math.abs(dr2), Math.abs(dc2)) === 2 || (dr2 === 0 && dc2 === 0));
+        }
+      }
+    }
+  }
+  setFunc(4 * ver + 9, 8, true);
+  for (var fi = 0; fi <= 8; fi++) { if (fi !== 6) { isFunc[8][fi] = true; isFunc[fi][8] = true; } }
+  for (var fi2 = 0; fi2 < 8; fi2++) { isFunc[8][size - 1 - fi2] = true; isFunc[size - 1 - fi2][8] = true; }
+  if (ver >= 7) {
+    var vRem = ver;
+    for (var vb = 0; vb < 12; vb++) vRem = (vRem << 1) ^ ((vRem >> 11) * 0x1F25);
+    var vCode = (ver << 12) | vRem;
+    for (var vi = 0; vi < 18; vi++) {
+      var bit = (vCode >> vi) & 1;
+      var va = Math.floor(vi / 3), vc = vi % 3;
+      setFunc(va, size - 11 + vc, bit);
+      setFunc(size - 11 + vc, va, bit);
+    }
+  }
+
+  var bitIdx = 0;
+  var totalStreamBits = finalStream.length * 8;
+  var col = size - 1;
+  var dir = -1;
+  while (col > 0) {
+    if (col === 6) col--;
+    for (var step = 0; step < size; step++) {
+      var rPos = (dir === -1) ? (size - 1 - step) : step;
+      for (var dc3 = 0; dc3 < 2; dc3++) {
+        var cPos = col - dc3;
+        if (!isFunc[rPos][cPos]) {
+          var bVal = 0;
+          if (bitIdx < totalStreamBits) { bVal = (finalStream[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1; bitIdx++; }
+          mod[rPos][cPos] = bVal;
+        }
+      }
+    }
+    dir = -dir;
+    col -= 2;
+  }
+
+  function applyFormat(mGrid, maskId) {
+    var fmtData = (1 << 3) | maskId;
+    var rem = fmtData;
+    for (var b = 0; b < 10; b++) rem = (rem << 1) ^ ((rem >> 9) * 0x537);
+    var fmt = ((fmtData << 10) | rem) ^ 0x5412;
+    for (var i3 = 0; i3 <= 5; i3++) {
+      mGrid[8][i3] = (fmt >> (14 - i3)) & 1;
+      mGrid[size - 1 - i3][8] = (fmt >> (14 - i3)) & 1;
+    }
+    mGrid[8][7] = (fmt >> 8) & 1;
+    mGrid[size - 7][8] = (fmt >> 8) & 1;
+    mGrid[8][8] = (fmt >> 7) & 1;
+    mGrid[7][8] = (fmt >> 6) & 1;
+    for (var j3 = 0; j3 < 6; j3++) mGrid[5 - j3][8] = (fmt >> (5 - j3)) & 1;
+    for (var k2 = 0; k2 < 8; k2++) mGrid[8][size - 8 + k2] = (fmt >> (7 - k2)) & 1;
+  }
+  function maskBit(maskId, r, c) {
+    if (maskId === 0) return (r + c) % 2 === 0;
+    if (maskId === 1) return r % 2 === 0;
+    if (maskId === 2) return c % 3 === 0;
+    if (maskId === 3) return (r + c) % 3 === 0;
+    if (maskId === 4) return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+    if (maskId === 5) return ((r * c) % 2 + (r * c) % 3) === 0;
+    if (maskId === 6) return (((r * c) % 2 + (r * c) % 3) % 2) === 0;
+    return (((r + c) % 2 + (r * c) % 3) % 2) === 0;
+  }
+  function penaltyScore(g) {
+    var pen = 0;
+    for (var r = 0; r < size; r++) {
+      var run = 1;
+      for (var c = 1; c < size; c++) {
+        if (g[r][c] === g[r][c - 1]) { run++; if (run === 5) pen += 3; else if (run > 5) pen += 1; } else run = 1;
+      }
+    }
+    for (var c = 0; c < size; c++) {
+      var run2 = 1;
+      for (var r = 1; r < size; r++) {
+        if (g[r][c] === g[r - 1][c]) { run2++; if (run2 === 5) pen += 3; else if (run2 > 5) pen += 1; } else run2 = 1;
+      }
+    }
+    return pen;
+  }
+
+  var bestGrid = null;
+  var bestScore = 1e9;
+  for (var mId = 0; mId < 8; mId++) {
+    var cand = mod.map(function(row, rr) {
+      return row.map(function(v, cc) { return isFunc[rr][cc] ? v : (v ^ (maskBit(mId, rr, cc) ? 1 : 0)); });
+    });
+    applyFormat(cand, mId);
+    var sc = penaltyScore(cand);
+    if (sc < bestScore) { bestScore = sc; bestGrid = cand; }
+  }
+  return { version: ver, size: size, modules: bestGrid };
+}
+
+function buildPoVerificationUrl_(po) {
+  if (!po || !po.poId) return '';
+  var ref = String(po.poNumber || po.poId || '').trim();
+  if (!ref) return '';
+  var baseUrl = (PurchaseOrdersState.data && PurchaseOrdersState.data.webAppUrl) ? String(PurchaseOrdersState.data.webAppUrl).trim() : '';
+  if (!baseUrl && typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null') {
+    baseUrl = window.location.origin + (window.location.pathname || '/');
+  }
+  if (!baseUrl || baseUrl.indexOf('http') !== 0) {
+    return 'KTPL-PO-VERIFY:' + ref;
+  }
+  var sep = baseUrl.indexOf('?') !== -1 ? '&' : '?';
+  return baseUrl + sep + 'poVerify=' + encodeURIComponent(ref);
+}
+
+function renderKtplQrSvgHtml_(text, pxSize) {
+  var qr = generateKtplQrMatrix_(text);
+  var s = qr.size;
+  var quiet = 2;
+  var dim = s + quiet * 2;
+  var px = Number(pxSize) || 88;
+  var rects = '';
+  for (var r = 0; r < s; r++) {
+    for (var c = 0; c < s; c++) {
+      if (qr.modules[r][c]) {
+        rects += '<rect x="' + (c + quiet) + '" y="' + (r + quiet) + '" width="1" height="1" fill="#0f172a"/>';
+      }
+    }
+  }
+  return '<svg viewBox="0 0 ' + dim + ' ' + dim + '" width="' + px + '" height="' + px + '" role="img" aria-label="PO Verification QR Code" style="background:#fff;border:1px solid #cbd5e1;border-radius:4px;flex-shrink:0;">' + rects + '</svg>';
+}
+
 function renderKtplPoDocumentHtml(po) {
   var co = (PurchaseOrdersState.data && PurchaseOrdersState.data.companyProfile) || {
     legalName: 'KARTHIGEYA TOOLROOM PVT.LTD.',
@@ -14884,10 +15789,14 @@ function renderKtplPoDocumentHtml(po) {
 
   h += '<table class="ktpl-po-items-table"><thead><tr><th>SI.NO</th><th>MOULD NUMBER</th><th>DESCRIPTION</th><th>QTY</th><th>UOM</th><th>UNIT PRICE (Rs)</th><th>AMOUNT (In Rupees)</th></tr></thead><tbody>';
   (po.lines || []).forEach(function(l, idx) {
+    var docTrace = [];
+    if (l.bomStableKey) docTrace.push('BOM: ' + l.bomStableKey);
+    if (l.bomItemNo) docTrace.push('P No. ' + l.bomItemNo);
+    if (l.bomSection) docTrace.push(l.bomSection);
     h += '<tr>';
     h += '  <td style="text-align:center;">' + escapeHtml(String(l.lineNo || (idx + 1))) + '</td>';
     h += '  <td style="text-align:center;">' + escapeHtml(l.mouldNo || '—') + '</td>';
-    h += '  <td>' + escapeHtml(l.description || '') + '</td>';
+    h += '  <td>' + escapeHtml(l.description || '') + (docTrace.length ? ('<br><span style="font-size:10px;color:#475569;font-family:var(--font-mono);">' + escapeHtml(docTrace.join(' · ')) + '</span>') : '') + '</td>';
     h += '  <td style="text-align:center;">' + escapeHtml(String(l.poQty || 0)) + '</td>';
     h += '  <td style="text-align:center;">' + escapeHtml(l.uom || "No's") + '</td>';
     h += '  <td style="text-align:right;">' + escapeHtml((Number(l.unitPrice) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td>';
@@ -14913,6 +15822,21 @@ function renderKtplPoDocumentHtml(po) {
   h += '<div>4. Expected Delivery Date : ' + escapeHtml(delText) + '</div>';
   h += '<div>5. Payment Terms : ' + escapeHtml(po.paymentTerms || 'As Agreed') + '</div>';
   h += '</div>';
+
+  var qrUrl = buildPoVerificationUrl_(po);
+  if (qrUrl) {
+    h += '<div class="po-qr-card">';
+    h += renderKtplQrSvgHtml_(qrUrl, 86);
+    h += '  <div style="font-size:11px;line-height:1.45;">';
+    h += '    <div style="font-weight:700;color:var(--navy);">KTPL PO Verification QR · <code>' + escapeHtml(po.poNumber || po.poId) + '</code></div>';
+    h += '    <div style="color:var(--slate);word-break:break-all;font-family:var(--font-mono);font-size:10px;margin-top:2px;">' + escapeHtml(qrUrl) + '</div>';
+    h += '    <div style="color:#475569;margin-top:3px;">Scan to open this PO verification view in the KTPL Portal (verifies PO record in portal only; does not verify supplier GSTIN with govt records).</div>';
+    h += '    <button type="button" class="button button-secondary button-sm" style="margin-top:6px;padding:3px 9px;font-size:10.5px;" ' + ktplDataActionAttrs('po-open-qr-verify', po.poNumber || po.poId) + '>Open QR Verification View</button>';
+    h += '  </div>';
+    h += '</div>';
+  } else {
+    h += '<div style="margin-top:8px;padding:6px 10px;background:#f8fafc;border:1px dashed var(--line);border-radius:6px;font-size:11px;color:var(--slate);">Draft Preview — A unique PO Verification QR code is generated once the Purchase Order is saved.</div>';
+  }
 
   var sigCell = function(title, name, at) {
     return '<div class="ktpl-po-sig-cell"><div style="min-height:20px;font-weight:600;color:var(--primary-deep);">' +
@@ -15089,6 +16013,27 @@ function downloadKtplPoPdf(po) {
       '5. Payment Terms : ' + (po.paymentTerms || 'As Agreed')
     ];
     tc.forEach(function(line, ti) { doc.text(line, m, y + ti * 13); });
+    var pdfQrUrl = buildPoVerificationUrl_(po);
+    if (pdfQrUrl) {
+      try {
+        var pQr = generateKtplQrMatrix_(pdfQrUrl);
+        var qrBox = 56;
+        var modSz = qrBox / pQr.size;
+        var qX = m + w - qrBox - 4;
+        var qY = y - 8;
+        doc.setFillColor(15, 23, 42);
+        for (var qrR = 0; qrR < pQr.size; qrR++) {
+          for (var qrC = 0; qrC < pQr.size; qrC++) {
+            if (pQr.modules[qrR][qrC]) {
+              doc.rect(qX + qrC * modSz, qY + qrR * modSz, modSz, modSz, 'F');
+            }
+          }
+        }
+        doc.setFontSize(7);
+        doc.text('PO QR Verify (KTPL Portal)', qX + qrBox / 2, qY + qrBox + 9, { align: 'center' });
+        doc.setFontSize(9);
+      } catch (ePdfQr) {}
+    }
     y += tc.length * 13 + 34;
 
     var sigs = [
@@ -15114,27 +16059,138 @@ function downloadKtplPoPdf(po) {
 }
 
 function previewPoDraftModal() {
+  syncPoFormInputsToState_();
   var previewPo = buildDraftAsPoPreviewObject();
-  var h = '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">';
-  h += '  <h3 style="margin:0;color:var(--navy);">KTPL Purchase Order Preview</h3>';
-  h += '  <div style="display:flex;gap:8px;">';
-  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-download-draft-pdf') + '>Download Preview PDF</button>';
-  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Close</button>';
-  h += '  </div></div>';
-  h += renderKtplPoDocumentHtml(previewPo);
-  openMouldModalShell(h, '920px');
+  var h = '<div class="po-modal-shell">';
+  h += '  <div class="po-modal-head">';
+  h += '    <h3 style="margin:0;color:var(--navy);">KTPL Purchase Order Preview</h3>';
+  h += '    <div style="display:flex;gap:8px;flex-wrap:wrap;">';
+  h += '      <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-back-to-form') + '>← Back to Edit PO</button>';
+  h += '      <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-download-draft-pdf') + '>Download Preview PDF</button>';
+  h += '      <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-request-close') + '>Close</button>';
+  h += '    </div>';
+  h += '  </div>';
+  h += '  <div class="po-modal-body">' + renderKtplPoDocumentHtml(previewPo) + '</div>';
+  h += '</div>';
+  openMouldModalShell(h, '940px');
+}
+
+function syncPoFormInputsToState_() {
+  var d = PurchaseOrdersState.draft;
+  if (!d) return;
+  var g = function(id) { var el = document.getElementById(id); return el ? el.value : null; };
+  var vSup = g('po-sup-search');
+  if (vSup !== null && String(vSup).trim() !== String(d.supplierName || '').trim()) {
+    onPoDraftFieldChanged('supplierName', vSup, true);
+  }
+  var mapIds = {
+    'po-f-dept': 'buyerDepartment',
+    'po-f-date': 'poDate',
+    'po-f-qno': 'quotationNo',
+    'po-f-qdate': 'quotationDate',
+    'po-f-gstin': 'supplierGstin',
+    'po-f-addr': 'supplierAddress',
+    'po-f-deltype': 'expectedDeliveryType',
+    'po-f-deldate': 'expectedDeliveryDate',
+    'po-f-pf': 'packingForwarding',
+    'po-f-addchg': 'additionalCharges',
+    'po-f-addnote': 'additionalChargesNote',
+    'po-f-dup-reason': 'duplicateBomOverrideReason',
+    'po-f-amend-reason': 'amendmentReason'
+  };
+  Object.keys(mapIds).forEach(function(id) {
+    var val = g(id);
+    if (val !== null) {
+      var fld = mapIds[id];
+      d[fld] = (fld === 'additionalCharges') ? Math.max(0, Number(val) || 0) : (fld === 'supplierGstin' ? String(val).toUpperCase() : val);
+    }
+  });
+}
+
+function setPoModalErrorUi_(msg) {
+  PurchaseOrdersState.formError = msg || '';
+  var errBox = document.getElementById('po-form-err');
+  if (errBox) {
+    if (msg) {
+      errBox.textContent = msg;
+      errBox.style.display = 'block';
+      var bodyEl = document.querySelector('#mould-cost-modal .po-modal-body');
+      if (bodyEl) bodyEl.scrollTop = 0;
+    } else {
+      errBox.style.display = 'none';
+      errBox.textContent = '';
+    }
+  }
+  if (msg) showToast(msg, 'error');
+}
+
+function setPoSubmitButtonsBusy_(busy, submitNow) {
+  PurchaseOrdersState.submitting = Boolean(busy);
+  var bSave = document.getElementById('po-btn-save-draft');
+  var bSub = document.getElementById('po-btn-submit-fin');
+  if (bSave) bSave.disabled = Boolean(busy);
+  if (bSub) {
+    bSub.disabled = Boolean(busy);
+    if (busy && submitNow) bSub.textContent = 'Submitting to Finance…';
+    else if (PurchaseOrdersState.draft && PurchaseOrdersState.draft.amendmentMode) bSub.textContent = 'Submit Authorized Amendment →';
+    else bSub.textContent = 'Submit for Finance Verification →';
+  }
+  if (bSave && busy && !submitNow) bSave.textContent = 'Saving Draft…';
+  else if (bSave && !busy) bSave.textContent = 'Save Draft';
+}
+
+function validatePoDraftClient_(d, submitNow) {
+  var errs = [];
+  if (!String(d.supplierName || '').trim()) errs.push('Select a registered Supplier.');
+  if (!String(d.buyerDepartment || '').trim()) errs.push('Select Buyer Department.');
+  if (!String(d.poDate || '').trim()) errs.push('Enter PO Date.');
+  var cleanGstin = String(d.supplierGstin || '').trim().toUpperCase();
+  if (cleanGstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(cleanGstin)) {
+    errs.push('Supplier GSTIN must be a valid 15-character GSTIN.');
+  }
+  var lines = Array.isArray(d.lines) ? d.lines : [];
+  if (lines.length === 0) errs.push('Add at least one PO line item.');
+  lines.forEach(function(ln, idx) {
+    if (!String((ln && ln.description) || '').trim()) errs.push('Line ' + (idx + 1) + ': Description is required.');
+    var q = Number(ln && ln.poQty);
+    if (!isFinite(q) || q <= 0) errs.push('Line ' + (idx + 1) + ': Quantity must be > 0.');
+    var p = Number(ln && ln.unitPrice);
+    if (!isFinite(p) || p <= 0) errs.push('Line ' + (idx + 1) + ': Unit Price must be > 0.');
+  });
+  var hasDup = lines.some(function(l) { return Boolean(l && l.hasExistingPo); });
+  if (hasDup && !String(d.duplicateBomOverrideReason || '').trim()) {
+    errs.push('Enter Duplicate BOM Item override reason.');
+  }
+  if (submitNow) {
+    if (!String(d.supplierAddress || '').trim()) errs.push('Supplier Registered Address is required before submitting.');
+    if (!String(d.quotationNo || '').trim() || !String(d.quotationDate || '').trim()) {
+      errs.push('Quotation Number and Quotation Date are required before submitting.');
+    }
+    if (d.amendmentMode && !String(d.amendmentReason || '').trim()) {
+      errs.push('Mandatory Amendment Reason is required before submitting revision.');
+    }
+  }
+  return errs;
 }
 
 function submitPoDraftUi(submitNow) {
+  if (PurchaseOrdersState.submitting) return;
+  syncPoFormInputsToState_();
   var d = PurchaseOrdersState.draft;
   if (!d) return;
-  if (d.amendmentMode && !String(d.amendmentReason || '').trim()) {
-    showToast('Please enter a mandatory Amendment Reason before submitting revision.', 'error');
+
+  var errs = validatePoDraftClient_(d, Boolean(submitNow));
+  if (errs.length > 0) {
+    setPoModalErrorUi_(errs[0]);
     return;
   }
+  setPoModalErrorUi_('');
+  setPoSubmitButtonsBusy_(true, Boolean(submitNow));
+
   var payload = {
     poId: d.poId || '',
     expectedUpdatedAt: d.expectedUpdatedAt || '',
+    clientSubmitNonce: PurchaseOrdersState.submitNonce || '',
     poDate: d.poDate,
     buyerDepartment: d.buyerDepartment,
     prId: d.prId,
@@ -15142,7 +16198,7 @@ function submitPoDraftUi(submitNow) {
     supplierId: d.supplierId,
     supplierName: d.supplierName,
     supplierAddress: d.supplierAddress,
-    supplierGstin: d.supplierGstin,
+    supplierGstin: String(d.supplierGstin || '').toUpperCase(),
     paymentTerms: d.paymentTerms,
     creditDays: d.creditDays,
     quotationNo: d.quotationNo,
@@ -15161,23 +16217,111 @@ function submitPoDraftUi(submitNow) {
   };
   var runner = google.script.run
     .withSuccessHandler(function(res) {
+      setPoSubmitButtonsBusy_(false, Boolean(submitNow));
       if (!res || !res.ok) {
-        showToast((res && res.error) ? res.error.message : 'Unable to save Purchase Order.', 'error');
+        setPoModalErrorUi_((res && res.error) ? res.error.message : 'Unable to save Purchase Order.');
         return;
       }
-      showToast(res.message || 'Purchase Order saved.', 'success');
+      PurchaseOrdersState.modalOpen = false;
+      PurchaseOrdersState.formError = '';
       PurchaseOrdersState.draft = createFreshPoDraft(null);
       PurchaseOrdersState.activeTab = 'dashboard';
+      closeMouldModal();
+      showToast(res.message || 'Purchase Order saved.', 'success');
       loadPurchaseOrdersView();
     })
     .withFailureHandler(function(err) {
-      showToast('PO save error: ' + err.message, 'error');
+      setPoSubmitButtonsBusy_(false, Boolean(submitNow));
+      setPoModalErrorUi_('PO save error: ' + ((err && err.message) ? err.message : 'Server communication failed.'));
     });
   if (d.amendmentMode) {
     runner.api_amendPurchaseOrder(payload, AppState.sessionToken);
   } else {
     runner.api_savePurchaseOrder(payload, AppState.sessionToken);
   }
+}
+
+function openPoQrVerifyModal(poRef) {
+  if (!poRef) return;
+  openMouldModalShell('<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Verifying Purchase Order record <code>' + escapeHtml(poRef) + '</code>…</span></div>', '720px');
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok || !res.data) {
+        var eMsg = (res && res.error) ? res.error.message : 'Unable to verify Purchase Order reference.';
+        var errH = '<div class="po-modal-shell"><div class="po-modal-head"><h3 style="margin:0;color:var(--navy);">KTPL Purchase Order Verification</h3><button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;">&times;</button></div>';
+        errH += '<div class="po-modal-body"><div style="padding:12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;">' + escapeHtml(eMsg) + '</div></div></div>';
+        openMouldModalShell(errH, '640px');
+        return;
+      }
+      var v = res.data;
+      var qrUrl = buildPoVerificationUrl_(v);
+      var h = '<div class="po-modal-shell">';
+      h += '  <div class="po-modal-head">';
+      h += '    <div><h3 style="margin:0;color:var(--navy);">Purchase Order QR Verification</h3><div style="font-size:11.5px;color:var(--slate);">KTPL Portal PO Record Check</div></div>';
+      h += '    <button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+      h += '  </div>';
+      h += '  <div class="po-modal-body">';
+      h += '    <div class="po-qr-card" style="margin-top:0;margin-bottom:12px;">';
+      if (qrUrl) h += renderKtplQrSvgHtml_(qrUrl, 96);
+      h += '      <div>';
+      h += '        <div style="font-size:15px;font-weight:800;color:var(--navy);">' + escapeHtml(v.poNumber || v.poId) + ' <span class="bom-status-pill ' + getPoStatusBadgeClass(v.status) + '">' + escapeHtml(v.status) + '</span></div>';
+      h += '        <div style="font-size:11.5px;color:var(--slate);margin-top:3px;">PO ID: <code>' + escapeHtml(v.poId) + '</code> · PO Date: <strong>' + escapeHtml(v.poDate || '—') + '</strong> · Rev ' + escapeHtml(String(v.revisionNo || 0)) + '</div>';
+      h += '        <div style="font-size:11px;color:#166534;margin-top:4px;">' + escapeHtml(v.gstinDisclaimer || '') + '</div>';
+      h += '      </div>';
+      h += '    </div>';
+      h += '    <div class="pb-attr-grid">';
+      h += '      <div class="pb-attr-box"><div class="pb-attr-title">Supplier Name</div><strong>' + escapeHtml(v.supplierLegalName || v.supplierName || '—') + '</strong></div>';
+      h += '      <div class="pb-attr-box"><div class="pb-attr-title">Supplier GSTIN</div><code>' + escapeHtml(v.supplierGstin || 'Not Provided') + '</code><div style="margin-top:4px;">' + getPoGstinFormatBadgeHtml_(v.supplierGstin) + '</div></div>';
+      h += '      <div class="pb-attr-box"><div class="pb-attr-title">PO Commercial Value</div><strong>' + formatInr(v.finalPayableAmount || v.totalPoValue || 0) + '</strong><div style="font-size:11px;color:var(--slate);margin-top:2px;">GST: ' + escapeHtml(v.taxNote || 'Extra at Actuals') + ' · ' + escapeHtml(String(v.lineCount || 0)) + ' line(s)</div></div>';
+      h += '      <div class="pb-attr-box"><div class="pb-attr-title">Department / Mould(s)</div><strong>' + escapeHtml(v.buyerDepartment || '—') + '</strong><div style="font-size:11px;color:var(--slate);margin-top:2px;">Moulds: ' + escapeHtml(v.mouldNumbersSummary || '—') + '</div></div>';
+      h += '    </div>';
+      h += '    <div class="po-modal-section-card" style="margin-top:12px;">';
+      h += '      <div class="po-modal-section-title">Approval Chain Status</div>';
+      h += '      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(150px, 1fr));gap:8px;font-size:11.5px;">';
+      h += '        <div><strong>Prepared:</strong> ' + escapeHtml(v.preparedName || 'Pending') + '</div>';
+      h += '        <div><strong>Finance:</strong> ' + escapeHtml(v.financeCheckedName || 'Pending') + '</div>';
+      h += '        <div><strong>Plant Head:</strong> ' + escapeHtml(v.plantHeadApprovedName || 'Pending') + '</div>';
+      h += '        <div><strong>Directors:</strong> ' + escapeHtml(v.directorAuthorizedName || 'Pending') + '</div>';
+      h += '      </div>';
+      h += '    </div>';
+      h += '  </div>';
+      h += '  <div class="po-modal-foot"><div></div><div>';
+      if (PurchaseOrdersState.poById && PurchaseOrdersState.poById[v.poId]) {
+        h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-open-detail', v.poId) + '>Open Full PO Details</button>';
+      }
+      h += '    <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Close</button>';
+      h += '  </div></div>';
+      h += '</div>';
+      openMouldModalShell(h, '780px');
+    })
+    .withFailureHandler(function(err) {
+      showToast('PO QR verification error: ' + err.message, 'error');
+    })
+    .api_verifyPurchaseOrderQr(poRef, AppState.sessionToken);
+}
+
+function exportPurchaseOrdersCsvUi() {
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok || !res.data) {
+        showToast((res && res.error) ? res.error.message : 'Unable to export PO register.', 'error');
+        return;
+      }
+      var blob = new Blob([res.data.csvText || ''], { type: 'text/csv;charset=utf-8;' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = res.data.filename || 'ktpl_purchase_orders_register.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function() { URL.revokeObjectURL(url); }, 1500);
+      showToast('Exported ' + (res.data.rowCount || 0) + ' Purchase Order(s) to CSV.', 'success');
+    })
+    .withFailureHandler(function(err) {
+      showToast('PO CSV export error: ' + err.message, 'error');
+    })
+    .api_exportPurchaseOrdersCsv(PurchaseOrdersState.filters || {}, AppState.sessionToken);
 }
 
 function reconcilePoRecoveryQueueUi() {
@@ -15285,6 +16429,9 @@ function executePoTransitionUi(poId, targetStatus) {
 }
 
 function openSupplierProfileModal(supplierNameOpt) {
+  var returnToPo = Boolean(PurchaseOrdersState.modalOpen);
+  PurchaseOrdersState.returnToPoModal = returnToPo;
+  PurchaseOrdersState.modalOpen = false;
   var sups = (PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs && PurchaseOrdersState.data.catalogs.suppliers) || [];
   var existing = null;
   if (supplierNameOpt) {
@@ -15296,9 +16443,10 @@ function openSupplierProfileModal(supplierNameOpt) {
       }
     }
   }
+  var closeAct = returnToPo ? 'po-back-to-form' : 'close-mould-modal';
   var h = '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:12px;">';
   h += '  <h3 style="margin:0;color:var(--navy);">' + (existing ? ('Supplier Master Profile — ' + escapeHtml(existing.supplierName)) : 'Add / Enrich Supplier Master') + '</h3>';
-  h += '  <button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;">&times;</button></div>';
+  h += '  <button type="button" ' + ktplDataActionAttrs(closeAct) + ' style="background:none;border:none;font-size:22px;cursor:pointer;">&times;</button></div>';
   h += '<form ' + ktplDataEventAttrs('submit', 'submit-supplier-profile') + '>';
   h += '  <input id="spf-id" type="hidden" value="' + escapeHtml(existing ? (existing.supplierId || '') : '') + '">';
   h += '  <input id="spf-updated" type="hidden" value="' + escapeHtml(existing ? (existing.updatedAt || '') : '') + '">';
@@ -15314,13 +16462,14 @@ function openSupplierProfileModal(supplierNameOpt) {
   h += '    <div><label style="font-size:11.5px;font-weight:700;">Active Status</label><select id="spf-active" class="form-control"><option value="ACTIVE"' + (!existing || existing.activeStatus !== 'INACTIVE' ? ' selected' : '') + '>ACTIVE</option><option value="INACTIVE"' + (existing && existing.activeStatus === 'INACTIVE' ? ' selected' : '') + '>INACTIVE</option></select></div>';
   h += '  </div>';
   h += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">';
-  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Cancel</button>';
+  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs(closeAct) + '>' + (returnToPo ? '← Back to PO' : 'Cancel') + '</button>';
   h += '    <button type="submit" class="button button-primary button-sm">Save Supplier Master</button>';
   h += '  </div></form>';
   openMouldModalShell(h, '760px');
 }
 
 function submitSupplierProfileFormUi() {
+  var shouldReturnToPo = Boolean(PurchaseOrdersState.returnToPoModal);
   var g = function(id) { var el = document.getElementById(id); return el ? el.value : ''; };
   var payload = {
     supplierId: g('spf-id'),
@@ -15341,16 +16490,24 @@ function submitSupplierProfileFormUi() {
         showToast((res && res.error) ? res.error.message : 'Unable to save supplier profile.', 'error');
         return;
       }
-      closeMouldModal();
+      PurchaseOrdersState.returnToPoModal = false;
       showToast(res.message || 'Supplier profile saved.', 'success');
-      if (PurchaseOrdersState.draft && PurchaseOrdersState.draft.supplierName &&
-          PurchaseOrdersState.draft.supplierName.toLowerCase() === String(res.data.supplierName || '').toLowerCase()) {
+      if (PurchaseOrdersState.draft && res.data &&
+          (shouldReturnToPo || !PurchaseOrdersState.draft.supplierName ||
+           PurchaseOrdersState.draft.supplierName.toLowerCase() === String(res.data.supplierName || '').toLowerCase())) {
         PurchaseOrdersState.draft.supplierId = res.data.supplierId || '';
+        PurchaseOrdersState.draft.supplierName = res.data.supplierName || '';
         PurchaseOrdersState.draft.supplierLegalName = res.data.legalName || res.data.supplierName;
         PurchaseOrdersState.draft.supplierAddress = res.data.registeredAddress || '';
         PurchaseOrdersState.draft.supplierGstin = res.data.supplierGstin || '';
         PurchaseOrdersState.draft.creditDays = res.data.creditDays || 0;
         PurchaseOrdersState.draft.paymentTerms = res.data.paymentTerms || '';
+      }
+      if (shouldReturnToPo) {
+        PurchaseOrdersState.openModalOnLoad = true;
+        openPoFormModal({ preserveDraft: true, isDirty: true });
+      } else {
+        closeMouldModal();
       }
       loadPurchaseOrdersView();
     })
@@ -15358,6 +16515,171 @@ function submitSupplierProfileFormUi() {
       showToast('Supplier save failed: ' + err.message, 'error');
     })
     .api_saveSupplierProfile(payload, AppState.sessionToken);
+}
+
+function renderPoFormModalHtml() {
+  var data = PurchaseOrdersState.data || {};
+  var cats = data.catalogs || {};
+  var d = PurchaseOrdersState.draft || createFreshPoDraft(null);
+  var bomList = cats.bomItems || [];
+  var prs = cats.approvedPrs || [];
+  var sups = cats.suppliers || [];
+  var hasDupLines = (d.lines || []).some(function(l) { return Boolean(l && l.hasExistingPo); });
+  var pickerQuery = String(PurchaseOrdersState.bomPickerFilter || '').trim().toLowerCase();
+  var filteredBomCatalog = bomList.filter(function(b) {
+    if (!pickerQuery) return true;
+    return [b.itemNo, b.description, b.section, b.finishedSize, b.material, b.stableKey, b.jobNumber].join(' ').toLowerCase().indexOf(pickerQuery) !== -1;
+  });
+
+  var totSubVal = Math.round((d.lines || []).reduce(function(a, l) { return a + ((Number(l.poQty) || 0) * (Number(l.unitPrice) || 0)); }, 0) * 100) / 100;
+  var addChgVal = Math.max(0, Math.round((Number(d.additionalCharges) || 0) * 100) / 100);
+  var totVal = Math.round((totSubVal + addChgVal) * 100) / 100;
+
+  var modalTitle = d.amendmentMode
+    ? ('Amend Purchase Order — Rev ' + String((d.revisionNo || 0) + 1))
+    : (d.poId ? ('Edit Purchase Order Draft — ' + (d.poNumber || d.poId)) : 'Create Purchase Order');
+
+  var h = '<div class="po-modal-shell">';
+  h += '  <div class="po-modal-head">';
+  h += '    <div><h3 style="margin:0;font-size:17px;color:var(--navy);">' + escapeHtml(modalTitle) + '</h3><div style="font-size:11.5px;color:var(--slate);">Select BOM items or an approved PR, load supplier &amp; commercial terms, review totals, then Save Draft or Submit for Finance Verification.</div></div>';
+  h += '    <button type="button" aria-label="Close Purchase Order modal" ' + ktplDataActionAttrs('po-request-close') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  h += '  </div>';
+
+  h += '  <div class="po-modal-body">';
+  h += '    <div id="po-form-err" role="alert" style="' + (PurchaseOrdersState.formError ? 'display:block;' : 'display:none;') + 'background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;">' + escapeHtml(PurchaseOrdersState.formError || '') + '</div>';
+
+  if (d.amendmentMode) {
+    h += '    <div style="background:#eff6ff;border:1px solid #93c5fd;border-radius:8px;padding:10px 12px;margin-bottom:12px;">';
+    h += '      <div style="font-size:12.5px;font-weight:700;color:#1e40af;">Authorized PO Amendment Mode (Next Revision ' + escapeHtml(String((d.revisionNo || 0) + 1)) + ')</div>';
+    h += '      <div style="font-size:11.5px;color:#1e3a8a;margin-top:2px;">Submitting this amendment routes the PO through Finance Verification → Plant Head → Directors Re-Approval while preserving immutable audit history.</div>';
+    h += '      <input id="po-f-amend-reason" class="form-control" style="margin-top:8px;" value="' + escapeHtml(d.amendmentReason || '') + '" placeholder="Mandatory Amendment Reason *" ' + ktplDataEventAttrs('input', 'po-draft-field', 'amendmentReason') + '>';
+    h += '    </div>';
+  }
+
+  // Section 1: BOM & Approved PR Selection
+  h += '    <div class="po-modal-section-card">';
+  h += '      <div class="po-modal-section-title"><span>1. BOM &amp; Costing / Approved Purchase Request Selection</span></div>';
+  h += '      <div class="pb-attr-grid">';
+  h += '        <div class="pb-attr-box">';
+  h += '          <div class="pb-attr-title"><span>1A. Add BOM Item to PO (' + filteredBomCatalog.length + ' matching)</span></div>';
+  h += '          <input id="po-bom-picker-search" class="form-control" style="margin-bottom:6px;font-size:12px;" value="' + escapeHtml(PurchaseOrdersState.bomPickerFilter || '') + '" placeholder="Filter BOM P No., description, size, material…" ' + ktplDataEventAttrs('input', 'po-bom-filter') + '>';
+  h += '          <select id="po-bom-picker" class="form-control" ' + ktplDataEventAttrs('change', 'po-add-bom-item') + '><option value="">-- Select BOM &amp; Costing item --</option>' + filteredBomCatalog.map(function(b) { var qLbl = (b.qtyRaw ? b.qtyRaw : (b.quantity !== null && b.quantity !== undefined ? String(b.quantity) : 'Blank Qty')); var appTag = b.approvalStatus === 'Approved' ? ' [Approved]' : (b.approvalStatus ? (' [' + b.approvalStatus + ']') : ''); var tag = (b.poAllocatedQty > 0) ? (' [ALREADY ORDERED: ' + (b.linkedPoNumbers || []).join(', ') + ']') : ''; return '<option value="' + escapeHtml(b.stableKey) + '">' + escapeHtml('Job ' + (b.mouldNo || b.jobNumber || '—') + ' | P No. ' + (b.itemNo || '—') + ' | ' + b.description + ' (' + qLbl + (b.finishedSize ? (' · ' + b.finishedSize) : '') + ')' + appTag + tag) + '</option>'; }).join('') + '</select>';
+  h += '        </div>';
+  h += '        <div class="pb-attr-box">';
+  h += '          <div class="pb-attr-title"><span>1B. Link Approved Purchase Request (PR)</span></div>';
+  h += '          <select id="po-f-pr" class="form-control" ' + ktplDataEventAttrs('change', 'po-draft-field', 'prId') + '><option value="">-- Optional PR Link --</option>' + prs.map(function(r) { return '<option value="' + escapeHtml(r.prId) + '"' + (d.prId === r.prId ? ' selected' : '') + '>' + escapeHtml(r.prId + ' — ' + r.itemTitle + ' (' + r.department + ')') + '</option>'; }).join('') + '</select>';
+  h += '        </div>';
+  h += '      </div>';
+  if (hasDupLines) {
+    h += '      <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:8px 10px;margin-top:8px;">';
+    h += '        <div style="font-size:11.5px;font-weight:700;color:#92400e;">Duplicate BOM Item Warning: Provide an explicit permitted override reason before saving/submitting:</div>';
+    h += '        <input id="po-f-dup-reason" class="form-control" style="margin-top:6px;" value="' + escapeHtml(d.duplicateBomOverrideReason) + '" placeholder="Mandatory override justification" ' + ktplDataEventAttrs('input', 'po-draft-field', 'duplicateBomOverrideReason') + '>';
+    h += '      </div>';
+  }
+  h += '    </div>';
+
+  // Section 2: Supplier & Commercial Details (Styled like Create Purchase Bill cards)
+  h += '    <div class="po-modal-section-card">';
+  h += '      <div class="po-modal-section-title"><span>2. Supplier &amp; Commercial Header</span><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-edit-supplier') + '>Edit / Add Supplier Master</button></div>';
+  h += '      <div class="pb-attr-grid">';
+  h += '        <div class="pb-attr-box">';
+  h += '          <div class="pb-attr-title"><span>2A. Supplier (Searchable) *</span><span class="bom-status-pill ' + (d.supplierId ? 'bom-pill-verified' : 'bom-pill-neutral') + '" style="font-size:10px;">' + (d.supplierId ? 'Registered Master Loaded' : 'Select Registered Supplier') + '</span></div>';
+  h += '          <input id="po-sup-search" list="po-sup-datalist" class="form-control" value="' + escapeHtml(d.supplierName || '') + '" placeholder="Search supplier name or GSTIN…" ' + ktplDataEventAttrs('input', 'po-draft-field', 'supplierName') + '>';
+  h += '          <datalist id="po-sup-datalist">' + sups.map(function(s) { var lbl = s.supplierName + (s.supplierGstin ? (' · ' + s.supplierGstin) : ''); return '<option value="' + escapeHtml(s.supplierName) + '">' + escapeHtml(lbl + (s.activeStatus === 'INACTIVE' ? ' [INACTIVE]' : '')) + '</option>'; }).join('') + '</datalist>';
+  h += '        </div>';
+  h += '        <div class="pb-attr-box">';
+  h += '          <div class="pb-attr-title"><span>2B. Buyer Department *</span></div>';
+  h += '          <select id="po-f-dept" class="form-control" ' + ktplDataEventAttrs('change', 'po-draft-field', 'buyerDepartment') + '>' + (cats.departments || []).map(function(dep) { return '<option value="' + escapeHtml(dep.key) + '"' + (d.buyerDepartment === dep.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(dep.label)) + '</option>'; }).join('') + '</select>';
+  h += '        </div>';
+  h += '        <div class="pb-attr-box">';
+  h += '          <div class="pb-attr-title"><span>2C. PO Date *</span></div>';
+  h += '          <input id="po-f-date" type="date" class="form-control" value="' + escapeHtml(d.poDate) + '" ' + ktplDataEventAttrs('change', 'po-draft-field', 'poDate') + '>';
+  h += '        </div>';
+  h += '        <div class="pb-attr-box">';
+  h += '          <div class="pb-attr-title"><span>2D. Quotation Number &amp; Date *</span></div>';
+  h += '          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">';
+  h += '            <input id="po-f-qno" class="form-control" value="' + escapeHtml(d.quotationNo) + '" placeholder="Quotation No *" ' + ktplDataEventAttrs('input', 'po-draft-field', 'quotationNo') + '>';
+  h += '            <input id="po-f-qdate" type="date" class="form-control" value="' + escapeHtml(d.quotationDate) + '" ' + ktplDataEventAttrs('change', 'po-draft-field', 'quotationDate') + '>';
+  h += '          </div>';
+  h += '        </div>';
+  h += '        <div class="pb-attr-box">';
+  h += '          <div class="pb-attr-title"><span>2E. Supplier GSTIN</span></div>';
+  h += '          <input id="po-f-gstin" class="form-control" style="text-transform:uppercase;margin-bottom:5px;" value="' + escapeHtml(d.supplierGstin) + '" placeholder="15-char GSTIN" ' + ktplDataEventAttrs('input', 'po-draft-field', 'supplierGstin') + '>';
+  h += '          <div id="po-gstin-status-slot">' + getPoGstinFormatBadgeHtml_(d.supplierGstin) + '</div>';
+  h += '        </div>';
+  h += '        <div class="pb-attr-box">';
+  h += '          <div class="pb-attr-title"><span>2F. Supplier Registered Address *</span></div>';
+  h += '          <input id="po-f-addr" class="form-control" value="' + escapeHtml(d.supplierAddress) + '" placeholder="Supplier registered address" ' + ktplDataEventAttrs('input', 'po-draft-field', 'supplierAddress') + '>';
+  h += '        </div>';
+  h += '        <div class="pb-attr-box">';
+  h += '          <div class="pb-attr-title"><span>2G. Payment Terms / Credit Days</span></div>';
+  h += '          <input class="form-control" readonly style="background:var(--surface-muted);" value="' + escapeHtml((d.creditDays || 0) + ' Days — ' + (d.paymentTerms || 'Select supplier')) + '">';
+  h += '        </div>';
+  h += '        <div class="pb-attr-box">';
+  h += '          <div class="pb-attr-title"><span>2H. Expected Delivery &amp; P&amp;F</span></div>';
+  h += '          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">';
+  h += '            <select id="po-f-deltype" class="form-control" ' + ktplDataEventAttrs('change', 'po-draft-field', 'expectedDeliveryType') + '><option value="IMMEDIATE"' + (d.expectedDeliveryType === 'IMMEDIATE' ? ' selected' : '') + '>Immediate</option><option value="DATE"' + (d.expectedDeliveryType === 'DATE' ? ' selected' : '') + '>Specific Date</option></select>';
+  h += '            <select id="po-f-pf" class="form-control" ' + ktplDataEventAttrs('change', 'po-draft-field', 'packingForwarding') + '><option value="Supplier Scope"' + (d.packingForwarding === 'Supplier Scope' ? ' selected' : '') + '>Supplier Scope</option><option value="KTPL Scope"' + (d.packingForwarding === 'KTPL Scope' ? ' selected' : '') + '>KTPL Scope</option></select>';
+  h += '          </div>';
+  if (d.expectedDeliveryType === 'DATE') {
+    h += '          <input id="po-f-deldate" type="date" class="form-control" style="margin-top:6px;" value="' + escapeHtml(d.expectedDeliveryDate) + '" ' + ktplDataEventAttrs('change', 'po-draft-field', 'expectedDeliveryDate') + '>';
+  }
+  h += '        </div>';
+  h += '      </div>';
+  h += '    </div>';
+
+  // Section 3: Line Items & Commercial Totals
+  h += '    <div class="po-modal-section-card">';
+  h += '      <div class="po-modal-section-title"><span>3. PO Line Items &amp; Commercial Breakdown</span><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-add-line') + '>+ Add Manual Line</button></div>';
+  h += '      <div class="table-responsive"><table class="data-table" style="font-size:12px;margin-bottom:10px;"><thead><tr><th>#</th><th>Mould Number</th><th>Description *</th><th>Quantity *</th><th>UOM</th><th>Unit Price (Rs) *</th><th>Amount (Rs)</th><th></th></tr></thead><tbody>';
+  (d.lines || []).forEach(function(l, idx) {
+    var lAmt = Math.round((Number(l.poQty) || 0) * (Number(l.unitPrice) || 0) * 100) / 100;
+    var traceParts = [];
+    if (l.bomStableKey) traceParts.push('BOM: ' + l.bomStableKey);
+    if (l.bomItemNo) traceParts.push('P No. ' + l.bomItemNo);
+    if (l.bomSection) traceParts.push(l.bomSection);
+    if (l.finishedSize) traceParts.push(l.finishedSize);
+    if (l.material) traceParts.push(l.material);
+    h += '<tr>';
+    h += '  <td>' + (idx + 1) + '</td>';
+    h += '  <td><input class="form-control" style="width:90px;" value="' + escapeHtml(l.mouldNo) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'mouldNo') + '></td>';
+    h += '  <td style="min-width:200px;"><input class="form-control" value="' + escapeHtml(l.description) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'description') + '>' + (traceParts.length ? ('<div class="po-bom-trace-pill">' + escapeHtml(traceParts.join(' · ')) + '</div>') : '') + '</td>';
+    h += '  <td><input type="number" step="0.01" min="0.01" class="form-control" style="width:80px;" value="' + escapeHtml(String(l.poQty)) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'poQty') + '></td>';
+    h += '  <td><input class="form-control" style="width:76px;" value="' + escapeHtml(l.uom) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'uom') + '></td>';
+    h += '  <td><input type="number" step="0.01" min="0" class="form-control" style="width:110px;" value="' + escapeHtml(String(l.unitPrice)) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'unitPrice') + '></td>';
+    h += '  <td id="po-draft-line-amt-' + idx + '" style="font-weight:700;white-space:nowrap;">' + formatInr(lAmt) + '</td>';
+    h += '  <td><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-remove-line', idx) + '>✕</button></td>';
+    h += '</tr>';
+  });
+  h += '      </tbody></table></div>';
+  h += '      <div class="pb-attr-grid" style="margin-bottom:10px;">';
+  h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Additional Charges (₹, P&amp;F / Freight / Other)</span></div><input id="po-f-addchg" type="number" step="0.01" min="0" class="form-control" value="' + escapeHtml(String(addChgVal)) + '" ' + ktplDataEventAttrs('input', 'po-draft-field', 'additionalCharges') + '></div>';
+  h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Additional Charges Note</span></div><input id="po-f-addnote" class="form-control" value="' + escapeHtml(d.additionalChargesNote || '') + '" placeholder="e.g. Special packing / freight" ' + ktplDataEventAttrs('input', 'po-draft-field', 'additionalChargesNote') + '></div>';
+  h += '      </div>';
+  h += '      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));gap:10px;padding:10px 12px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;">';
+  h += '        <div><div style="font-size:11px;color:var(--slate);">Subtotal</div><div id="po-draft-subtotal-display" style="font-weight:700;">' + formatInr(totSubVal) + '</div></div>';
+  h += '        <div><div style="font-size:11px;color:var(--slate);">GST Terms</div><div style="font-weight:600;color:var(--navy);">Extra at Actuals</div></div>';
+  h += '        <div><div style="font-size:11px;color:var(--slate);">Additional Charges</div><div id="po-draft-charges-display" style="font-weight:700;">' + formatInr(addChgVal) + '</div></div>';
+  h += '        <div><div style="font-size:11px;color:var(--slate);">Final Payable (Pre-GST)</div><div id="po-draft-total-display" style="color:var(--primary);font-weight:800;font-size:15px;">' + formatInr(totVal) + '</div></div>';
+  h += '        <div style="grid-column:1 / -1;"><strong>Amount in Words:</strong> <span id="po-draft-words-display">' + escapeHtml(formatPoAmountInWordsClient(totVal)) + '</span></div>';
+  h += '      </div>';
+  h += '    </div>';
+  h += '  </div>';
+
+  h += '  <div class="po-modal-foot">';
+  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-request-close') + '>Cancel</button>';
+  h += '    <div style="display:flex;gap:8px;flex-wrap:wrap;">';
+  h += '      <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-preview-draft') + '>Preview KTPL PO Document</button>';
+  if (!d.amendmentMode) {
+    h += '      <button type="button" id="po-btn-save-draft" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-save-draft', '0') + '>Save Draft</button>';
+    h += '      <button type="button" id="po-btn-submit-fin" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-save-draft', '1') + '>Submit for Finance Verification →</button>';
+  } else {
+    h += '      <button type="button" id="po-btn-submit-fin" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-save-draft', '1') + '>Submit Authorized Amendment →</button>';
+  }
+  h += '    </div>';
+  h += '  </div>';
+  h += '</div>';
+  return h;
 }
 
 function renderPurchaseOrdersWorkspace() {
@@ -15369,22 +16691,23 @@ function renderPurchaseOrdersWorkspace() {
   var dash = data.dashboard || {};
   var caps = data.permissions || {};
   var cats = data.catalogs || {};
-  var tab = PurchaseOrdersState.activeTab || 'dashboard';
+  var tab = (PurchaseOrdersState.activeTab === 'suppliers') ? 'suppliers' : 'dashboard';
 
   var h = '';
   h += '<div class="view-header"><div><div class="landing-badge" style="margin-bottom:8px;">BOM → PO → Approvals → Purchase Bills</div>';
   h += '<h1 class="view-header-title">Purchase Order <span>Management</span></h1>';
-  h += '<p class="view-header-desc">Create KTPL Purchase Orders from BOM &amp; Costing items or Approved PRs, route through Finance → Plant Head → Directors approvals, and auto-link issued POs into Purchase Bills.</p></div>';
+  h += '<p class="view-header-desc">Create KTPL Purchase Orders in the modal workspace from BOM &amp; Costing items or Approved PRs, route through Finance → Plant Head → Directors approvals, and auto-link issued POs into Purchase Bills.</p></div>';
   h += '<div class="view-header-actions">';
   if (caps.canCreatePo) {
     h += '<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-new-draft') + '>+ New Purchase Order</button>';
   }
+  h += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-export-csv') + '>⬇ Export PO CSV</button>';
   h += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('load-po-view') + '>↻ Refresh</button></div></div>';
 
   h += '<div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">';
-  h += '  <button type="button" class="button ' + (tab === 'dashboard' ? 'button-primary' : 'button-secondary') + ' button-sm" ' + ktplDataActionAttrs('po-set-tab', 'dashboard') + '>PO Tracking Dashboard (' + orders.length + ')</button>';
+  h += '  <button type="button" class="button ' + (tab === 'dashboard' ? 'button-primary' : 'button-secondary') + ' button-sm" ' + ktplDataActionAttrs('po-set-tab', 'dashboard') + '>PO Tracking Register (' + orders.length + ')</button>';
   if (caps.canCreatePo) {
-    h += '  <button type="button" class="button ' + (tab === 'create' ? 'button-primary' : 'button-secondary') + ' button-sm" ' + ktplDataActionAttrs('po-set-tab', 'create') + '>Create / Edit PO</button>';
+    h += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-open-editor-modal') + '>Create / Edit PO</button>';
   }
   h += '  <button type="button" class="button ' + (tab === 'suppliers' ? 'button-primary' : 'button-secondary') + ' button-sm" ' + ktplDataActionAttrs('po-set-tab', 'suppliers') + '>Supplier Master (' + (cats.suppliers || []).length + ')</button>';
   h += '</div>';
@@ -15415,9 +16738,10 @@ function renderPurchaseOrdersWorkspace() {
 
     var flt = PurchaseOrdersState.filters;
     h += '<div class="bom-section-card" style="padding:12px 14px;margin-bottom:14px;">';
-    h += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(150px, 1fr));gap:8px;">';
+    h += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(140px, 1fr));gap:8px;">';
     h += '    <input id="po-flt-num" class="form-control" value="' + escapeHtml(flt.poNumber) + '" placeholder="Filter PO No." ' + ktplDataEventAttrs('input', 'po-filter') + '>';
     h += '    <input id="po-flt-sup" class="form-control" value="' + escapeHtml(flt.supplierName) + '" placeholder="Filter Supplier" ' + ktplDataEventAttrs('input', 'po-filter') + '>';
+    h += '    <input id="po-flt-gstin" class="form-control" style="text-transform:uppercase;" value="' + escapeHtml(flt.supplierGstin || '') + '" placeholder="Filter GSTIN" ' + ktplDataEventAttrs('input', 'po-filter') + '>';
     h += '    <input id="po-flt-mould" class="form-control" value="' + escapeHtml(flt.mouldNo) + '" placeholder="Filter Mould No." ' + ktplDataEventAttrs('input', 'po-filter') + '>';
     h += '    <select id="po-flt-dept" class="form-control" ' + ktplDataEventAttrs('change', 'po-filter') + '><option value="ALL">All Departments</option>' + (cats.departments || []).map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (flt.department === d.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(d.label)) + '</option>'; }).join('') + '</select>';
     h += '    <select id="po-flt-status" class="form-control" ' + ktplDataEventAttrs('change', 'po-filter') + '><option value="ALL">All Statuses</option>' + ['DRAFT','SUBMITTED','FINANCE_REVIEW','FINANCE_APPROVED','PLANT_HEAD_REVIEW','PLANT_HEAD_APPROVED','DIRECTOR_REVIEW','APPROVED','ISSUED','REJECTED','CANCELLED'].map(function(st) { return '<option value="' + st + '"' + (flt.status === st ? ' selected' : '') + '>' + st + '</option>'; }).join('') + '</select>';
@@ -15428,6 +16752,7 @@ function renderPurchaseOrdersWorkspace() {
     var filtered = orders.filter(function(po) {
       if (flt.poNumber && String(po.poNumber || '').toLowerCase().indexOf(flt.poNumber.toLowerCase()) === -1) return false;
       if (flt.supplierName && String(po.supplierName || '').toLowerCase().indexOf(flt.supplierName.toLowerCase()) === -1) return false;
+      if (flt.supplierGstin && String(po.supplierGstin || '').toLowerCase().indexOf(flt.supplierGstin.toLowerCase()) === -1) return false;
       if (flt.mouldNo && String(po.mouldNumbersSummary || '').toLowerCase().indexOf(flt.mouldNo.toLowerCase()) === -1) return false;
       if (flt.department !== 'ALL' && po.buyerDepartment !== flt.department) return false;
       if (flt.status !== 'ALL' && po.status !== flt.status) return false;
@@ -15440,109 +16765,24 @@ function renderPurchaseOrdersWorkspace() {
     if (filtered.length === 0) {
       h += '<div class="empty-state-box"><div class="empty-state-title">No Purchase Orders match the selected filters</div></div>';
     } else {
-      h += '<div class="table-responsive"><table class="data-table" style="font-size:12px;"><thead><tr><th>PO Number</th><th>Date</th><th>Supplier</th><th>Dept</th><th>Mould(s)</th><th>Credit Terms</th><th>PO Value</th><th>Remaining</th><th>Status</th><th>Action</th></tr></thead><tbody>';
+      h += '<div class="table-responsive"><table class="data-table" style="font-size:12px;"><thead><tr><th>PO Number</th><th>Date</th><th>Supplier &amp; GSTIN</th><th>Dept</th><th>Mould(s)</th><th>Credit Terms</th><th>PO Value</th><th>Remaining</th><th>Status</th><th>Action</th></tr></thead><tbody>';
       filtered.forEach(function(po) {
         h += '<tr>';
         h += '  <td><strong>' + escapeHtml(po.poNumber || po.poId) + '</strong></td>';
         h += '  <td>' + escapeHtml(po.poDate || '—') + '</td>';
-        h += '  <td>' + escapeHtml(po.supplierName || '') + '</td>';
+        h += '  <td><strong>' + escapeHtml(po.supplierName || '') + '</strong>' + (po.supplierGstin ? ('<br><code style="font-size:10.5px;">' + escapeHtml(po.supplierGstin) + '</code>') : '<br><span style="font-size:10.5px;color:#b45309;">GSTIN unset</span>') + '</td>';
         h += '  <td>' + escapeHtml(po.buyerDepartment || '') + '</td>';
         h += '  <td>' + escapeHtml(po.mouldNumbersSummary || '—') + '</td>';
         h += '  <td>' + escapeHtml((po.creditDays || 0) + 'd') + '</td>';
         h += '  <td style="font-weight:700;">' + formatInr(po.totalPoValue || 0) + '</td>';
         h += '  <td>' + formatInr(po.remainingPoAmount !== undefined ? po.remainingPoAmount : (po.totalPoValue || 0)) + ' (' + escapeHtml(String(po.remainingPoQty !== undefined ? po.remainingPoQty : (po.totalPoQty || 0))) + ' qty)</td>';
         h += '  <td><span class="bom-status-pill ' + getPoStatusBadgeClass(po.status) + '">' + escapeHtml(po.status) + '</span></td>';
-        h += '  <td><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-open-detail', po.poId) + '>Open / Review</button></td>';
+        h += '  <td style="white-space:nowrap;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-open-detail', po.poId) + '>Open / Review</button> <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-open-qr-verify', po.poNumber || po.poId) + '>QR</button></td>';
         h += '</tr>';
       });
       h += '</tbody></table></div>';
     }
     h += '</div>';
-  } else if (tab === 'create') {
-    var d = PurchaseOrdersState.draft || createFreshPoDraft(null);
-    var bomList = cats.bomItems || [];
-    var prs = cats.approvedPrs || [];
-    var sups = cats.suppliers || [];
-    var hasDupLines = (d.lines || []).some(function(l) { return Boolean(l.hasExistingPo); });
-
-    h += '<div class="bom-section-card" style="padding:16px;margin-bottom:14px;">';
-    h += '  <h3 style="margin:0 0 10px 0;font-size:15px;color:var(--navy);">1. Pull From BOM &amp; Costing or Approved Purchase Request</h3>';
-    h += '  <div class="admin-form-grid" style="grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">';
-    h += '    <div><label style="font-size:11.5px;font-weight:700;">Add BOM Item to PO</label><select id="po-bom-picker" class="form-control" ' + ktplDataEventAttrs('change', 'po-add-bom-item') + '><option value="">-- Select BOM &amp; Costing item --</option>' + bomList.map(function(b) { var qLbl = (b.qtyRaw ? b.qtyRaw : (b.quantity !== null && b.quantity !== undefined ? String(b.quantity) : 'Blank Qty')); var tag = (b.poAllocatedQty > 0) ? (' [ALREADY ORDERED: ' + (b.linkedPoNumbers || []).join(', ') + ']') : ''; return '<option value="' + escapeHtml(b.stableKey) + '">' + escapeHtml('Job ' + (b.mouldNo || b.jobNumber || '—') + ' | P No. ' + (b.itemNo || '—') + ' | ' + b.description + ' (' + qLbl + (b.finishedSize ? (' · ' + b.finishedSize) : '') + ')' + tag) + '</option>'; }).join('') + '</select></div>';
-    h += '    <div><label style="font-size:11.5px;font-weight:700;">Link Approved Purchase Request (PR)</label><select class="form-control" ' + ktplDataEventAttrs('change', 'po-draft-field', 'prId') + '><option value="">-- Optional PR Link --</option>' + prs.map(function(r) { return '<option value="' + escapeHtml(r.prId) + '"' + (d.prId === r.prId ? ' selected' : '') + '>' + escapeHtml(r.prId + ' — ' + r.itemTitle + ' (' + r.department + ')') + '</option>'; }).join('') + '</select></div>';
-    h += '  </div>';
-    if (hasDupLines) {
-      h += '  <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:8px 10px;margin-bottom:8px;">';
-      h += '    <div style="font-size:11.5px;font-weight:700;color:#92400e;">Duplicate BOM Item Warning: One or more selected BOM items already have active POs. Provide an explicit permitted reason to proceed:</div>';
-      h += '    <input class="form-control" style="margin-top:6px;" value="' + escapeHtml(d.duplicateBomOverrideReason) + '" placeholder="Mandatory override justification" ' + ktplDataEventAttrs('input', 'po-draft-field', 'duplicateBomOverrideReason') + '>';
-      h += '  </div>';
-    }
-    h += '</div>';
-
-    h += '<div class="bom-section-card" style="padding:16px;margin-bottom:14px;">';
-    h += '  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><h3 style="margin:0;font-size:15px;color:var(--navy);">2. Supplier &amp; Commercial Header</h3><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-edit-supplier') + '>Edit / Enrich Selected Supplier</button></div>';
-    h += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:10px;">';
-    h += '    <div><label style="font-size:11.5px;font-weight:700;">Supplier Name *</label><select class="form-control" ' + ktplDataEventAttrs('change', 'po-draft-field', 'supplierName') + '><option value="">-- Select Registered Supplier --</option>' + sups.map(function(s) { var lbl = s.supplierName + (s.activeStatus === 'INACTIVE' ? ' [INACTIVE]' : '') + (s.supplierGstin ? (' · ' + s.supplierGstin) : ''); return '<option value="' + escapeHtml(s.supplierName) + '"' + (d.supplierName === s.supplierName ? ' selected' : '') + '>' + escapeHtml(lbl) + '</option>'; }).join('') + '</select></div>';
-    h += '    <div><label style="font-size:11.5px;font-weight:700;">Buyer Department *</label><select class="form-control" ' + ktplDataEventAttrs('change', 'po-draft-field', 'buyerDepartment') + '>' + (cats.departments || []).map(function(dep) { return '<option value="' + escapeHtml(dep.key) + '"' + (d.buyerDepartment === dep.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(dep.label)) + '</option>'; }).join('') + '</select></div>';
-    h += '    <div><label style="font-size:11.5px;font-weight:700;">PO Date *</label><input type="date" class="form-control" value="' + escapeHtml(d.poDate) + '" ' + ktplDataEventAttrs('change', 'po-draft-field', 'poDate') + '></div>';
-    h += '    <div><label style="font-size:11.5px;font-weight:700;">Quotation Number *</label><input class="form-control" value="' + escapeHtml(d.quotationNo) + '" placeholder="e.g. 29033/29040" ' + ktplDataEventAttrs('input', 'po-draft-field', 'quotationNo') + '></div>';
-    h += '    <div><label style="font-size:11.5px;font-weight:700;">Quotation Date *</label><input type="date" class="form-control" value="' + escapeHtml(d.quotationDate) + '" ' + ktplDataEventAttrs('change', 'po-draft-field', 'quotationDate') + '></div>';
-    h += '    <div><label style="font-size:11.5px;font-weight:700;">Supplier GSTIN (Auto)</label><input class="form-control" value="' + escapeHtml(d.supplierGstin) + '" placeholder="15-char GSTIN" ' + ktplDataEventAttrs('input', 'po-draft-field', 'supplierGstin') + '></div>';
-    h += '    <div style="grid-column:span 2;"><label style="font-size:11.5px;font-weight:700;">Supplier Address (Auto)</label><input class="form-control" value="' + escapeHtml(d.supplierAddress) + '" placeholder="Supplier registered address" ' + ktplDataEventAttrs('input', 'po-draft-field', 'supplierAddress') + '></div>';
-    h += '    <div><label style="font-size:11.5px;font-weight:700;">Credit Days / Payment Terms</label><input class="form-control" readonly style="background:var(--surface-muted);" value="' + escapeHtml((d.creditDays || 0) + ' Days — ' + (d.paymentTerms || 'Select supplier')) + '"></div>';
-    h += '    <div><label style="font-size:11.5px;font-weight:700;">Expected Delivery</label><div style="display:flex;gap:6px;"><select class="form-control" ' + ktplDataEventAttrs('change', 'po-draft-field', 'expectedDeliveryType') + '><option value="IMMEDIATE"' + (d.expectedDeliveryType === 'IMMEDIATE' ? ' selected' : '') + '>Immediate</option><option value="DATE"' + (d.expectedDeliveryType === 'DATE' ? ' selected' : '') + '>Specific Date</option></select>' + (d.expectedDeliveryType === 'DATE' ? ('<input type="date" class="form-control" value="' + escapeHtml(d.expectedDeliveryDate) + '" ' + ktplDataEventAttrs('change', 'po-draft-field', 'expectedDeliveryDate') + '>') : '') + '</div></div>';
-    h += '    <div><label style="font-size:11.5px;font-weight:700;">Packing &amp; Forwarding</label><select class="form-control" ' + ktplDataEventAttrs('change', 'po-draft-field', 'packingForwarding') + '><option value="Supplier Scope"' + (d.packingForwarding === 'Supplier Scope' ? ' selected' : '') + '>Supplier Scope</option><option value="KTPL Scope"' + (d.packingForwarding === 'KTPL Scope' ? ' selected' : '') + '>KTPL Scope</option></select></div>';
-    h += '  </div></div>';
-
-    var totSubVal = Math.round((d.lines || []).reduce(function(a, l) { return a + ((Number(l.poQty) || 0) * (Number(l.unitPrice) || 0)); }, 0) * 100) / 100;
-    var addChgVal = Math.max(0, Math.round((Number(d.additionalCharges) || 0) * 100) / 100);
-    var totVal = Math.round((totSubVal + addChgVal) * 100) / 100;
-    if (d.amendmentMode) {
-      h += '<div style="background:#eff6ff;border:1px solid #93c5fd;border-radius:8px;padding:10px 12px;margin-bottom:14px;">';
-      h += '  <div style="font-size:12.5px;font-weight:700;color:#1e40af;">Authorized PO Amendment Mode (Revising Issued PO — Next Revision ' + escapeHtml(String((d.revisionNo || 0) + 1)) + ')</div>';
-      h += '  <div style="font-size:11.5px;color:#1e3a8a;margin-top:2px;">Submitting this amendment routes the PO through Finance Verification → Plant Head → Directors Re-Approval while preserving immutable audit history.</div>';
-      h += '  <input class="form-control" style="margin-top:8px;" value="' + escapeHtml(d.amendmentReason || '') + '" placeholder="Mandatory Amendment Reason *" ' + ktplDataEventAttrs('input', 'po-draft-field', 'amendmentReason') + '>';
-      h += '</div>';
-    }
-    h += '<div class="bom-section-card" style="padding:16px;">';
-    h += '  <h3 style="margin:0 0 10px 0;font-size:15px;color:var(--navy);">3. PO Line Items &amp; Commercial Breakdown</h3>';
-    h += '  <table class="data-table" style="font-size:12px;margin-bottom:10px;"><thead><tr><th>#</th><th>Mould No</th><th>Description *</th><th>Qty *</th><th>UOM</th><th>Unit Price (Rs) *</th><th>Amount (Rs)</th><th></th></tr></thead><tbody>';
-    (d.lines || []).forEach(function(l, idx) {
-      var lAmt = Math.round((Number(l.poQty) || 0) * (Number(l.unitPrice) || 0) * 100) / 100;
-      h += '<tr>';
-      h += '  <td>' + (idx + 1) + '</td>';
-      h += '  <td><input class="form-control" style="width:90px;" value="' + escapeHtml(l.mouldNo) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'mouldNo') + '></td>';
-      h += '  <td><input class="form-control" value="' + escapeHtml(l.description) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'description') + '></td>';
-      h += '  <td><input type="number" step="0.01" min="0.01" class="form-control" style="width:80px;" value="' + escapeHtml(String(l.poQty)) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'poQty') + '></td>';
-      h += '  <td><input class="form-control" style="width:76px;" value="' + escapeHtml(l.uom) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'uom') + '></td>';
-      h += '  <td><input type="number" step="0.01" min="0" class="form-control" style="width:110px;" value="' + escapeHtml(String(l.unitPrice)) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'unitPrice') + '></td>';
-      h += '  <td id="po-draft-line-amt-' + idx + '" style="font-weight:700;">' + formatInr(lAmt) + '</td>';
-      h += '  <td><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-remove-line', idx) + '>✕</button></td>';
-      h += '</tr>';
-    });
-    h += '  </tbody></table>';
-    h += '  <div class="admin-form-grid" style="grid-template-columns:1fr 2fr;gap:10px;margin-bottom:10px;">';
-    h += '    <div><label style="font-size:11.5px;font-weight:700;">Additional Charges (₹, P&amp;F / Freight / Other)</label><input type="number" step="0.01" min="0" class="form-control" value="' + escapeHtml(String(addChgVal)) + '" ' + ktplDataEventAttrs('input', 'po-draft-field', 'additionalCharges') + '></div>';
-    h += '    <div><label style="font-size:11.5px;font-weight:700;">Additional Charges Note</label><input class="form-control" value="' + escapeHtml(d.additionalChargesNote || '') + '" placeholder="e.g. Special packing / freight" ' + ktplDataEventAttrs('input', 'po-draft-field', 'additionalChargesNote') + '></div>';
-    h += '  </div>';
-    h += '  <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(170px, 1fr));gap:10px;padding:10px 12px;background:#f8fafc;border-radius:8px;margin-bottom:12px;">';
-    h += '    <div><div style="font-size:11px;color:var(--slate);">Subtotal (Basic)</div><div id="po-draft-subtotal-display" style="font-weight:700;">' + formatInr(totSubVal) + '</div></div>';
-    h += '    <div><div style="font-size:11px;color:var(--slate);">GST Terms</div><div style="font-weight:600;color:var(--navy);">Extra at Actuals</div></div>';
-    h += '    <div><div style="font-size:11px;color:var(--slate);">Additional Charges</div><div id="po-draft-charges-display" style="font-weight:700;">' + formatInr(addChgVal) + '</div></div>';
-    h += '    <div><div style="font-size:11px;color:var(--slate);">Final Payable (Pre-GST)</div><div id="po-draft-total-display" style="color:var(--primary);font-weight:800;font-size:15px;">' + formatInr(totVal) + '</div></div>';
-    h += '    <div style="grid-column:1 / -1;"><strong>Amount In Words:</strong> <span id="po-draft-words-display">' + escapeHtml(formatPoAmountInWordsClient(totVal)) + '</span></div>';
-    h += '  </div>';
-    h += '  <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">';
-    h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-add-line') + '>+ Add Manual Line</button>';
-    h += '    <div style="display:flex;gap:8px;flex-wrap:wrap;">';
-    h += '      <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-preview-draft') + '>Preview KTPL PO Document</button>';
-    if (!d.amendmentMode) {
-      h += '      <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-save-draft', '0') + '>Save Draft</button>';
-      h += '      <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-save-draft', '1') + '>Submit for Finance Verification →</button>';
-    } else {
-      h += '      <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-save-draft', '1') + '>Submit Authorized Amendment →</button>';
-    }
-    h += '    </div></div></div>';
   } else {
     var supsList = cats.suppliers || [];
     var sQ = String(PurchaseOrdersState.supplierFilter || '').trim().toLowerCase();
@@ -15614,15 +16854,25 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'nav-purchase-orders': navigateToPurchaseOrdersView(); break;
       case 'nav-purchase-bills': navigateToPurchaseBillsView(); break;
       case 'bom-migrate-3283': confirmMigrateBom3283Ui(); break;
+      case 'bom-open-upload-modal': openBomUploadModal(); break;
+      case 'bom-clear-po-selection': clearBomPoSelection(); break;
+      case 'bom-send-selected-to-po': sendSelectedBomItemsToPoDraft(''); break;
+      case 'bom-send-single-to-po': sendSelectedBomItemsToPoDraft(a0); break;
+      case 'bom-confirm-import': confirmBomUploadImportUi(); break;
       case 'load-po-view': loadPurchaseOrdersView(); break;
       case 'po-set-tab': PurchaseOrdersState.activeTab = a0 || 'dashboard'; renderPurchaseOrdersWorkspace(); break;
-      case 'po-new-draft': PurchaseOrdersState.draft = createFreshPoDraft(null); PurchaseOrdersState.activeTab = 'create'; renderPurchaseOrdersWorkspace(); break;
+      case 'po-new-draft': openPoFormModal({ preserveDraft: false }); break;
+      case 'po-open-editor-modal': openPoFormModal({ preserveDraft: true, isDirty: isPoDraftDirty_() }); break;
+      case 'po-request-close': requestClosePoModal(); break;
+      case 'po-back-to-form': openPoFormModal({ preserveDraft: true, isDirty: isPoDraftDirty_() }); break;
       case 'po-open-detail': openPoDetailModal(a0); break;
-      case 'po-edit-in-wizard': closeMouldModal(); PurchaseOrdersState.draft = createFreshPoDraft(PurchaseOrdersState.poById[a0], { amendmentMode: false }); PurchaseOrdersState.activeTab = 'create'; renderPurchaseOrdersWorkspace(); break;
-      case 'po-amend-in-wizard': closeMouldModal(); PurchaseOrdersState.draft = createFreshPoDraft(PurchaseOrdersState.poById[a0], { amendmentMode: true }); PurchaseOrdersState.activeTab = 'create'; renderPurchaseOrdersWorkspace(); break;
+      case 'po-open-qr-verify': openPoQrVerifyModal(a0); break;
+      case 'po-export-csv': exportPurchaseOrdersCsvUi(); break;
+      case 'po-edit-in-wizard': openPoFormModal({ existingPo: PurchaseOrdersState.poById[a0], amendmentMode: false }); break;
+      case 'po-amend-in-wizard': openPoFormModal({ existingPo: PurchaseOrdersState.poById[a0], amendmentMode: true }); break;
       case 'po-reconcile-sync': reconcilePoRecoveryQueueUi(); break;
-      case 'po-add-line': if (!PurchaseOrdersState.draft) PurchaseOrdersState.draft = createFreshPoDraft(null); PurchaseOrdersState.draft.lines.push({ bomStableKey: '', mouldNo: '', description: '', poQty: 1, uom: "No's", unitPrice: 0, remarks: '' }); renderPurchaseOrdersWorkspace(); break;
-      case 'po-remove-line': if (PurchaseOrdersState.draft && PurchaseOrdersState.draft.lines.length > 1) { PurchaseOrdersState.draft.lines.splice(Number(a0), 1); renderPurchaseOrdersWorkspace(); } break;
+      case 'po-add-line': if (!PurchaseOrdersState.draft) PurchaseOrdersState.draft = createFreshPoDraft(null); PurchaseOrdersState.draft.lines.push({ bomStableKey: '', mouldNo: '', description: '', poQty: 1, uom: "No's", unitPrice: 0, remarks: '' }); if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_(); else renderPurchaseOrdersWorkspace(); break;
+      case 'po-remove-line': if (PurchaseOrdersState.draft && PurchaseOrdersState.draft.lines.length > 1) { PurchaseOrdersState.draft.lines.splice(Number(a0), 1); if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_(); else renderPurchaseOrdersWorkspace(); } break;
       case 'po-preview-draft': previewPoDraftModal(); break;
       case 'po-download-draft-pdf': downloadKtplPoPdf(buildDraftAsPoPreviewObject()); break;
       case 'po-download-saved-pdf': downloadKtplPoPdf(PurchaseOrdersState.poById[a0]); break;
@@ -15840,6 +17090,12 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'toggle-import-overwrite': toggleImportOverwrite(Number(a0), el.checked); break;
       case 'preview-extract-po': previewSelectedPoExtraction(); break;
       case 'bom-filter': onBomFilterChanged(); break;
+      case 'bom-po-select': toggleBomPoSelection(a0, el.checked); break;
+      case 'bom-upload-file': handleBomUploadFileSelect(el); break;
+      case 'bom-upload-dup-mode': onBomUploadDuplicateModeChange(el.value); break;
+      case 'bom-upload-map': onBomUploadMappingChange(Number(a0), el.value); break;
+      case 'bom-upload-row-inc': toggleBomUploadRowInclude(Number(a0), el.checked); break;
+      case 'bom-upload-ack': BomCostState.uploadState.confirmDuplicateAck = Boolean(el.checked); break;
       case 'pb-filter': onPurchaseBillFilterChange(); break;
       case 'pb-pr-filter': onFinancePrFilterChange(); break;
       case 'pbf-mode-cat': togglePurchaseBillModeFields(); updatePurchaseBillFormPreviews(); break;
@@ -15894,6 +17150,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'po-draft-field': onPoDraftFieldChanged(a0, el.value); break;
       case 'po-line-field': onPoLineFieldChange(Number(a0), a1, el.value); break;
       case 'po-sup-filter': PurchaseOrdersState.supplierFilter = el.value; renderPurchaseOrdersWorkspace(); break;
+      case 'po-bom-filter': PurchaseOrdersState.bomPickerFilter = el.value; if (PurchaseOrdersState.modalOpen) { var focusSnapBom = captureActiveViewInputFocus(document.getElementById('mould-cost-modal')); refreshPoModalInPlace_(); restoreViewInputFocus(document.getElementById('mould-cost-modal'), focusSnapBom); } else { renderPurchaseOrdersWorkspace(); } break;
     }
   });
 
@@ -15905,6 +17162,12 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'table-search': handleSearchInput(ev); break;
       case 'proj-search-keyup': handleProjectSearchKeyup(ev); break;
       case 'bom-filter': onBomFilterChanged(); break;
+      case 'bom-po-select': toggleBomPoSelection(a0, el.checked); break;
+      case 'bom-upload-file': handleBomUploadFileSelect(el); break;
+      case 'bom-upload-dup-mode': onBomUploadDuplicateModeChange(el.value); break;
+      case 'bom-upload-map': onBomUploadMappingChange(Number(a0), el.value); break;
+      case 'bom-upload-row-inc': toggleBomUploadRowInclude(Number(a0), el.checked); break;
+      case 'bom-upload-ack': BomCostState.uploadState.confirmDuplicateAck = Boolean(el.checked); break;
       case 'pb-filter': onPurchaseBillFilterChange(); break;
       case 'pb-pr-filter': onFinancePrFilterChange(); break;
       case 'fa-filter': onFinanceApprovalFilterChange(); break;
@@ -15912,6 +17175,18 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
   });
 
   document.addEventListener('keydown', function(ev) {
+    if (ev.key === 'Escape') {
+      var mModal = document.getElementById('mould-cost-modal');
+      if (mModal && mModal.style && mModal.style.display !== 'none') {
+        ev.preventDefault();
+        if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.modalOpen) {
+          requestClosePoModal();
+        } else {
+          closeMouldModal();
+        }
+        return;
+      }
+    }
     var kdEl = ev.target && ev.target.closest ? ev.target.closest('[data-ktpl-keydown]') : null;
     if (kdEl) {
       var kdAct = kdEl.dataset.ktplKeydown;

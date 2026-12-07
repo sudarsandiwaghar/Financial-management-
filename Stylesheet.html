@@ -5060,5 +5060,167 @@
     color: var(--navy);
     margin-top: 2px;
   }
+  .bom-table-wrap {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--white);
+  }
+  .bom-source-table {
+    min-width: 1620px;
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .bom-th-excel {
+    background: #f8fafc !important;
+    color: var(--navy) !important;
+    border-bottom: 1px solid var(--line-strong) !important;
+    border-right: 2px solid #94a3b8 !important;
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .bom-th-calc {
+    background: #eef6ff !important;
+    color: #1e3a8a !important;
+    border-bottom: 1px solid #bfdbfe !important;
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .bom-th-calc-col {
+    background: #f3f8ff !important;
+    color: #1e3a8a !important;
+  }
+  .bom-col-source-end {
+    border-right: 2px solid #94a3b8 !important;
+  }
+  .bom-col-calc {
+    background: rgba(239, 246, 255, 0.28);
+  }
+  .bom-blank-src {
+    color: #94a3b8;
+    font-style: italic;
+    font-size: 11px;
+  }
+  .bom-po-select-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 10px 14px;
+    margin: 0 0 12px 0;
+    background: #f0fdf4;
+    border: 1px solid #86efac;
+    border-radius: 10px;
+  }
+  .bom-upload-preview-wrap {
+    max-height: 320px;
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    margin-top: 10px;
+  }
+  .po-bom-trace-pill {
+    display: inline-block;
+    margin-top: 4px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: #eef6ff;
+    border: 1px solid #bfdbfe;
+    color: #1e3a8a;
+    font-size: 10.5px;
+    font-family: var(--font-mono);
+  }
+  .po-modal-shell {
+    display: flex;
+    flex-direction: column;
+    max-height: 86vh;
+    width: 100%;
+    overflow: hidden;
+  }
+  .po-modal-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+    flex-shrink: 0;
+    background: #fff;
+  }
+  .po-modal-body {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 14px 2px;
+    min-height: 160px;
+  }
+  .po-modal-foot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+    flex-shrink: 0;
+    background: #fff;
+  }
+  .po-modal-section-card {
+    background: var(--white);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin-bottom: 12px;
+  }
+  .po-modal-section-title {
+    font-size: 13px;
+    font-weight: 750;
+    color: var(--navy);
+    margin: 0 0 10px 0;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .po-qr-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #f8fafc;
+    margin-top: 10px;
+  }
+  @media (max-width: 768px) {
+    #mould-cost-modal {
+      padding: 8px !important;
+    }
+    .po-modal-shell {
+      max-height: 92vh;
+    }
+    .po-modal-foot {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .po-modal-foot > div {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: flex-end;
+    }
+    .po-qr-card {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+  }
 </style>
 
