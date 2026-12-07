@@ -3897,6 +3897,11 @@ function buildSalesTrackerDocMeta_(summary, cfg) {
     else if (m.key === 'hold') holdCount++;
     else if (m.key === 'partial') partialCount++;
   });
+  var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  var isoParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayIso);
+  var generatedDisplay = isoParts
+    ? (isoParts[3] + ' ' + (months[parseInt(isoParts[2], 10) - 1] || isoParts[2]) + ' ' + isoParts[1])
+    : todayIso;
   return {
     isEcn: isEcn,
     companyName: 'KARTHIGEYA TOOLROOM PRIVATE LIMITED (KTPL)',
@@ -3905,6 +3910,7 @@ function buildSalesTrackerDocMeta_(summary, cfg) {
     shortTitle: isEcn ? 'ECN' : 'Sales Project Tracker',
     docRef: docRef,
     generatedOn: todayIso,
+    generatedDisplay: generatedDisplay,
     collectionRatio: collectionRatio,
     paidCount: paidCount,
     partialCount: partialCount,
@@ -3971,7 +3977,7 @@ function buildSalesTrackerExportMatrix(summary, cfg) {
     summary.totalPendingCost,
     '',
     '',
-    '✓ VERIFIED',
+    '✓ OK',
     totPct,
     balPct,
     sanitizeSalesTrackerExportCell(summary.bounds.label),
@@ -3999,6 +4005,27 @@ function triggerClientFileDownload(blob, fileName) {
 function buildSalesTrackerCsvText(summary, cfg) {
   var meta = buildSalesTrackerDocMeta_(summary, cfg);
   var matrix = buildSalesTrackerExportMatrix(summary, cfg);
+  // Make CSV headers compact so they read cleanly at Excel's default CSV column width
+  matrix[0] = [
+    'S.No.',
+    'Customer',
+    'Tool No.',
+    'Project Name',
+    'Qty',
+    'Mould Cost',
+    'Mould St',
+    'Received',
+    'Pending',
+    'Adv Progress',
+    'Status',
+    'Sign / Mark',
+    'Rec %',
+    'Bal %',
+    'Period',
+    'Remark'
+  ];
+  if (meta.isEcn) matrix[0].push('Terms');
+
   var escCsv = function(v) {
     var s = String(v === null || v === undefined ? '' : v);
     return (s.indexOf('"') !== -1 || s.indexOf(',') !== -1 || s.indexOf('\n') !== -1)
@@ -4006,27 +4033,34 @@ function buildSalesTrackerCsvText(summary, cfg) {
       : s;
   };
   var preRows = [
-    [meta.companyName, '', '', '', '', '', '', '', '', '', '', '', 'DOC REF:', meta.docRef],
-    [meta.reportTitle, '', 'Department:', meta.department, '', 'Period:', summary.bounds.label, '', 'Generated On:', meta.generatedOn],
+    ['★ ' + meta.companyName, '', '', '', '', '', '', '', '', '', 'DOC REF:', '', meta.docRef],
+    ['Report Title', '', meta.reportTitle, '', '', '', '', '', '', '', 'Generated:', '', meta.generatedDisplay],
+    ['Department', '', meta.department, '', '', '', '', '', '', '', 'Projects:', '', summary.rows.length + ' Projects'],
+    ['Period Range', '', summary.bounds.label],
+    [],
     [
-      'EXECUTIVE SUMMARY',
-      'Projects: ' + summary.rows.length,
-      'Mould Cost: ₹' + formatSalesTrackerAmount(summary.totalMouldCost),
-      'Received: ₹' + formatSalesTrackerAmount(summary.totalReceivedCost),
-      'Pending: ₹' + formatSalesTrackerAmount(summary.totalPendingCost),
-      'Collection: ' + meta.collectionRatio,
-      'Marks: ✓ Paid (' + meta.paidCount + ') | ● Partial (' + meta.partialCount + ') | ! Hold (' + meta.holdCount + ')'
+      '◆ EXECUTIVE SUMMARY', '', '',
+      'Mould Cost: ₹' + formatSalesTrackerAmount(summary.totalMouldCost), '', '', '',
+      'Received: ₹' + formatSalesTrackerAmount(summary.totalReceivedCost), '', '', '',
+      'Pending: ₹' + formatSalesTrackerAmount(summary.totalPendingCost), '', '', '',
+      'Collection: ' + meta.collectionRatio
+    ],
+    [
+      '◆ STATUS SIGNS', '', '',
+      '✓ Paid (' + meta.paidCount + ')    |    ● Partial (' + meta.partialCount + ')    |    ◆ Open    |    ! Hold (' + meta.holdCount + ')'
     ],
     meta.isEcn
-      ? ['COMMERCIAL POLICY NOTE', 'Dispatch & Sales Supervision Commercial Terms Active Across All ECN Rows']
-      : ['LEGEND MARKS', '✓ = Completed / Paid   |   ● = Partial Payment   |   ◆ = Open / Active   |   ! = Hold / Attention'],
+      ? ['★ COMMERCIAL POLICY', '', '', 'Dispatch & Sales Supervision Commercial Policy Active on All Rows']
+      : ['★ STATUS LEGEND', '', '', '✓ = Paid / Completed    |    ● = Partial Payment    |    ◆ = Open / Active    |    ! = Hold / Attention'],
     []
   ];
   var postRows = [
     [],
-    ['OFFICIAL APPROVAL & SIGN-OFF'],
-    ['Prepared By (Sales / BD)', '________________________', 'Date:', '____________', 'Reviewed By (Sales Supervision)', '________________________', 'Date:', '____________'],
-    ['Verified By (Finance & Accounts)', '________________________', 'Date:', '____________', 'Authorized Signatory & Company Seal', '[ KTPL OFFICIAL SEAL / STAMP ]']
+    ['◆ OFFICIAL APPROVAL & SIGN-OFF'],
+    ['1. Prepared By (Sales / BD)', '', '', '', '', 'Signature: ______________________', '', '', '', '', 'Date:', '______________'],
+    ['2. Reviewed By (Sales Supervision)', '', '', '', '', 'Signature: ______________________', '', '', '', '', 'Date:', '______________'],
+    ['3. Verified By (Finance & Accounts)', '', '', '', '', 'Signature: ______________________', '', '', '', '', 'Date:', '______________'],
+    ['4. Authorized Signatory & Company Seal', '', '', '', '', '[ ★ KTPL OFFICIAL SEAL — KARTHIGEYA TOOLROOM PVT. LTD. ★ ]']
   ];
   var allLines = preRows.concat(matrix).concat(postRows);
   return allLines.map(function(row) { return row.map(escCsv).join(','); }).join('\r\n');
