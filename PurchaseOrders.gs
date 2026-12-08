@@ -33,7 +33,8 @@ var PO_STATUS_LIST = [
   'APPROVED',
   'ISSUED',
   'REJECTED',
-  'CANCELLED'
+  'CANCELLED',
+  'SUPERSEDED'
 ];
 
 function isValidIndianGstinFormat_(gstin) {
@@ -399,7 +400,8 @@ var PURCHASE_ORDER_HEADERS = [
   'Created_By', 'Created_At', 'Updated_By', 'Updated_At',
   'GST_Mode', 'GST_Amount', 'Additional_Charges', 'Additional_Charges_Note',
   'Final_Payable_Amount', 'Revision_No', 'Last_Amendment_Reason',
-  'Last_Amended_By', 'Last_Amended_At', 'Amendment_History_JSON', 'GSN'
+  'Last_Amended_By', 'Last_Amended_At', 'Amendment_History_JSON', 'GSN',
+  'Verification_Token', 'Supersedes_PO_ID', 'Superseded_By_PO_ID', 'Superseded_By_PO_Number', 'Superseded_By_GSN'
 ];
 
 var PURCHASE_ORDER_LINE_HEADERS = [
@@ -596,6 +598,82 @@ function allocateUniquePoGsn_(existingOrders, poDateIso) {
   return candidate;
 }
 
+function getOrInitPoVerificationHmacSecret_() {
+  var secretKey = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.PO_VERIFICATION_HMAC_SECRET)
+    ? PROP_KEYS.PO_VERIFICATION_HMAC_SECRET
+    : 'PO_VERIFICATION_HMAC_SECRET';
+  var sp = PropertiesService.getScriptProperties();
+  var existing = '';
+  try {
+    existing = purchaseTrim_(sp.getProperty(secretKey));
+  } catch (eReadSec) {}
+  if (existing && existing.length >= 32) return existing;
+
+  var rawSeed = [
+    'KTPL-PO-VERIFY-HMAC',
+    (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.getUuid === 'function') ? Utilities.getUuid() : String(Math.random()),
+    (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.getUuid === 'function') ? Utilities.getUuid() : String(Math.random()),
+    String(new Date().getTime())
+  ].join('|');
+  var derived = '';
+  try {
+    if (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.computeDigest === 'function') {
+      var dig = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, rawSeed, Utilities.Charset.UTF_8);
+      derived = dig.map(function(b) {
+        var v = b < 0 ? b + 256 : b;
+        return ('0' + v.toString(16)).slice(-2);
+      }).join('');
+    }
+  } catch (eDig) {}
+  if (!derived || derived.length < 32) {
+    derived = ('ktpl' + rawSeed.replace(/[^A-Za-z0-9]/g, '') + '0123456789abcdef0123456789abcdef').slice(0, 64);
+  }
+  try {
+    sp.setProperty(secretKey, derived);
+  } catch (eSaveSec) {}
+  return derived;
+}
+
+/**
+ * Generates an unpredictable, tamper-resistant 24-char URL-safe verification token
+ * bound via HMAC-SHA256 to a random per-PO entropy seed + server-only secret.
+ */
+function allocatePoVerificationToken_(poId, gsn) {
+  var secret = getOrInitPoVerificationHmacSecret_();
+  var entropy = '';
+  try {
+    entropy = (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.getUuid === 'function')
+      ? (Utilities.getUuid() + '-' + Utilities.getUuid())
+      : (String(Math.random()) + '-' + String(new Date().getTime()));
+  } catch (eEnt) {
+    entropy = String(Math.random()) + '-' + String(new Date().getTime());
+  }
+  var msg = [purchaseTrim_(poId), purchaseTrim_(gsn).toUpperCase(), entropy, String(new Date().getTime())].join('|');
+  try {
+    if (typeof Utilities !== 'undefined' && Utilities &&
+        typeof Utilities.computeHmacSha256Signature === 'function' &&
+        typeof Utilities.base64EncodeWebSafe === 'function') {
+      var sigBytes = Utilities.computeHmacSha256Signature(msg, secret);
+      return String(Utilities.base64EncodeWebSafe(sigBytes) || '').replace(/=+$/, '').slice(0, 24);
+    }
+  } catch (eHmac) {}
+  var fallback = (entropy.replace(/[^A-Za-z0-9]/g, '') + 'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345').slice(0, 24);
+  return fallback;
+}
+
+function constantTimeEqualStrings_(a, b) {
+  var sA = String(a === null || a === undefined ? '' : a);
+  var sB = String(b === null || b === undefined ? '' : b);
+  var maxLen = Math.max(sA.length, sB.length, 24);
+  var diff = sA.length ^ sB.length;
+  for (var i = 0; i < maxLen; i++) {
+    var ca = i < sA.length ? sA.charCodeAt(i) : 0;
+    var cb = i < sB.length ? sB.charCodeAt(i) : 0;
+    diff |= (ca ^ cb);
+  }
+  return diff === 0;
+}
+
 function normalizePurchaseOrderLineRecord_(raw, poId, poNumber, idx) {
   raw = raw || {};
   var lineNo = parseInt(raw.lineNo !== undefined ? raw.lineNo : raw.Line_No, 10);
@@ -706,6 +784,11 @@ function normalizePurchaseOrderRecord_(raw, externalLinesByPoId) {
   return {
     poId: poId,
     gsn: purchaseTrim_(raw.gsn || raw.GSN).toUpperCase(),
+    verificationToken: purchaseTrim_(raw.verificationToken || raw.Verification_Token),
+    supersedesPoId: purchaseTrim_(raw.supersedesPoId || raw.Supersedes_PO_ID),
+    supersededByPoId: purchaseTrim_(raw.supersededByPoId || raw.Superseded_By_PO_ID),
+    supersededByPoNumber: purchaseTrim_(raw.supersededByPoNumber || raw.Superseded_By_PO_Number),
+    supersededByGsn: purchaseTrim_(raw.supersededByGsn || raw.Superseded_By_GSN).toUpperCase(),
     poNumber: poNumber,
     poDate: parsePurchaseDateIso_(raw.poDate || raw.PO_Date) || purchaseTodayIso_(),
     fiscalYear: purchaseTrim_(raw.fiscalYear || raw.Fiscal_Year) || computeIndianFiscalYearCode_(raw.poDate || raw.PO_Date),
@@ -817,7 +900,12 @@ function purchaseOrderToSheetRow_(po) {
     po.revisionNo || 0, po.lastAmendmentReason || '',
     po.lastAmendedBy || '', po.lastAmendedAt || '',
     JSON.stringify(po.amendmentHistory || []),
-    po.gsn || ''
+    po.gsn || '',
+    po.verificationToken || '',
+    po.supersedesPoId || '',
+    po.supersededByPoId || '',
+    po.supersededByPoNumber || '',
+    po.supersededByGsn || ''
   ];
 }
 
@@ -992,6 +1080,8 @@ function checkPoProtectedPayloadTampering_(payload, userProfile, options) {
     (payload.revisionNo !== undefined && payload.revisionNo !== '' && Number(payload.revisionNo) >= 0) ||
     (!options.allowPoNumberField && payload.poNumber) ||
     (!purchaseTrim_(payload.poId) && purchaseTrim_(payload.gsn)) ||
+    (!purchaseTrim_(payload.poId) && purchaseTrim_(payload.verificationToken)) ||
+    Boolean(payload.supersededByPoId || payload.supersededByPoNumber || payload.supersededByGsn) ||
     (payload.status && ['DRAFT', 'SUBMITTED'].indexOf(String(payload.status).toUpperCase()) === -1) ||
     (payload.createdBy && purchaseTrim_(payload.createdBy).toLowerCase() !== actorLower && !purchaseTrim_(payload.poId))
   );
@@ -1212,6 +1302,10 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
       if (reqGsn && reqGsn !== purchaseTrim_(existingPo.gsn).toUpperCase()) {
         return errorResponse('PAYLOAD_TAMPERING_DETECTED', 'PO GSN is server-assigned and immutable.');
       }
+      var reqVt = purchaseTrim_(payload.verificationToken);
+      if (reqVt && existingPo.verificationToken && !constantTimeEqualStrings_(reqVt, existingPo.verificationToken)) {
+        return errorResponse('PAYLOAD_TAMPERING_DETECTED', 'PO verification token is server-assigned and immutable.');
+      }
     } else if (isAmendment) {
       return errorResponse('NOT_FOUND', 'Existing PO ID is required for amendment.');
     }
@@ -1264,6 +1358,30 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     var poGsn = (existingPo && existingPo.gsn)
       ? existingPo.gsn
       : allocateUniquePoGsn_(existingOrders, poDate);
+    var poVerifyToken = (existingPo && existingPo.verificationToken)
+      ? existingPo.verificationToken
+      : allocatePoVerificationToken_(poId, poGsn);
+    var supersedesPoId = !existingPo ? purchaseTrim_(payload.supersedesPoId) : (existingPo.supersedesPoId || '');
+    var supersedesPoObj = null;
+    if (!existingPo && supersedesPoId) {
+      for (var spi = 0; spi < existingOrders.length; spi++) {
+        if (existingOrders[spi] && existingOrders[spi].poId === supersedesPoId) {
+          supersedesPoObj = existingOrders[spi];
+          break;
+        }
+      }
+      if (!supersedesPoObj) {
+        return errorResponse('NOT_FOUND', 'Target PO "' + supersedesPoId + '" to supersede was not found.');
+      }
+      if (supersedesPoObj.status === 'ISSUED' || supersedesPoObj.status === 'APPROVED') {
+        var supActiveBills = loadAllPurchaseBills_().filter(function(b) {
+          return b && isBillActiveForTotals_(b) && isBillLinkedToKtplPo_(b, supersedesPoObj);
+        });
+        if (supActiveBills.length > 0) {
+          return errorResponse('PO_HAS_ACTIVE_BILLS', 'Cannot supersede PO "' + supersedesPoObj.poNumber + '" because active Purchase Bills are already linked.');
+        }
+      }
+    }
     var poNumber = existingPo ? existingPo.poNumber : ((submitNow ? 'SUB-' : 'DRAFT-') + poId);
     if (submitNow && (!poNumber || poNumber.indexOf('DRAFT-') === 0)) {
       poNumber = 'SUB-' + poId;
@@ -1523,6 +1641,11 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     var record = normalizePurchaseOrderRecord_({
       poId: poId,
       gsn: poGsn,
+      verificationToken: poVerifyToken,
+      supersedesPoId: supersedesPoId,
+      supersededByPoId: existingPo ? existingPo.supersededByPoId : '',
+      supersededByPoNumber: existingPo ? existingPo.supersededByPoNumber : '',
+      supersededByGsn: existingPo ? existingPo.supersededByGsn : '',
       poNumber: poNumber,
       poDate: poDate,
       fiscalYear: (existingPo && existingPo.fiscalYear) ? existingPo.fiscalYear : computeIndianFiscalYearCode_(poDate),
@@ -1593,6 +1716,16 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
 
     var persistRes = persistPurchaseOrderWithLines_(record, existingOrders);
     if (!persistRes.ok) return persistRes.error;
+
+    if (!existingPo && supersedesPoObj) {
+      supersedesPoObj.status = 'SUPERSEDED';
+      supersedesPoObj.supersededByPoId = record.poId;
+      supersedesPoObj.supersededByPoNumber = record.poNumber;
+      supersedesPoObj.supersededByGsn = record.gsn;
+      supersedesPoObj.updatedBy = userProfile.email;
+      supersedesPoObj.updatedAt = nowIso;
+      persistPurchaseOrderWithLines_(supersedesPoObj, existingOrders.concat([persistRes.data]));
+    }
 
     if (clientNonce) {
       try {
@@ -1901,6 +2034,18 @@ function transitionPurchaseOrderForUser(userProfile, payload) {
       return persistRes.error;
     }
 
+    if (allocatedNewSeq && updated.supersedesPoId) {
+      for (var siOld = 0; siOld < existingOrders.length; siOld++) {
+        if (existingOrders[siOld] && existingOrders[siOld].poId === updated.supersedesPoId) {
+          existingOrders[siOld].supersededByPoId = updated.poId;
+          existingOrders[siOld].supersededByPoNumber = updated.poNumber;
+          existingOrders[siOld].supersededByGsn = updated.gsn;
+          persistPurchaseOrderWithLines_(existingOrders[siOld], existingOrders);
+          break;
+        }
+      }
+    }
+
     var syncWarnings = [];
     // Cross-workbook sync on PO Issuance or Issued-PO Cancellation (with persistent recovery queue)
     if (targetStatus === 'ISSUED' && updated.prId) {
@@ -1981,7 +2126,7 @@ function getPurchaseOrdersWorkspaceData(userProfile) {
     pendingRecoveryCount: pendingRecoveryQueue.length
   };
   orders.forEach(function(po) {
-    if (!po.gsn) dashboard.missingGsnCount++;
+    if (!po.gsn || !po.verificationToken) dashboard.missingGsnCount++;
     if (po.status === 'DRAFT') dashboard.draftPos++;
     else if (po.status === 'SUBMITTED' || po.status === 'FINANCE_REVIEW') dashboard.pendingFinanceVerification++;
     else if (po.status === 'FINANCE_APPROVED' || po.status === 'PLANT_HEAD_REVIEW') dashboard.pendingPlantHeadApproval++;
@@ -2505,11 +2650,17 @@ function getPoVerificationRecordForUser(userProfile, poRef) {
   var hasGstin = Boolean(cleanGstin);
   var gstinFormatValid = hasGstin && isValidIndianGstinFormat_(cleanGstin);
   var isCancelled = matched.status === 'CANCELLED';
+  var isSuperseded = Boolean(matched.status === 'SUPERSEDED' || matched.supersededByPoId || matched.supersededByPoNumber);
+  var internalResult = isSuperseded ? 'Superseded' : (isCancelled ? 'Cancelled' : ((matched.status === 'ISSUED' || matched.status === 'APPROVED') ? 'Valid' : 'Pending Approval'));
 
   return {
     ok: true,
     data: {
       gsn: matched.gsn || '',
+      verificationToken: matched.verificationToken || '',
+      verificationResult: internalResult,
+      supersededByPoNumber: matched.supersededByPoNumber || '',
+      supersededByGsn: matched.supersededByGsn || '',
       poId: matched.poId,
       poNumber: matched.poNumber,
       poDate: matched.poDate,
@@ -2551,7 +2702,178 @@ function getPoVerificationRecordForUser(userProfile, poRef) {
   };
 }
 
-function patchPurchaseOrderGsnInSheetOnly_(poId, gsnValue) {
+function checkPublicPoVerifyRateLimit_(refKey) {
+  var WINDOW_SEC = 60;
+  var MAX_GLOBAL_PER_MIN = 60;
+  var MAX_PER_REF_PER_MIN = 15;
+  var cache = null;
+  try {
+    cache = (typeof CacheService !== 'undefined' && CacheService && typeof CacheService.getScriptCache === 'function')
+      ? CacheService.getScriptCache()
+      : null;
+  } catch (eCache) {
+    cache = null;
+  }
+  if (!cache) return { allowed: true };
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(3000)) {
+    return { allowed: false, code: 'RATE_LIMITED' };
+  }
+  try {
+    var bumpKey = function(key, maxLimit) {
+      var raw = cache.get(key);
+      var count = raw ? parseInt(raw, 10) : 0;
+      if (!isFinite(count) || count < 0) count = 0;
+      if (count >= maxLimit) return false;
+      cache.put(key, String(count + 1), WINDOW_SEC);
+      return true;
+    };
+    if (!bumpKey('pub_po_rl_global_v1', MAX_GLOBAL_PER_MIN)) {
+      return { allowed: false, code: 'RATE_LIMITED' };
+    }
+    var refHash = (typeof computeSha256Hex_ === 'function')
+      ? computeSha256Hex_(String(refKey || 'MISSING').toUpperCase()).slice(0, 24)
+      : String(refKey || 'MISSING').replace(/[^A-Za-z0-9]/g, '').slice(0, 24);
+    if (!bumpKey('pub_po_rl_ref_' + refHash, MAX_PER_REF_PER_MIN)) {
+      return { allowed: false, code: 'RATE_LIMITED' };
+    }
+    return { allowed: true };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function buildPublicPoInvalidResponse_() {
+  return {
+    ok: true,
+    data: {
+      verificationResult: 'Invalid',
+      verified: false,
+      gsn: '',
+      poNumber: '',
+      supplierName: '',
+      poDate: '',
+      currentStatus: 'INVALID_OR_NOT_FOUND',
+      revisionNo: 0,
+      isAmended: false,
+      supersededByPoNumber: '',
+      supersededByGsn: '',
+      message: 'Record not found or invalid verification link. Confirm the printed GSN and QR code directly with KTPL Purchase Desk.',
+      disclaimer: 'Verifies Purchase Order records issued by Karthigeya Toolroom Pvt. Ltd. (KTPL) only. It does not verify supplier GSTIN against government records.'
+    }
+  };
+}
+
+/**
+ * Anonymous, single-purpose read-only public QR verification endpoint.
+ * Never reveals PO monetary values, line items, GST documents, employee names,
+ * internal remarks, or unrelated records. Returns identical response for
+ * missing/malformed/tampered references to prevent enumeration.
+ */
+function verifyPublicPurchaseOrderQr(gsnInput, tokenInput, revInput) {
+  var cleanGsn = purchaseTrim_(gsnInput).toUpperCase();
+  var cleanVt = purchaseTrim_(tokenInput);
+  var rawRevStr = (revInput !== undefined && revInput !== null) ? purchaseTrim_(revInput) : '';
+
+  var rl = checkPublicPoVerifyRateLimit_(cleanGsn || 'EMPTY');
+  if (!rl.allowed) {
+    return errorResponse('RATE_LIMITED', 'Too many verification requests. Please wait a minute and try again.');
+  }
+
+  if (!/^GSN-[0-9]{8}-[0-9]{4,}-[A-Z0-9]{4}$/.test(cleanGsn)) {
+    return buildPublicPoInvalidResponse_();
+  }
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(cleanVt)) {
+    return buildPublicPoInvalidResponse_();
+  }
+  var hasRev = Boolean(rawRevStr !== '');
+  if (hasRev && !/^[0-9]{1,4}$/.test(rawRevStr)) {
+    return buildPublicPoInvalidResponse_();
+  }
+  var scannedRev = hasRev ? parseInt(rawRevStr, 10) : null;
+
+  var orders = loadAllPurchaseOrders_();
+  var matches = [];
+  for (var i = 0; i < orders.length; i++) {
+    var o = orders[i];
+    if (o && String(o.gsn || '').trim().toUpperCase() === cleanGsn) {
+      matches.push(o);
+    }
+  }
+  if (matches.length !== 1) {
+    return buildPublicPoInvalidResponse_();
+  }
+
+  var matched = matches[0];
+  var storedVt = purchaseTrim_(matched.verificationToken);
+  if (!storedVt || !constantTimeEqualStrings_(cleanVt, storedVt)) {
+    return buildPublicPoInvalidResponse_();
+  }
+
+  var curRev = Math.max(0, Number(matched.revisionNo) || 0);
+  if (scannedRev !== null && scannedRev > curRev) {
+    return buildPublicPoInvalidResponse_();
+  }
+
+  var verResult = 'Invalid';
+  var msg = '';
+  var supByNo = '';
+  var supByGsn = '';
+  var isAmended = curRev > 0;
+
+  if (matched.status === 'SUPERSEDED' || matched.supersededByPoId || matched.supersededByPoNumber) {
+    verResult = 'Superseded';
+    supByNo = matched.supersededByPoNumber || '';
+    supByGsn = matched.supersededByGsn || '';
+    msg = 'This Purchase Order record has been SUPERSEDED' +
+      (supByNo ? (' by PO ' + supByNo + (supByGsn ? (' (GSN: ' + supByGsn + ')') : '')) : '') +
+      '. Confirm you are using the replacement PO.';
+  } else if (matched.status === 'CANCELLED') {
+    verResult = 'Cancelled';
+    msg = 'This Purchase Order was CANCELLED by KTPL and is not valid for supply or billing.';
+  } else if (matched.status === 'REJECTED') {
+    verResult = 'Invalid';
+    msg = 'This Purchase Order was NOT approved by KTPL and is not valid for supply or billing.';
+  } else if (scannedRev !== null && scannedRev < curRev) {
+    verResult = 'Superseded';
+    supByNo = matched.poNumber || '';
+    supByGsn = matched.gsn || '';
+    msg = 'Printed Revision ' + scannedRev + ' has been superseded by Revision ' + curRev + ' of PO ' + (matched.poNumber || '') +
+      ((matched.status === 'ISSUED' || matched.status === 'APPROVED')
+        ? '.'
+        : (' (Revision ' + curRev + ' currently in stage: ' + matched.status + ').'));
+  } else if (matched.status === 'ISSUED' || matched.status === 'APPROVED') {
+    verResult = 'Valid';
+    msg = isAmended
+      ? ('Genuine KTPL Purchase Order (Amended — Current Valid Revision ' + curRev + ').')
+      : 'Genuine KTPL Purchase Order issued by Karthigeya Toolroom Pvt. Ltd.';
+  } else {
+    verResult = 'Invalid';
+    msg = 'This Purchase Order is in internal workflow (' + matched.status + ') and has not yet been authorized for final issuance.';
+  }
+
+  return {
+    ok: true,
+    data: {
+      verificationResult: verResult,
+      verified: verResult === 'Valid',
+      gsn: matched.gsn || '',
+      poNumber: matched.poNumber || '',
+      supplierName: matched.supplierLegalName || matched.supplierName || '',
+      poDate: matched.poDate || '',
+      currentStatus: matched.status || '',
+      revisionNo: curRev,
+      isAmended: isAmended,
+      supersededByPoNumber: supByNo,
+      supersededByGsn: supByGsn,
+      message: msg,
+      disclaimer: 'Verifies Purchase Order records issued by Karthigeya Toolroom Pvt. Ltd. (KTPL) only. It does not verify supplier GSTIN against government records.'
+    }
+  };
+}
+
+function patchPurchaseOrderVerificationFieldsInSheetOnly_(poId, gsnValue, vtValue) {
   try {
     var wb = (typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null;
     if (!wb) return { synced: false, reason: 'NO_WORKBOOK' };
@@ -2561,18 +2883,32 @@ function patchPurchaseOrderGsnInSheetOnly_(poId, gsnValue) {
     var headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function(h) { return purchaseTrim_(h); });
     var idCol = headers.indexOf('PO_ID') + 1;
     var gsnCol = headers.indexOf('GSN') + 1;
+    var vtCol = headers.indexOf('Verification_Token') + 1;
     if (idCol <= 0) return { synced: false, reason: 'NO_PO_ID_COL' };
     if (gsnCol <= 0) {
-      gsnCol = lastCol + 1;
+      lastCol += 1;
+      gsnCol = lastCol;
       sh.getRange(1, gsnCol).setValue('GSN');
+    }
+    if (vtCol <= 0) {
+      lastCol += 1;
+      vtCol = lastCol;
+      sh.getRange(1, vtCol).setValue('Verification_Token');
     }
     var lastRow = sh.getLastRow();
     var idVals = sh.getRange(2, idCol, lastRow - 1, 1).getValues();
     for (var r = 0; r < idVals.length; r++) {
       if (purchaseTrim_(idVals[r][0]) === poId) {
-        var rng = sh.getRange(r + 2, gsnCol);
-        rng.setNumberFormat('@');
-        rng.setValue(gsnValue);
+        if (gsnValue) {
+          var rngG = sh.getRange(r + 2, gsnCol);
+          rngG.setNumberFormat('@');
+          rngG.setValue(gsnValue);
+        }
+        if (vtValue) {
+          var rngV = sh.getRange(r + 2, vtCol);
+          rngV.setNumberFormat('@');
+          rngV.setValue(vtValue);
+        }
         return { synced: true };
       }
     }
@@ -2632,17 +2968,22 @@ function migratePurchaseOrderGsnsForUser(userProfile, options) {
     for (var j = 0; j < allOrders.length; j++) {
       var cur = allOrders[j];
       if (!cur || !cur.poId) continue;
-      if (cur.gsn) {
+      var hadGsn = Boolean(cur.gsn);
+      var hadVt = Boolean(cur.verificationToken);
+      if (hadGsn && hadVt) {
         skippedCount++;
         updatedList.push(cur);
         continue;
       }
-      var newGsn = allocateUniquePoGsn_(allOrders, cur.poDate);
+      var newGsn = hadGsn ? cur.gsn : allocateUniquePoGsn_(allOrders, cur.poDate);
+      var newVt = hadVt ? cur.verificationToken : allocatePoVerificationToken_(cur.poId, newGsn);
       cur.gsn = newGsn;
+      cur.verificationToken = newVt;
       if (propById[cur.poId]) {
         propById[cur.poId].gsn = newGsn;
+        propById[cur.poId].verificationToken = newVt;
       }
-      var patchRes = patchPurchaseOrderGsnInSheetOnly_(cur.poId, newGsn);
+      var patchRes = patchPurchaseOrderVerificationFieldsInSheetOnly_(cur.poId, newGsn, newVt);
       if (patchRes.synced) sheetSyncedCount++;
       updatedList.push(cur);
       migratedCount++;

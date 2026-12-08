@@ -11,12 +11,19 @@
 
 function doGet(e) {
   var template = HtmlService.createTemplateFromFile('Index');
-  var rawVerify = (e && e.parameter && (e.parameter.gsn || e.parameter.poVerify))
-    ? String(e.parameter.gsn || e.parameter.poVerify).trim()
-    : '';
-  template.initialPoVerifyRef = /^[A-Za-z0-9/_:-]{3,80}$/.test(rawVerify) ? rawVerify : '';
+  var params = (e && e.parameter) ? e.parameter : {};
+  var verifyModeRaw = params.verify ? String(params.verify).trim().toLowerCase() : '';
+  var rawGsn = params.gsn ? String(params.gsn).trim() : '';
+  var rawVt = params.vt ? String(params.vt).trim() : '';
+  var rawRev = (params.rev !== undefined && params.rev !== null) ? String(params.rev).trim() : '';
+  var rawLegacy = params.poVerify ? String(params.poVerify).trim() : '';
+  var isPublicVerify = Boolean(verifyModeRaw === 'po' || (rawGsn && rawVt));
+  template.initialPoVerifyMode = isPublicVerify ? 'public' : (rawLegacy ? 'portal' : '');
+  template.initialPoVerifyRef = /^[A-Za-z0-9/_:-]{1,80}$/.test(rawGsn || rawLegacy) ? (rawGsn || rawLegacy) : '';
+  template.initialPoVerifyToken = /^[A-Za-z0-9_-]{1,80}$/.test(rawVt) ? rawVt : '';
+  template.initialPoVerifyRev = /^[0-9]{1,4}$/.test(rawRev) ? rawRev : '';
   var output = template.evaluate()
-    .setTitle('Manufacturing Strategic Reporting Portal')
+    .setTitle(isPublicVerify ? 'KTPL Purchase Order Verification' : 'Manufacturing Strategic Reporting Portal')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
   return output;
@@ -1383,6 +1390,20 @@ function api_verifyPurchaseOrderQr(poRef, sessionToken) {
   } catch (e) {
     Logger.log('API: api_verifyPurchaseOrderQr error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Failed to verify Purchase Order QR reference.');
+  }
+}
+
+/**
+ * Single public read-only API for external PO QR verification (no KTPL login required).
+ * Requires a valid PO GSN paired with its server-issued tamper-resistant token,
+ * enforces input validation + rate limits, and returns only minimal approved fields.
+ */
+function api_verifyPublicPoQr(gsn, verificationToken, revisionOpt) {
+  try {
+    return verifyPublicPurchaseOrderQr(gsn, verificationToken, revisionOpt);
+  } catch (e) {
+    Logger.log('API: api_verifyPublicPoQr error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to verify Purchase Order QR record.');
   }
 }
 

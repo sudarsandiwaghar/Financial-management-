@@ -5299,7 +5299,129 @@
     min-width: 0;
     text-overflow: ellipsis;
   }
+  .public-po-verify-view {
+    min-height: 100vh;
+    width: 100%;
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 28px 16px 40px;
+    box-sizing: border-box;
+  }
+  .public-po-verify-card {
+    width: 100%;
+    max-width: 680px;
+    background: var(--white);
+    border: 1px solid var(--line-strong);
+    border-radius: 16px;
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .public-po-verify-header {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 18px 22px;
+    background: #f4faf5;
+    border-bottom: 1px solid var(--line);
+  }
+  .public-po-verify-header img {
+    width: 44px;
+    height: 44px;
+    object-fit: contain;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: #fff;
+    padding: 3px;
+    flex-shrink: 0;
+  }
+  .public-po-verify-body {
+    padding: 20px 22px;
+  }
+  .public-po-verify-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    border: 1px solid transparent;
+  }
+  .public-po-verify-badge.is-valid {
+    background: #ecfdf5;
+    color: #166534;
+    border-color: #86efac;
+  }
+  .public-po-verify-badge.is-cancelled {
+    background: #fef2f2;
+    color: #991b1b;
+    border-color: #fca5a5;
+  }
+  .public-po-verify-badge.is-superseded {
+    background: #fffbeb;
+    color: #92400e;
+    border-color: #fcd34d;
+  }
+  .public-po-verify-badge.is-invalid {
+    background: #fef2f2;
+    color: #991b1b;
+    border-color: #fecaca;
+  }
+  .public-po-verify-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 16px;
+  }
+  .public-po-verify-item {
+    background: #f8fafc;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 11px 13px;
+    min-width: 0;
+  }
+  .public-po-verify-label {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--slate);
+    margin-bottom: 4px;
+  }
+  .public-po-verify-value {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--navy);
+    word-break: break-word;
+  }
+  .public-po-verify-disclaimer {
+    margin-top: 16px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: #f8fafc;
+    border: 1px dashed var(--line-strong);
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: #475569;
+  }
+  .public-po-verify-foot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 14px 22px;
+    background: #fafcfb;
+    border-top: 1px solid var(--line);
+  }
   @media (max-width: 768px) {
+    .public-po-verify-grid {
+      grid-template-columns: 1fr;
+    }
     #mould-cost-modal {
       padding: 8px !important;
     }

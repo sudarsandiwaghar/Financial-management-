@@ -5834,6 +5834,7 @@ function runPhase3Module3PoWorkflowTests(options) {
     PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
     PROP_KEYS.PURCHASE_ORDER_COUNTER,
     PROP_KEYS.PO_GSN_COUNTER,
+    PROP_KEYS.PO_VERIFICATION_HMAC_SECRET,
     PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS,
     PROP_KEYS.PURCHASE_SYNC_RECOVERY_QUEUE,
     PROP_KEYS.PURCHASE_REQUESTS_STORE,
@@ -5847,6 +5848,7 @@ function runPhase3Module3PoWorkflowTests(options) {
     props.deleteProperty(PROP_KEYS.PURCHASE_ORDER_LINES_STORE);
     props.deleteProperty(PROP_KEYS.PURCHASE_ORDER_COUNTER);
     props.deleteProperty(PROP_KEYS.PO_GSN_COUNTER);
+    props.deleteProperty(PROP_KEYS.PO_VERIFICATION_HMAC_SECRET);
     props.deleteProperty(PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS);
     props.deleteProperty(PROP_KEYS.PURCHASE_SYNC_RECOVERY_QUEUE);
     props.deleteProperty(PROP_KEYS.PURCHASE_REQUESTS_STORE);
@@ -6316,6 +6318,121 @@ function runPhase3Module3PoWorkflowTests(options) {
         matLine0.bomItemNo === String(bomItems[0].itemNo || '').trim() &&
         matLine1 && matLine1.material === ''),
       'Mat0=' + (matLine0 && matLine0.material) + ', Mat1="' + (matLine1 && matLine1.material) + '"');
+
+    // 12. Anonymous public PO QR verification: token entropy/stability, minimal fields, valid/cancelled/superseded/reissue/invalid/tamper/rate-limit & anon API isolation
+    var vtForgeNew = savePurchaseOrderForUser(purchUser, {
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      verificationToken: 'FORGED_CLIENT_TOKEN_1234',
+      lines: [{ description: 'Forged VT Item', poQty: 1, unitPrice: 100 }]
+    });
+    var pubValid = api_verifyPublicPoQr(amPo.gsn, amPo.verificationToken, '1');
+    var pubValidData = pubValid && pubValid.data;
+    var noSensitiveLeak = Boolean(
+      pubValidData &&
+      pubValidData.totalPoValue === undefined &&
+      pubValidData.finalPayableAmount === undefined &&
+      pubValidData.subtotalAmount === undefined &&
+      pubValidData.lines === undefined &&
+      pubValidData.supplierGstin === undefined &&
+      pubValidData.supplierAddress === undefined &&
+      pubValidData.preparedName === undefined &&
+      pubValidData.financeCheckedName === undefined &&
+      pubValidData.plantHeadApprovedName === undefined &&
+      pubValidData.directorAuthorizedName === undefined &&
+      pubValidData.cancelReason === undefined &&
+      pubValidData.approvalHistory === undefined &&
+      pubValidData.amendmentHistory === undefined &&
+      pubValidData.poId === undefined &&
+      pubValidData.buyerDepartment === undefined &&
+      pubValidData.verificationToken === undefined
+    );
+    var pubOldRev = api_verifyPublicPoQr(amPo.gsn, amPo.verificationToken, '0');
+    var pubCancelled = api_verifyPublicPoQr(gsnEditDraft.data.gsn, gsnEditDraft.data.verificationToken, '0');
+    var pubDraft = api_verifyPublicPoQr(matSaveRes.data.gsn, matSaveRes.data.verificationToken, '0');
+    var flippedVt = amPo.verificationToken.slice(0, -1) + (amPo.verificationToken.slice(-1) === 'A' ? 'B' : 'A');
+    var pubBadVt = api_verifyPublicPoQr(amPo.gsn, flippedVt, '1');
+    var pubNoVt = api_verifyPublicPoQr(amPo.gsn, '', '');
+    var pubUnknown = api_verifyPublicPoQr('GSN-20990101-9999-XXXX', flippedVt, '');
+    var pubFutureRev = api_verifyPublicPoQr(amPo.gsn, amPo.verificationToken, '9');
+    var sameInvalidShape = Boolean(
+      pubBadVt && pubBadVt.ok && pubBadVt.data.verificationResult === 'Invalid' &&
+      pubNoVt && pubNoVt.ok && pubNoVt.data.verificationResult === 'Invalid' &&
+      pubUnknown && pubUnknown.ok && pubUnknown.data.verificationResult === 'Invalid' &&
+      pubFutureRev && pubFutureRev.ok && pubFutureRev.data.verificationResult === 'Invalid' &&
+      pubBadVt.data.message === pubUnknown.data.message &&
+      pubNoVt.data.message === pubUnknown.data.message &&
+      pubBadVt.data.gsn === '' && pubUnknown.data.gsn === '' &&
+      pubBadVt.data.poNumber === '' && pubUnknown.data.poNumber === ''
+    );
+
+    // Reissue replacing cancelled PO -> supersedes old PO and updates supersededByPoNumber once issued
+    var reissueRes = savePurchaseOrderForUser(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      supersedesPoId: gsnEditDraft.data.poId,
+      quotationNo: 'Q-REISSUE-1',
+      quotationDate: '2026-10-04',
+      poDate: '2026-10-04',
+      lines: [{ description: 'Reissued Die Plate', poQty: 1, unitPrice: 8000 }],
+      submitNow: true
+    });
+    var reissueId = reissueRes && reissueRes.data && reissueRes.data.poId;
+    transitionPurchaseOrderForUser(finUser, { poId: reissueId, targetStatus: 'FINANCE_APPROVED', remarks: 'Reissue fin ok' });
+    transitionPurchaseOrderForUser(cooUser, { poId: reissueId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Reissue ph ok' });
+    var reissueIssued = transitionPurchaseOrderForUser(boardUser, { poId: reissueId, targetStatus: 'ISSUED', remarks: 'Reissue issued' });
+    var pubSupersededByReissue = api_verifyPublicPoQr(gsnEditDraft.data.gsn, gsnEditDraft.data.verificationToken, '0');
+
+    // Anonymous callers remain strictly blocked from internal portal APIs
+    var anonWs = api_getPurchaseOrdersWorkspace('');
+    var anonInternalQr = api_verifyPurchaseOrderQr(amPo.gsn, '');
+    var anonCsv = api_exportPurchaseOrdersCsv({}, '');
+    var anonSave = api_savePurchaseOrder({}, '');
+
+    // Public API per-GSN rate limit check (clears keys in finally)
+    var rlHit = null;
+    try {
+      for (var rlIdx = 0; rlIdx < 16; rlIdx++) {
+        var rTry = api_verifyPublicPoQr('GSN-20990101-8888-RATE', 'ABCDEFGHIJKLMNOPQRSTUVWX', '');
+        if (rTry && !rTry.ok && rTry.error && rTry.error.code === 'RATE_LIMITED') {
+          rlHit = rTry;
+          break;
+        }
+      }
+    } finally {
+      try {
+        var pubCache = CacheService.getScriptCache();
+        pubCache.remove('pub_po_rl_global_v1');
+        var rh = (typeof computeSha256Hex_ === 'function') ? computeSha256Hex_('GSN-20990101-8888-RATE').slice(0, 24) : 'GSN209901018888RATE';
+        pubCache.remove('pub_po_rl_ref_' + rh);
+      } catch (ePubRlCls) {}
+    }
+
+    record('12. Public QR verification: unpredictable token, minimal fields, valid/superseded/cancelled/draft states, uniform invalid, rate-limit & anon isolation',
+      Boolean(vtForgeNew && !vtForgeNew.ok && vtForgeNew.error.code === 'PAYLOAD_TAMPERING_DETECTED' &&
+        amPo.verificationToken && amPo.verificationToken.length >= 16 &&
+        brkIssued.verificationToken === amPo.verificationToken &&
+        pubValid && pubValid.ok && pubValidData.verificationResult === 'Valid' &&
+        pubValidData.gsn === amPo.gsn && pubValidData.poNumber === amPo.poNumber &&
+        pubValidData.currentStatus === 'ISSUED' && noSensitiveLeak &&
+        String(pubValidData.disclaimer || '').toLowerCase().indexOf('does not verify supplier gstin') !== -1 &&
+        pubOldRev && pubOldRev.ok && pubOldRev.data.verificationResult === 'Superseded' && pubOldRev.data.revisionNo === 1 &&
+        pubCancelled && pubCancelled.ok && pubCancelled.data.verificationResult === 'Cancelled' && pubCancelled.data.cancelReason === undefined &&
+        pubDraft && pubDraft.ok && pubDraft.data.verificationResult === 'Invalid' &&
+        sameInvalidShape &&
+        reissueIssued && reissueIssued.ok &&
+        pubSupersededByReissue && pubSupersededByReissue.ok &&
+        pubSupersededByReissue.data.verificationResult === 'Superseded' &&
+        pubSupersededByReissue.data.supersededByPoNumber === reissueIssued.data.poNumber &&
+        pubSupersededByReissue.data.supersededByGsn === reissueIssued.data.gsn &&
+        anonWs && !anonWs.ok && anonWs.error.code === 'UNAUTHENTICATED' &&
+        anonInternalQr && !anonInternalQr.ok && anonInternalQr.error.code === 'UNAUTHENTICATED' &&
+        anonCsv && !anonCsv.ok && anonCsv.error.code === 'UNAUTHENTICATED' &&
+        anonSave && !anonSave.ok && anonSave.error.code === 'UNAUTHENTICATED' &&
+        rlHit && !rlHit.ok && rlHit.error.code === 'RATE_LIMITED'),
+      'Valid=' + (pubValidData && pubValidData.verificationResult) +
+        ', OldRev=' + (pubOldRev && pubOldRev.data && pubOldRev.data.verificationResult) +
+        ', SupBy=' + (pubSupersededByReissue && pubSupersededByReissue.data && pubSupersededByReissue.data.supersededByPoNumber) +
+        ', RateLimit=' + Boolean(rlHit));
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];

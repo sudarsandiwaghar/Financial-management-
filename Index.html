@@ -6,7 +6,10 @@
   <meta name="theme-color" content="#0c6122">
   <!-- Apps Script HtmlService serves included Stylesheet/JavaScript templates as inline blocks alongside its userCodeAppPanel runtime, so 'unsafe-inline' remains required for script-src/style-src; inline HTML on* attributes are eliminated separately in JS/HTML -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://script.google.com https://*.googleusercontent.com; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' https://script.google.com https://*.googleusercontent.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'self';">
+  <meta name="ktpl-verify-mode" content="<?= initialPoVerifyMode ?>">
   <meta name="ktpl-verify-ref" content="<?= initialPoVerifyRef ?>">
+  <meta name="ktpl-verify-token" content="<?= initialPoVerifyToken ?>">
+  <meta name="ktpl-verify-rev" content="<?= initialPoVerifyRev ?>">
   <meta name="description" content="KTPL Financial & Tooling Management Portal — Role-governed purchase requests, supplier bills, approvals, and plant division analytics for Karthigeya Toolroom Private Limited.">
   <title>KTPL Financial Management Portal | Karthigeya Toolroom Pvt. Ltd.</title>
 
@@ -42,6 +45,11 @@
       100% { transform: translateX(300%); width: 25%; }
     }
   </style>
+
+  <!-- ══════════════════════════════════════════════════════════════════════════
+       1B. DEDICATED ANONYMOUS PUBLIC PO GSN VERIFICATION PAGE (QR SCAN VIEW)
+       ══════════════════════════════════════════════════════════════════════════ -->
+  <div id="view-public-po-verify" class="public-po-verify-view" style="display:none;"></div>
 
   <!-- ══════════════════════════════════════════════════════════════════════════
        2. SEPARATE PUBLIC LANDING PAGE (KTPL Financial Management Reference)

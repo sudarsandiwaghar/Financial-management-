@@ -477,23 +477,66 @@ function initPortalStartup_() {
     if (yr) yr.textContent = new Date().getFullYear();
 
       try {
-        var metaRefEl = (typeof document !== 'undefined' && document.querySelector) ? document.querySelector('meta[name="ktpl-verify-ref"]') : null;
-        var metaRef = metaRefEl ? String(metaRefEl.getAttribute('content') || '').trim() : '';
-        if (metaRef && metaRef.indexOf('<?=') === -1 && typeof PurchaseOrdersState !== 'undefined') {
-          PurchaseOrdersState.pendingQrVerifyRef = metaRef;
-        }
-        var extractQrRefFromUrl_ = function(searchStr, hashStr) {
-          var sMatch = /[?&](?:gsn|poVerify)=([^&]+)/.exec(String(searchStr || ''));
-          if (sMatch) return decodeURIComponent(sMatch[1]);
-          var hMatch = /(?:gsn|poVerify)=([^&]+)/.exec(String(hashStr || ''));
-          return hMatch ? decodeURIComponent(hMatch[1]) : '';
+        var getMetaContent_ = function(name) {
+          var mEl = (typeof document !== 'undefined' && document.querySelector) ? document.querySelector('meta[name="' + name + '"]') : null;
+          var val = mEl ? String(mEl.getAttribute('content') || '').trim() : '';
+          return val.indexOf('<?=') !== -1 ? '' : val;
         };
+        var parseQueryMap_ = function(str) {
+          var out = {};
+          var cleaned = String(str || '').replace(/^[?#]/, '');
+          if (!cleaned) return out;
+          cleaned.split('&').forEach(function(pair) {
+            if (!pair) return;
+            var eq = pair.indexOf('=');
+            var k = eq === -1 ? pair : pair.slice(0, eq);
+            var v = eq === -1 ? '' : pair.slice(eq + 1);
+            try { out[decodeURIComponent(k)] = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (eDec) { out[k] = v; }
+          });
+          return out;
+        };
+        var initPubMode = getMetaContent_('ktpl-verify-mode');
+        var initPubRef = getMetaContent_('ktpl-verify-ref');
+        var initPubVt = getMetaContent_('ktpl-verify-token');
+        var initPubRev = getMetaContent_('ktpl-verify-rev');
+        if (initPubMode === 'public' || (initPubRef && initPubVt)) {
+          PurchaseOrdersState.pendingPublicQrVerify = { gsn: initPubRef, vt: initPubVt, rev: initPubRev };
+        } else if (initPubRef && typeof PurchaseOrdersState !== 'undefined') {
+          PurchaseOrdersState.pendingQrVerifyRef = initPubRef;
+        }
+        if (typeof window !== 'undefined' && window.location && !PurchaseOrdersState.pendingPublicQrVerify) {
+          var sMap = parseQueryMap_(window.location.search);
+          var wHMap = parseQueryMap_(window.location.hash);
+          var wMode = String(sMap.verify || wHMap.verify || '').trim().toLowerCase();
+          var wGsn = String(sMap.gsn || wHMap.gsn || '').trim();
+          var wVt = String(sMap.vt || wHMap.vt || '').trim();
+          var wRev = String(sMap.rev !== undefined ? sMap.rev : (wHMap.rev !== undefined ? wHMap.rev : '')).trim();
+          var wLegacy = String(sMap.poVerify || wHMap.poVerify || '').trim();
+          if (wMode === 'po' || (wGsn && wVt)) {
+            PurchaseOrdersState.pendingPublicQrVerify = { gsn: wGsn || wLegacy, vt: wVt, rev: wRev };
+          } else if ((wGsn || wLegacy) && typeof PurchaseOrdersState !== 'undefined' && !PurchaseOrdersState.pendingQrVerifyRef) {
+            PurchaseOrdersState.pendingQrVerifyRef = wGsn || wLegacy;
+          }
+        }
         if (typeof google !== 'undefined' && google.script && google.script.url && typeof google.script.url.getLocation === 'function') {
           google.script.url.getLocation(function(loc) {
-            var qRef = (loc && loc.parameter) ? String(loc.parameter.gsn || loc.parameter.poVerify || '').trim() : '';
-            if (!qRef && loc && loc.hash) {
-              qRef = extractQrRefFromUrl_('', loc.hash);
+            var p = (loc && loc.parameter) ? loc.parameter : {};
+            var hMap = parseQueryMap_(loc && loc.hash ? loc.hash : '');
+            var vMode = String(p.verify || hMap.verify || '').trim().toLowerCase();
+            var qGsn = String(p.gsn || hMap.gsn || '').trim();
+            var qVt = String(p.vt || hMap.vt || '').trim();
+            var qRev = String(p.rev !== undefined ? p.rev : (hMap.rev !== undefined ? hMap.rev : '')).trim();
+            var qLegacy = String(p.poVerify || hMap.poVerify || '').trim();
+            if (vMode === 'po' || (qGsn && qVt)) {
+              var targetGsn = qGsn || qLegacy;
+              var reqKey = targetGsn + '|' + qVt + '|' + qRev;
+              if (typeof navigateToPublicPoVerify === 'function' && PurchaseOrdersState.lastPublicQrKey !== reqKey) {
+                PurchaseOrdersState.lastPublicQrKey = reqKey;
+                navigateToPublicPoVerify(targetGsn, qVt, qRev);
+              }
+              return;
             }
+            var qRef = qGsn || qLegacy;
             if (qRef && typeof PurchaseOrdersState !== 'undefined') {
               PurchaseOrdersState.pendingQrVerifyRef = qRef;
               if (AppState && AppState.user && AppState.user.authenticated && typeof openPoQrVerifyModal === 'function') {
@@ -502,13 +545,19 @@ function initPortalStartup_() {
               }
             }
           });
-        } else if (typeof window !== 'undefined' && window.location) {
-          var rawRef = extractQrRefFromUrl_(window.location.search, window.location.hash);
-          if (rawRef && typeof PurchaseOrdersState !== 'undefined') {
-            PurchaseOrdersState.pendingQrVerifyRef = rawRef;
-          }
         }
       } catch (eQrInit) {}
+
+    if (AppState.currentView === 'public-po-verify') {
+      return;
+    }
+    if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.pendingPublicQrVerify) {
+      var pubQrReq = PurchaseOrdersState.pendingPublicQrVerify;
+      PurchaseOrdersState.pendingPublicQrVerify = null;
+      PurchaseOrdersState.lastPublicQrKey = String(pubQrReq.gsn || '') + '|' + String(pubQrReq.vt || '') + '|' + String(pubQrReq.rev || '');
+      navigateToPublicPoVerify(pubQrReq.gsn, pubQrReq.vt, pubQrReq.rev);
+      return;
+    }
 
     // If already authenticated with active session token, verify and resume session
     if (AppState.sessionToken) {
@@ -612,14 +661,124 @@ function navigateToLanding() {
   var shell = document.getElementById('app-shell');
   var errorSc = document.getElementById('error-screen');
   var landing = document.getElementById('view-public-landing');
+  var pubVerify = document.getElementById('view-public-po-verify');
 
   if (loading) loading.style.display = 'none';
   if (signin) signin.style.display = 'none';
   if (shell) shell.style.display = 'none';
   if (errorSc) errorSc.style.display = 'none';
+  if (pubVerify) pubVerify.style.display = 'none';
   if (landing) landing.style.display = 'flex';
 
   window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function renderPublicPoVerifyPageHtml_(state) {
+  var co = { legalName: 'KARTHIGEYA TOOLROOM PVT. LTD.' };
+  var logoImg = (typeof document !== 'undefined' && document.querySelector) ? document.querySelector('img.ktpl-brand-logo') : null;
+  var logoSrc = logoImg ? logoImg.src : '';
+  var hdr = '<div class="public-po-verify-header">';
+  if (logoSrc && logoSrc.indexOf('data:image/') === 0) {
+    hdr += '<img src="' + logoSrc + '" alt="KTPL Logo">';
+  }
+  hdr += '  <div>';
+  hdr += '    <div style="font-size:15px;font-weight:800;color:var(--navy);">' + escapeHtml(co.legalName) + '</div>';
+  hdr += '    <div style="font-size:12px;color:var(--slate);">Public Purchase Order Verification</div>';
+  hdr += '  </div>';
+  hdr += '</div>';
+
+  var body = '';
+  if (state.loading) {
+    body = '<div class="view-loading-box" style="margin:12px 0;"><div class="view-loading-spinner"></div><span>Verifying Purchase Order record…</span></div>';
+  } else if (state.errorMsg) {
+    body = '<div role="alert" style="padding:12px 14px;background:#fef2f2;border:1px solid #fecaca;border-radius:10px;color:#991b1b;font-size:13px;">' + escapeHtml(state.errorMsg) + '</div>';
+  } else if (state.data) {
+    var d = state.data;
+    var resTxt = String(d.verificationResult || 'Invalid');
+    var badgeCls = 'is-invalid';
+    if (resTxt === 'Valid') badgeCls = 'is-valid';
+    else if (resTxt === 'Cancelled') badgeCls = 'is-cancelled';
+    else if (resTxt === 'Superseded') badgeCls = 'is-superseded';
+
+    body += '<div><span class="public-po-verify-badge ' + badgeCls + '">Verification Result: ' + escapeHtml(resTxt) + '</span></div>';
+    if (d.message) {
+      body += '<div style="margin-top:12px;font-size:13px;line-height:1.5;color:var(--ink);">' + escapeHtml(d.message) + '</div>';
+    }
+    if (resTxt === 'Superseded' && (d.supersededByPoNumber || d.supersededByGsn || d.revisionNo > 0)) {
+      body += '<div style="margin-top:10px;padding:10px 12px;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;font-size:12.5px;color:#92400e;">';
+      body += '  <strong>Current Valid Record:</strong> ' +
+        (d.supersededByPoNumber ? ('PO ' + escapeHtml(d.supersededByPoNumber)) : '') +
+        (d.supersededByGsn ? (' · GSN ' + escapeHtml(d.supersededByGsn)) : '') +
+        (d.revisionNo > 0 ? (' · Current Revision ' + escapeHtml(String(d.revisionNo))) : '');
+      body += '</div>';
+    }
+    body += '<div class="public-po-verify-grid">';
+    body += '  <div class="public-po-verify-item"><div class="public-po-verify-label">GSN</div><div class="public-po-verify-value" style="font-family:var(--font-mono);">' + escapeHtml(d.gsn || '—') + '</div></div>';
+    body += '  <div class="public-po-verify-item"><div class="public-po-verify-label">PO Number</div><div class="public-po-verify-value">' + escapeHtml(d.poNumber || '—') + (d.revisionNo > 0 ? (' (Rev ' + escapeHtml(String(d.revisionNo)) + ')') : '') + '</div></div>';
+    body += '  <div class="public-po-verify-item"><div class="public-po-verify-label">Supplier Name</div><div class="public-po-verify-value">' + escapeHtml(d.supplierName || '—') + '</div></div>';
+    body += '  <div class="public-po-verify-item"><div class="public-po-verify-label">PO Date</div><div class="public-po-verify-value">' + escapeHtml(d.poDate || '—') + '</div></div>';
+    body += '  <div class="public-po-verify-item" style="grid-column:1 / -1;"><div class="public-po-verify-label">Current PO Status</div><div class="public-po-verify-value">' + escapeHtml(d.currentStatus || '—') + '</div></div>';
+    body += '</div>';
+    body += '<div class="public-po-verify-disclaimer">' + escapeHtml(d.disclaimer || 'Verifies Purchase Order records issued by Karthigeya Toolroom Pvt. Ltd. (KTPL) only. It does not verify supplier GSTIN against government records.') + '</div>';
+  }
+
+  var h = '<div class="public-po-verify-card">';
+  h += hdr;
+  h += '<div class="public-po-verify-body">' + body + '</div>';
+  h += '<div class="public-po-verify-foot">';
+  h += '  <span style="font-size:11.5px;color:var(--slate);">Read-only public PO authenticity check</span>';
+  h += '  <div style="display:flex;gap:8px;flex-wrap:wrap;">';
+  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('nav-landing') + '>KTPL Overview</button>';
+  h += '    <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('nav-signin') + '>Staff Sign In</button>';
+  h += '  </div>';
+  h += '</div></div>';
+  return h;
+}
+
+function navigateToPublicPoVerify(gsn, vt, rev) {
+  AppState.currentView = 'public-po-verify';
+  var loading = document.getElementById('loading-screen');
+  var landing = document.getElementById('view-public-landing');
+  var signin = document.getElementById('view-auth-signin');
+  var shell = document.getElementById('app-shell');
+  var errorSc = document.getElementById('error-screen');
+  var pubVerify = document.getElementById('view-public-po-verify');
+
+  if (loading) loading.style.display = 'none';
+  if (landing) landing.style.display = 'none';
+  if (signin) signin.style.display = 'none';
+  if (shell) shell.style.display = 'none';
+  if (errorSc) errorSc.style.display = 'none';
+  if (pubVerify) {
+    pubVerify.style.display = 'flex';
+    pubVerify.innerHTML = renderPublicPoVerifyPageHtml_({ loading: true });
+  }
+  if (typeof google === 'undefined' || !google.script || !google.script.run) {
+    if (pubVerify) {
+      pubVerify.innerHTML = renderPublicPoVerifyPageHtml_({
+        errorMsg: 'Verification service is currently unavailable. Please retry in a browser connected to KTPL.'
+      });
+    }
+    return;
+  }
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!pubVerify) return;
+      if (!res || !res.ok || !res.data) {
+        pubVerify.innerHTML = renderPublicPoVerifyPageHtml_({
+          errorMsg: (res && res.error && res.error.message) ? res.error.message : 'Unable to verify Purchase Order right now.'
+        });
+        return;
+      }
+      pubVerify.innerHTML = renderPublicPoVerifyPageHtml_({ data: res.data });
+    })
+    .withFailureHandler(function(err) {
+      if (!pubVerify) return;
+      pubVerify.innerHTML = renderPublicPoVerifyPageHtml_({
+        errorMsg: (err && err.message) ? ('Verification error: ' + err.message) : 'Unable to verify Purchase Order right now.'
+      });
+    })
+    .api_verifyPublicPoQr(String(gsn || ''), String(vt || ''), rev !== undefined && rev !== null ? String(rev) : '');
 }
 
 function navigateToSignIn() {
@@ -629,12 +788,14 @@ function navigateToSignIn() {
   var shell = document.getElementById('app-shell');
   var errorSc = document.getElementById('error-screen');
   var signin = document.getElementById('view-auth-signin');
+  var pubVerify = document.getElementById('view-public-po-verify');
   var banner = document.getElementById('signin-unauthorized-banner');
 
   if (loading) loading.style.display = 'none';
   if (landing) landing.style.display = 'none';
   if (shell) shell.style.display = 'none';
   if (errorSc) errorSc.style.display = 'none';
+  if (pubVerify) pubVerify.style.display = 'none';
   if (signin) signin.style.display = 'flex';
   if (banner) banner.style.display = 'none';
 
@@ -16039,6 +16200,7 @@ function createFreshPoDraft(existingPo, opts) {
       poId: existingPo.poId || '',
       poNumber: existingPo.poNumber || '',
       gsn: existingPo.gsn || '',
+      verificationToken: existingPo.verificationToken || '',
       expectedUpdatedAt: existingPo.updatedAt || '',
       amendmentMode: Boolean(opts.amendmentMode),
       amendmentReason: '',
@@ -16091,6 +16253,7 @@ function createFreshPoDraft(existingPo, opts) {
     poId: '',
     poNumber: '',
     gsn: '',
+    verificationToken: '',
     expectedUpdatedAt: '',
     amendmentMode: false,
     amendmentReason: '',
@@ -16613,6 +16776,7 @@ function buildDraftAsPoPreviewObject() {
     poId: d.poId || '',
     poNumber: (d.poId && PurchaseOrdersState.poById[d.poId]) ? PurchaseOrdersState.poById[d.poId].poNumber : 'DRAFT (Pending Final Approval)',
     gsn: d.gsn || ((d.poId && PurchaseOrdersState.poById[d.poId]) ? (PurchaseOrdersState.poById[d.poId].gsn || '') : ''),
+    verificationToken: d.verificationToken || ((d.poId && PurchaseOrdersState.poById[d.poId]) ? (PurchaseOrdersState.poById[d.poId].verificationToken || '') : ''),
     revisionNo: Number(d.revisionNo) || 0,
     poDate: d.poDate || new Date().toISOString().slice(0, 10),
     buyerDepartment: d.buyerDepartment || 'SUPPLY_CHAIN',
@@ -16902,16 +17066,18 @@ function generateKtplQrMatrix_(text) {
 function buildPoVerificationUrl_(po) {
   if (!po || !po.poId) return '';
   var gsn = String(po.gsn || '').trim();
-  if (!gsn) return '';
+  var vt = String(po.verificationToken || '').trim();
+  if (!gsn || !vt) return '';
+  var rev = Math.max(0, Number(po.revisionNo) || 0);
   var baseUrl = (PurchaseOrdersState.data && PurchaseOrdersState.data.webAppUrl) ? String(PurchaseOrdersState.data.webAppUrl).trim() : '';
   if (!baseUrl && typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null') {
     baseUrl = window.location.origin + (window.location.pathname || '/');
   }
   if (!baseUrl || baseUrl.indexOf('http') !== 0) {
-    return 'KTPL-PO-GSN:' + gsn;
+    return 'KTPL-PO-VERIFY|gsn=' + gsn + '|vt=' + vt + '|rev=' + rev;
   }
   var sep = baseUrl.indexOf('?') !== -1 ? '&' : '?';
-  return baseUrl + sep + 'gsn=' + encodeURIComponent(gsn);
+  return baseUrl + sep + 'verify=po&gsn=' + encodeURIComponent(gsn) + '&vt=' + encodeURIComponent(vt) + '&rev=' + encodeURIComponent(String(rev));
 }
 
 function renderKtplQrSvgHtml_(text, pxSize) {
@@ -17021,14 +17187,14 @@ function renderKtplPoDocumentHtml(po) {
     h += '  <div style="font-size:11px;line-height:1.45;">';
     h += '    <div style="font-weight:700;color:var(--navy);">KTPL PO Verification QR · <code>' + escapeHtml(po.poNumber || po.poId) + '</code> · <span class="po-gsn-pill">GSN: ' + escapeHtml(po.gsn) + '</span></div>';
     h += '    <div style="color:var(--slate);word-break:break-all;font-family:var(--font-mono);font-size:10px;margin-top:2px;">' + escapeHtml(qrUrl) + '</div>';
-    h += '    <div style="color:#475569;margin-top:3px;">Scan to open this PO verification view in the KTPL Portal (verifies internal KTPL PO record by GSN only; does not verify supplier GSTIN with govt records).</div>';
+    h += '    <div style="color:#475569;margin-top:3px;">Scan with any phone camera to open the public KTPL PO verification page without login (verifies PO record issued by KTPL only; does not verify supplier GSTIN against govt records).</div>';
     h += '    <button type="button" class="button button-secondary button-sm" style="margin-top:6px;padding:3px 9px;font-size:10.5px;" ' + ktplDataActionAttrs('po-open-qr-verify', po.gsn || po.poNumber || po.poId) + '>Open QR Verification View</button>';
     h += '  </div>';
     h += '</div>';
-  } else if (po && po.poId && !po.gsn) {
-    h += '<div style="margin-top:8px;padding:6px 10px;background:#fffbeb;border:1px dashed #f59e0b;border-radius:6px;font-size:11px;color:#92400e;">GSN pending backfill — run Finance GSN migration on the Purchase Orders dashboard to assign a permanent GSN and activate the verification QR code.</div>';
+  } else if (po && po.poId && (!po.gsn || !po.verificationToken)) {
+    h += '<div style="margin-top:8px;padding:6px 10px;background:#fffbeb;border:1px dashed #f59e0b;border-radius:6px;font-size:11px;color:#92400e;">GSN / verification token pending backfill — run Finance GSN migration on the Purchase Orders dashboard to activate public QR verification.</div>';
   } else {
-    h += '<div style="margin-top:8px;padding:6px 10px;background:#f8fafc;border:1px dashed var(--line);border-radius:6px;font-size:11px;color:var(--slate);">Draft Preview — A unique GSN and scannable PO Verification QR code are generated once the Purchase Order is saved.</div>';
+    h += '<div style="margin-top:8px;padding:6px 10px;background:#f8fafc;border:1px dashed var(--line);border-radius:6px;font-size:11px;color:var(--slate);">Draft Preview — A unique GSN, verification token, and scannable PO Verification QR code are generated once the Purchase Order is saved.</div>';
   }
 
   var sigCell = function(title, name, at) {
