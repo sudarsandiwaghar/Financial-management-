@@ -6332,20 +6332,62 @@ function runPhase3Module3PoWorkflowTests(options) {
       pubValidData.totalPoValue === undefined &&
       pubValidData.finalPayableAmount === undefined &&
       pubValidData.subtotalAmount === undefined &&
+      pubValidData.additionalCharges === undefined &&
+      pubValidData.additionalChargesNote === undefined &&
       pubValidData.lines === undefined &&
-      pubValidData.supplierGstin === undefined &&
       pubValidData.supplierAddress === undefined &&
       pubValidData.preparedName === undefined &&
       pubValidData.financeCheckedName === undefined &&
       pubValidData.plantHeadApprovedName === undefined &&
       pubValidData.directorAuthorizedName === undefined &&
+      pubValidData.preparedBy === undefined &&
+      pubValidData.financeCheckedBy === undefined &&
+      pubValidData.plantHeadApprovedBy === undefined &&
+      pubValidData.directorAuthorizedBy === undefined &&
       pubValidData.cancelReason === undefined &&
+      pubValidData.financeRemarks === undefined &&
+      pubValidData.plantHeadRemarks === undefined &&
+      pubValidData.directorRemarks === undefined &&
       pubValidData.approvalHistory === undefined &&
       pubValidData.amendmentHistory === undefined &&
       pubValidData.poId === undefined &&
       pubValidData.buyerDepartment === undefined &&
+      pubValidData.customerName === undefined &&
+      pubValidData.projectName === undefined &&
       pubValidData.verificationToken === undefined
     );
+    var approvedPublicFieldsOk = Boolean(
+      pubValidData &&
+      pubValidData.supplierGstin === '29AACCI4116L1ZG' &&
+      pubValidData.deliveryDestination &&
+      pubValidData.isCurrentValidRevision === true &&
+      Array.isArray(pubValidData.items) &&
+      pubValidData.items.length === 2 &&
+      pubValidData.items[0].description === 'Die Shoe' &&
+      pubValidData.items[0].quantity === 2 &&
+      pubValidData.items[0].uom &&
+      pubValidData.items[0].unitPrice === undefined &&
+      pubValidData.items[0].lineAmount === undefined &&
+      pubValidData.items[0].mouldNo === undefined &&
+      pubValidData.items[0].remarks === undefined
+    );
+    var rolesAccurateOk = Boolean(
+      amPo &&
+      amPo.preparedRole === 'Purchase Head' &&
+      amPo.financeCheckedRole === 'Finance Head' &&
+      amPo.plantHeadApprovedRole === 'Plant Head' &&
+      amPo.directorAuthorizedRole === 'Director' &&
+      matSaveRes && matSaveRes.data &&
+      matSaveRes.data.preparedRole === 'Purchase Head' &&
+      !matSaveRes.data.financeCheckedRole &&
+      !matSaveRes.data.plantHeadApprovedRole &&
+      !matSaveRes.data.directorAuthorizedRole
+    );
+    var roleForgeDeny = savePurchaseOrderForUser(purchUser, {
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      directorAuthorizedRole: 'Director',
+      lines: [{ description: 'Forged Role Item', poQty: 1, unitPrice: 100 }]
+    });
     var pubOldRev = api_verifyPublicPoQr(amPo.gsn, amPo.verificationToken, '0');
     var pubCancelled = api_verifyPublicPoQr(gsnEditDraft.data.gsn, gsnEditDraft.data.verificationToken, '0');
     var pubDraft = api_verifyPublicPoQr(matSaveRes.data.gsn, matSaveRes.data.verificationToken, '0');
@@ -6407,21 +6449,24 @@ function runPhase3Module3PoWorkflowTests(options) {
       } catch (ePubRlCls) {}
     }
 
-    record('12. Public QR verification: unpredictable token, minimal fields, valid/superseded/cancelled/draft states, uniform invalid, rate-limit & anon isolation',
+    record('12. Public QR verification: unpredictable token, approved security-gate fields, signer roles, valid/superseded/cancelled/draft states, uniform invalid, rate-limit & anon isolation',
       Boolean(vtForgeNew && !vtForgeNew.ok && vtForgeNew.error.code === 'PAYLOAD_TAMPERING_DETECTED' &&
+        roleForgeDeny && !roleForgeDeny.ok && roleForgeDeny.error.code === 'PAYLOAD_TAMPERING_DETECTED' &&
         amPo.verificationToken && amPo.verificationToken.length >= 16 &&
         brkIssued.verificationToken === amPo.verificationToken &&
         pubValid && pubValid.ok && pubValidData.verificationResult === 'Valid' &&
         pubValidData.gsn === amPo.gsn && pubValidData.poNumber === amPo.poNumber &&
-        pubValidData.currentStatus === 'ISSUED' && noSensitiveLeak &&
+        pubValidData.currentStatus === 'ISSUED' && noSensitiveLeak && approvedPublicFieldsOk && rolesAccurateOk &&
         String(pubValidData.disclaimer || '').toLowerCase().indexOf('does not verify supplier gstin') !== -1 &&
-        pubOldRev && pubOldRev.ok && pubOldRev.data.verificationResult === 'Superseded' && pubOldRev.data.revisionNo === 1 &&
+        pubOldRev && pubOldRev.ok && pubOldRev.data.verificationResult === 'Superseded' &&
+        pubOldRev.data.isCurrentValidRevision === false && pubOldRev.data.revisionNo === 1 &&
         pubCancelled && pubCancelled.ok && pubCancelled.data.verificationResult === 'Cancelled' && pubCancelled.data.cancelReason === undefined &&
-        pubDraft && pubDraft.ok && pubDraft.data.verificationResult === 'Invalid' &&
+        pubDraft && pubDraft.ok && pubDraft.data.verificationResult === 'Invalid' && pubDraft.data.isCurrentValidRevision === false &&
         sameInvalidShape &&
         reissueIssued && reissueIssued.ok &&
         pubSupersededByReissue && pubSupersededByReissue.ok &&
         pubSupersededByReissue.data.verificationResult === 'Superseded' &&
+        pubSupersededByReissue.data.isCurrentValidRevision === false &&
         pubSupersededByReissue.data.supersededByPoNumber === reissueIssued.data.poNumber &&
         pubSupersededByReissue.data.supersededByGsn === reissueIssued.data.gsn &&
         anonWs && !anonWs.ok && anonWs.error.code === 'UNAUTHENTICATED' &&
@@ -6430,9 +6475,10 @@ function runPhase3Module3PoWorkflowTests(options) {
         anonSave && !anonSave.ok && anonSave.error.code === 'UNAUTHENTICATED' &&
         rlHit && !rlHit.ok && rlHit.error.code === 'RATE_LIMITED'),
       'Valid=' + (pubValidData && pubValidData.verificationResult) +
+        ', Items=' + (pubValidData && pubValidData.items && pubValidData.items.length) +
+        ', Roles=' + rolesAccurateOk +
         ', OldRev=' + (pubOldRev && pubOldRev.data && pubOldRev.data.verificationResult) +
-        ', SupBy=' + (pubSupersededByReissue && pubSupersededByReissue.data && pubSupersededByReissue.data.supersededByPoNumber) +
-        ', RateLimit=' + Boolean(rlHit));
+        ', SupBy=' + (pubSupersededByReissue && pubSupersededByReissue.data && pubSupersededByReissue.data.supersededByPoNumber));
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];

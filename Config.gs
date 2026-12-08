@@ -114,6 +114,7 @@ var PROP_KEYS = {
   PURCHASE_ORDER_COUNTER:   'PURCHASE_ORDER_COUNTER',   // Atomic KTPL/PUR/<SEQ>/<FY> sequence map
   PO_GSN_COUNTER:           'PO_GSN_COUNTER',           // Monotonic unique PO GSN sequence counter
   PO_VERIFICATION_HMAC_SECRET: 'PO_VERIFICATION_HMAC_SECRET', // Server-only secret for tamper-resistant public PO QR tokens
+  WEB_APP_PUBLIC_URL:       'WEB_APP_PUBLIC_URL',       // Canonical deployed /exec Web App URL for public QR links
   PURCHASE_SYNC_RECOVERY_QUEUE: 'PURCHASE_SYNC_RECOVERY_QUEUE', // Cross-workbook sync recovery queue
   AUTHORIZED_DIRECTOR_EMAILS:'AUTHORIZED_DIRECTOR_EMAILS', // Optional explicit email allowlist for final Directors PO approval
   SUPPLIER_PROFILES_STORE:  'SUPPLIER_PROFILES_STORE',  // Bounded cache backed by Supplier_Profiles sheet
@@ -138,7 +139,8 @@ var KTPL_COMPANY_PROFILE = {
   email: 'purchase@karthigeya.com',
   phone: '8939990805',
   gstin: '33AAKCK3187F1ZH',
-  shipTo: 'Karthigeya Tool Room'
+  shipTo: 'Karthigeya Tool Room',
+  webAppUrl: 'https://script.google.com/macros/s/AKfycbx-Ce4gxb9OQ8Cp65esVXv335OyJjQyJUTWC9iOKVRKnqgNZtyDl_95pi-IVAgAlImcvA/exec'
 };
 
 // ─── 6b. Finance Order Utilization & Alert Thresholds ────────────────────────

@@ -684,7 +684,7 @@ function renderPublicPoVerifyPageHtml_(state) {
   }
   hdr += '  <div>';
   hdr += '    <div style="font-size:15px;font-weight:800;color:var(--navy);">' + escapeHtml(co.legalName) + '</div>';
-  hdr += '    <div style="font-size:12px;color:var(--slate);">Public Purchase Order Verification</div>';
+  hdr += '    <div style="font-size:12px;color:var(--slate);">KTPL Internal PO-Record Verification (Security Gate &amp; Delivery Check)</div>';
   hdr += '  </div>';
   hdr += '</div>';
 
@@ -701,26 +701,51 @@ function renderPublicPoVerifyPageHtml_(state) {
     else if (resTxt === 'Cancelled') badgeCls = 'is-cancelled';
     else if (resTxt === 'Superseded') badgeCls = 'is-superseded';
 
-    body += '<div><span class="public-po-verify-badge ' + badgeCls + '">Verification Result: ' + escapeHtml(resTxt) + '</span></div>';
+    body += '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">';
+    body += '  <span class="public-po-verify-badge ' + badgeCls + '">Verification Result: ' + escapeHtml(resTxt) + '</span>';
+    body += '  <span class="bom-status-pill ' + getPoStatusBadgeClass(d.currentStatus) + '">PO Status: ' + escapeHtml(d.currentStatus || '—') + '</span>';
+    body += '</div>';
     if (d.message) {
       body += '<div style="margin-top:12px;font-size:13px;line-height:1.5;color:var(--ink);">' + escapeHtml(d.message) + '</div>';
     }
     if (resTxt === 'Superseded' && (d.supersededByPoNumber || d.supersededByGsn || d.revisionNo > 0)) {
       body += '<div style="margin-top:10px;padding:10px 12px;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;font-size:12.5px;color:#92400e;">';
-      body += '  <strong>Current Valid Record:</strong> ' +
+      body += '  <strong>Current Valid Revision:</strong> ' +
         (d.supersededByPoNumber ? ('PO ' + escapeHtml(d.supersededByPoNumber)) : '') +
         (d.supersededByGsn ? (' · GSN ' + escapeHtml(d.supersededByGsn)) : '') +
-        (d.revisionNo > 0 ? (' · Current Revision ' + escapeHtml(String(d.revisionNo))) : '');
+        (' · Rev ' + escapeHtml(String(d.revisionNo || 0)));
       body += '</div>';
     }
     body += '<div class="public-po-verify-grid">';
     body += '  <div class="public-po-verify-item"><div class="public-po-verify-label">GSN</div><div class="public-po-verify-value" style="font-family:var(--font-mono);">' + escapeHtml(d.gsn || '—') + '</div></div>';
-    body += '  <div class="public-po-verify-item"><div class="public-po-verify-label">PO Number</div><div class="public-po-verify-value">' + escapeHtml(d.poNumber || '—') + (d.revisionNo > 0 ? (' (Rev ' + escapeHtml(String(d.revisionNo)) + ')') : '') + '</div></div>';
-    body += '  <div class="public-po-verify-item"><div class="public-po-verify-label">Supplier Name</div><div class="public-po-verify-value">' + escapeHtml(d.supplierName || '—') + '</div></div>';
+    body += '  <div class="public-po-verify-item"><div class="public-po-verify-label">PO Number</div><div class="public-po-verify-value">' + escapeHtml(d.poNumber || '—') + '</div></div>';
+    body += '  <div class="public-po-verify-item"><div class="public-po-verify-label">Revision Status</div><div class="public-po-verify-value">Rev ' + escapeHtml(String(d.revisionNo || 0)) +
+      (d.gsn ? ('<span class="public-po-rev-pill ' + (d.isCurrentValidRevision ? 'is-current' : 'is-stale') + '">' + (d.isCurrentValidRevision ? 'Current Valid Revision' : 'Not Current Active Revision') + '</span>') : '') + '</div></div>';
     body += '  <div class="public-po-verify-item"><div class="public-po-verify-label">PO Date</div><div class="public-po-verify-value">' + escapeHtml(d.poDate || '—') + '</div></div>';
-    body += '  <div class="public-po-verify-item" style="grid-column:1 / -1;"><div class="public-po-verify-label">Current PO Status</div><div class="public-po-verify-value">' + escapeHtml(d.currentStatus || '—') + '</div></div>';
+    body += '  <div class="public-po-verify-item"><div class="public-po-verify-label">Supplier Name</div><div class="public-po-verify-value">' + escapeHtml(d.supplierName || '—') + '</div></div>';
+    if (d.supplierGstin) {
+      body += '  <div class="public-po-verify-item"><div class="public-po-verify-label">Supplier GSTIN</div><div class="public-po-verify-value" style="font-family:var(--font-mono);">' + escapeHtml(d.supplierGstin) + '</div></div>';
+    }
+    body += '  <div class="public-po-verify-item" style="grid-column:1 / -1;"><div class="public-po-verify-label">Delivery Destination</div><div class="public-po-verify-value">' + escapeHtml(d.deliveryDestination || '—') + '</div></div>';
     body += '</div>';
-    body += '<div class="public-po-verify-disclaimer">' + escapeHtml(d.disclaimer || 'Verifies Purchase Order records issued by Karthigeya Toolroom Pvt. Ltd. (KTPL) only. It does not verify supplier GSTIN against government records.') + '</div>';
+
+    var pubItems = Array.isArray(d.items) ? d.items : [];
+    if (pubItems.length > 0) {
+      body += '<div class="public-po-verify-items-wrap">';
+      body += '  <table class="public-po-verify-items-table"><thead><tr><th style="width:42px;">#</th><th>Item Description</th><th style="width:84px;text-align:right;">Qty</th><th style="width:76px;">UOM</th></tr></thead><tbody>';
+      pubItems.forEach(function(it, idx) {
+        body += '<tr>';
+        body += '  <td>' + escapeHtml(String(it.lineNo || (idx + 1))) + '</td>';
+        body += '  <td>' + escapeHtml(it.description || '') + '</td>';
+        body += '  <td style="text-align:right;font-weight:700;">' + escapeHtml(String(it.quantity !== undefined ? it.quantity : 0)) + '</td>';
+        body += '  <td>' + escapeHtml(it.uom || "No's") + '</td>';
+        body += '</tr>';
+      });
+      body += '  </tbody></table>';
+      body += '</div>';
+    }
+
+    body += '<div class="public-po-verify-disclaimer"><strong>Notice:</strong> ' + escapeHtml(d.disclaimer || 'KTPL Internal PO-Record Verification — confirms only Purchase Order records issued by Karthigeya Toolroom Pvt. Ltd. (KTPL). This check does not verify supplier GSTIN with any government service.') + '</div>';
   }
 
   var h = '<div class="public-po-verify-card">';
@@ -16804,15 +16829,110 @@ function buildDraftAsPoPreviewObject() {
     amountInWords: formatPoAmountInWordsClient(totalVal),
     lines: lines,
     status: (d.poId && PurchaseOrdersState.poById[d.poId]) ? PurchaseOrdersState.poById[d.poId].status : 'DRAFT',
-    preparedName: (AppState.user && (AppState.user.displayName || AppState.user.email)) || 'Purchase Desk',
+    preparedName: getClientPoSignerDisplayName_(AppState.user),
+    preparedRole: getClientPoUserRoleTitle_(AppState.user),
     preparedAt: '',
     financeCheckedName: '',
+    financeCheckedRole: '',
     financeCheckedAt: '',
     plantHeadApprovedName: '',
+    plantHeadApprovedRole: '',
     plantHeadApprovedAt: '',
     directorAuthorizedName: '',
+    directorAuthorizedRole: '',
     directorAuthorizedAt: '',
     approvalHistory: []
+  };
+}
+
+function getClientPoSignerDisplayName_(user) {
+  if (!user) return '';
+  var n = String(user.displayName || user.name || '').trim();
+  if (n && n.indexOf('@') === -1) return n;
+  var src = n || String(user.email || '').trim();
+  if (!src) return '';
+  var local = src.split('@')[0] || src;
+  return local.split(/[._-]+/).filter(Boolean).map(function(w) {
+    return w.charAt(0).toUpperCase() + w.slice(1);
+  }).join(' ');
+}
+
+function getClientPoUserRoleTitle_(user) {
+  if (!user) return '';
+  var role = String(user.role || '').toUpperCase();
+  var div = String(user.division || '').toUpperCase();
+  if (role === 'BOARD') return 'Director';
+  if (role === 'CEO') return 'Director / CEO';
+  if (role === 'COO') return 'Plant Head';
+  if (role === 'DEPARTMENT_HEAD') {
+    if (div === 'FINANCE') return 'Finance Head';
+    if (user.isPurchaseDesk === true || div === 'SUPPLY_CHAIN') return 'Purchase Head';
+    return 'Department Head';
+  }
+  return String(user.roleLabel || '').trim();
+}
+
+function formatPoSignerNameNoEmail_(rawName) {
+  var s = String(rawName || '').trim();
+  if (!s) return '';
+  if (s.indexOf('@') === -1) return s;
+  var local = s.split('@')[0] || '';
+  return local.split(/[._-]+/).filter(Boolean).map(function(w) {
+    return w.charAt(0).toUpperCase() + w.slice(1);
+  }).join(' ');
+}
+
+function resolvePoSignatureStageDisplay_(po, stageKey) {
+  po = po || {};
+  if (stageKey === 'PREPARED') {
+    var completedP = Boolean(po.preparedAt || (po.poId && po.preparedName));
+    var nameP = formatPoSignerNameNoEmail_(po.preparedName);
+    var roleP = String(po.preparedRole || '').trim();
+    if (!completedP && !nameP) return { completed: false, header: 'Prepared By', name: '', actionRole: '', date: '' };
+    return {
+      completed: completedP || Boolean(nameP),
+      header: 'Prepared By',
+      name: nameP || 'Authorized Preparer',
+      actionRole: roleP ? ('Prepared by \u2014 ' + roleP) : 'Prepared',
+      date: po.preparedAt ? String(po.preparedAt).slice(0, 10) : (po.poId ? '' : 'Draft Preview')
+    };
+  }
+  if (stageKey === 'CHECKED') {
+    var completedC = Boolean(po.financeCheckedAt && (po.financeCheckedName || po.financeCheckedBy));
+    if (!completedC) return { completed: false, header: 'Checked By', name: '', actionRole: '', date: '' };
+    var nameC = formatPoSignerNameNoEmail_(po.financeCheckedName || po.financeCheckedBy);
+    var roleC = String(po.financeCheckedRole || '').trim() || 'Finance Head';
+    return {
+      completed: true,
+      header: 'Checked By',
+      name: nameC,
+      actionRole: 'Checked by \u2014 ' + roleC,
+      date: String(po.financeCheckedAt).slice(0, 10)
+    };
+  }
+  if (stageKey === 'PLANT_HEAD') {
+    var completedPh = Boolean(po.plantHeadApprovedAt && (po.plantHeadApprovedName || po.plantHeadApprovedBy));
+    if (!completedPh) return { completed: false, header: 'Approved By (Plant Head)', name: '', actionRole: '', date: '' };
+    var namePh = formatPoSignerNameNoEmail_(po.plantHeadApprovedName || po.plantHeadApprovedBy);
+    var rolePh = String(po.plantHeadApprovedRole || '').trim() || 'Plant Head';
+    return {
+      completed: true,
+      header: 'Approved By (Plant Head)',
+      name: namePh,
+      actionRole: 'Approved by \u2014 ' + rolePh,
+      date: String(po.plantHeadApprovedAt).slice(0, 10)
+    };
+  }
+  var completedD = Boolean(po.directorAuthorizedAt && (po.directorAuthorizedName || po.directorAuthorizedBy));
+  if (!completedD) return { completed: false, header: 'Approved By (Director)', name: '', actionRole: '', date: '' };
+  var nameD = formatPoSignerNameNoEmail_(po.directorAuthorizedName || po.directorAuthorizedBy);
+  var roleD = String(po.directorAuthorizedRole || '').trim() || 'Director';
+  return {
+    completed: true,
+    header: 'Approved By (Director)',
+    name: nameD,
+    actionRole: 'Approved by \u2014 ' + roleD,
+    date: String(po.directorAuthorizedAt).slice(0, 10)
   };
 }
 
@@ -17064,19 +17184,41 @@ function generateKtplQrMatrix_(text) {
   return { version: ver, size: size, modules: bestGrid };
 }
 
+function isSafeKtplQrBaseUrl_(url) {
+  var u = String(url || '').trim();
+  if (!u || u.indexOf('https://') !== 0) return false;
+  var lower = u.toLowerCase();
+  if (lower.indexOf('googleusercontent.com') !== -1 ||
+      lower.indexOf('drive.google.com') !== -1 ||
+      lower.indexOf('docs.google.com') !== -1 ||
+      lower.indexOf('localhost') !== -1 ||
+      lower.indexOf('127.0.0.1') !== -1) {
+    return false;
+  }
+  if (lower.indexOf('script.google.com') !== -1 && !/\/exec(?:\?|#|$)/i.test(u)) {
+    return false;
+  }
+  return true;
+}
+
 function buildPoVerificationUrl_(po) {
   if (!po || !po.poId) return '';
   var gsn = String(po.gsn || '').trim();
   var vt = String(po.verificationToken || '').trim();
   if (!gsn || !vt) return '';
   var rev = Math.max(0, Number(po.revisionNo) || 0);
-  var baseUrl = (PurchaseOrdersState.data && PurchaseOrdersState.data.webAppUrl) ? String(PurchaseOrdersState.data.webAppUrl).trim() : '';
-  if (!baseUrl && typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null') {
-    baseUrl = window.location.origin + (window.location.pathname || '/');
-  }
-  if (!baseUrl || baseUrl.indexOf('http') !== 0) {
-    return 'KTPL-PO-VERIFY|gsn=' + gsn + '|vt=' + vt + '|rev=' + rev;
-  }
+  var wsUrl = (PurchaseOrdersState.data && PurchaseOrdersState.data.webAppUrl) ? String(PurchaseOrdersState.data.webAppUrl).trim() : '';
+  var coUrl = (PurchaseOrdersState.data && PurchaseOrdersState.data.companyProfile && PurchaseOrdersState.data.companyProfile.webAppUrl)
+    ? String(PurchaseOrdersState.data.companyProfile.webAppUrl).trim()
+    : '';
+  var winUrl = (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null')
+    ? (window.location.origin + (window.location.pathname || '/'))
+    : '';
+  var baseUrl = '';
+  if (isSafeKtplQrBaseUrl_(wsUrl)) baseUrl = wsUrl.split('?')[0].split('#')[0];
+  else if (isSafeKtplQrBaseUrl_(coUrl)) baseUrl = coUrl.split('?')[0].split('#')[0];
+  else if (isSafeKtplQrBaseUrl_(winUrl)) baseUrl = winUrl.split('?')[0].split('#')[0];
+  else baseUrl = 'https://script.google.com/macros/s/AKfycbx-Ce4gxb9OQ8Cp65esVXv335OyJjQyJUTWC9iOKVRKnqgNZtyDl_95pi-IVAgAlImcvA/exec';
   var sep = baseUrl.indexOf('?') !== -1 ? '&' : '?';
   return baseUrl + sep + 'verify=po&gsn=' + encodeURIComponent(gsn) + '&vt=' + encodeURIComponent(vt) + '&rev=' + encodeURIComponent(String(rev));
 }
@@ -17198,17 +17340,24 @@ function renderKtplPoDocumentHtml(po) {
     h += '<div style="margin-top:8px;padding:6px 10px;background:#f8fafc;border:1px dashed var(--line);border-radius:6px;font-size:11px;color:var(--slate);">Draft Preview — A unique GSN, verification token, and scannable PO Verification QR code are generated once the Purchase Order is saved.</div>';
   }
 
-  var sigCell = function(title, name, at) {
-    return '<div class="ktpl-po-sig-cell"><div style="min-height:20px;font-weight:600;color:var(--primary-deep);">' +
-      escapeHtml(name ? ('Signed: ' + name) : 'Pending') + '</div>' +
-      '<div style="font-size:10px;color:var(--slate);">' + escapeHtml(at ? at.slice(0, 10) : '') + '</div>' +
-      '<div class="ktpl-po-sig-line">' + escapeHtml(title) + (name ? ('<br>(' + escapeHtml(name) + ')') : '') + '</div></div>';
+  var sigCell = function(stageKey) {
+    var st = resolvePoSignatureStageDisplay_(po, stageKey);
+    if (!st.completed) {
+      return '<div class="ktpl-po-sig-cell"><div style="min-height:22px;font-weight:600;color:var(--slate);">Pending</div>' +
+        '<div style="font-size:10px;color:var(--slate);"></div>' +
+        '<div class="ktpl-po-sig-line">' + escapeHtml(st.header) + '</div></div>';
+    }
+    return '<div class="ktpl-po-sig-cell">' +
+      '<div style="min-height:18px;font-weight:700;color:var(--primary-deep);">' + escapeHtml(st.name) + '</div>' +
+      '<div style="font-size:10px;font-weight:600;color:var(--navy);">' + escapeHtml(st.actionRole) + '</div>' +
+      '<div style="font-size:10px;color:var(--slate);">' + escapeHtml(st.date) + '</div>' +
+      '<div class="ktpl-po-sig-line">' + escapeHtml(st.header) + '</div></div>';
   };
   h += '<div class="ktpl-po-sig-grid">';
-  h += sigCell('Prepared By', po.preparedName || po.preparedBy, po.preparedAt);
-  h += sigCell('Checked By (Finance)', po.financeCheckedName || po.financeCheckedBy, po.financeCheckedAt);
-  h += sigCell('Approved By (Plant Head)', po.plantHeadApprovedName || po.plantHeadApprovedBy, po.plantHeadApprovedAt);
-  h += sigCell('Authorized By (Directors)', po.directorAuthorizedName || po.directorAuthorizedBy, po.directorAuthorizedAt);
+  h += sigCell('PREPARED');
+  h += sigCell('CHECKED');
+  h += sigCell('PLANT_HEAD');
+  h += sigCell('DIRECTOR');
   h += '</div></div>';
   return h;
 }
@@ -17378,10 +17527,12 @@ function downloadKtplPoPdf(po) {
     if (pdfQrUrl) {
       try {
         var pQr = generateKtplQrMatrix_(pdfQrUrl);
-        var qrBox = 56;
+        var qrBox = 64;
         var modSz = qrBox / pQr.size;
         var qX = m + w - qrBox - 4;
-        var qY = y - 8;
+        var qY = y - 10;
+        doc.setFillColor(255, 255, 255);
+        doc.rect(qX - 3, qY - 3, qrBox + 6, qrBox + 6, 'F');
         doc.setFillColor(15, 23, 42);
         for (var qrR = 0; qrR < pQr.size; qrR++) {
           for (var qrC = 0; qrC < pQr.size; qrC++) {
@@ -17391,29 +17542,37 @@ function downloadKtplPoPdf(po) {
           }
         }
         doc.setFontSize(7);
-        doc.text('PO QR Verify (KTPL Portal)', qX + qrBox / 2, qY + qrBox + 9, { align: 'center' });
+        doc.text('PO QR Verify (KTPL Portal)', qX + qrBox / 2, qY + qrBox + 10, { align: 'center' });
         if (po.gsn) {
           doc.setFontSize(6.5);
-          doc.text(String(po.gsn), qX + qrBox / 2, qY + qrBox + 17, { align: 'center' });
+          doc.text(String(po.gsn), qX + qrBox / 2, qY + qrBox + 18, { align: 'center' });
         }
         doc.setFontSize(9);
       } catch (ePdfQr) {}
     }
-    y += tc.length * 13 + 34;
+    y += tc.length * 13 + 38;
 
     var sigs = [
-      ['Prepared', po.preparedName || po.preparedBy],
-      ['Checked', po.financeCheckedName || po.financeCheckedBy],
-      ['Approved', po.plantHeadApprovedName || po.plantHeadApprovedBy],
-      ['Authorized', po.directorAuthorizedName || po.directorAuthorizedBy]
+      resolvePoSignatureStageDisplay_(po, 'PREPARED'),
+      resolvePoSignatureStageDisplay_(po, 'CHECKED'),
+      resolvePoSignatureStageDisplay_(po, 'PLANT_HEAD'),
+      resolvePoSignatureStageDisplay_(po, 'DIRECTOR')
     ];
     var sw = w / 4;
-    sigs.forEach(function(s, si) {
+    sigs.forEach(function(st, si) {
       var sx = m + si * sw + sw / 2;
       doc.setFont('helvetica', 'bold');
-      doc.text(s[0], sx, y, { align: 'center' });
+      doc.setFontSize(8.5);
+      doc.text(st.header, sx, y, { align: 'center' });
       doc.setFont('helvetica', 'normal');
-      doc.text('(' + (s[1] || 'Pending') + ')', sx, y + 12, { align: 'center' });
+      doc.setFontSize(8);
+      if (st.completed) {
+        doc.text(st.name, sx, y + 12, { align: 'center', maxWidth: sw - 8 });
+        doc.text(st.actionRole, sx, y + 22, { align: 'center', maxWidth: sw - 8 });
+        if (st.date) doc.text(st.date, sx, y + 32, { align: 'center' });
+      } else {
+        doc.text('(Pending)', sx, y + 12, { align: 'center' });
+      }
     });
 
     var fname = (po.poNumber || 'PO_Draft').replace(/[^A-Za-z0-9_-]/g, '_') + '.pdf';

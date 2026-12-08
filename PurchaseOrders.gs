@@ -401,7 +401,8 @@ var PURCHASE_ORDER_HEADERS = [
   'GST_Mode', 'GST_Amount', 'Additional_Charges', 'Additional_Charges_Note',
   'Final_Payable_Amount', 'Revision_No', 'Last_Amendment_Reason',
   'Last_Amended_By', 'Last_Amended_At', 'Amendment_History_JSON', 'GSN',
-  'Verification_Token', 'Supersedes_PO_ID', 'Superseded_By_PO_ID', 'Superseded_By_PO_Number', 'Superseded_By_GSN'
+  'Verification_Token', 'Supersedes_PO_ID', 'Superseded_By_PO_ID', 'Superseded_By_PO_Number', 'Superseded_By_GSN',
+  'Prepared_Role', 'Finance_Checked_Role', 'Plant_Head_Approved_Role', 'Director_Authorized_Role'
 ];
 
 var PURCHASE_ORDER_LINE_HEADERS = [
@@ -473,14 +474,79 @@ function computeIndianFiscalYearCode_(isoDate) {
 
 function getPoActorDisplayName_(userProfile) {
   if (!userProfile) return '';
-  if (purchaseTrim_(userProfile.displayName)) return purchaseTrim_(userProfile.displayName);
-  if (purchaseTrim_(userProfile.name)) return purchaseTrim_(userProfile.name);
-  var em = purchaseTrim_(userProfile.email);
-  if (!em) return '';
-  var local = em.split('@')[0] || em;
+  var explicitName = purchaseTrim_(userProfile.displayName) || purchaseTrim_(userProfile.name);
+  if (explicitName && explicitName.indexOf('@') === -1) return explicitName;
+  var sourceForName = explicitName || purchaseTrim_(userProfile.email);
+  if (!sourceForName) return '';
+  var local = sourceForName.split('@')[0] || sourceForName;
   return local.split(/[._-]+/).filter(Boolean).map(function(w) {
     return w.charAt(0).toUpperCase() + w.slice(1);
   }).join(' ');
+}
+
+/**
+ * Resolves the human-readable signer role strictly from the authenticated userProfile
+ * and the approval stage/action being executed (never from email strings or hardcoded names).
+ */
+function getPoActorRoleTitle_(userProfile, stageOpt) {
+  if (!userProfile || !userProfile.authenticated) return '';
+  var role = purchaseTrim_(userProfile.role).toUpperCase();
+  var div = purchaseTrim_(userProfile.division).toUpperCase();
+  var stage = purchaseTrim_(stageOpt).toUpperCase();
+  var isPurch = Boolean(userProfile.isPurchaseDesk === true);
+  if (role === 'BOARD') return 'Director';
+  if (role === 'CEO') return (stage === 'DIRECTORS') ? 'Director' : 'Director / CEO';
+  if (role === 'COO') return 'Plant Head';
+  if (role === 'DEPARTMENT_HEAD') {
+    if (div === 'FINANCE') return 'Finance Head';
+    if (isPurch || div === 'SUPPLY_CHAIN') return 'Purchase Head';
+    if (div && typeof DIVISIONS !== 'undefined' && DIVISIONS[div] && DIVISIONS[div].label) {
+      var cleanDivLabel = String(DIVISIONS[div].label).replace(/^\s*\d+\.\s*/, '').trim();
+      return cleanDivLabel + ' Head';
+    }
+    return 'Department Head';
+  }
+  return purchaseTrim_(userProfile.roleLabel) || role || '';
+}
+
+function isSafePublicKtplWebAppUrl_(url) {
+  var u = purchaseTrim_(url);
+  if (!u || u.indexOf('https://') !== 0) return false;
+  var lower = u.toLowerCase();
+  if (lower.indexOf('googleusercontent.com') !== -1 ||
+      lower.indexOf('drive.google.com') !== -1 ||
+      lower.indexOf('docs.google.com') !== -1 ||
+      lower.indexOf('localhost') !== -1 ||
+      lower.indexOf('127.0.0.1') !== -1) {
+    return false;
+  }
+  if (lower.indexOf('script.google.com') !== -1 && !/\/exec(?:\?|#|$)/i.test(u)) {
+    return false;
+  }
+  return true;
+}
+
+function resolvePublicKtplWebAppUrl_() {
+  var candidates = [];
+  try {
+    var propUrl = PropertiesService.getScriptProperties().getProperty(
+      (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.WEB_APP_PUBLIC_URL) ? PROP_KEYS.WEB_APP_PUBLIC_URL : 'WEB_APP_PUBLIC_URL'
+    );
+    if (propUrl) candidates.push(String(propUrl).split('?')[0].split('#')[0]);
+  } catch (ePropUrl) {}
+  try {
+    if (typeof ScriptApp !== 'undefined' && ScriptApp && typeof ScriptApp.getService === 'function') {
+      var svc = purchaseTrim_(ScriptApp.getService().getUrl() || '');
+      if (svc) candidates.push(svc.split('?')[0].split('#')[0]);
+    }
+  } catch (eSvc) {}
+  if (typeof KTPL_COMPANY_PROFILE !== 'undefined' && KTPL_COMPANY_PROFILE && KTPL_COMPANY_PROFILE.webAppUrl) {
+    candidates.push(String(KTPL_COMPANY_PROFILE.webAppUrl).split('?')[0].split('#')[0]);
+  }
+  for (var i = 0; i < candidates.length; i++) {
+    if (isSafePublicKtplWebAppUrl_(candidates[i])) return purchaseTrim_(candidates[i]);
+  }
+  return 'https://script.google.com/macros/s/AKfycbx-Ce4gxb9OQ8Cp65esVXv335OyJjQyJUTWC9iOKVRKnqgNZtyDl_95pi-IVAgAlImcvA/exec';
 }
 
 function allocateNextKtplPoNumber_(fiscalYear, existingOrders) {
@@ -837,17 +903,21 @@ function normalizePurchaseOrderRecord_(raw, externalLinesByPoId) {
     status: status,
     preparedBy: purchaseTrim_(raw.preparedBy || raw.Prepared_By),
     preparedName: purchaseTrim_(raw.preparedName || raw.Prepared_Name),
+    preparedRole: purchaseTrim_(raw.preparedRole || raw.Prepared_Role),
     preparedAt: purchaseTrim_(raw.preparedAt || raw.Prepared_At),
     financeCheckedBy: purchaseTrim_(raw.financeCheckedBy || raw.Finance_Checked_By),
     financeCheckedName: purchaseTrim_(raw.financeCheckedName || raw.Finance_Checked_Name),
+    financeCheckedRole: purchaseTrim_(raw.financeCheckedRole || raw.Finance_Checked_Role),
     financeCheckedAt: purchaseTrim_(raw.financeCheckedAt || raw.Finance_Checked_At),
     financeRemarks: purchaseTrim_(raw.financeRemarks || raw.Finance_Remarks),
     plantHeadApprovedBy: purchaseTrim_(raw.plantHeadApprovedBy || raw.Plant_Head_Approved_By),
     plantHeadApprovedName: purchaseTrim_(raw.plantHeadApprovedName || raw.Plant_Head_Approved_Name),
+    plantHeadApprovedRole: purchaseTrim_(raw.plantHeadApprovedRole || raw.Plant_Head_Approved_Role),
     plantHeadApprovedAt: purchaseTrim_(raw.plantHeadApprovedAt || raw.Plant_Head_Approved_At),
     plantHeadRemarks: purchaseTrim_(raw.plantHeadRemarks || raw.Plant_Head_Remarks),
     directorAuthorizedBy: purchaseTrim_(raw.directorAuthorizedBy || raw.Director_Authorized_By),
     directorAuthorizedName: purchaseTrim_(raw.directorAuthorizedName || raw.Director_Authorized_Name),
+    directorAuthorizedRole: purchaseTrim_(raw.directorAuthorizedRole || raw.Director_Authorized_Role),
     directorAuthorizedAt: purchaseTrim_(raw.directorAuthorizedAt || raw.Director_Authorized_At),
     directorRemarks: purchaseTrim_(raw.directorRemarks || raw.Director_Remarks),
     rejectedBy: purchaseTrim_(raw.rejectedBy || raw.Rejected_By),
@@ -905,7 +975,11 @@ function purchaseOrderToSheetRow_(po) {
     po.supersedesPoId || '',
     po.supersededByPoId || '',
     po.supersededByPoNumber || '',
-    po.supersededByGsn || ''
+    po.supersededByGsn || '',
+    po.preparedRole || '',
+    po.financeCheckedRole || '',
+    po.plantHeadApprovedRole || '',
+    po.directorAuthorizedRole || ''
   ];
 }
 
@@ -1082,6 +1156,7 @@ function checkPoProtectedPayloadTampering_(payload, userProfile, options) {
     (!purchaseTrim_(payload.poId) && purchaseTrim_(payload.gsn)) ||
     (!purchaseTrim_(payload.poId) && purchaseTrim_(payload.verificationToken)) ||
     Boolean(payload.supersededByPoId || payload.supersededByPoNumber || payload.supersededByGsn) ||
+    Boolean(payload.financeCheckedRole || payload.plantHeadApprovedRole || payload.directorAuthorizedRole) ||
     (payload.status && ['DRAFT', 'SUBMITTED'].indexOf(String(payload.status).toUpperCase()) === -1) ||
     (payload.createdBy && purchaseTrim_(payload.createdBy).toLowerCase() !== actorLower && !purchaseTrim_(payload.poId))
   );
@@ -1612,6 +1687,7 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     }
 
     var actorName = getPoActorDisplayName_(userProfile);
+    var actorRoleTitle = getPoActorRoleTitle_(userProfile, isAmendment ? 'AMENDMENT' : 'PREPARED');
     history.push(buildImmutablePoHistoryEntry_({
       revisionNo: nextRevisionNo,
       poNumberSnapshot: poNumber,
@@ -1693,18 +1769,22 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
       status: submitNow ? 'SUBMITTED' : 'DRAFT',
       preparedBy: userProfile.email,
       preparedName: actorName,
+      preparedRole: actorRoleTitle,
       preparedAt: nowIso,
       // Reset higher approvals when creating, re-saving after rejection, or re-approving an amended PO
       financeCheckedBy: '',
       financeCheckedName: '',
+      financeCheckedRole: '',
       financeCheckedAt: '',
       financeRemarks: '',
       plantHeadApprovedBy: '',
       plantHeadApprovedName: '',
+      plantHeadApprovedRole: '',
       plantHeadApprovedAt: '',
       plantHeadRemarks: '',
       directorAuthorizedBy: '',
       directorAuthorizedName: '',
+      directorAuthorizedRole: '',
       directorAuthorizedAt: '',
       directorRemarks: '',
       approvalHistory: history,
@@ -1879,6 +1959,7 @@ function transitionPurchaseOrderForUser(userProfile, payload) {
       }
       updated.preparedBy = userProfile.email;
       updated.preparedName = actorName;
+      updated.preparedRole = getPoActorRoleTitle_(userProfile, 'PREPARED');
       updated.preparedAt = nowIso;
       if (!updated.poNumber || updated.poNumber.indexOf('DRAFT-') === 0) {
         updated.poNumber = 'SUB-' + updated.poId;
@@ -1886,14 +1967,17 @@ function transitionPurchaseOrderForUser(userProfile, payload) {
       }
       updated.financeCheckedBy = '';
       updated.financeCheckedName = '';
+      updated.financeCheckedRole = '';
       updated.financeCheckedAt = '';
       updated.financeRemarks = '';
       updated.plantHeadApprovedBy = '';
       updated.plantHeadApprovedName = '';
+      updated.plantHeadApprovedRole = '';
       updated.plantHeadApprovedAt = '';
       updated.plantHeadRemarks = '';
       updated.directorAuthorizedBy = '';
       updated.directorAuthorizedName = '';
+      updated.directorAuthorizedRole = '';
       updated.directorAuthorizedAt = '';
       updated.directorRemarks = '';
       stageLabel = 'PREPARED';
@@ -1907,6 +1991,7 @@ function transitionPurchaseOrderForUser(userProfile, payload) {
       if (targetStatus === 'FINANCE_APPROVED') {
         updated.financeCheckedBy = userProfile.email;
         updated.financeCheckedName = actorName;
+        updated.financeCheckedRole = getPoActorRoleTitle_(userProfile, 'FINANCE');
         updated.financeCheckedAt = nowIso;
       }
       if (remarks) updated.financeRemarks = remarks;
@@ -1921,6 +2006,7 @@ function transitionPurchaseOrderForUser(userProfile, payload) {
       if (targetStatus === 'PLANT_HEAD_APPROVED') {
         updated.plantHeadApprovedBy = userProfile.email;
         updated.plantHeadApprovedName = actorName;
+        updated.plantHeadApprovedRole = getPoActorRoleTitle_(userProfile, 'PLANT_HEAD');
         updated.plantHeadApprovedAt = nowIso;
       }
       if (remarks) updated.plantHeadRemarks = remarks;
@@ -1941,6 +2027,7 @@ function transitionPurchaseOrderForUser(userProfile, payload) {
         // Directors' final approval grants AUTHORIZED signature & moves straight to ISSUED with official KTPL/PUR numbering
         updated.directorAuthorizedBy = userProfile.email;
         updated.directorAuthorizedName = actorName;
+        updated.directorAuthorizedRole = getPoActorRoleTitle_(userProfile, 'DIRECTORS');
         updated.directorAuthorizedAt = nowIso;
         if (remarks) updated.directorRemarks = remarks;
 
@@ -2168,12 +2255,7 @@ function getPurchaseOrdersWorkspaceData(userProfile) {
     };
   });
 
-  var svcUrl = '';
-  try {
-    if (typeof ScriptApp !== 'undefined' && ScriptApp && typeof ScriptApp.getService === 'function') {
-      svcUrl = purchaseTrim_(ScriptApp.getService().getUrl() || '');
-    }
-  } catch (eSvcUrl) {}
+  var svcUrl = resolvePublicKtplWebAppUrl_();
 
   return {
     ok: true,
@@ -2753,14 +2835,19 @@ function buildPublicPoInvalidResponse_() {
       gsn: '',
       poNumber: '',
       supplierName: '',
+      supplierGstin: '',
       poDate: '',
+      deliveryDestination: '',
       currentStatus: 'INVALID_OR_NOT_FOUND',
       revisionNo: 0,
+      isCurrentValidRevision: false,
+      revisionLabel: '',
       isAmended: false,
+      items: [],
       supersededByPoNumber: '',
       supersededByGsn: '',
       message: 'Record not found or invalid verification link. Confirm the printed GSN and QR code directly with KTPL Purchase Desk.',
-      disclaimer: 'Verifies Purchase Order records issued by Karthigeya Toolroom Pvt. Ltd. (KTPL) only. It does not verify supplier GSTIN against government records.'
+      disclaimer: 'KTPL Internal PO-Record Verification — confirms only Purchase Order records issued by Karthigeya Toolroom Pvt. Ltd. (KTPL). This check does not verify supplier GSTIN with any government service.'
     }
   };
 }
@@ -2853,6 +2940,25 @@ function verifyPublicPurchaseOrderQr(gsnInput, tokenInput, revInput) {
     msg = 'This Purchase Order is in internal workflow (' + matched.status + ') and has not yet been authorized for final issuance.';
   }
 
+  var isCurrentValidRev = Boolean(
+    verResult === 'Valid' &&
+    (matched.status === 'ISSUED' || matched.status === 'APPROVED') &&
+    (scannedRev === null || scannedRev === curRev)
+  );
+  var revLabel = 'Rev ' + curRev + (
+    isCurrentValidRev ? ' (Current Valid Revision)'
+      : (verResult === 'Superseded' ? (' (Superseded' + (scannedRev !== null && scannedRev < curRev ? (': Scanned Rev ' + scannedRev + ', Current Rev ' + curRev) : '') + ')')
+        : (verResult === 'Cancelled' ? ' (Cancelled)' : ' (Not Active / Finalized)'))
+  );
+  var publicItems = (matched.lines || []).map(function(l, idx) {
+    return {
+      lineNo: l.lineNo || (idx + 1),
+      description: l.description || '',
+      quantity: Number(l.poQty) || 0,
+      uom: l.uom || "No's"
+    };
+  });
+
   return {
     ok: true,
     data: {
@@ -2861,14 +2967,19 @@ function verifyPublicPurchaseOrderQr(gsnInput, tokenInput, revInput) {
       gsn: matched.gsn || '',
       poNumber: matched.poNumber || '',
       supplierName: matched.supplierLegalName || matched.supplierName || '',
+      supplierGstin: purchaseTrim_(matched.supplierGstin).toUpperCase(),
       poDate: matched.poDate || '',
+      deliveryDestination: matched.shipTo || ((typeof KTPL_COMPANY_PROFILE !== 'undefined' && KTPL_COMPANY_PROFILE.shipTo) ? KTPL_COMPANY_PROFILE.shipTo : 'Karthigeya Tool Room'),
       currentStatus: matched.status || '',
       revisionNo: curRev,
+      isCurrentValidRevision: isCurrentValidRev,
+      revisionLabel: revLabel,
       isAmended: isAmended,
+      items: publicItems,
       supersededByPoNumber: supByNo,
       supersededByGsn: supByGsn,
       message: msg,
-      disclaimer: 'Verifies Purchase Order records issued by Karthigeya Toolroom Pvt. Ltd. (KTPL) only. It does not verify supplier GSTIN against government records.'
+      disclaimer: 'KTPL Internal PO-Record Verification — confirms only Purchase Order records issued by Karthigeya Toolroom Pvt. Ltd. (KTPL). This check does not verify supplier GSTIN with any government service.'
     }
   };
 }

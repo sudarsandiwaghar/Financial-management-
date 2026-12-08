@@ -5408,6 +5408,55 @@
     line-height: 1.45;
     color: #475569;
   }
+  .public-po-rev-pill {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    margin-left: 6px;
+  }
+  .public-po-rev-pill.is-current {
+    background: #ecfdf5;
+    color: #166534;
+    border: 1px solid #86efac;
+  }
+  .public-po-rev-pill.is-stale {
+    background: #fffbeb;
+    color: #92400e;
+    border: 1px solid #fcd34d;
+  }
+  .public-po-verify-items-wrap {
+    margin-top: 16px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow-x: auto;
+    background: var(--white);
+  }
+  .public-po-verify-items-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+  .public-po-verify-items-table th {
+    background: #f8fafc;
+    color: var(--slate);
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+  }
+  .public-po-verify-items-table td {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line);
+    color: var(--ink);
+    vertical-align: top;
+  }
+  .public-po-verify-items-table tr:last-child td {
+    border-bottom: none;
+  }
   .public-po-verify-foot {
     display: flex;
     justify-content: space-between;
