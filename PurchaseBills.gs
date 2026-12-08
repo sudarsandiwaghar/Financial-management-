@@ -328,7 +328,12 @@ function sanitizePurchaseBillForDeskUser_(b) {
     supplierAddress: b.supplierAddress || '',
     buyerDepartment: b.buyerDepartment || b.department || '',
     paymentTermLabel: b.paymentTermLabel || '',
-    creditPeriodDays: b.creditPeriodDays || 0,
+    creditPeriodDays: b.poCreditDaysMissing ? 0 : (b.creditPeriodDays || 0),
+    creditDays: b.poCreditDaysMissing ? null : ((b.creditDays !== undefined && b.creditDays !== null && String(b.creditDays).trim() !== '') ? Number(b.creditDays) : (b.creditPeriodDays > 0 ? Number(b.creditPeriodDays) : null)),
+    poCreditDays: b.poCreditDays !== undefined ? b.poCreditDays : null,
+    poCreditDaysMissing: Boolean(b.poCreditDaysMissing),
+    poCreditDaysSource: b.poCreditDaysSource || '',
+    dueDateBasisMissing: Boolean(b.dueDateBasisMissing),
     grnNumber: b.grnNumber || '',
     grnId: b.grnId || '',
     supplierGstNumber: b.supplierGstNumber || '',
@@ -926,7 +931,19 @@ function normalizeBillLifecycleFields_(b) {
   b.purchaseDate = parsePurchaseDateIso_(b.purchaseDate);
   b.invoiceReceivedDate = parsePurchaseDateIso_(b.invoiceReceivedDate || b.financeDate);
   b.financeDate = parsePurchaseDateIso_(b.financeDate || b.invoiceReceivedDate);
-  b.creditPeriodDays = parsePurchaseCreditPeriodDays_(b.creditPeriodDays, b.paymentTermLabel, b.porterCycleDaysApplied);
+  var rawCdField = (b.creditDays !== undefined && b.creditDays !== null && String(b.creditDays).trim() !== '')
+    ? b.creditDays
+    : b.creditPeriodDays;
+  var hasExplicitCdVal = (rawCdField !== undefined && rawCdField !== null && String(rawCdField).trim() !== '' && /^\d+$/.test(String(rawCdField).trim()));
+  if (b.poCreditDaysMissing) {
+    b.creditPeriodDays = 0;
+    b.creditDays = null;
+  } else {
+    b.creditPeriodDays = parsePurchaseCreditPeriodDays_(rawCdField, b.paymentTermLabel, b.porterCycleDaysApplied);
+    b.creditDays = (hasExplicitCdVal || b.creditPeriodDays > 0 || b.poSourceType === 'KTPL_PO')
+      ? b.creditPeriodDays
+      : null;
+  }
   b.dueDateSource = purchaseTrim_(b.dueDateSource);
   b.poId = purchaseTrim_(b.poId);
   b.supplierAddress = purchaseTrim_(b.supplierAddress);
@@ -1108,7 +1125,17 @@ function loadAllPurchaseBills_() {
       purchaseDate: parsePurchaseDateIso_(r.Purchase_Date),
       invoiceReceivedDate: parsePurchaseDateIso_(r.Invoice_Received_Date || r.Finance_Date),
       financeDate: parsePurchaseDateIso_(r.Finance_Date || r.Invoice_Received_Date),
-      creditPeriodDays: parsePurchaseCreditPeriodDays_(r.Credit_Period_Days, r.Payment_Term_Label || '', r.Porter_Cycle_Days_Applied),
+      creditPeriodDays: parsePurchaseCreditPeriodDays_(r.Credit_Period_Days !== '' && r.Credit_Period_Days !== undefined ? r.Credit_Period_Days : r.Credit_Days, r.Payment_Term_Label || '', r.Porter_Cycle_Days_Applied),
+      creditDays: (function() {
+        var rawSheetCd = (r.Credit_Period_Days !== undefined && r.Credit_Period_Days !== null && String(r.Credit_Period_Days).trim() !== '')
+          ? r.Credit_Period_Days
+          : r.Credit_Days;
+        if (rawSheetCd !== undefined && rawSheetCd !== null && String(rawSheetCd).trim() !== '' && /^\d+$/.test(String(rawSheetCd).trim())) {
+          return parseInt(String(rawSheetCd).trim(), 10);
+        }
+        var fromTerm = parsePurchaseCreditPeriodDays_('', r.Payment_Term_Label || '', r.Porter_Cycle_Days_Applied);
+        return fromTerm > 0 ? fromTerm : null;
+      })(),
       dueDateSource: purchaseTrim_(r.Due_Date_Source),
       poId: purchaseTrim_(r.PO_ID),
       supplierAddress: purchaseTrim_(r.Supplier_Address),
@@ -2456,9 +2483,11 @@ function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectB
       clone.poCreditDays = poMeta.creditDaysMissing ? null : poMeta.creditDays;
       clone.poCreditDaysSource = 'KTPL_PO:' + (poMeta.poRef || clone.poRef);
       if (clone.poCreditDaysMissing) {
+        clone.creditDays = null;
         clone.dueDateBasisMissing = !parsePurchaseDateIso_(clone.creditDueDate || clone.dueDate);
       } else {
         clone.creditPeriodDays = Number(poMeta.creditDays);
+        clone.creditDays = Number(poMeta.creditDays);
         if (!clone.paymentTermLabel && poMeta.paymentTerms) clone.paymentTermLabel = poMeta.paymentTerms;
         if (clone.poCreditDays > 0 && !parsePurchaseDateIso_(clone.invoiceReceivedDate || clone.financeDate) && !parsePurchaseDateIso_(clone.creditDueDate || clone.dueDate)) {
           clone.dueDateBasisMissing = true;
@@ -3285,9 +3314,22 @@ function savePurchaseBillForUser(userProfile, payload) {
       ? Number(linkedKtplPo.creditDays)
       : null;
     var poCreditDaysSource = linkedKtplPo ? ('KTPL_PO:' + (linkedKtplPo.poRef || linkedKtplPo.poId)) : '';
+    var reqBillCreditInput = (payload.creditDays !== undefined && payload.creditDays !== null && String(payload.creditDays).trim() !== '')
+      ? payload.creditDays
+      : payload.creditPeriodDays;
+    var hasExplicitNonPoCreditInput = (reqBillCreditInput !== undefined && reqBillCreditInput !== null && String(reqBillCreditInput).trim() !== '');
+    if (!linkedKtplPo && hasExplicitNonPoCreditInput) {
+      var trimmedBillCd = String(reqBillCreditInput).trim();
+      if (!/^\d+$/.test(trimmedBillCd) || Number(trimmedBillCd) < 0 || Number(trimmedBillCd) > 3650) {
+        return errorResponse('INVALID_INPUT', 'Credit Days must be a non-negative whole number between 0 and 3650.');
+      }
+    }
     var creditPeriodDays = linkedKtplPo
       ? (poCreditDays !== null ? poCreditDays : 0)
-      : parsePurchaseCreditPeriodDays_(payload.creditPeriodDays, paymentTermLabelInput, (matchedCatalogSup && matchedCatalogSup.creditDays) ? matchedCatalogSup.creditDays : 0);
+      : parsePurchaseCreditPeriodDays_(reqBillCreditInput, paymentTermLabelInput, (matchedCatalogSup && matchedCatalogSup.creditDays) ? matchedCatalogSup.creditDays : 0);
+    var billCreditDaysConfigured = linkedKtplPo
+      ? !poCreditDaysMissing
+      : (hasExplicitNonPoCreditInput || creditPeriodDays > 0 || Boolean(matchedCatalogSup && matchedCatalogSup.creditDaysConfigured !== false && matchedCatalogSup.creditDays !== null && matchedCatalogSup.creditDays !== undefined));
     var buyerDepartment = (linkedKtplPo && linkedKtplPo.department)
       ? linkedKtplPo.department
       : (validatePurchaseDepartmentKey_(payload.buyerDepartment) || department);
@@ -3684,6 +3726,7 @@ function savePurchaseBillForUser(userProfile, payload) {
       dueDate: dueDate,
       dueDateSource: dueDateSource,
       creditPeriodDays: poCreditDaysMissing ? 0 : creditPeriodDays,
+      creditDays: poCreditDaysMissing ? null : ((billCreditDaysConfigured || porterCycleDaysApplied > 0) ? creditPeriodDays : null),
       porterCycleDaysApplied: porterCycleDaysApplied,
       settlementMode: settlementMode,
       creditSettlementRef: creditSettlementRef,
@@ -5529,11 +5572,14 @@ function buildPurchaseBillsCsvForUser(userProfile) {
       'Supplier_GST_Number', 'GST_Certificate_URL', 'MSME_Certificate_URL',
       'PO_Ref', 'Mould_No', 'PR_ID', 'Purchase_Date', 'Finance_Date', 'Due_Date',
       'Currency', 'Base_Amount', 'Tax_Amount', 'Total_Amount',
-      'Approval_Status', 'Review_Status'
+      'Credit_Days', 'Approval_Status', 'Review_Status'
     ].map(esc).join(',')];
 
     for (var di = 0; di < deskBills.length; di++) {
       var db = deskBills[di];
+      var dbCredOut = db.poCreditDaysMissing
+        ? 'MISSING'
+        : ((db.creditDays !== null && db.creditDays !== undefined) ? db.creditDays : (db.creditPeriodDays > 0 ? db.creditPeriodDays : ''));
       deskLines.push([
         db.billNumber, db.customerName || '', db.billMode, db.category, db.department, db.supplierName,
         db.supplierGstNumber || '',
@@ -5541,7 +5587,7 @@ function buildPurchaseBillsCsvForUser(userProfile) {
         db.msmeCertificateFileId ? ('[Protected Drive File: ' + db.msmeCertificateFileId + ']') : '',
         db.poRef || '', db.mouldNo || '', db.prId || '', db.purchaseDate || '', db.financeDate || '', db.dueDate || '',
         db.currency || 'INR', db.baseAmount || 0, db.taxAmount || 0, db.totalAmount || 0,
-        db.approvalStatus || '', db.reviewStatus || 'VERIFIED'
+        dbCredOut, db.approvalStatus || '', db.reviewStatus || 'VERIFIED'
       ].map(esc).join(','));
     }
 
@@ -5591,7 +5637,8 @@ function buildPurchaseBillsCsvForUser(userProfile) {
       b.msmeCertificateFileId ? ('[Protected Drive File: ' + b.msmeCertificateFileId + ']') : '',
       b.poRef, b.mouldNo || '', b.prId, b.purchaseDate || '', b.financeDate || '', b.creditDueDate || b.dueDate || '',
       b.currency, b.baseAmount, b.taxAmount, b.totalAmount, b.paidAmount, b.balanceDue,
-      b.approvalStatus, b.paymentStatus, b.supplierBillStatus || 'Open', b.creditPeriodDays || '',
+      b.approvalStatus, b.paymentStatus, b.supplierBillStatus || 'Open',
+      b.poCreditDaysMissing ? 'MISSING' : ((b.creditDays !== null && b.creditDays !== undefined) ? b.creditDays : (b.creditPeriodDays > 0 ? b.creditPeriodDays : '')),
       b.reviewStatus || 'VERIFIED', b.settlementMode, b.creditTransferBankRef || b.creditSettlementRef || '',
       b.varianceApproved ? 'YES' : 'NO'
     ].map(esc).join(','));
@@ -6323,7 +6370,12 @@ function normalizeImportedBillPayload_(rawObj, catalogs, policy) {
   out.purchaseDate = parsePurchaseDateIso_(out.purchaseDate);
   out.financeDate = parsePurchaseDateIso_(out.financeDate);
   out.dueDate = parsePurchaseDateIso_(out.dueDate);
-  out.creditPeriodDays = parsePurchaseCreditPeriodDays_(out.creditPeriodDays, out.creditPeriodDays, 0);
+  var rawImpCd = (out.creditDays !== undefined && out.creditDays !== null && String(out.creditDays).trim() !== '')
+    ? out.creditDays
+    : out.creditPeriodDays;
+  var hasImpCd = (rawImpCd !== undefined && rawImpCd !== null && String(rawImpCd).trim() !== '' && /^\d+$/.test(String(rawImpCd).trim()));
+  out.creditPeriodDays = parsePurchaseCreditPeriodDays_(rawImpCd, rawImpCd, 0);
+  out.creditDays = (hasImpCd || out.creditPeriodDays > 0) ? out.creditPeriodDays : null;
 
   if (!out.dueDate && out.creditPeriodDays > 0 && out.financeDate) {
     out.dueDate = addDaysIso_(out.financeDate, out.creditPeriodDays);
@@ -6361,6 +6413,7 @@ function normalizeImportedBillPayload_(rawObj, catalogs, policy) {
         out.poCreditDaysMissing = true;
       } else if (poMatch.creditDays !== null && poMatch.creditDays !== undefined) {
         out.creditPeriodDays = Number(poMatch.creditDays);
+        out.creditDays = Number(poMatch.creditDays);
         if (!out.dueDate && out.creditPeriodDays > 0 && out.financeDate) {
           out.dueDate = addDaysIso_(out.financeDate, out.creditPeriodDays);
           out.dueDateSource = 'FINANCE_RECEIPT_CREDIT';

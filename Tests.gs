@@ -6990,23 +6990,55 @@ function runPhase3Module4BillIntegrationTests(options) {
     var missingBasisFinBlock = missingBasisRes.ok
       ? approveOrRejectPurchaseBillForUser(finUser, missingBasisRes.data.billId, 'FINANCE_VERIFY', 'Should block missing due-date basis')
       : { ok: true };
-    record('7. Real PO selector excludes SCPS_3/PRJ-* samples, rejects non-PO refs, enforces PO Credit Days traceability & flags missing due-date basis',
+    var nonPoNegCdErr = savePurchaseBillForUser(finUser, {
+      billMode: 'NON_PO',
+      category: 'COMPONENT_SERVICE',
+      department: 'PRODUCTION',
+      supplierName: 'Local Grinder Co',
+      billNumber: 'INV-NEG-CD',
+      financeDate: '2026-12-12',
+      nonPoReason: 'Maintenance',
+      creditDays: -3,
+      baseAmount: 1500
+    });
+    var nonPoExplicitCdRes = savePurchaseBillForUser(finUser, {
+      billMode: 'NON_PO',
+      category: 'COMPONENT_SERVICE',
+      department: 'PRODUCTION',
+      supplierName: 'Local Grinder Co',
+      billNumber: 'INV-EXP-CD45',
+      financeDate: '2026-12-12',
+      nonPoReason: 'Maintenance',
+      creditDays: 45,
+      baseAmount: 2000
+    });
+    var prodDeskUser = { authenticated: true, email: 'prod.m4cd@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isPurchaseDesk: true, isAdmin: false };
+    var deskCsvRes = buildPurchaseBillsCsvForUser(prodDeskUser);
+    var deskCsvHdr = (deskCsvRes.ok && deskCsvRes.data && deskCsvRes.data.csvContent) ? deskCsvRes.data.csvContent.split('\n')[0] : '';
+    record('7. Real PO selector excludes SCPS_3/PRJ-* samples, enforces Credit Days attribute & traceability, rejects invalid Non-PO Credit Days & flags missing due-date basis',
       Boolean(allRealKtplPos &&
         fakePoErr && !fakePoErr.ok && fakePoErr.error.code === 'PO_NOT_FOUND' &&
         prjAsPoErr && !prjAsPoErr.ok && prjAsPoErr.error.code === 'INVALID_PO_LINK' &&
         scpsSampleErr && !scpsSampleErr.ok && scpsSampleErr.error.code === 'PO_NOT_FOUND' &&
         overrideCreditRes && overrideCreditRes.ok &&
         overrideCreditRes.data.creditPeriodDays === 120 &&
+        overrideCreditRes.data.creditDays === 120 &&
         overrideCreditRes.data.poCreditDaysSource === ('KTPL_PO:' + po.poNumber) &&
         missingBasisRes && missingBasisRes.ok &&
         missingBasisRes.data.dueDate === '' &&
         missingBasisRes.data.dueDateBasisMissing === true &&
         missingBasisRes.data.approvalStatus === 'Document Review' &&
-        missingBasisFinBlock && !missingBasisFinBlock.ok),
+        missingBasisFinBlock && !missingBasisFinBlock.ok &&
+        nonPoNegCdErr && !nonPoNegCdErr.ok && nonPoNegCdErr.error.code === 'INVALID_INPUT' &&
+        nonPoExplicitCdRes && nonPoExplicitCdRes.ok &&
+        nonPoExplicitCdRes.data.creditDays === 45 &&
+        nonPoExplicitCdRes.data.dueDate === '2027-01-26' &&
+        deskCsvRes.ok && deskCsvHdr.indexOf('"Credit_Days"') !== -1),
       'AllReal=' + allRealKtplPos +
         ', Fake=' + (fakePoErr && fakePoErr.error && fakePoErr.error.code) +
         ', Prj=' + (prjAsPoErr && prjAsPoErr.error && prjAsPoErr.error.code) +
-        ', TraceDays=' + (overrideCreditRes && overrideCreditRes.data && overrideCreditRes.data.creditPeriodDays) +
+        ', TraceDays=' + (overrideCreditRes && overrideCreditRes.data && overrideCreditRes.data.creditDays) +
+        ', NonPoCd=' + (nonPoExplicitCdRes && nonPoExplicitCdRes.data && nonPoExplicitCdRes.data.creditDays) +
         ', NoBasisStatus=' + (missingBasisRes && missingBasisRes.data && missingBasisRes.data.approvalStatus) +
         ', FinBlock=' + (missingBasisFinBlock && missingBasisFinBlock.error && missingBasisFinBlock.error.code));
   } finally {

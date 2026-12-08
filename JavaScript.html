@@ -11197,6 +11197,17 @@ function setPurchaseBillsTab(tabKey) {
   if (PurchaseBillsState.data) renderPurchaseBillsWorkspaceView(PurchaseBillsState.data);
 }
 
+function resolvePbBillCreditDays_(b) {
+  if (!b || b.poCreditDaysMissing) return null;
+  if (b.creditDays !== null && b.creditDays !== undefined && String(b.creditDays).trim() !== '' && isFinite(Number(b.creditDays))) {
+    return parseInt(b.creditDays, 10);
+  }
+  var n = parseInt(b.creditPeriodDays || 0, 10);
+  if (isFinite(n) && n > 0) return n;
+  if (b.poSourceType === 'KTPL_PO' && b.creditPeriodDays === 0) return 0;
+  return null;
+}
+
 function applyPurchaseBillsFilters(bills, f) {
   bills = Array.isArray(bills) ? bills : [];
   f = f || PurchaseBillsState.billFilters;
@@ -11215,7 +11226,7 @@ function applyPurchaseBillsFilters(bills, f) {
     var paySt = b.paymentStatus || 'Unpaid';
     var supBillSt = b.supplierBillStatus || (paySt === 'Paid' && (Number(b.balanceDue) || 0) <= 0.005 ? 'Closed' : ((Number(b.paidAmount) || 0) > 0 ? 'Partially Paid' : 'Open'));
     var effDue = b.creditDueDate || b.dueDate || '';
-    var credDays = parseInt(b.creditPeriodDays || 0, 10) || 0;
+    var credDays = resolvePbBillCreditDays_(b);
 
     if (f.customer && f.customer !== 'ALL' && (b.customerName || '') !== f.customer) return false;
     if (f.department && f.department !== 'ALL' && b.department !== f.department) return false;
@@ -11282,8 +11293,8 @@ function applyPurchaseBillsFilters(bills, f) {
     if (f.supplierBillStatus && f.supplierBillStatus !== 'ALL' && supBillSt !== f.supplierBillStatus) return false;
     if (f.creditTerms && f.creditTerms !== 'ALL') {
       if (f.creditTerms === 'NONE') {
-        if (credDays > 0 || b.paymentTermLabel) return false;
-      } else if (String(credDays) !== String(f.creditTerms)) {
+        if (credDays !== null) return false;
+      } else if (credDays === null || String(credDays) !== String(f.creditTerms)) {
         return false;
       }
     }
@@ -11295,7 +11306,8 @@ function applyPurchaseBillsFilters(bills, f) {
         b.supplierName, b.supplierGstNumber,
         b.poRef, b.mouldNo, b.projectName, b.prId, b.nonPoReason, b.purchaseDate, b.financeDate, effDue,
         b.reviewStatus, appSt, paySt, supBillSt,
-        credDays ? (credDays + ' days') : '', b.paymentTermLabel
+        credDays !== null ? (credDays + ' days ' + credDays + 'd') : (b.poCreditDaysMissing ? 'missing credit days' : ''),
+        b.paymentTermLabel
       ].join(' ').toLowerCase();
       if (hay.indexOf(q) === -1) return false;
     }
@@ -11388,7 +11400,7 @@ function renderPurchaseBillsTableHtml_(rows, opts) {
   var deptLabelMap = opts.deptLabelMap || {};
   var tableId = opts.tableId || (isDemoTable ? 'pb-demo-register-table' : 'pb-register-table');
   var html = '<div class="util-table-wrap"><table class="util-table" id="' + escapeHtml(tableId) + '"><thead><tr>';
-  html += '  <th>Bill Number</th><th>Customer Name</th><th>Mode / Category</th><th>Department</th><th>Supplier Name</th><th>Supplier GST Number &amp; GST Certificate</th><th>MSME Certificate</th><th>PO / PR Link</th><th>Mould Number</th><th>Bill Dates</th><th style="text-align:right;">Total / Balance Due</th><th>Approval / Payment</th><th>Supplier Bill Status / Credit Terms</th><th>Review Status</th><th style="text-align:right;">Action</th>';
+  html += '  <th>Bill Number</th><th>Customer Name</th><th>Mode / Category</th><th>Department</th><th>Supplier Name</th><th>Supplier GST Number &amp; GST Certificate</th><th>MSME Certificate</th><th>PO / PR Link</th><th>Mould Number</th><th>Bill Dates</th><th style="text-align:right;">Total / Balance Due</th><th>Approval / Payment</th><th>Supplier Bill Status</th><th>Credit Days</th><th>Review Status</th><th style="text-align:right;">Action</th>';
   html += '</tr></thead><tbody>';
   (rows || []).forEach(function(b) {
     var isDemo = Boolean(isDemoTable || b.isDemoRecord || String(b.billId || '').indexOf('DEMO-') === 0);
@@ -11398,8 +11410,7 @@ function renderPurchaseBillsTableHtml_(rows, opts) {
     var paySt = b.paymentStatus || 'Unpaid';
     var isLocked = isDemo || (appSt === 'Approved / Cleared' || appSt === 'Reversed' || appSt === 'Rejected' || b.recordState === 'LOCKED_APPROVED' || b.recordState === 'LOCKED_PAID' || b.recordState === 'REVERSED' || paySt === 'Paid' || paySt === 'Partially Paid');
     var supBillSt = b.supplierBillStatus || (paySt === 'Paid' && (Number(b.balanceDue) || 0) <= 0.005 ? 'Closed' : ((Number(b.paidAmount) || 0) > 0 ? 'Partially Paid' : 'Open'));
-    var credDays = parseInt(b.creditPeriodDays || 0, 10) || 0;
-    var credLabel = credDays > 0 ? (credDays + ' days') : (b.paymentTermLabel || '—');
+    var credDays = resolvePbBillCreditDays_(b);
     var effDue = b.creditDueDate || b.dueDate || '';
     var deptName = deptLabelMap[b.department] || b.department || (b.departmentOcrCandidate ? ('Confirm "' + b.departmentOcrCandidate + '"') : 'Pending Confirmation');
     var custName = String(b.customerName || '').trim();
@@ -11503,9 +11514,16 @@ function renderPurchaseBillsTableHtml_(rows, opts) {
     html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + formatInr(b.totalAmount) + '<br><span style="font-size:11px;color:' + (b.balanceDue > 0 ? '#b91c1c' : 'var(--success)') + ';">Bal: ' + formatInr(b.balanceDue) + '</span>' + (b.reverseChargeTaxAmount > 0 ? ('<br><span style="font-size:10.5px;color:var(--slate);">RCM Tax: ' + formatInr(b.reverseChargeTaxAmount) + '</span>') : '') + '</td>';
     // 12. Approval / Payment
     html += '  <td><span class="bom-status-pill ' + getPurchaseApprovalPillClass(appSt) + '">' + escapeHtml(appSt) + '</span><br><span class="bom-status-pill ' + getPurchaseBillStatusPillClass(b) + '" style="margin-top:3px;">Pay: ' + escapeHtml(b.isOverdue ? (paySt + ' (OVERDUE)') : paySt) + '</span></td>';
-    // 13. Supplier Bill Status / Credit Terms
-    html += '  <td style="font-size:11px;"><span class="bom-status-pill ' + getSupplierBillStatePillClass(supBillSt) + '">' + escapeHtml(supBillSt) + '</span><br><span style="color:var(--slate);">Terms: ' + escapeHtml(credLabel) + '</span></td>';
-    // 14. Review Status
+    // 13. Supplier Bill Status
+    html += '  <td style="font-size:11px;"><span class="bom-status-pill ' + getSupplierBillStatePillClass(supBillSt) + '">' + escapeHtml(supBillSt) + '</span>' + (b.paymentTermLabel ? ('<br><span style="color:var(--slate);font-size:10px;">' + escapeHtml(b.paymentTermLabel) + '</span>') : '') + '</td>';
+    // 14. Credit Days (dedicated attribute column)
+    var credCellHtml = b.poCreditDaysMissing
+      ? '<span class="bom-status-pill bom-pill-review">Missing</span>'
+      : (credDays !== null
+          ? ('<strong>' + escapeHtml(credDays + ' days') + '</strong>' + (credDays === 0 ? '<br><span style="color:var(--slate);font-size:10px;">Immediate</span>' : '') + (b.poSourceType === 'KTPL_PO' ? '<br><span style="color:var(--slate);font-size:10px;">From PO</span>' : ''))
+          : '<span style="color:var(--slate);">—</span>');
+    html += '  <td style="font-size:11px;white-space:nowrap;">' + credCellHtml + '</td>';
+    // 15. Review Status
     html += '  <td>' + renderPurchaseBillReviewBadgeHtml(b) + '</td>';
     // Row-level Review action control (not a 15th attribute)
     html += '  <td style="text-align:right;white-space:nowrap;"><button type="button" class="button button-primary button-sm" style="padding:4px 10px;font-size:11px;" ' + ktplDataActionAttrs('open-pb-detail', b.billId, isDemo ? '1' : '0') + '>Review</button></td>';
@@ -11549,10 +11567,11 @@ function renderPurchaseBillsWorkspaceView(data) {
     if (b && b.supplierName && !seenSup[b.supplierName]) { seenSup[b.supplierName] = true; uniqueSuppliers.push(b.supplierName); }
     if (b && b.customerName && !seenCust[b.customerName]) { seenCust[b.customerName] = true; uniqueCustomers.push(b.customerName); }
     if (b && b.mouldNo) addFilterMould(b.mouldNo);
-    if (b && Number(b.creditPeriodDays) > 0) uniqueCreditDays[String(parseInt(b.creditPeriodDays, 10))] = true;
+    var bCredVal = resolvePbBillCreditDays_(b);
+    if (bCredVal !== null) uniqueCreditDays[String(bCredVal)] = true;
   });
   uniqueMoulds.sort();
-  [15, 30, 45, 60, 90, 120].forEach(function(d) { uniqueCreditDays[String(d)] = true; });
+  [0, 15, 30, 45, 60, 90, 120].forEach(function(d) { uniqueCreditDays[String(d)] = true; });
   var creditDayOptions = Object.keys(uniqueCreditDays).map(Number).sort(function(a, b) { return a - b; });
 
   var canOpenApprovalQueues = canUserAccessFinanceApprovalQueues();
@@ -11685,7 +11704,7 @@ function renderPurchaseBillsWorkspaceView(data) {
     html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date To</label><input type="date" id="pb-filter-dateto" class="form-control" style="padding:6px 8px;font-size:12px;" value="' + escapeHtml(bf.dateTo || '') + '" ' + ktplDataEventAttrs('change', 'pb-filter') + '></div>';
     html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Min Total (INR)</label><input type="number" step="0.01" id="pb-filter-minamt" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Min" value="' + escapeHtml(bf.minAmount || '') + '" ' + ktplDataEventAttrs('change', 'pb-filter') + '></div>';
     html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Max Total (INR)</label><input type="number" step="0.01" id="pb-filter-maxamt" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Max" value="' + escapeHtml(bf.maxAmount || '') + '" ' + ktplDataEventAttrs('change', 'pb-filter') + '></div>';
-    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Credit Terms</label><select id="pb-filter-credit" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ALL">All Credit Terms</option>' + creditDayOptions.map(function(d) { return '<option value="' + d + '"' + (String(bf.creditTerms) === String(d) ? ' selected' : '') + '>' + d + ' days</option>'; }).join('') + '<option value="NONE"' + (bf.creditTerms === 'NONE' ? ' selected' : '') + '>Unspecified</option></select></div>';
+    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Credit Days</label><select id="pb-filter-credit" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ALL">All Credit Days</option>' + creditDayOptions.map(function(d) { return '<option value="' + d + '"' + (String(bf.creditTerms) === String(d) ? ' selected' : '') + '>' + (d === 0 ? '0 days (Immediate)' : (d + ' days')) + '</option>'; }).join('') + '<option value="NONE"' + (bf.creditTerms === 'NONE' ? ' selected' : '') + '>Unspecified / Missing</option></select></div>';
     html += '      </div>';
     html += '    </div>';
     html += '  </div>';
@@ -12161,9 +12180,11 @@ function openPurchaseBillFormModal(billId, prefill) {
 
   var existingApp = existing ? (existing.approvalStatus || 'Pending Finance Approval') : (pre.approvalStatus || 'Pending Finance Approval');
   var existingPay = existing ? (existing.paymentStatus || 'Unpaid') : 'Unpaid';
-  var defCreditDays = existing
-    ? (existing.poCreditDaysMissing ? '' : ((existing.creditPeriodDays === null || existing.creditPeriodDays === undefined) ? '' : String(existing.creditPeriodDays)))
+  var exCredVal = existing ? resolvePbBillCreditDays_(existing) : null;
+  var preCredVal = (pre.creditDays !== null && pre.creditDays !== undefined && String(pre.creditDays).trim() !== '')
+    ? String(pre.creditDays)
     : ((pre.creditPeriodDays === null || pre.creditPeriodDays === undefined) ? '' : String(pre.creditPeriodDays));
+  var defCreditDays = existing ? (exCredVal !== null ? String(exCredVal) : '') : preCredVal;
   var defLegacyPoType = existing ? (existing.poSourceType || '') : '';
   var defCreditTerm = existing ? (existing.paymentTermLabel || '') : (pre.paymentTermLabel || '');
   var defReviewStatus = existing ? (existing.reviewStatus || 'VERIFIED') : (pre.reviewStatus || 'VERIFIED');
@@ -12346,20 +12367,23 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '      <div style="font-size:11px;color:var(--slate);margin-top:5px;">Payment Status (Separate): <span class="bom-status-pill bom-pill-uncosted">' + escapeHtml(existingPay) + '</span></div>';
   html += '    </div>';
 
-  // 13. Supplier Bill Status / Credit Terms
+  // 13. Supplier Bill Status / Payment Terms
   html += '    <div class="pb-attr-box">';
   html += '      <div class="pb-attr-title"><span>13. Supplier Bill Status / Credit Terms</span></div>';
-  html += '      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">';
-  html += '        <div><label style="display:block;font-size:10.5px;color:var(--slate);">Credit Period (Days)</label><input id="pbf-creditdays" list="pb-credit-days-list" type="number" min="0" max="3650" class="form-control" value="' + escapeHtml(defCreditDays) + '" ' + ktplDataEventAttrs('input', 'pbf-creditdays-change') + ' placeholder="e.g. 60, 90"><datalist id="pb-credit-days-list">' + [15, 30, 45, 60, 90, 120].map(function(d) { return '<option value="' + d + '">'; }).join('') + '</datalist></div>';
-  html += '        <div><label style="display:block;font-size:10.5px;color:var(--slate);">Credit Terms Note</label><input id="pbf-creditterm" class="form-control" value="' + escapeHtml(defCreditTerm) + '" placeholder="e.g. 60d from receipt" ' + ktplDataEventAttrs('input', 'pbf-creditterm-manual') + '></div>';
-  html += '      </div>';
-  html += '      <div id="pbf-po-credit-trace" style="font-size:11px;margin-top:4px;"></div>';
-  html += '      <div id="pbf-supstatus-preview" style="font-size:11px;margin-top:5px;">Bill Status: <span class="bom-status-pill bom-pill-uncosted">Open</span></div>';
+  html += '      <div><label style="display:block;font-size:10.5px;color:var(--slate);">Credit Terms Note</label><input id="pbf-creditterm" class="form-control" value="' + escapeHtml(defCreditTerm) + '" placeholder="e.g. 60d from receipt" ' + ktplDataEventAttrs('input', 'pbf-creditterm-manual') + '></div>';
+  html += '      <div id="pbf-supstatus-preview" style="font-size:11px;margin-top:6px;">Bill Status: <span class="bom-status-pill bom-pill-uncosted">Open</span></div>';
   html += '    </div>';
 
-  // 14. Review Status
+  // 14. Credit Days (dedicated attribute)
   html += '    <div class="pb-attr-box">';
-  html += '      <div class="pb-attr-title"><span>14. Review Status</span></div>';
+  html += '      <div class="pb-attr-title"><span>14. Credit Days</span></div>';
+  html += '      <div><label for="pbf-creditdays" style="display:block;font-size:10.5px;color:var(--slate);">Agreed Credit Days (Whole No. &ge; 0)</label><input id="pbf-creditdays" list="pb-credit-days-list" type="number" min="0" max="3650" step="1" class="form-control" value="' + escapeHtml(defCreditDays) + '" ' + ktplDataEventAttrs('input', 'pbf-creditdays-change') + ' placeholder="e.g. 30, 60 (or 0 for Immediate)"><datalist id="pb-credit-days-list">' + [0, 15, 30, 45, 60, 90, 120].map(function(d) { return '<option value="' + d + '">'; }).join('') + '</datalist></div>';
+  html += '      <div id="pbf-po-credit-trace" style="font-size:11px;margin-top:5px;"></div>';
+  html += '    </div>';
+
+  // 15. Review Status
+  html += '    <div class="pb-attr-box">';
+  html += '      <div class="pb-attr-title"><span>15. Review Status</span></div>';
   html += '      <select id="pbf-reviewstatus" class="form-control">' + [
     { v: 'VERIFIED', l: 'Clear / Verified' },
     { v: 'OCR_REVIEW_REQUIRED', l: 'OCR Review Required' },
@@ -13277,6 +13301,14 @@ function submitPurchaseBillForm(billId) {
     }
   }
 
+  var rawCredSub = String(g('pbf-creditdays') || '').trim();
+  if (modeCheck !== 'PO_BACKED' && rawCredSub !== '' && (!/^\d+$/.test(rawCredSub) || Number(rawCredSub) < 0 || Number(rawCredSub) > 3650)) {
+    var cdErrMsg = 'Credit Days must be a non-negative whole number between 0 and 3650.';
+    if (errBox) { errBox.textContent = cdErrMsg; errBox.style.display = 'block'; }
+    showToast(cdErrMsg, 'error');
+    return;
+  }
+
   var purchaseDt = g('pbf-purchasedate');
   var financeDt = g('pbf-financedate');
   if (!purchaseDt && !financeDt) {
@@ -13346,6 +13378,7 @@ function submitPurchaseBillForm(billId) {
     taxAmount: g('pbf-tax'),
     currency: g('pbf-cur'),
     approvalStatus: g('pbf-from-pdf-ocr') === '1' ? 'Document Review' : dest,
+    creditDays: g('pbf-creditdays'),
     creditPeriodDays: g('pbf-creditdays'),
     paymentTermLabel: g('pbf-creditterm'),
     reviewStatus: g('pbf-from-pdf-ocr') === '1' ? 'OCR_REVIEW_REQUIRED' : revStatus,
@@ -13407,12 +13440,12 @@ function openPurchaseBillDetailModal(billId, isDemo) {
   }
 
   var supBillSt = b.supplierBillStatus || (paySt === 'Paid' && (Number(b.balanceDue) || 0) <= 0.005 ? 'Closed' : ((Number(b.paidAmount) || 0) > 0 ? 'Partially Paid' : 'Open'));
-  var credDays = parseInt(b.creditPeriodDays || 0, 10) || 0;
+  var credDays = resolvePbBillCreditDays_(b);
   var credLabel = b.poCreditDaysMissing
-    ? 'PO Credit Days Missing (Review Required)'
-    : ((b.poSourceType === 'KTPL_PO' && credDays === 0) ? '0 days (Immediate)' : (credDays > 0 ? (credDays + ' days') : (b.paymentTermLabel || '—')));
+    ? 'Missing (Review Required)'
+    : (credDays !== null ? (credDays + ' days' + (credDays === 0 ? ' (Immediate)' : '')) : '—');
   var credSourceHtml = b.poRef && b.poSourceType === 'KTPL_PO'
-    ? ('<br><span style="font-size:10.5px;color:var(--slate);">PO Terms: <code>' + escapeHtml(b.poRef) + '</code></span>') : '';
+    ? ('<br><span style="font-size:10.5px;color:var(--slate);">From PO: <code>' + escapeHtml(b.poRef) + '</code></span>') : '';
   var pbPerms = (PurchaseBillsState.data && PurchaseBillsState.data.permissions) || {};
   var canVerifyFin = Boolean(pbPerms.canVerifyFinanceBills !== undefined ? pbPerms.canVerifyFinanceBills : canFinanceApprove);
   var canApprovePh = Boolean(pbPerms.canApprovePlantHeadBills !== undefined ? pbPerms.canApprovePlantHeadBills : (AppState && AppState.user && (AppState.user.role === 'COO' || AppState.user.isAdmin === true)));
@@ -13451,8 +13484,9 @@ function openPurchaseBillDetailModal(billId, isDemo) {
   html += '  <div><div class="bom-readonly-label">10. Bill Dates</div>Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: ' + ((b.dueDateBasisMissing && !(b.creditDueDate || b.dueDate)) ? '<span class="bom-status-pill bom-pill-review">Review Required (Basis Missing)</span>' : ('<strong>' + escapeHtml(b.creditDueDate || b.dueDate || '—') + '</strong>')) + '</div>';
   html += '  <div><div class="bom-readonly-label">11. Total / Balance Due</div>Payable: <strong>' + formatInr(b.totalAmount) + '</strong> · Paid: ' + formatInr(b.paidAmount) + '<br><strong>Bal Due: ' + formatInr(b.balanceDue) + '</strong><br><span style="font-size:10.5px;color:var(--slate);">Taxable ' + formatInr(b.baseAmount) + ' + GST ' + formatInr(b.taxAmount || 0) + '</span>' + (b.reverseChargeTaxAmount > 0 ? ('<br><strong style="color:#b45309;">RCM Tax: ' + formatInr(b.reverseChargeTaxAmount) + '</strong>') : '') + '</div>';
   html += '  <div><div class="bom-readonly-label">12. Approval / Payment</div><span class="bom-status-pill ' + getPurchaseApprovalPillClass(appSt) + '">' + escapeHtml(appSt) + '</span><br><span class="bom-status-pill ' + getPurchaseBillStatusPillClass(b) + '" style="margin-top:3px;">Pay: ' + escapeHtml(paySt) + '</span></div>';
-  html += '  <div><div class="bom-readonly-label">13. Bill Status / Credit Terms</div><span class="bom-status-pill ' + getSupplierBillStatePillClass(supBillSt) + '">' + escapeHtml(supBillSt) + '</span><br>Terms: ' + escapeHtml(credLabel) + credSourceHtml + '</div>';
-  html += '  <div><div class="bom-readonly-label">14. Review Status</div>' + renderPurchaseBillReviewBadgeHtml(b) + '</div>';
+  html += '  <div><div class="bom-readonly-label">13. Supplier Bill Status</div><span class="bom-status-pill ' + getSupplierBillStatePillClass(supBillSt) + '">' + escapeHtml(supBillSt) + '</span>' + (b.paymentTermLabel ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.paymentTermLabel) + '</span>') : '') + '</div>';
+  html += '  <div><div class="bom-readonly-label">14. Credit Days</div><strong>' + escapeHtml(credLabel) + '</strong>' + credSourceHtml + '</div>';
+  html += '  <div><div class="bom-readonly-label">15. Review Status</div>' + renderPurchaseBillReviewBadgeHtml(b) + '</div>';
   html += '</div></div>';
 
   if (b.poLines && b.poLines.length > 0) {
@@ -16243,8 +16277,8 @@ var PURCHASE_IMPORT_TARGET_LABELS = {
   'totalAmount': '11. Total / Balance Due — Total Amount',
   'currency': '11. Total / Balance Due — Currency',
   'approvalStatus': '12. Approval / Payment — Approval Queue',
-  'creditPeriodDays': '13. Supplier Bill Status / Credit Terms — Credit Period (Days)',
-  'reviewStatus': '14. Review Status'
+  'creditPeriodDays': '14. Credit Days',
+  'reviewStatus': '15. Review Status'
 };
 
 function openPurchaseBillImportModal() {
@@ -16391,7 +16425,7 @@ function renderPurchaseBillImportPreviewBody(data) {
       html += '    <div><label style="font-size:10.5px;font-weight:700;">10. Purchase Date</label><input id="pbi-pdf-pdate" type="date" class="form-control" value="' + escapeHtml(cand.purchaseDate || '') + '"></div>';
       html += '    <div><label style="font-size:10.5px;font-weight:700;">10. Finance Date</label><input id="pbi-pdf-fdate" type="date" class="form-control" value="' + escapeHtml(cand.financeDate || '') + '"></div>';
       html += '    <div><label style="font-size:10.5px;font-weight:700;">11. Base / Tax Amt</label><input id="pbi-pdf-base" type="number" step="0.01" class="form-control" value="' + escapeHtml(cand.baseAmount || '') + '" placeholder="Base *"><input id="pbi-pdf-tax" type="number" step="0.01" class="form-control" style="margin-top:4px;" value="' + escapeHtml(cand.taxAmount || 0) + '" placeholder="Tax"></div>';
-      html += '    <div><label style="font-size:10.5px;font-weight:700;">13. Credit Days</label><input id="pbi-pdf-credit" type="number" class="form-control" value="' + escapeHtml(cand.creditPeriodDays || '') + '" placeholder="e.g. 60"></div>';
+      html += '    <div><label style="font-size:10.5px;font-weight:700;">14. Credit Days</label><input id="pbi-pdf-credit" type="number" class="form-control" value="' + escapeHtml(cand.creditPeriodDays || '') + '" placeholder="e.g. 60"></div>';
       html += '  </div>';
       html += '  <div style="margin-top:10px;"><label style="font-size:12px;font-weight:600;"><input id="pbi-pdf-confirm" type="checkbox"> I have verified these PDF OCR values against the source PDF. Save to Document Review (not auto-verified).</label></div>';
       html += '  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px;">';
@@ -16441,7 +16475,7 @@ function renderPurchaseBillImportPreviewBody(data) {
   html += '</div>';
 
   html += '<div class="util-table-wrap" style="max-height:280px;overflow:auto;border:1px solid var(--line);border-radius:8px;">';
-  html += '<table class="util-table"><thead><tr><th>Import?</th><th>Row</th><th>Status</th><th>1. Bill #</th><th>2. Customer</th><th>4. Dept</th><th>5. Supplier</th><th>6. GST #</th><th>8. PO / PR Link</th><th>9. Mould #</th><th>10. Dates</th><th style="text-align:right;">11. Total</th><th>13. Credit</th><th>Validation / Duplicate Details</th></tr></thead><tbody>';
+  html += '<table class="util-table"><thead><tr><th>Import?</th><th>Row</th><th>Status</th><th>1. Bill #</th><th>2. Customer</th><th>4. Dept</th><th>5. Supplier</th><th>6. GST #</th><th>8. PO / PR Link</th><th>9. Mould #</th><th>10. Dates</th><th style="text-align:right;">11. Total</th><th>14. Credit Days</th><th>Validation / Duplicate Details</th></tr></thead><tbody>';
   pRows.forEach(function(pr) {
     var mr = pr.mappedRecord || {};
     var checked = PurchaseBillImportState.selectedInclude[pr.rowNumber] !== false && pr.status === 'READY';
@@ -16463,7 +16497,10 @@ function renderPurchaseBillImportPreviewBody(data) {
     html += '  <td>' + escapeHtml(mr.mouldNo || '—') + '</td>';
     html += '  <td style="font-size:10.5px;">P:' + escapeHtml(mr.purchaseDate || '—') + '<br>F:' + escapeHtml(mr.financeDate || '—') + '<br>D:' + escapeHtml(mr.dueDate || '—') + '</td>';
     html += '  <td style="text-align:right;">' + formatInr(mr.totalAmount || 0) + '</td>';
-    html += '  <td>' + escapeHtml(mr.creditPeriodDays ? (mr.creditPeriodDays + 'd') : '—') + '</td>';
+    var impCdDisp = mr.poCreditDaysMissing
+      ? 'Missing'
+      : ((mr.creditDays !== null && mr.creditDays !== undefined) ? (mr.creditDays + 'd') : (mr.creditPeriodDays > 0 ? (mr.creditPeriodDays + 'd') : '—'));
+    html += '  <td>' + escapeHtml(impCdDisp) + '</td>';
     html += '  <td style="font-size:11px;color:' + (pr.status === 'FAILED' ? '#b91c1c' : 'var(--slate)') + ';">' + escapeHtml(notes.join(' | ') || 'OK') + '</td>';
     html += '</tr>';
   });
