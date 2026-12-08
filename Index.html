@@ -673,37 +673,14 @@
             </div>
           </div>
 
-          <!-- Minimal Operational Performance Percentage Metrics (Only Valid Denominators) -->
-          <div id="overview-mould-perf-section" style="margin-bottom:28px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
-              <h2 style="font-size:16px;font-weight:700;color:var(--navy);margin:0;">Mould Operational Performance</h2>
-              <span id="hero-progress-text" class="overview-count-pill">11 of 11 Active</span>
-            </div>
-            <!-- Hidden DOM anchors for JS state bindings -->
-            <div style="display:none;"><div id="hero-progress-bar"></div><span id="hero-role-pill"></span></div>
-
-            <!-- Minimal Percentage-Only KPIs Grid -->
-            <div class="overview-pct-grid" id="mould-kpis-grid">
-              <div class="view-loading-box" style="grid-column:1/-1;">
-                <div class="view-loading-spinner"></div>
-                <span>Loading mould performance metrics…</span>
-              </div>
-            </div>
-
-            <!-- Collapsible Schema Notes (Tucked Away to Reduce Clutter) -->
-            <details class="schema-details" id="mould-missing-fields-box" style="border:1px solid var(--line);border-radius:10px;padding:12px 16px;font-size:12.5px;color:var(--slate);">
-              <summary style="cursor:pointer;font-weight:600;color:var(--navy);outline:none;">View Schema Notes &amp; Pending Workbook Fields</summary>
-              <p style="margin:8px 0 10px;font-size:12px;color:var(--muted);line-height:1.5;">
-                Metrics without a valid denominator in the workbook are omitted from the percentage cards above. Pending column configurations in Google Sheets:
-              </p>
-              <div id="mould-missing-fields-list" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:8px;">
-                <!-- Populated dynamically by JavaScript -->
-              </div>
-            </details>
-          </div>
+          <!-- Top Overall Payment Inward & Outward (Single Combined Pizza Pie Chart, Role-Scoped) -->
+          <div id="overview-overall-cashflow-section" style="display:none;margin-bottom:24px;"></div>
 
           <!-- Mould Costing & PO Budget Control Summary (Compact Project Count Only) -->
-          <div id="overview-mould-cost-summary" style="margin-bottom:28px;"></div>
+          <div id="overview-mould-cost-summary" style="margin-bottom:24px;"></div>
+
+          <!-- Ordered Breakdown Charts: 1. Costing & Budget, 2. Payment Inward, 3. Payment Outward (Role-Scoped) -->
+          <div id="overview-financial-pie-section" style="display:none;margin-bottom:28px;"></div>
 
           <!-- Section: Plant Divisions Directory (Screenshot 2 Layout) -->
           <div id="overview-divisions-section" style="margin-top:8px;">

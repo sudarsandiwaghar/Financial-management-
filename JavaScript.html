@@ -2243,14 +2243,20 @@ function renderOverview(data) {
   document.getElementById('stat-sheets').textContent = data.totalSheets;
   document.getElementById('stat-records').textContent = Number(data.totalRecords).toLocaleString();
 
-  // Update Hero Scope Progress Badge
-  var pct = Math.round((data.accessibleDivisionCount / Math.max(1, data.totalDivisions)) * 100);
-  document.getElementById('hero-progress-text').textContent = data.accessibleDivisionCount + ' of ' + data.totalDivisions + ' Active (' + pct + '%)';
-  document.getElementById('hero-progress-bar').style.width = pct + '%';
+  // Guard optional legacy hero progress anchors
+  var hpText = document.getElementById('hero-progress-text');
+  var hpBar = document.getElementById('hero-progress-bar');
+  if (hpText || hpBar) {
+    var pct = Math.round((data.accessibleDivisionCount / Math.max(1, data.totalDivisions)) * 100);
+    if (hpText) hpText.textContent = data.accessibleDivisionCount + ' of ' + data.totalDivisions + ' Active (' + pct + '%)';
+    if (hpBar) hpBar.style.width = pct + '%';
+  }
 
-  // Render Minimal Percentage KPIs & Compact Project Cost Control Count
-  renderMouldSupplierKpis(data.mouldSupplierKpis);
+  // Render Top Overall Inward & Outward Pie Chart, Project Cost Control Count & Ordered Breakdown Charts
   renderOverviewMouldCostSummary(data.projectCostSummary);
+  if (typeof renderOverviewFinancialPieSection === 'function') {
+    renderOverviewFinancialPieSection(data.financialOverview);
+  }
 
   // Render Screenshot 2 Plant Divisions Grid
   var grid = document.getElementById('divisions-grid');
@@ -2305,116 +2311,461 @@ function renderOverview(data) {
   }
 }
 
-/**
- * Renders minimal percentage-only operational KPI cards from verified workbook data.
- * Only metrics with a valid non-zero denominator are shown (metric heading + percentage only).
- */
-function renderMouldSupplierKpis(kpis) {
-  var container = document.getElementById('mould-kpis-grid');
-  var section = document.getElementById('overview-mould-perf-section');
-  if (!container) return;
+var OverviewChartState = {
+  finMonth: 'ALL',
+  flowTab: 'INWARD'
+};
 
-  if (!kpis) {
-    if (section) section.style.display = 'none';
-    container.innerHTML = '';
+function setOverviewFlowTab(tab) {
+  OverviewChartState.flowTab = (tab === 'OUTWARD') ? 'OUTWARD' : 'INWARD';
+  if (AppState.overviewData) {
+    renderOverviewFinancialPieSection(AppState.overviewData.financialOverview);
+  }
+}
+
+function setOverviewFinancialMonth(monthKey) {
+  OverviewChartState.finMonth = String(monthKey || 'ALL');
+  if (AppState.overviewData) {
+    renderOverviewFinancialPieSection(AppState.overviewData.financialOverview);
+  }
+}
+
+function formatCompactInr_(val) {
+  var n = Number(val) || 0;
+  var abs = Math.abs(n);
+  var sign = n < 0 ? '-' : '';
+  if (abs >= 10000000) return sign + '₹' + (abs / 10000000).toFixed(2) + 'Cr';
+  if (abs >= 100000) return sign + '₹' + (abs / 100000).toFixed(1) + 'L';
+  if (abs >= 1000) return sign + '₹' + (abs / 1000).toFixed(1) + 'K';
+  return formatInr(n);
+}
+
+function buildOverviewSvgPieChart_(segments, size, emptyLabel) {
+  var sz = size || 190;
+  var cx = sz / 2;
+  var cy = sz / 2;
+  var r = (sz / 2) - 6;
+  var total = 0;
+  var nonZero = [];
+  for (var i = 0; i < segments.length; i++) {
+    var v = Math.max(0, Number(segments[i].value) || 0);
+    if (v > 0) {
+      total += v;
+      nonZero.push(Object.assign({}, segments[i], { value: v }));
+    }
+  }
+
+  var svg = '<svg viewBox="0 0 ' + sz + ' ' + sz + '" width="' + sz + '" height="' + sz + '" role="img" aria-label="' + escapeHtml(emptyLabel || 'Pie chart') + '" style="display:block;max-width:100%;filter:drop-shadow(0 1px 3px rgba(15,23,42,0.05));">';
+  if (total <= 0 || nonZero.length === 0) {
+    svg += '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="#eef1f5" stroke="#d4dbe4" stroke-width="1.5"></circle>';
+    svg += '<text x="' + cx + '" y="' + (cy + 4) + '" text-anchor="middle" style="font-size:11px;font-weight:700;fill:#64748b;">No Data</text>';
+    svg += '</svg>';
+    return svg;
+  }
+
+  if (nonZero.length === 1) {
+    var single = nonZero[0];
+    svg += '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="' + escapeHtml(single.color || '#4b7f66') + '" stroke="#ffffff" stroke-width="1.5"><title>' + escapeHtml(single.label + ': ' + formatInr(single.value) + ' (100%)') + '</title></circle>';
+    svg += '</svg>';
+    return svg;
+  }
+
+  var startAngle = -Math.PI / 2;
+  for (var s = 0; s < nonZero.length; s++) {
+    var seg = nonZero[s];
+    var frac = seg.value / total;
+    var sweep = frac * 2 * Math.PI;
+    var endAngle = startAngle + sweep;
+    var x1 = cx + r * Math.cos(startAngle);
+    var y1 = cy + r * Math.sin(startAngle);
+    var x2 = cx + r * Math.cos(endAngle);
+    var y2 = cy + r * Math.sin(endAngle);
+    var largeArc = sweep > Math.PI ? 1 : 0;
+    var pctShare = Math.round(frac * 1000) / 10;
+    var dPath = 'M ' + cx + ' ' + cy +
+      ' L ' + x1.toFixed(2) + ' ' + y1.toFixed(2) +
+      ' A ' + r + ' ' + r + ' 0 ' + largeArc + ' 1 ' + x2.toFixed(2) + ' ' + y2.toFixed(2) + ' Z';
+    svg += '<path d="' + dPath + '" fill="' + escapeHtml(seg.color || '#4b7f66') + '" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><title>' + escapeHtml(seg.label + ': ' + formatInr(seg.value) + ' (' + pctShare + '%)') + '</title></path>';
+    startAngle = endAngle;
+  }
+  svg += '</svg>';
+  return svg;
+}
+
+function buildOverviewMonthBarsHtml_(inwardItems, outwardItems, costingItems, mode, monthsList) {
+  if (mode === 'COSTING') {
+    var cRows = (costingItems || []).slice(0, 6);
+    if (cRows.length === 0) return '<div style="font-size:12px;color:var(--slate);text-align:center;padding:16px 0;">No department costing rows available.</div>';
+    var maxBud = 1;
+    cRows.forEach(function(r) { maxBud = Math.max(maxBud, Number(r.budget) || 0, Number(r.spend) || 0); });
+    var ch = '<div class="ov-bar-list">';
+    cRows.forEach(function(r) {
+      var sp = Number(r.spend) || 0;
+      var bd = Number(r.budget) || 0;
+      var pctW = bd > 0 ? Math.min(100, Math.round((sp / bd) * 100)) : Math.min(100, Math.round((sp / maxBud) * 100));
+      var barClr = pctW >= 95 ? '#b85c66' : (pctW >= 80 ? '#c88d3a' : '#4b7f66');
+      ch += '<div class="ov-bar-row">';
+      ch += '  <div class="ov-bar-meta"><span>' + escapeHtml(r.department) + '</span><span>' + escapeHtml(formatCompactInr_(sp) + ' / ' + formatCompactInr_(bd)) + '</span></div>';
+      ch += '  <div class="ov-bar-track"><div style="width:' + pctW + '%;background:' + barClr + ';"></div></div>';
+      ch += '</div>';
+    });
+    ch += '</div>';
+    return ch;
+  }
+
+  var byMonth = {};
+  (inwardItems || []).forEach(function(r) {
+    var k = r.monthKey || 'UNDATED';
+    if (!byMonth[k]) byMonth[k] = { key: k, label: r.monthLabel || k, inward: 0, outward: 0 };
+    byMonth[k].inward += (Number(r.received) || 0) + (Number(r.pending) || 0);
+  });
+  (outwardItems || []).forEach(function(r) {
+    var k = r.monthKey || 'UNDATED';
+    if (!byMonth[k]) byMonth[k] = { key: k, label: r.monthLabel || k, inward: 0, outward: 0 };
+    byMonth[k].outward += (Number(r.paid) || 0) + (Number(r.pending) || 0);
+  });
+
+  var ordered = (monthsList || []).filter(function(m) { return Boolean(byMonth[m.key]); }).slice(0, 6).map(function(m) {
+    return byMonth[m.key];
+  });
+  if (ordered.length === 0) {
+    return '<div style="font-size:12px;color:var(--slate);text-align:center;padding:16px 0;">No monthly records yet.</div>';
+  }
+  var maxM = 1;
+  ordered.forEach(function(m) {
+    maxM = Math.max(maxM, m.inward + m.outward, m.inward, m.outward);
+  });
+  var bh = '<div class="ov-bar-list">';
+  ordered.forEach(function(m) {
+    var totalM = m.inward + m.outward;
+    var inW = totalM > 0 ? Math.round((m.inward / maxM) * 100) : 0;
+    var outW = totalM > 0 ? Math.round((m.outward / maxM) * 100) : 0;
+    var lblAmt = mode === 'INWARD'
+      ? formatCompactInr_(m.inward)
+      : (mode === 'OUTWARD' ? formatCompactInr_(m.outward) : ('In ' + formatCompactInr_(m.inward) + ' · Out ' + formatCompactInr_(m.outward)));
+    bh += '<div class="ov-bar-row">';
+    bh += '  <div class="ov-bar-meta"><span>' + escapeHtml(m.label) + '</span><span>' + escapeHtml(lblAmt) + '</span></div>';
+    bh += '  <div class="ov-bar-track">';
+    if (inW > 0 && mode !== 'OUTWARD') bh += '<div style="width:' + inW + '%;background:#4b7f66;" title="Inward ' + escapeHtml(formatInr(m.inward)) + '"></div>';
+    if (outW > 0 && mode !== 'INWARD') bh += '<div style="width:' + outW + '%;background:#3b5778;" title="Outward ' + escapeHtml(formatInr(m.outward)) + '"></div>';
+    bh += '  </div>';
+    bh += '</div>';
+  });
+  bh += '</div>';
+  return bh;
+}
+
+function buildOverviewKpiBoxesHtml_(kpiBoxes) {
+  var h = '<div class="ov-fin-kpis-row">';
+  kpiBoxes.forEach(function(kb) {
+    h += '<div class="ov-fin-kpi-box">';
+    h += '  <div class="ov-fin-kpi-box-lbl">' + escapeHtml(kb.label) + '</div>';
+    h += '  <div class="ov-fin-kpi-box-val" style="color:' + kb.tone + ';">' + escapeHtml(kb.val) + '</div>';
+    h += '</div>';
+  });
+  h += '</div>';
+  return h;
+}
+
+function buildOverviewLegendListHtml_(segments, emptyMsg) {
+  if (!segments || segments.length === 0) {
+    return '<div style="padding:14px;border:1px dashed var(--line-strong);border-radius:8px;color:var(--slate);font-size:12px;text-align:center;">' + escapeHtml(emptyMsg || 'No recorded entries.') + '</div>';
+  }
+  var segTotal = segments.reduce(function(acc, s) { return acc + (Number(s.value) || 0); }, 0);
+  var h = '<div class="ov-fin-legend-list">';
+  segments.forEach(function(s) {
+    var share = segTotal > 0 ? Math.round((s.value / segTotal) * 1000) / 10 : 0;
+    h += '<div class="ov-fin-legend-row">';
+    h += '  <div class="ov-fin-legend-left">';
+    h += '    <span class="ov-fin-dot" style="background:' + escapeHtml(s.color) + ';"></span>';
+    h += '    <div style="min-width:0;">';
+    h += '      <div class="ov-fin-legend-title">' + escapeHtml(s.label) + '</div>';
+    if (s.sub) h += '      <div class="ov-fin-legend-sub">' + escapeHtml(s.sub) + '</div>';
+    h += '    </div>';
+    h += '  </div>';
+    h += '  <div class="ov-fin-legend-right">';
+    h += '    <div class="ov-fin-legend-amt">' + escapeHtml(formatCompactInr_(s.value)) + '</div>';
+    h += '    <div class="ov-fin-legend-pct">' + escapeHtml(share.toFixed(1) + '%') + '</div>';
+    h += '  </div>';
+    h += '</div>';
+  });
+  h += '</div>';
+  return h;
+}
+
+function buildOverviewMonthSelectHtml_(months, activeMonth) {
+  var h = '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">';
+  h += '  <label for="ov-fin-month-select" style="font-size:11.5px;font-weight:700;color:var(--slate);margin:0;">Month:</label>';
+  h += '  <select id="ov-fin-month-select" class="form-control" style="width:auto;min-width:170px;padding:6px 10px;font-size:12.5px;" ' + ktplDataEventAttrs('change', 'ov-fin-month') + '>';
+  h += '    <option value="ALL"' + (activeMonth === 'ALL' ? ' selected' : '') + '>All Months (FY 2026–27)</option>';
+  (months || []).forEach(function(m) {
+    h += '    <option value="' + escapeHtml(m.key) + '"' + (activeMonth === m.key ? ' selected' : '') + '>' + escapeHtml(m.label) + '</option>';
+  });
+  h += '  </select>';
+  h += '</div>';
+  return h;
+}
+
+function buildOverviewBreakdownCardHtml_(title, subtitle, rightBadgeHtml, kpiBoxes, segments, pieTitle, extraRightHtml, emptyMsg) {
+  var h = '<div class="ov-fin-card">';
+  h += '  <div class="ov-fin-head">';
+  h += '    <div>';
+  h += '      <h2 style="font-size:16px;font-weight:700;color:var(--navy);margin:0;">' + escapeHtml(title) + '</h2>';
+  h += '      <p style="font-size:12.5px;color:var(--slate);margin:3px 0 0;">' + escapeHtml(subtitle) + '</p>';
+  h += '    </div>';
+  h += '    <div>' + (rightBadgeHtml || '') + '</div>';
+  h += '  </div>';
+  h += buildOverviewKpiBoxesHtml_(kpiBoxes);
+  h += '  <div class="' + (extraRightHtml ? 'ov-fin-3col' : 'ov-fin-2col') + '">';
+  h += '    <div class="ov-fin-subpanel" style="align-items:center;">';
+  h += '      <div class="ov-fin-subpanel-title">' + escapeHtml(pieTitle) + '</div>';
+  h += buildOverviewSvgPieChart_(segments, 184, pieTitle);
+  h += '    </div>';
+  h += '    <div class="ov-fin-subpanel">';
+  h += '      <div class="ov-fin-subpanel-title">Breakdown Summary</div>';
+  h += buildOverviewLegendListHtml_(segments, emptyMsg);
+  h += '    </div>';
+  if (extraRightHtml) {
+    h += '    <div class="ov-fin-subpanel">' + extraRightHtml + '</div>';
+  }
+  h += '  </div>';
+  h += '</div>';
+  return h;
+}
+
+function renderOverviewFinancialPieSection(finData) {
+  var topSec = document.getElementById('overview-overall-cashflow-section');
+  var sec = document.getElementById('overview-financial-pie-section');
+  if (!sec && !topSec) return;
+
+  if (!finData || !finData.enabled || !Array.isArray(finData.allowedLenses) || finData.allowedLenses.length === 0) {
+    if (topSec) { topSec.style.display = 'none'; topSec.innerHTML = ''; }
+    if (sec) { sec.style.display = 'none'; sec.innerHTML = ''; }
     return;
   }
 
-  var cards = [];
-
-  // 1. Production Output (Actual_Units / Planned_Units, requires Planned_Units > 0)
-  if (kpis.production && Number(kpis.production.totalPlannedUnits) > 0) {
-    cards.push({
-      heading: 'Production Output',
-      pct: kpis.production.outputAchievementPct + '%',
-      borderColor: 'var(--primary)',
-      valueColor: 'var(--navy)'
-    });
+  var activeMonth = OverviewChartState.finMonth || 'ALL';
+  var months = Array.isArray(finData.months) ? finData.months : [];
+  if (activeMonth !== 'ALL' && !months.some(function(m) { return m.key === activeMonth; })) {
+    activeMonth = 'ALL';
+    OverviewChartState.finMonth = 'ALL';
   }
 
-  // 2. Quality Sign-Off (Units_Passed / Units_Inspected, requires Units_Inspected > 0)
-  if (kpis.quality && Number(kpis.quality.finalInspectedUnits) > 0) {
-    cards.push({
-      heading: 'Quality Sign-Off',
-      pct: kpis.quality.finalPassRatePct + '%',
-      borderColor: 'var(--success)',
-      valueColor: 'var(--success)'
-    });
+  var matchMonth = function(mk) {
+    return activeMonth === 'ALL' || String(mk || 'UNDATED') === activeMonth;
+  };
+  var monthLabelSelected = 'All Months';
+  months.forEach(function(m) { if (m.key === activeMonth) monthLabelSelected = m.label; });
+
+  var inwardRows = (finData.inwardItems || []).filter(function(r) { return matchMonth(r.monthKey); });
+  var outwardRows = (finData.outwardItems || []).filter(function(r) { return matchMonth(r.monthKey); });
+  var costingRows = finData.costingItems || [];
+
+  var totalInwardRec = 0, totalInwardPend = 0, totalInwardOrder = 0;
+  inwardRows.forEach(function(r) {
+    totalInwardRec += (Number(r.received) || 0);
+    totalInwardPend += (Number(r.pending) || 0);
+    totalInwardOrder += (Number(r.total) || 0);
+  });
+
+  var totalOutwardPaid = 0, totalOutwardPend = 0, totalOutwardBilled = 0;
+  outwardRows.forEach(function(r) {
+    totalOutwardPaid += (Number(r.paid) || 0);
+    totalOutwardPend += (Number(r.pending) || 0);
+    totalOutwardBilled += (Number(r.billed) || 0);
+  });
+
+  var totalCostBudget = 0, totalCostSpend = 0;
+  costingRows.forEach(function(r) {
+    totalCostBudget += (Number(r.budget) || 0);
+    totalCostSpend += (Number(r.spend) || 0);
+  });
+
+  // Muted executive finance palette:
+  // Inward: Restrained Sage (#4b7f66) + Soft Mist Sage (#9ec2b0) | Outward: Desaturated Navy (#3b5778) + Soft Amber (#c88d3a)
+  var PALETTE = ['#3b5778', '#4b7f66', '#c88d3a', '#6d7d93', '#8f6a82', '#5a8c8a', '#b86b68'];
+  var isFull = finData.scope === 'FULL';
+  var scopeLabel = isFull
+    ? 'Finance / Board / Executive View'
+    : (finData.scope === 'SALES_INWARD' ? 'Scoped: Sales Inward Only' : 'Scoped: Supply Chain Outward Only');
+
+  // 1. TOP SECTION: Single combined Overall Payment Inward & Outward Pie Chart (for FULL scope)
+  if (topSec) {
+    if (isFull) {
+      var overallSegs = [
+        { label: 'Payment Inward (Received)', sub: inwardRows.length + ' customer/project receipts', value: totalInwardRec, color: '#4b7f66' },
+        { label: 'Pending Inward Receivable', sub: 'Customer balance expected', value: totalInwardPend, color: '#9ec2b0' },
+        { label: 'Payment Outward (Paid)', sub: outwardRows.filter(function(r) { return r.paid > 0; }).length + ' supplier payments', value: totalOutwardPaid, color: '#3b5778' },
+        { label: 'Pending Outward Payable', sub: 'Unpaid supplier bills', value: totalOutwardPend, color: '#c88d3a' }
+      ].filter(function(s) { return s.value > 0; });
+      var netCash = totalInwardRec - totalOutwardPaid;
+      var overallBoxes = [
+        { label: 'Payment Inward', val: formatInr(totalInwardRec), tone: '#2f5c47' },
+        { label: 'Payment Outward', val: formatInr(totalOutwardPaid), tone: '#2b425c' },
+        { label: 'Net Cashflow', val: (netCash < 0 ? '-' : '') + formatInr(Math.abs(netCash)), tone: netCash >= 0 ? '#2f5c47' : '#a94c57' },
+        { label: 'Pending Payable', val: formatInr(totalOutwardPend), tone: '#8a601b' }
+      ];
+      var topRightControls = '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
+        buildOverviewMonthSelectHtml_(months, activeMonth) +
+        '<span class="overview-count-pill">' + escapeHtml(scopeLabel) + '</span>' +
+      '</div>';
+      var topMonthBars = '<div class="ov-fin-subpanel-title">Month-wise Inward vs Outward</div>' +
+        buildOverviewMonthBarsHtml_(finData.inwardItems, finData.outwardItems, finData.costingItems, 'OVERALL', months);
+
+      topSec.innerHTML = buildOverviewBreakdownCardHtml_(
+        'Overall Payment Inward & Outward',
+        'Combined Inward & Outward cashflow share in a single chart (' + monthLabelSelected + ')',
+        topRightControls,
+        overallBoxes,
+        overallSegs,
+        'Combined Inward & Outward',
+        topMonthBars,
+        'No inward or outward entries for ' + monthLabelSelected + '.'
+      );
+      topSec.style.display = 'block';
+    } else {
+      topSec.style.display = 'none';
+      topSec.innerHTML = '';
+    }
   }
 
-  // 3. Incoming Inspection Pass Rate (Accepted / (Accepted + Rejected), requires > 0)
-  if (kpis.quality && Number(kpis.quality.incomingInspectedUnits) > 0) {
-    cards.push({
-      heading: 'Incoming Inspection Pass Rate',
-      pct: kpis.quality.incomingPassRatePct + '%',
-      borderColor: 'var(--primary-container)',
-      valueColor: 'var(--primary)'
-    });
+  // 2. BOTTOM SECTION: 1. Costing & Budget, 2. Toggleable Payment Inward / Payment Outward
+  if (!sec) return;
+  var cardsHtml = [];
+
+  // Card 1: Costing & Budget (FULL only)
+  if (isFull) {
+    var costSegs = costingRows.slice(0, 6).map(function(c, idx) {
+      return {
+        label: c.department + ' Spend',
+        sub: 'Budget: ' + formatCompactInr_(c.budget),
+        value: c.spend,
+        color: PALETTE[idx % PALETTE.length]
+      };
+    }).filter(function(s) { return s.value > 0; });
+    var costBoxes = [
+      { label: 'Total Dept Budget', val: formatInr(totalCostBudget), tone: '#1e293b' },
+      { label: 'Actual Spend', val: formatInr(totalCostSpend), tone: '#2b425c' },
+      { label: 'Remaining Budget', val: formatInr(Math.max(0, totalCostBudget - totalCostSpend)), tone: '#2f5c47' }
+    ];
+    var costBars = '<div class="ov-fin-subpanel-title">Department Budget Utilization</div>' +
+      buildOverviewMonthBarsHtml_(finData.inwardItems, finData.outwardItems, finData.costingItems, 'COSTING', months);
+    cardsHtml.push(buildOverviewBreakdownCardHtml_(
+      'Costing & Budget',
+      'FY 2026–27 Department budget allocation vs actual spend',
+      '<span class="overview-count-pill">FY 2026–27 Budgets</span>',
+      costBoxes,
+      costSegs,
+      'Department Costing Share',
+      costBars,
+      'No department costing records found.'
+    ));
   }
 
-  // 4. Rejection Rate (Reject_Units / (Units_Produced + Reject_Units), requires > 0)
-  if (kpis.production && (Number(kpis.production.dailyProducedUnits || 0) + Number(kpis.production.totalRejects || 0)) > 0) {
-    cards.push({
-      heading: 'Rejection Rate',
-      pct: kpis.production.rejectionRatePct + '%',
-      borderColor: 'var(--crimson)',
-      valueColor: 'var(--crimson)'
+  // Card 2: Toggleable Payment Inward / Payment Outward (FULL) or Scoped Single Flow
+  var canIn = finData.allowedLenses.indexOf('INWARD_BREAKDOWN') !== -1;
+  var canOut = finData.allowedLenses.indexOf('OUTWARD_BREAKDOWN') !== -1;
+  var activeFlow = (canIn && canOut)
+    ? (OverviewChartState.flowTab === 'OUTWARD' ? 'OUTWARD' : 'INWARD')
+    : (canIn ? 'INWARD' : (canOut ? 'OUTWARD' : ''));
+
+  var flowToggleHtml = (canIn && canOut)
+    ? ('<div style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;" role="tablist" aria-label="Payment flow chart toggle">' +
+        '<button type="button" class="filter-pill-tab' + (activeFlow === 'INWARD' ? ' active' : '') + '" ' + ktplDataActionAttrs('ov-flow-tab', 'INWARD') + '>Payment Inward</button>' +
+        '<button type="button" class="filter-pill-tab' + (activeFlow === 'OUTWARD' ? ' active' : '') + '" ' + ktplDataActionAttrs('ov-flow-tab', 'OUTWARD') + '>Payment Outward</button>' +
+      '</div>')
+    : ('<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' + buildOverviewMonthSelectHtml_(months, activeMonth) + '<span class="overview-count-pill">' + escapeHtml(scopeLabel) + '</span></div>');
+
+  if (activeFlow === 'INWARD' && canIn) {
+    var byCust = {};
+    inwardRows.forEach(function(r) {
+      var k = r.customer || 'Sales Customer';
+      if (!byCust[k]) byCust[k] = { label: k, val: 0, pend: 0, count: 0 };
+      byCust[k].val += (Number(r.received) || 0);
+      byCust[k].pend += (Number(r.pending) || 0);
+      byCust[k].count += 1;
     });
+    var custList = Object.keys(byCust).map(function(k) { return byCust[k]; }).sort(function(a, b) { return (b.val || b.pend) - (a.val || a.pend); });
+    var inSegs = [];
+    if (totalInwardRec > 0) {
+      inSegs = custList.filter(function(c) { return c.val > 0; }).slice(0, 6).map(function(c, idx) {
+        return { label: c.label, sub: c.count + ' record(s) · Pending ' + formatCompactInr_(c.pend), value: c.val, color: PALETTE[idx % PALETTE.length] };
+      });
+    } else if (totalInwardPend > 0) {
+      inSegs = custList.filter(function(c) { return c.pend > 0; }).slice(0, 6).map(function(c, idx) {
+        return { label: c.label + ' (Expected)', sub: c.count + ' record(s)', value: c.pend, color: PALETTE[idx % PALETTE.length] };
+      });
+    }
+    var inBoxes = [
+      { label: 'Total Sales Value', val: formatInr(totalInwardOrder), tone: '#1e293b' },
+      { label: 'Inward Received', val: formatInr(totalInwardRec), tone: '#2f5c47' },
+      { label: 'Pending Receivable', val: formatInr(totalInwardPend), tone: '#8a601b' }
+    ];
+    var inRightBars = '<div class="ov-fin-subpanel-title">Month-wise Payment Inward</div>' +
+      buildOverviewMonthBarsHtml_(finData.inwardItems, [], [], 'INWARD', months);
+    cardsHtml.push(buildOverviewBreakdownCardHtml_(
+      'Payment Inward',
+      'Customer receipts and pending receivables (' + monthLabelSelected + ')',
+      flowToggleHtml,
+      inBoxes,
+      inSegs,
+      totalInwardRec > 0 ? 'Customer Inward Share' : 'Expected Inward Share',
+      inRightBars,
+      'No payment inward records for ' + monthLabelSelected + '.'
+    ));
+  } else if (activeFlow === 'OUTWARD' && canOut) {
+    var byDeptCat = {};
+    outwardRows.forEach(function(r) {
+      var k = (finData.scope === 'SUPPLY_CHAIN_OUTWARD')
+        ? (r.categoryLabel || r.category || 'Procurement')
+        : (r.departmentLabel || r.department || 'General');
+      if (!byDeptCat[k]) byDeptCat[k] = { label: k, paid: 0, pend: 0, billed: 0 };
+      byDeptCat[k].paid += (Number(r.paid) || 0);
+      byDeptCat[k].pend += (Number(r.pending) || 0);
+      byDeptCat[k].billed += (Number(r.billed) || 0);
+    });
+    var outList = Object.keys(byDeptCat).map(function(k) { return byDeptCat[k]; }).sort(function(a, b) {
+      return (b.paid + b.pend) - (a.paid + a.pend);
+    });
+    var outSegs = outList.slice(0, 6).map(function(o, idx) {
+      var amt = (o.paid + o.pend) > 0 ? (o.paid + o.pend) : o.billed;
+      return {
+        label: o.label,
+        sub: 'Paid ' + formatCompactInr_(o.paid) + ' · Pending ' + formatCompactInr_(o.pend),
+        value: amt,
+        color: PALETTE[idx % PALETTE.length]
+      };
+    }).filter(function(s) { return s.value > 0; });
+    var outBoxes = [
+      { label: 'Outward Paid', val: formatInr(totalOutwardPaid), tone: '#2b425c' },
+      { label: 'Pending Payable', val: formatInr(totalOutwardPend), tone: '#8a601b' },
+      { label: 'Total Billed', val: formatInr(totalOutwardBilled > 0 ? totalOutwardBilled : (totalOutwardPaid + totalOutwardPend)), tone: '#1e293b' }
+    ];
+    var outRightBars = '<div class="ov-fin-subpanel-title">Month-wise Payment Outward</div>' +
+      buildOverviewMonthBarsHtml_([], finData.outwardItems, [], 'OUTWARD', months);
+    cardsHtml.push(buildOverviewBreakdownCardHtml_(
+      'Payment Outward',
+      'Supplier payments & pending payables by ' + (finData.scope === 'SUPPLY_CHAIN_OUTWARD' ? 'category' : 'department') + ' (' + monthLabelSelected + ')',
+      flowToggleHtml,
+      outBoxes,
+      outSegs,
+      'Outward Spend Share',
+      outRightBars,
+      'No payment outward records for ' + monthLabelSelected + '.'
+    ));
   }
 
-  // 5. Budget Utilization (Actual_Spend_INR / Budget_INR, requires Budget_INR > 0)
-  if (kpis.finance && Number(kpis.finance.totalBudgetINR) > 0) {
-    cards.push({
-      heading: 'Budget Utilization',
-      pct: kpis.finance.budgetUtilizationPct + '%',
-      borderColor: kpis.finance.budgetUtilizationPct >= 80 ? 'var(--secondary-accent)' : 'var(--primary)',
-      valueColor: kpis.finance.budgetUtilizationPct >= 95 ? 'var(--crimson)' : 'var(--navy)'
-    });
-  }
-
-  // 6. Tooling Gross Margin (mean Margin_Pct across costing rows, requires costingRowsCount > 0)
-  if (kpis.finance && Number(kpis.finance.costingRowsCount) > 0) {
-    cards.push({
-      heading: 'Tooling Gross Margin',
-      pct: kpis.finance.avgMouldMarginPct + '%',
-      borderColor: 'var(--primary)',
-      valueColor: 'var(--primary)'
-    });
-  }
-
-  // Note: Maintenance Downtime (hours/incidents), OEM Dispatches (units/shipments),
-  // and Sales Order Book (INR currency/count) have no valid percentage denominator and are omitted.
-
-  if (cards.length === 0) {
-    container.innerHTML = '<div style="grid-column:1/-1;background:var(--white);border:1px solid var(--line);border-radius:12px;padding:16px 20px;font-size:13px;color:var(--slate);">No percentage metrics with valid denominators are available for your division scope.</div>';
+  if (cardsHtml.length === 0) {
+    sec.style.display = 'none';
+    sec.innerHTML = '';
   } else {
-    var html = '';
-    for (var i = 0; i < cards.length; i++) {
-      var c = cards[i];
-      html += '<div class="overview-pct-card" style="border-top-color:' + c.borderColor + ';">';
-      html += '  <div class="overview-pct-heading">' + escapeHtml(c.heading) + '</div>';
-      html += '  <div class="overview-pct-value" style="color:' + c.valueColor + ';">' + escapeHtml(c.pct) + '</div>';
-      html += '</div>';
-    }
-    container.innerHTML = html;
+    sec.innerHTML = '<div class="ov-fin-stack">' + cardsHtml.join('') + '</div>';
+    sec.style.display = 'block';
   }
+}
 
-  if (section) section.style.display = 'block';
-
-  // Render Missing Fields Disclosure List inside collapsible Schema Notes
-  var missingContainer = document.getElementById('mould-missing-fields-list');
-  if (missingContainer && kpis.missingFields) {
-    var mfHtml = '';
-    for (var m = 0; m < kpis.missingFields.length; m++) {
-      var item = kpis.missingFields[m];
-      mfHtml += '<div style="background:var(--surface-muted);border:1px solid var(--line);border-radius:10px;padding:12px 14px;">';
-      mfHtml += '  <div style="font-weight:700;color:var(--navy);font-size:12.5px;margin-bottom:4px;">' + escapeHtml(item.metric) + '</div>';
-      mfHtml += '  <div style="font-size:11px;color:var(--crimson);font-weight:600;margin-bottom:4px;">● ' + escapeHtml(item.status) + '</div>';
-      mfHtml += '  <div style="font-size:11.5px;color:var(--muted);line-height:1.4;">' + escapeHtml(item.reason) + '</div>';
-      mfHtml += '</div>';
-    }
-    missingContainer.innerHTML = mfHtml;
-  }
+function renderMouldSupplierKpis() {
+  // Operational Performance grid intentionally replaced by Overall Payment Inward & Outward chart.
 }
 
 // ─── View 2: Dedicated Division Landing View ────────────────────────────────
@@ -18976,20 +19327,20 @@ function renderPurchaseOrdersWorkspace() {
     if (filtered.length === 0) {
       h += '  <div class="empty-state-box" style="margin:20px;"><div class="empty-state-title">No Purchase Orders match the selected filters</div></div>';
     } else {
-      h += '  <div class="util-table-wrap"><table class="util-table"><thead><tr><th>PO Number</th><th>GSN</th><th>Date</th><th>Supplier &amp; GSTIN</th><th>Dept</th><th>Mould(s)</th><th>Credit Terms</th><th style="text-align:right;">PO Value</th><th style="text-align:right;">Remaining</th><th style="text-align:center;">Status</th><th style="text-align:center;">Actions</th></tr></thead><tbody>';
+      h += '  <div class="util-table-wrap"><table class="util-table po-tracking-table"><thead><tr><th>PO Number</th><th>GSN</th><th>Date</th><th>Supplier &amp; GSTIN</th><th>Dept</th><th>Mould(s)</th><th>Credit Terms</th><th>PO Value</th><th>Remaining</th><th>Status</th><th>Actions</th></tr></thead><tbody>';
       filtered.forEach(function(po) {
         h += '<tr>';
-        h += '  <td><strong>' + escapeHtml(po.poNumber || po.poId) + '</strong></td>';
-        h += '  <td>' + (po.gsn ? ('<span class="po-gsn-pill">' + escapeHtml(po.gsn) + '</span>') : '<span style="font-size:10.5px;color:#b45309;">Pending</span>') + '</td>';
-        h += '  <td style="white-space:nowrap;">' + escapeHtml(po.poDate || '—') + '</td>';
-        h += '  <td><strong>' + escapeHtml(po.supplierName || '') + '</strong>' + (po.supplierGstin ? ('<br><code style="font-size:10.5px;">' + escapeHtml(po.supplierGstin) + '</code>') : '<br><span style="font-size:10.5px;color:#b45309;">GSTIN unset</span>') + '</td>';
-        h += '  <td>' + escapeHtml(po.buyerDepartment || '') + '</td>';
-        h += '  <td style="font-family:var(--font-mono);">' + escapeHtml(po.mouldNumbersSummary || '—') + '</td>';
-        h += '  <td>' + escapeHtml((po.creditDays || 0) + 'd') + '</td>';
-        h += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + formatInr(po.totalPoValue || 0) + '</td>';
-        h += '  <td style="text-align:right;font-family:var(--font-mono);">' + formatInr(po.remainingPoAmount !== undefined ? po.remainingPoAmount : (po.totalPoValue || 0)) + ' <span style="color:var(--slate);font-size:11px;">(' + escapeHtml(String(po.remainingPoQty !== undefined ? po.remainingPoQty : (po.totalPoQty || 0))) + ' qty)</span></td>';
-        h += '  <td style="text-align:center;"><span class="bom-status-pill ' + getPoStatusBadgeClass(po.status) + '">' + escapeHtml(po.status) + '</span></td>';
-        h += '  <td style="text-align:center;white-space:nowrap;"><div class="pcc-actions-group"><button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-open-detail', po.poId) + '>Open →</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-open-qr-verify', po.gsn || po.poNumber || po.poId) + '>QR</button></div></td>';
+        h += '  <td class="po-col-num"><strong>' + escapeHtml(po.poNumber || po.poId) + '</strong></td>';
+        h += '  <td class="po-col-gsn">' + (po.gsn ? ('<span class="po-gsn-pill">' + escapeHtml(po.gsn) + '</span>') : '<span style="font-size:11px;font-weight:600;color:#b45309;">Pending</span>') + '</td>';
+        h += '  <td class="po-col-date">' + escapeHtml(po.poDate || '—') + '</td>';
+        h += '  <td class="po-col-supplier"><div class="po-supplier-cell"><strong>' + escapeHtml(po.supplierName || '') + '</strong>' + (po.supplierGstin ? ('<code style="font-size:10.5px;">' + escapeHtml(po.supplierGstin) + '</code>') : '<span style="font-size:10.5px;color:#b45309;">GSTIN unset</span>') + '</div></td>';
+        h += '  <td class="po-col-dept">' + escapeHtml(po.buyerDepartment || '') + '</td>';
+        h += '  <td class="po-col-mould" style="font-family:var(--font-mono);">' + escapeHtml(po.mouldNumbersSummary || '—') + '</td>';
+        h += '  <td class="po-col-terms">' + escapeHtml((po.creditDays || 0) + 'd') + '</td>';
+        h += '  <td class="po-col-value" style="font-family:var(--font-mono);font-weight:700;">' + formatInr(po.totalPoValue || 0) + '</td>';
+        h += '  <td style="font-family:var(--font-mono);"><div class="po-rem-cell"><span>' + formatInr(po.remainingPoAmount !== undefined ? po.remainingPoAmount : (po.totalPoValue || 0)) + '</span><span class="po-rem-qty">(' + escapeHtml(String(po.remainingPoQty !== undefined ? po.remainingPoQty : (po.totalPoQty || 0))) + ' qty)</span></div></td>';
+        h += '  <td class="po-col-status"><span class="bom-status-pill ' + getPoStatusBadgeClass(po.status) + '">' + escapeHtml(po.status) + '</span></td>';
+        h += '  <td class="po-col-actions"><div class="pcc-actions-group"><button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-open-detail', po.poId) + '>Open →</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-open-qr-verify', po.gsn || po.poNumber || po.poId) + '>QR</button></div></td>';
         h += '</tr>';
       });
       h += '  </tbody></table></div>';
@@ -19205,6 +19556,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       }
       case 'nav-division': navigateToDivision(a0); break;
       case 'nav-sheet': navigateToSheet(a0); break;
+      case 'ov-flow-tab': setOverviewFlowTab(a0); break;
       case 'open-sales-tracker': openSalesProjectTrackerModal(a0); break;
       case 'open-sales-tracker-remark': openSalesTrackerRemarkModal(a0); break;
       case 'open-spt-milestone': closePccActionMenu(); openSalesTrackerMilestoneModal(a0); break;
@@ -19302,6 +19654,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'purchase-file-upload': handlePurchaseFileUpload(el, a0, a1); break;
       case 'category-filter': handleCategoryFilterChange(a0, el.value); break;
       case 'date-filter': handleDateChange(a0); break;
+      case 'ov-fin-month': setOverviewFinancialMonth(el.value); break;
       case 'bom-cost-preview': updateBomEditModalCostPreview(a0); break;
       case 'spt-filter': onSalesTrackerFilterChange('sales'); break;
       case 'ecn-filter': onSalesTrackerFilterChange('ecn'); break;
