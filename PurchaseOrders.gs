@@ -1265,6 +1265,29 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
 
     var builtLines = [];
     var usedDuplicateOverride = false;
+    var salesMoldsList = (catalogs && Array.isArray(catalogs.salesMolds)) ? catalogs.salesMolds : [];
+    var registeredMouldSet = {};
+    var salesMouldByNorm = {};
+    salesMoldsList.forEach(function(sm) {
+      var k = purchaseTrim_(sm.mouldNo).toLowerCase();
+      if (k) { registeredMouldSet[k] = true; salesMouldByNorm[k] = sm; }
+    });
+    ((catalogs && catalogs.moulds) || []).forEach(function(m) {
+      var k = purchaseTrim_(m.mouldNo).toLowerCase();
+      if (k) registeredMouldSet[k] = true;
+    });
+    ((catalogs && catalogs.projects) || []).forEach(function(p) {
+      var k = purchaseTrim_(p.mouldNumber).toLowerCase();
+      if (k) registeredMouldSet[k] = true;
+    });
+    ((catalogs && catalogs.bomItems) || []).forEach(function(bi) {
+      var k = purchaseTrim_(bi.mouldNo).toLowerCase();
+      if (k) registeredMouldSet[k] = true;
+    });
+    var hasMouldRegistry = Object.keys(registeredMouldSet).length > 0;
+    var matchedSalesCustomer = purchaseTrim_(payload.customerName);
+    var firstResolvedMould = purchaseTrim_(payload.mouldNo);
+
     for (var li = 0; li < payload.lines.length; li++) {
       var rawLine = payload.lines[li] || {};
       var bomKey = purchaseTrim_(rawLine.bomStableKey);
@@ -1286,7 +1309,25 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
         usedDuplicateOverride = true;
       }
 
-      var mouldNo = purchaseTrim_(rawLine.mouldNo) || (bomItem ? bomItem.mouldNo : '') || (prObj ? prObj.mouldNo : '');
+      var mouldNo = purchaseTrim_(rawLine.mouldNo) || (bomItem ? bomItem.mouldNo : '') || (prObj ? prObj.mouldNo : '') || firstResolvedMould;
+      if (mouldNo && !bomItem && hasMouldRegistry && payload.allowCustomMouldNo !== true && !registeredMouldSet[mouldNo.toLowerCase()]) {
+        if (typeof emitRbacDeniedEvent_ === 'function') {
+          emitRbacDeniedEvent_('UNREGISTERED_MOULD_PO_BLOCKED', userProfile, 'PURCHASE_ORDER', mouldNo,
+            'Blocked Purchase Order using unregistered Mold Number "' + mouldNo + '" instead of Sales-registered Mold.', 'WARN');
+        }
+        return errorResponse('UNREGISTERED_MOULD_NUMBER',
+          'Mold Number "' + mouldNo + '" is not registered by Sales or BOM. Please select an existing Sales-registered Mold Number (no duplicate manual mold IDs).');
+      }
+      if (mouldNo && !firstResolvedMould) firstResolvedMould = mouldNo;
+      if (mouldNo && salesMouldByNorm[mouldNo.toLowerCase()]) {
+        var smHit = salesMouldByNorm[mouldNo.toLowerCase()];
+        if (!projectId && smHit.projectId) projectId = smHit.projectId;
+        if (!matchedSalesCustomer && smHit.customerName) matchedSalesCustomer = smHit.customerName;
+      } else if (mouldNo && catalogs.projectByMouldNorm && catalogs.projectByMouldNorm[mouldNo.toLowerCase()]) {
+        var pmHit = catalogs.projectByMouldNorm[mouldNo.toLowerCase()];
+        if (!projectId && pmHit.projectId) projectId = pmHit.projectId;
+        if (!matchedSalesCustomer && pmHit.customer) matchedSalesCustomer = pmHit.customer;
+      }
       var desc = purchaseTrim_(rawLine.description) || (bomItem ? bomItem.description : '') || (prObj ? prObj.itemTitle : '');
       var uom = purchaseTrim_(rawLine.uom) || (bomItem ? bomItem.uom : '') || (prObj ? prObj.uom : '') || "No's";
       var qty = Number(rawLine.poQty !== undefined ? rawLine.poQty : (rawLine.quantity !== undefined ? rawLine.quantity : (bomItem ? bomItem.quantity : 0)));
@@ -1384,6 +1425,45 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
         'Cannot amend PO payable amount to ' + newFinalPayableCheck + ' because active bills already total ' + existingPo.totalBilledAmount + '.');
     }
 
+    // Departmental Operational Budget & 95% Hard Stop check for project-linked POs
+    if (projectId && catalogs.projectById && catalogs.projectById[projectId] && typeof computeInternalProjectRecord === 'function') {
+      var targetProjRaw = catalogs.projectById[projectId];
+      var allEntriesProj = (typeof loadAllRawProjectEntries === 'function') ? loadAllRawProjectEntries() : [];
+      var computedProj = computeInternalProjectRecord(targetProjRaw, allEntriesProj);
+      var opBudgetLimit = Number(computedProj.operationalBudget || 0);
+      if (opBudgetLimit > 0) {
+        var countedEntryRefs = {};
+        allEntriesProj.forEach(function(e) {
+          if (e && e.projectId === projectId && e.poNumber) {
+            countedEntryRefs[normalizePurchaseMatchKey_(e.poNumber)] = true;
+          }
+        });
+        var pendingOrdersTotal = 0;
+        var activeStatuses = ['SUBMITTED', 'FINANCE_REVIEW', 'FINANCE_APPROVED', 'PLANT_HEAD_REVIEW', 'PLANT_HEAD_APPROVED', 'DIRECTOR_REVIEW', 'APPROVED', 'ISSUED'];
+        existingOrders.forEach(function(eo) {
+          if (!eo || eo.poId === editPoId || eo.projectId !== projectId) return;
+          if (activeStatuses.indexOf(eo.status) === -1) return;
+          if (eo.poNumber && countedEntryRefs[normalizePurchaseMatchKey_(eo.poNumber)]) return;
+          pendingOrdersTotal += (Number(eo.finalPayableAmount || eo.totalPoValue) || 0);
+        });
+        var committedBefore = purchaseRound2_(Number(computedProj.poUtilized || 0) + pendingOrdersTotal);
+        var projectedTotal = purchaseRound2_(committedBefore + newFinalPayableCheck);
+        var hardStopPct = (typeof MOULD_HARD_STOP_THRESHOLD === 'number' && MOULD_HARD_STOP_THRESHOLD > 0) ? MOULD_HARD_STOP_THRESHOLD : 95;
+        var projectedPct = (projectedTotal / opBudgetLimit) * 100;
+        var increasedOverPrev = !existingPo || (newFinalPayableCheck > (Number(existingPo.finalPayableAmount || existingPo.totalPoValue) || 0) + 0.01);
+        if (projectedPct >= hardStopPct && increasedOverPrev) {
+          if (typeof emitRbacDeniedEvent_ === 'function') {
+            emitRbacDeniedEvent_('PO_BUDGET_HARD_STOP_BLOCKED', userProfile, 'PURCHASE_ORDER', projectId,
+              'Blocked PO pushing Project "' + projectId + '" to ' + projectedPct.toFixed(1) + '% of allocated departmental budget.', 'HIGH');
+          }
+          return errorResponse('BUDGET_HARD_STOP_REACHED',
+            'PO value (₹' + newFinalPayableCheck.toLocaleString('en-IN') + ') pushes Project "' + (targetProjRaw.projectName || projectId) +
+            '" (Mold ' + (firstResolvedMould || targetProjRaw.mouldNumber || '-') + ') to ' + projectedPct.toFixed(1) +
+            '% of its allocated 40% departmental working budget (₹' + opBudgetLimit.toLocaleString('en-IN') + '), reaching the ' + hardStopPct + '% hard-stop limit.');
+        }
+      }
+    }
+
     var history = (existingPo && Array.isArray(existingPo.approvalHistory)) ? existingPo.approvalHistory.slice() : [];
     var amendmentHistory = (existingPo && Array.isArray(existingPo.amendmentHistory)) ? existingPo.amendmentHistory.slice() : [];
     var nextRevisionNo = existingPo ? (Number(existingPo.revisionNo) || 0) : 0;
@@ -1424,6 +1504,9 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     if (!projName && projectId && catalogs.projectById && catalogs.projectById[projectId]) {
       projName = catalogs.projectById[projectId].projectName;
     }
+    if (!matchedSalesCustomer && projectId && catalogs.projectById && catalogs.projectById[projectId]) {
+      matchedSalesCustomer = catalogs.projectById[projectId].customer || '';
+    }
     var sourceType = (prId && builtLines.some(function(l) { return Boolean(l.bomStableKey); })) ? 'BOM_AND_PR'
       : (prId ? 'PR' : (builtLines.some(function(l) { return Boolean(l.bomStableKey); }) ? 'BOM' : 'MANUAL'));
 
@@ -1439,6 +1522,7 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
       bomBatchId: bomBatchId,
       projectId: projectId,
       projectName: projName,
+      customerName: matchedSalesCustomer,
       buyerDepartment: buyerDepartment,
       supplierId: matchedSupplier.supplierId,
       supplierName: matchedSupplier.supplierName,
@@ -1950,6 +2034,7 @@ function getPurchaseOrdersWorkspaceData(userProfile) {
         approvedPrs: approvedPrs,
         projects: catalogs.projects || [],
         moulds: catalogs.moulds || [],
+        salesMolds: catalogs.salesMolds || [],
         departments: Object.keys(DIVISIONS).map(function(k) {
           return { key: k, label: DIVISIONS[k].label, code: DIVISIONS[k].code };
         })

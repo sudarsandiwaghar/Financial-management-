@@ -1235,6 +1235,53 @@ function api_confirmSalesTrackerImport(payload, sessionToken) {
   }
 }
 
+function api_updateSalesTrackerMilestone(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return updateSalesProjectTrackerMilestoneForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_updateSalesTrackerMilestone error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to update operational milestone.');
+  }
+}
+
+function api_syncProjectMilestonesFromSheet(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return syncApprovedMilestonesFromWorkbookForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_syncProjectMilestonesFromSheet error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to sync approved milestones from department sheets.');
+  }
+}
+
+function api_updateSalesTrackerFinanceHandover(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return updateSalesTrackerFinanceHandoverForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_updateSalesTrackerFinanceHandover error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to update Finance handover details.');
+  }
+}
+
+function api_syncSalesProjectsToBudget(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    var authErr = enforceMouldCostingAccess(user);
+    if (authErr) return authErr;
+    var res = syncSalesTrackerMoldsToProjectCosting_(null, user.email);
+    return {
+      ok: true,
+      data: res,
+      message: 'Synced Sales molds to Project Costing budgets (' + (res.createdCount || 0) + ' created, ' + (res.updatedCount || 0) + ' updated).'
+    };
+  } catch (e) {
+    Logger.log('API: api_syncSalesProjectsToBudget error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to sync Sales molds to Project Budgets.');
+  }
+}
+
 // ─── Phase 2F: Super-Admin Security Audit & Monitoring Read Endpoints ──────
 
 function api_getSecurityAuditLog(filters, sessionToken) {

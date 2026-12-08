@@ -79,6 +79,7 @@ var PROP_KEYS = {
   STRICT_SALES_EMAILS:      'STRICT_SALES_EMAILS',
   AUTHORIZED_RATE_EDITORS:  'AUTHORIZED_RATE_EDITORS',
   AUTHORIZED_COSTING_EDITORS:'AUTHORIZED_COSTING_EDITORS',
+  PROJECT_TEAM_EMAILS:      'PROJECT_TEAM_EMAILS',
   KTPL_ACCOUNTS_SEED_VERSION: 'KTPL_ACCOUNTS_SEED_VERSION',
   DISABLE_LEGACY_SHA256_LOGIN: 'DISABLE_LEGACY_SHA256_LOGIN',
   ALLOWED_GOOGLE_HD:           'ALLOWED_GOOGLE_HD',
@@ -121,6 +122,8 @@ var PROP_KEYS = {
   PURCHASE_POLICY_CONFIG:   'PURCHASE_POLICY_CONFIG',   // Porter 15-day payment cycle & due-window policy
   PURCHASE_DEMO_OVERRIDES:  'PURCHASE_DEMO_OVERRIDES',  // Non-production OCR review notes on Demo sample bundles
   SALES_PROJECT_TRACKER_STORE: 'SALES_PROJECT_TRACKER_STORE', // Sales Division 15-attribute Project Tracker store
+  SALES_TRACKER_META_STORE:    'SALES_TRACKER_META_STORE',    // Compact map of trial/milestone/handover/lock metadata keyed by toolNumber
+  SALES_TRACKER_SHEET_PRIMARY: 'SALES_TRACKER_SHEET_PRIMARY', // Set 'true' when row count > 8500B prop and backed by worksheet
   // Phase 2F: Application-Level Security Audit & Monitoring (non-WORM fallback + optional external audit sheet)
   SECURITY_AUDIT_SPREADSHEET_ID: 'SECURITY_AUDIT_SPREADSHEET_ID', // Dedicated restricted audit spreadsheet (must be provisioned separately)
   SECURITY_AUDIT_FEED:           'SECURITY_AUDIT_FEED',           // Bounded application-level FIFO buffer of sanitized recent security events
@@ -785,6 +788,12 @@ function getAuthorizedRateEditors() {
 function getAuthorizedCostingEditors() {
   var key = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.AUTHORIZED_COSTING_EDITORS) ? PROP_KEYS.AUTHORIZED_COSTING_EDITORS : 'AUTHORIZED_COSTING_EDITORS';
   var raw = getScriptProp(key);
+  var stored = raw ? raw.split(',') : [];
+  return normalizeEmailListDedup_(stored, []);
+}
+
+function getProjectTeamEmails() {
+  var raw = getScriptProp(PROP_KEYS.PROJECT_TEAM_EMAILS);
   var stored = raw ? raw.split(',') : [];
   return normalizeEmailListDedup_(stored, []);
 }

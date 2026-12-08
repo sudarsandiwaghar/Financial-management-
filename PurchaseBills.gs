@@ -46,7 +46,10 @@ var PURCHASE_BILL_HEADERS = [
   'MSME_Certificate_Name', 'Web_Link', 'Purchase_Date', 'Finance_Date',
   'Credit_Period_Days', 'Supplier_Bill_Status', 'Due_Date_Source', 'Project_Name',
   'PO_ID', 'Supplier_Address', 'Buyer_Department', 'Payment_Term_Label',
-  'GRN_Number', 'GRN_ID', 'Line_Items_JSON', 'Invoice_Received_Date'
+  'GRN_Number', 'GRN_ID', 'Line_Items_JSON', 'Invoice_Received_Date',
+  'Finance_Verified_By', 'Finance_Verified_At', 'Finance_Note',
+  'Plant_Head_Approved_By', 'Plant_Head_Approved_At', 'Plant_Head_Note',
+  'Director_Authorized_By', 'Director_Authorized_At', 'Director_Note'
 ];
 
 var PURCHASE_REQUEST_HEADERS = [
@@ -85,11 +88,13 @@ var PURCHASE_CONSTANTS = {
   ],
   BILL_APPROVAL_STATUSES: [
     'Draft', 'Document Review', 'Pending Finance Approval',
+    'Pending Plant Head Approval', 'Pending Directors Approval',
     'Returned for Correction', 'On Hold', 'Approved / Cleared', 'Rejected', 'Cancelled', 'Reversed'
   ],
   BILL_PAYMENT_STATUSES: ['Unpaid', 'Partially Paid', 'Paid', 'Reversed'],
   BILL_STATUSES: [
     'Draft', 'Document Review', 'Pending Finance Approval',
+    'Pending Plant Head Approval', 'Pending Directors Approval',
     'Returned for Correction', 'On Hold', 'Approved / Cleared', 'Rejected', 'Cancelled', 'Reversed'
   ],
   PR_STATUSES: [
@@ -195,6 +200,26 @@ var KTPL_SUPPLIER_CATALOG_NAMES = [
 
 function canAccessPurchaseFinance_(userProfile) {
   return typeof canAccessDivision === 'function' && canAccessDivision(userProfile, 'FINANCE');
+}
+
+function canApprovePurchaseBillPlantHead_(userProfile) {
+  return Boolean(userProfile && userProfile.authenticated && (userProfile.role === 'COO' || userProfile.isAdmin === true));
+}
+
+function canApprovePurchaseBillDirector_(userProfile) {
+  if (!userProfile || !userProfile.authenticated) return false;
+  if (userProfile.isAdmin === true) return true;
+  if (userProfile.role !== 'BOARD' && userProfile.role !== 'CEO') return false;
+  var explicit = (typeof getAuthorizedDirectorEmails_ === 'function') ? getAuthorizedDirectorEmails_() : [];
+  if (!explicit || explicit.length === 0) return true;
+  var em = purchaseTrim_(userProfile.email).toLowerCase();
+  return Boolean(em && explicit.indexOf(em) !== -1);
+}
+
+function canViewPurchaseBillsStageQueue_(userProfile) {
+  return canAccessPurchaseFinance_(userProfile) ||
+    canApprovePurchaseBillPlantHead_(userProfile) ||
+    canApprovePurchaseBillDirector_(userProfile);
 }
 
 function enforcePurchaseFinanceAccess_(userProfile) {
@@ -902,6 +927,15 @@ function normalizeBillLifecycleFields_(b) {
   b.paymentTermLabel = purchaseTrim_(b.paymentTermLabel);
   b.grnNumber = purchaseTrim_(b.grnNumber);
   b.grnId = purchaseTrim_(b.grnId);
+  b.financeVerifiedBy = purchaseTrim_(b.financeVerifiedBy);
+  b.financeVerifiedAt = purchaseTrim_(b.financeVerifiedAt);
+  b.financeNote = purchaseTrim_(b.financeNote);
+  b.plantHeadApprovedBy = purchaseTrim_(b.plantHeadApprovedBy);
+  b.plantHeadApprovedAt = purchaseTrim_(b.plantHeadApprovedAt);
+  b.plantHeadNote = purchaseTrim_(b.plantHeadNote);
+  b.directorAuthorizedBy = purchaseTrim_(b.directorAuthorizedBy);
+  b.directorAuthorizedAt = purchaseTrim_(b.directorAuthorizedAt);
+  b.directorNote = purchaseTrim_(b.directorNote);
   if (!Array.isArray(b.lines)) b.lines = [];
   b.supplierBillStatus = computeSupplierBillStatus_(b);
   return b;
@@ -1079,6 +1113,15 @@ function loadAllPurchaseBills_() {
       createdAt: purchaseTrim_(r.Created_At),
       approvedBy: purchaseTrim_(r.Approved_By),
       approvedAt: purchaseTrim_(r.Approved_At),
+      financeVerifiedBy: purchaseTrim_(r.Finance_Verified_By),
+      financeVerifiedAt: purchaseTrim_(r.Finance_Verified_At),
+      financeNote: purchaseTrim_(r.Finance_Note),
+      plantHeadApprovedBy: purchaseTrim_(r.Plant_Head_Approved_By),
+      plantHeadApprovedAt: purchaseTrim_(r.Plant_Head_Approved_At),
+      plantHeadNote: purchaseTrim_(r.Plant_Head_Note),
+      directorAuthorizedBy: purchaseTrim_(r.Director_Authorized_By),
+      directorAuthorizedAt: purchaseTrim_(r.Director_Authorized_At),
+      directorNote: purchaseTrim_(r.Director_Note),
       updatedBy: purchaseTrim_(r.Updated_By),
       updatedAt: purchaseTrim_(r.Updated_At)
     });
@@ -1350,7 +1393,10 @@ function billToSheetRow_(b) {
     nb.poId || '', nb.supplierAddress || '', nb.buyerDepartment || '',
     nb.paymentTermLabel || '', nb.grnNumber || '', nb.grnId || '',
     JSON.stringify(Array.isArray(nb.lines) ? nb.lines : []),
-    nb.invoiceReceivedDate || nb.financeDate || ''
+    nb.invoiceReceivedDate || nb.financeDate || '',
+    nb.financeVerifiedBy || '', nb.financeVerifiedAt || '', nb.financeNote || '',
+    nb.plantHeadApprovedBy || '', nb.plantHeadApprovedAt || '', nb.plantHeadNote || '',
+    nb.directorAuthorizedBy || '', nb.directorAuthorizedAt || '', nb.directorNote || ''
   ];
 }
 
@@ -1691,9 +1737,10 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     }
   }
 
-  // Projects (Projects_Master) loaded first so all PO sources inherit linked Project Name
+  // Projects (Projects_Master) loaded first so all PO sources inherit linked Project Name & Mold Number
   var projects = [];
   var projectById = {};
+  var projectByMouldQuick = {};
   try {
     if (typeof loadAllRawProjects === 'function') {
       (loadAllRawProjects() || []).forEach(function(p) {
@@ -1708,6 +1755,8 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         };
         projects.push(pObj);
         projectById[pObj.projectId] = pObj;
+        var pmNorm = purchaseTrim_(pObj.mouldNumber).toLowerCase();
+        if (pmNorm && !projectByMouldQuick[pmNorm]) projectByMouldQuick[pmNorm] = pObj;
       });
     }
   } catch (eProj) {}
@@ -1722,7 +1771,13 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     if (!ref) return;
     var norm = normalizePurchaseMatchKey_(ref);
     var recPid = purchaseTrim_(rec.projectId);
-    var recPname = purchaseTrim_(rec.projectName) || ((recPid && projectById[recPid]) ? projectById[recPid].projectName : '');
+    var recMould = purchaseTrim_(rec.mouldNo) || ((recPid && projectById[recPid]) ? purchaseTrim_(projectById[recPid].mouldNumber) : '');
+    if (!recPid && recMould && projectByMouldQuick[recMould.toLowerCase()]) {
+      recPid = projectByMouldQuick[recMould.toLowerCase()].projectId;
+    }
+    var projRef = (recPid && projectById[recPid]) ? projectById[recPid] : (recMould ? projectByMouldQuick[recMould.toLowerCase()] : null);
+    var recPname = purchaseTrim_(rec.projectName) || (projRef ? projRef.projectName : '');
+    var recCust = purchaseTrim_(rec.customerName) || (projRef ? projRef.customer : '');
     if (!poMap[norm]) {
       var isKtplPo = rec.sourceType === 'KTPL_PO';
       var billedToDate = isKtplPo ? (billedBaseByPoNorm[norm] || 0) : (billedByPoNorm[norm] || 0);
@@ -1743,7 +1798,8 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         department: rec.department || '',
         projectId: recPid,
         projectName: recPname,
-        mouldNo: purchaseTrim_(rec.mouldNo),
+        customerName: recCust,
+        mouldNo: recMould,
         prId: rec.prId || '',
         poDate: parsePurchaseDateIso_(rec.poDate),
         poAmount: poAmt,
@@ -1763,7 +1819,8 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     } else {
       if (!poMap[norm].projectId && recPid) poMap[norm].projectId = recPid;
       if (!poMap[norm].projectName && recPname) poMap[norm].projectName = recPname;
-      if (!poMap[norm].mouldNo && rec.mouldNo) poMap[norm].mouldNo = purchaseTrim_(rec.mouldNo);
+      if (!poMap[norm].customerName && recCust) poMap[norm].customerName = recCust;
+      if (!poMap[norm].mouldNo && recMould) poMap[norm].mouldNo = recMould;
       if (!poMap[norm].supplier && rec.supplier) poMap[norm].supplier = purchaseTrim_(rec.supplier);
       if (!poMap[norm].description && rec.description) poMap[norm].description = purchaseTrim_(rec.description);
       if (Number(rec.poAmount) > poMap[norm].poAmount) {
@@ -2025,12 +2082,112 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     }
   } catch (eFa3) {}
 
-  // Moulds
+  // Moulds (enriched with Sales Project Tracker registered molds & linked Project Budgets)
   var moulds = [];
+  var mouldSeenNorm = {};
+  var salesMolds = [];
+  var projectByMouldNorm = {};
+  projects.forEach(function(p) {
+    var mn = purchaseTrim_(p.mouldNumber).toLowerCase();
+    if (mn && !projectByMouldNorm[mn]) projectByMouldNorm[mn] = p;
+  });
+
+  try {
+    if (typeof loadSalesProjectTrackerRowsReadOnly_ === 'function') {
+      var sptLoaded = loadSalesProjectTrackerRowsReadOnly_();
+      var allEntriesForBudget = (typeof loadAllRawProjectEntries === 'function') ? loadAllRawProjectEntries() : [];
+      var opRatio = (typeof MOULD_OPERATIONAL_BUDGET_RATIO === 'number' && MOULD_OPERATIONAL_BUDGET_RATIO > 0) ? MOULD_OPERATIONAL_BUDGET_RATIO : 0.40;
+      (sptLoaded && Array.isArray(sptLoaded.rows) ? sptLoaded.rows : []).forEach(function(sr) {
+        if (!sr || !sr.toolNumber) return;
+        var toolNo = purchaseTrim_(sr.toolNumber);
+        var toolNorm = toolNo.toLowerCase();
+        var linkedProj = (sr.linkedProjectId && projectById[sr.linkedProjectId]) ? projectById[sr.linkedProjectId] : (projectByMouldNorm[toolNorm] || null);
+        var fullAmt = linkedProj ? Number(linkedProj.fullBudget || 0) : (Number(sr.mouldCost) || 0);
+        var opBudget = purchaseRound2_(fullAmt * opRatio);
+        var committed = 0;
+        if (linkedProj && typeof computeInternalProjectRecord === 'function') {
+          var compRec = computeInternalProjectRecord(linkedProj, allEntriesForBudget);
+          committed = Number(compRec.poUtilized || 0);
+        }
+        var remOp = purchaseRound2_(Math.max(0, opBudget - committed));
+        var utilPct = opBudget > 0 ? purchaseRound2_((committed / opBudget) * 100) : 0;
+        salesMolds.push({
+          trackerId: sr.trackerId || '',
+          toolNumber: toolNo,
+          mouldNo: toolNo,
+          customerName: purchaseTrim_(sr.customerName),
+          projectName: purchaseTrim_(sr.projectName),
+          projectId: linkedProj ? linkedProj.projectId : '',
+          mouldStatus: sr.mouldStatus || '',
+          currentStatus: sr.currentStatus || '',
+          trialStatus: sr.trialStatus || 'Pending',
+          operationalMilestone: sr.operationalMilestone || 'Advance Eligible',
+          operationalBudget: opBudget,
+          committedBudget: committed,
+          remainingOperationalBudget: remOp,
+          utilizationPct: utilPct,
+          hardStopActive: Boolean(opBudget > 0 && utilPct >= (typeof MOULD_HARD_STOP_THRESHOLD === 'number' ? MOULD_HARD_STOP_THRESHOLD : 95))
+        });
+        if (!mouldSeenNorm[toolNorm]) {
+          mouldSeenNorm[toolNorm] = true;
+          moulds.push({
+            mouldNo: toolNo,
+            mouldName: purchaseTrim_(sr.projectName),
+            customer: purchaseTrim_(sr.customerName),
+            projectId: linkedProj ? linkedProj.projectId : '',
+            source: 'SALES_TRACKER'
+          });
+        }
+      });
+      // Safety net: include any Sales-originated project budget in Projects_Master not already listed above
+      Object.keys(projectByMouldNorm).forEach(function(mNormKey) {
+        var projSrcRec = projectByMouldNorm[mNormKey];
+        if (!projSrcRec || String(projSrcRec.sourceSheet || '') !== 'SMCR_6_Sales Project Tracker') return;
+        var toolVal = purchaseTrim_(projSrcRec.mouldNumber);
+        if (!toolVal) return;
+        if (salesMolds.some(function(x) { return String(x.mouldNo || '').trim().toLowerCase() === mNormKey; })) return;
+        var fullAmtP = Number(projSrcRec.fullBudget || 0);
+        var opBudgetP = purchaseRound2_(fullAmtP * opRatio);
+        var compP = (typeof computeInternalProjectRecord === 'function')
+          ? computeInternalProjectRecord(projSrcRec, allEntriesForBudget)
+          : { poUtilized: 0 };
+        var commP = Number(compP.poUtilized || 0);
+        var remOpP = purchaseRound2_(Math.max(0, opBudgetP - commP));
+        var utilP = opBudgetP > 0 ? purchaseRound2_((commP / opBudgetP) * 100) : 0;
+        salesMolds.push({
+          trackerId: projSrcRec.linkedTrackerId || '',
+          toolNumber: toolVal,
+          mouldNo: toolVal,
+          customerName: purchaseTrim_(projSrcRec.customer),
+          projectName: purchaseTrim_(projSrcRec.projectName),
+          projectId: projSrcRec.projectId || '',
+          mouldStatus: projSrcRec.status || 'Active',
+          currentStatus: projSrcRec.status || 'Active',
+          trialStatus: 'Pending',
+          operationalMilestone: 'Advance Eligible',
+          operationalBudget: opBudgetP,
+          committedBudget: commP,
+          remainingOperationalBudget: remOpP,
+          utilizationPct: utilP,
+          hardStopActive: Boolean(opBudgetP > 0 && utilP >= (typeof MOULD_HARD_STOP_THRESHOLD === 'number' ? MOULD_HARD_STOP_THRESHOLD : 95))
+        });
+      });
+    }
+  } catch (eSalesMld) {}
+
   try {
     if (typeof loadBaseMouldRecords === 'function') {
-      moulds = (loadBaseMouldRecords() || []).map(function(m) {
-        return { mouldNo: String(m.mouldNo), mouldName: String(m.mouldName || ''), customer: String(m.customer || '') };
+      (loadBaseMouldRecords() || []).forEach(function(m) {
+        var mn = String(m.mouldNo || '').trim();
+        if (!mn || mouldSeenNorm[mn.toLowerCase()]) return;
+        mouldSeenNorm[mn.toLowerCase()] = true;
+        var linkedP = projectByMouldNorm[mn.toLowerCase()] || null;
+        moulds.push({
+          mouldNo: mn,
+          mouldName: String(m.mouldName || ''),
+          customer: String(m.customer || ''),
+          projectId: linkedP ? linkedP.projectId : ''
+        });
       });
     }
   } catch (eMld) {}
@@ -2072,7 +2229,9 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     legacyInvoices: legacyInvoices,
     projects: projects,
     projectById: projectById,
+    projectByMouldNorm: projectByMouldNorm,
     moulds: moulds,
+    salesMolds: salesMolds,
     bomItems: bomInfo.items,
     bomApprovedEstimatedTotal: bomInfo.approvedEstimatedTotal
   };
@@ -2091,9 +2250,24 @@ function validateExplicitRecordLinks_(payload, catalogs, opts) {
     }
   }
   if (mouldNo && !opts.allowCustomMouldNo) {
-    var hasMould = catalogs.moulds.some(function(m) { return m.mouldNo === mouldNo; });
-    if (!hasMould) {
-      return errorResponse('INVALID_MOULD_LINK', 'Mould No. "' + mouldNo + '" was not found in recognized mould records.');
+    var mouldTokens = mouldNo.split(',').map(function(s) { return purchaseTrim_(s); }).filter(Boolean);
+    var mouldNormSet = {};
+    catalogs.moulds.forEach(function(m) {
+      if (m && m.mouldNo) mouldNormSet[String(m.mouldNo).trim().toLowerCase()] = true;
+    });
+    if (Array.isArray(catalogs.salesMolds)) {
+      catalogs.salesMolds.forEach(function(sm) {
+        if (sm && (sm.mouldNo || sm.toolNumber)) {
+          mouldNormSet[String(sm.mouldNo || sm.toolNumber).trim().toLowerCase()] = true;
+        }
+      });
+    }
+    var badToken = '';
+    for (var mi = 0; mi < mouldTokens.length; mi++) {
+      if (!mouldNormSet[mouldTokens[mi].toLowerCase()]) { badToken = mouldTokens[mi]; break; }
+    }
+    if (badToken) {
+      return errorResponse('INVALID_MOULD_LINK', 'Mould No. "' + badToken + '" was not found in recognized mould records.');
     }
   }
   if (bomStableKey) {
@@ -2107,11 +2281,23 @@ function validateExplicitRecordLinks_(payload, catalogs, opts) {
 
 // ─── 4. Bill Lifecycle Enrichment, Summary Metrics & Re-Sync Helpers ──────────
 
-function enrichBillForView_(bill, poMap, policy, todayIso, projectById) {
+function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectByMouldNorm) {
   var clone = JSON.parse(JSON.stringify(bill));
   normalizeBillLifecycleFields_(clone);
-  if (clone.projectId && !clone.projectName && projectById && projectById[clone.projectId]) {
-    clone.projectName = projectById[clone.projectId].projectName || '';
+  if (clone.projectId && projectById && projectById[clone.projectId]) {
+    var linkedProjRec = projectById[clone.projectId];
+    if (!clone.projectName) clone.projectName = linkedProjRec.projectName || '';
+    if (!clone.mouldNo && linkedProjRec.mouldNumber) clone.mouldNo = linkedProjRec.mouldNumber;
+    if (!clone.customerName && linkedProjRec.customer) clone.customerName = linkedProjRec.customer;
+  }
+  if (clone.mouldNo && projectByMouldNorm) {
+    var mFirstNorm = purchaseTrim_(String(clone.mouldNo).split(',')[0]).toLowerCase();
+    var projByM = mFirstNorm ? projectByMouldNorm[mFirstNorm] : null;
+    if (projByM) {
+      if (!clone.projectId && projByM.projectId) clone.projectId = projByM.projectId;
+      if (!clone.projectName && projByM.projectName) clone.projectName = projByM.projectName;
+      if (!clone.customerName && projByM.customer) clone.customerName = projByM.customer;
+    }
   }
   var total = clone.totalAmount;
   var paid = clone.paidAmount;
@@ -2198,6 +2384,8 @@ function buildPurchaseDashboardSummary_(enrichedBills, enrichedPrs, payments, ca
     prTotalEstimatedAmount: 0,
     billsDocReviewCount: 0,
     billsPendingApprovalCount: 0,
+    billsPendingPlantHeadCount: 0,
+    billsPendingDirectorCount: 0,
     billsApprovedClearedCount: 0,
     billsReturnedOrHoldCount: 0,
     billsRejectedOrReversedCount: 0,
@@ -2222,6 +2410,10 @@ function buildPurchaseDashboardSummary_(enrichedBills, enrichedPrs, payments, ca
       sum.billsDocReviewCount++;
     } else if (appStatus === 'Pending Finance Approval') {
       sum.billsPendingApprovalCount++;
+    } else if (appStatus === 'Pending Plant Head Approval') {
+      sum.billsPendingPlantHeadCount++;
+    } else if (appStatus === 'Pending Directors Approval') {
+      sum.billsPendingDirectorCount++;
     } else if (appStatus === 'Approved / Cleared') {
       sum.billsApprovedClearedCount++;
     }
@@ -2283,7 +2475,8 @@ function buildPurchaseDashboardSummary_(enrichedBills, enrichedPrs, payments, ca
     sum.prTotalEstimatedAmount = purchaseRound2_(sum.prTotalEstimatedAmount + (Number(pr.estimatedTotal) || 0));
   }
 
-  sum.financeQueueTotalCount = sum.prAwaitingReviewCount + sum.billsDocReviewCount + sum.billsPendingApprovalCount;
+  sum.financeQueueTotalCount = sum.prAwaitingReviewCount + sum.billsDocReviewCount +
+    sum.billsPendingApprovalCount + sum.billsPendingPlantHeadCount + sum.billsPendingDirectorCount;
 
   for (var poIdx = 0; poIdx < catalogs.poSources.length; poIdx++) {
     if (catalogs.poSources[poIdx].sourceType === 'PROJECTS_MASTER') continue;
@@ -2300,8 +2493,11 @@ function getPurchaseBillsWorkspaceData(userProfile) {
   if (authErr) return authErr;
 
   var isFinanceApprover = canAccessPurchaseFinance_(userProfile);
-  var deskDept = isFinanceApprover ? '' : getPurchaseDeskDepartmentScope_(userProfile);
-  if (!isFinanceApprover && !deskDept) {
+  var isPlantHead = canApprovePurchaseBillPlantHead_(userProfile);
+  var isDirector = canApprovePurchaseBillDirector_(userProfile);
+  var isStageReviewer = isFinanceApprover || isPlantHead || isDirector;
+  var deskDept = isStageReviewer ? '' : getPurchaseDeskDepartmentScope_(userProfile);
+  if (!isStageReviewer && !deskDept) {
     return errorResponse('FORBIDDEN', 'Purchase Desk account requires an assigned department scope.');
   }
 
@@ -2314,24 +2510,24 @@ function getPurchaseBillsWorkspaceData(userProfile) {
   var catalogs = loadPurchaseReferenceCatalogs_(rawBills, rawPrs);
 
   var enrichedBills = rawBills.map(function(b) {
-    return enrichBillForView_(b, catalogs.poMap, policy, todayIso, catalogs.projectById);
+    return enrichBillForView_(b, catalogs.poMap, policy, todayIso, catalogs.projectById, catalogs.projectByMouldNorm);
   });
 
-  var allBillsForView = isFinanceApprover
+  var allBillsForView = isStageReviewer
     ? enrichedBills.map(sanitizePurchaseAttachmentFieldsForClient_)
     : [];
-  var scopedBills = isFinanceApprover
+  var scopedBills = isStageReviewer
     ? allBillsForView
     : enrichedBills
         .filter(function(b) { return b && b.department === deskDept; })
         .map(sanitizePurchaseBillForDeskUser_);
-  var scopedPrs = isFinanceApprover
+  var scopedPrs = isStageReviewer
     ? rawPrs.map(sanitizePurchaseAttachmentFieldsForClient_)
     : rawPrs
         .filter(function(pr) { return pr && pr.department === deskDept; })
         .map(function(pr) { return sanitizePrForDepartmentUser_(pr, []); });
   var scopedPayments = isFinanceApprover ? payments : [];
-  var scopedAuditLog = isFinanceApprover ? auditLog.slice(0, 300) : [];
+  var scopedAuditLog = isStageReviewer ? auditLog.slice(0, 300) : [];
 
   var summary = buildPurchaseDashboardSummary_(scopedBills, scopedPrs, scopedPayments, catalogs, policy);
   if (!isFinanceApprover && summary) {
@@ -2347,7 +2543,7 @@ function getPurchaseBillsWorkspaceData(userProfile) {
     ? loadPurchaseDemoSamplesReadOnly_(policy, todayIso, catalogs)
     : { banner: 'DEMO / NOT POSTED / PENDING REVIEW', bills: [], requests: [], poSources: [], auditLog: [], summary: { totalBillsCount: 0, awaitingReviewCount: 0, reverseChargeTaxTotal: 0, totalBilledAmount: 0 } };
   if (demoSamples) {
-    if (!isFinanceApprover) {
+    if (!isStageReviewer) {
       var deskDemoBills = (demoSamples.bills || [])
         .filter(function(db) { return db && db.department === deskDept; })
         .map(sanitizePurchaseBillForDeskUser_);
@@ -2395,6 +2591,9 @@ function getPurchaseBillsWorkspaceData(userProfile) {
           supplierAddress: po.supplierAddress || '',
           supplierGstin: po.supplierGstin || '',
           department: po.department || '',
+          projectId: po.projectId || '',
+          projectName: po.projectName || '',
+          customerName: po.customerName || '',
           mouldNo: po.mouldNo || '',
           paymentTerms: po.paymentTerms || '',
           creditDays: po.creditDays || 0,
@@ -2422,9 +2621,15 @@ function getPurchaseBillsWorkspaceData(userProfile) {
     data: {
       permissions: {
         isFinanceApprover: isFinanceApprover,
-        isPurchaseDesk: !isFinanceApprover && Boolean(userProfile && userProfile.isPurchaseDesk),
+        isPlantHead: isPlantHead,
+        isDirector: isDirector,
+        isPurchaseDesk: !isStageReviewer && Boolean(userProfile && userProfile.isPurchaseDesk),
         departmentScope: deskDept || 'ALL',
-        canApproveOrPayBills: isFinanceApprover,
+        canVerifyFinanceBills: isFinanceApprover,
+        canApprovePlantHeadBills: isPlantHead,
+        canApproveDirectorBills: isDirector,
+        canRecordBillPayments: isFinanceApprover,
+        canApproveOrPayBills: isStageReviewer,
         canManagePolicy: isFinanceApprover
       },
       bills: scopedBills,
@@ -2440,6 +2645,7 @@ function getPurchaseBillsWorkspaceData(userProfile) {
         customers: catalogs.customers,
         projects: catalogs.projects,
         moulds: catalogs.moulds,
+        salesMolds: catalogs.salesMolds || [],
         bomItems: isFinanceApprover
           ? catalogs.bomItems
           : (catalogs.bomItems || []).map(function(bi) {
@@ -2467,7 +2673,7 @@ function getPurchaseBillsWorkspaceData(userProfile) {
             }),
         legacyInvoicesCount: isFinanceApprover ? catalogs.legacyInvoices.length : 0,
         departments: Object.keys(DIVISIONS)
-          .filter(function(k) { return isFinanceApprover || k === deskDept; })
+          .filter(function(k) { return isStageReviewer || k === deskDept; })
           .map(function(k) {
             return { key: k, label: DIVISIONS[k].label, code: DIVISIONS[k].code };
           })
@@ -2695,6 +2901,9 @@ function savePurchaseBillForUser(userProfile, payload) {
   if (payload.approvedBy || payload.approvedAt || payload.rejectedBy || payload.rejectedAt ||
       payload.returnedBy || payload.returnedAt || payload.heldBy || payload.heldAt ||
       payload.docReviewCompletedBy || payload.docReviewCompletedAt ||
+      payload.financeVerifiedBy || payload.financeVerifiedAt ||
+      payload.plantHeadApprovedBy || payload.plantHeadApprovedAt ||
+      payload.directorAuthorizedBy || payload.directorAuthorizedAt ||
       payload.varianceApprovedBy || payload.supersedesBillId || payload.reversedById ||
       (payload.paidAmount !== undefined && payload.paidAmount !== '' && Number(payload.paidAmount) !== 0) ||
       payload.settlementStatus === 'SETTLED' || payload.settlementStatus === 'PARTIALLY_SETTLED' ||
@@ -2956,11 +3165,11 @@ function savePurchaseBillForUser(userProfile, payload) {
     if (linkErr) return linkErr;
 
     var prId = purchaseTrim_(payload.prId) || (linkedKtplPo ? purchaseTrim_(linkedKtplPo.prId) : '');
+    var prObj = null;
     if (prId) {
       if (prId.indexOf('DEMO-') === 0) {
         return errorResponse('DEMO_ISOLATED', 'Cannot link a live Purchase Bill to a Demo PR fixture.');
       }
-      var prObj = null;
       for (var pi = 0; pi < prs.length; pi++) {
         if (prs[pi].prId === prId) { prObj = prs[pi]; break; }
       }
@@ -3180,6 +3389,35 @@ function savePurchaseBillForUser(userProfile, payload) {
     var nowIso = purchaseNowIso_();
     var prevApprovalStatus = existingBill ? getEffectiveBillApprovalStatus_(existingBill) : '';
 
+    var resolvedPoMeta = linkedKtplPo || (poRef ? catalogs.poMap[normalizePurchaseMatchKey_(poRef)] : null);
+    var resolvedMouldNo = purchaseTrim_(payload.mouldNo) ||
+      (resolvedPoMeta ? purchaseTrim_(resolvedPoMeta.mouldNo) : '') ||
+      (prObj ? purchaseTrim_(prObj.mouldNo) : '');
+    var resolvedProjectId = purchaseTrim_(payload.projectId) ||
+      (resolvedPoMeta ? purchaseTrim_(resolvedPoMeta.projectId) : '') ||
+      (prObj ? purchaseTrim_(prObj.projectId) : '');
+    if (!resolvedProjectId && resolvedMouldNo && catalogs.projectByMouldNorm) {
+      var mFirstToken = purchaseTrim_(String(resolvedMouldNo).split(',')[0]).toLowerCase();
+      if (mFirstToken && catalogs.projectByMouldNorm[mFirstToken]) {
+        resolvedProjectId = catalogs.projectByMouldNorm[mFirstToken].projectId || '';
+      }
+    }
+    if (!resolvedMouldNo && resolvedProjectId && catalogs.projectById && catalogs.projectById[resolvedProjectId]) {
+      resolvedMouldNo = purchaseTrim_(catalogs.projectById[resolvedProjectId].mouldNumber);
+    }
+    var resolvedProjObj = (resolvedProjectId && catalogs.projectById) ? catalogs.projectById[resolvedProjectId] : null;
+    if (!resolvedProjObj && resolvedMouldNo && catalogs.projectByMouldNorm) {
+      var mTokProj = purchaseTrim_(String(resolvedMouldNo).split(',')[0]).toLowerCase();
+      if (mTokProj && catalogs.projectByMouldNorm[mTokProj]) resolvedProjObj = catalogs.projectByMouldNorm[mTokProj];
+    }
+    var resolvedProjectName = purchaseTrim_(payload.projectName) ||
+      (resolvedPoMeta ? purchaseTrim_(resolvedPoMeta.projectName) : '') ||
+      (resolvedProjObj ? purchaseTrim_(resolvedProjObj.projectName) : '');
+    if (!customerName) {
+      customerName = (resolvedPoMeta && purchaseTrim_(resolvedPoMeta.customerName)) ||
+        (resolvedProjObj && purchaseTrim_(resolvedProjObj.customer)) || '';
+    }
+
     var record = {
       billId: existingBill ? existingBill.billId : purchaseGenId_('BILL'),
       billMode: billMode,
@@ -3194,16 +3432,10 @@ function savePurchaseBillForUser(userProfile, payload) {
       poSourceType: poSourceType,
       poApprovedAmount: poApprovedAmount,
       prId: prId,
-      projectId: purchaseTrim_(payload.projectId) || (linkedKtplPo ? purchaseTrim_(linkedKtplPo.projectId) : ''),
-      projectName: (function() {
-        var pidTrim = purchaseTrim_(payload.projectId) || (linkedKtplPo ? purchaseTrim_(linkedKtplPo.projectId) : '');
-        if (!pidTrim) return (linkedKtplPo ? purchaseTrim_(linkedKtplPo.projectName) : '');
-        var pNameTrim = purchaseTrim_(payload.projectName);
-        if (pNameTrim) return pNameTrim;
-        return (catalogs.projectById && catalogs.projectById[pidTrim]) ? (catalogs.projectById[pidTrim].projectName || '') : '';
-      })(),
+      projectId: resolvedProjectId,
+      projectName: resolvedProjectName,
       jobNumber: purchaseTrim_(payload.jobNumber),
-      mouldNo: (category === 'MOULD_COMPONENT' || linkedKtplPo) ? (purchaseTrim_(payload.mouldNo) || (linkedKtplPo ? linkedKtplPo.mouldNo : '')) : '',
+      mouldNo: resolvedMouldNo,
       grnNumber: grnNumber,
       grnId: grnId,
       bomStableKey: purchaseTrim_(payload.bomStableKey),
@@ -3287,6 +3519,15 @@ function savePurchaseBillForUser(userProfile, payload) {
       docReviewCompletedAt: initialApprovalStatus === 'Pending Finance Approval' ? ((existingBill && existingBill.docReviewCompletedAt) || nowIso) : '',
       createdBy: existingBill ? existingBill.createdBy : userProfile.email,
       createdAt: existingBill ? existingBill.createdAt : nowIso,
+      financeVerifiedBy: '',
+      financeVerifiedAt: '',
+      financeNote: '',
+      plantHeadApprovedBy: '',
+      plantHeadApprovedAt: '',
+      plantHeadNote: '',
+      directorAuthorizedBy: '',
+      directorAuthorizedAt: '',
+      directorNote: '',
       approvedBy: '',
       approvedAt: '',
       updatedBy: userProfile.email,
@@ -3381,7 +3622,7 @@ function completePurchaseBillDocumentReviewForUser(userProfile, billId, note) {
     }
 
     var catalogs = loadPurchaseReferenceCatalogs_(bills, loadAllPurchaseRequests_());
-    var enrichedTarget = enrichBillForView_(target, catalogs.poMap, getPurchasePolicyConfig(), purchaseTodayIso_());
+    var enrichedTarget = enrichBillForView_(target, catalogs.poMap, getPurchasePolicyConfig(), purchaseTodayIso_(), catalogs.projectById, catalogs.projectByMouldNorm);
     var checkTarget = JSON.parse(JSON.stringify(enrichedTarget));
     if (checkTarget.reviewStatus === 'OCR_REVIEW_REQUIRED' && !checkTarget.hasOpenOcrUncertainty) {
       checkTarget.reviewStatus = checkTarget.varianceApproved ? 'PO_VARIANCE_APPROVED' : 'REVIEWED_CORRECTED';
@@ -3507,15 +3748,22 @@ function resolvePurchaseBillVarianceForUser(userProfile, payload) {
 }
 
 function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note, extra) {
-  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  var authErr = enforceAuth(userProfile);
   if (authErr) return authErr;
+  if (!canViewPurchaseBillsStageQueue_(userProfile)) {
+    return enforcePurchaseFinanceAccess_(userProfile);
+  }
+
+  var isFinance = canAccessPurchaseFinance_(userProfile);
+  var isPlantHead = canApprovePurchaseBillPlantHead_(userProfile);
+  var isDirector = canApprovePurchaseBillDirector_(userProfile);
 
   var cleanId = purchaseTrim_(billId);
   var dec = purchaseTrim_(decision).toUpperCase();
   var cleanNote = purchaseTrim_(note);
-  var allowedDecisions = ['APPROVE', 'REJECT', 'RETURN', 'HOLD', 'RESUME', 'CANCEL'];
+  var allowedDecisions = ['APPROVE', 'FINANCE_FORWARD', 'PLANT_HEAD_APPROVE', 'DIRECTOR_APPROVE', 'REJECT', 'RETURN', 'HOLD', 'RESUME', 'CANCEL'];
   if (!cleanId || allowedDecisions.indexOf(dec) === -1) {
-    return errorResponse('INVALID_INPUT', 'Valid Bill ID and decision (APPROVE, REJECT, RETURN, HOLD, RESUME, or CANCEL) are required.');
+    return errorResponse('INVALID_INPUT', 'Valid Bill ID and decision are required.');
   }
   if (cleanId.indexOf('DEMO-') === 0) {
     return errorResponse('DEMO_ISOLATED', 'Demo Sample PDF fixtures are isolated and cannot be approved or modified as live records.');
@@ -3553,11 +3801,7 @@ function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note,
     var nowIso = purchaseNowIso_();
     var auditAction = '';
 
-    if (dec === 'APPROVE') {
-      if (fromStatus !== 'Pending Finance Approval') {
-        return errorResponse('INVALID_TRANSITION',
-          'Only bills in "Pending Finance Approval" can be Approved / Cleared (current: ' + fromStatus + '). Complete document review or resume held/returned bills first.');
-      }
+    var loadLinkedPrAndCheckBlockers_ = function(extraCreatorEmails) {
       var prs = loadAllPurchaseRequests_();
       var linkedPrForBill = null;
       if (target.prId) {
@@ -3565,12 +3809,13 @@ function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note,
           if (prs[lpi] && prs[lpi].prId === target.prId) { linkedPrForBill = prs[lpi]; break; }
         }
       }
-      var selfBillErr = enforcePurchaseSelfApprovalCheck_(
-        userProfile,
-        [target.createdBy, target.enteredBy, linkedPrForBill && linkedPrForBill.requesterEmail, linkedPrForBill && linkedPrForBill.createdBy],
-        'Purchase Bill'
-      );
-      if (selfBillErr) return selfBillErr;
+      var creatorList = [
+        target.createdBy, target.enteredBy,
+        linkedPrForBill && linkedPrForBill.requesterEmail,
+        linkedPrForBill && linkedPrForBill.createdBy
+      ].concat(extraCreatorEmails || []);
+      var selfErr = enforcePurchaseSelfApprovalCheck_(userProfile, creatorList, 'Purchase Bill');
+      if (selfErr) return selfErr;
 
       var catalogs = loadPurchaseReferenceCatalogs_(bills, prs);
       if (extra && extra.varianceApproved && purchaseTrim_(extra.varianceReason)) {
@@ -3578,12 +3823,62 @@ function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note,
         updated.varianceReason = purchaseTrim_(extra.varianceReason);
         updated.varianceApprovedBy = userProfile.email;
       }
-      var enrichedCheck = enrichBillForView_(updated, catalogs.poMap, getPurchasePolicyConfig(), purchaseTodayIso_());
+      var enrichedCheck = enrichBillForView_(updated, catalogs.poMap, getPurchasePolicyConfig(), purchaseTodayIso_(), catalogs.projectById, catalogs.projectByMouldNorm);
       var blocker = billHasUnresolvedReviewBlockers_(enrichedCheck, catalogs.poMap);
       if (blocker.blocked) {
         return errorResponse(blocker.code, blocker.message);
       }
+      return null;
+    };
 
+    var enforceStageActor_ = function(stageStatus) {
+      if (stageStatus === 'Pending Plant Head Approval') {
+        return isPlantHead ? null : errorResponse('FORBIDDEN', 'Plant Head (COO) authorization is strictly required at this stage.');
+      }
+      if (stageStatus === 'Pending Directors Approval') {
+        return isDirector ? null : errorResponse('FORBIDDEN', 'Directors (BOARD / CEO) authorization is strictly required at this stage.');
+      }
+      return isFinance ? null : errorResponse('FORBIDDEN', 'Finance authorization is strictly required at this stage.');
+    };
+
+    if (dec === 'FINANCE_FORWARD') {
+      if (!isFinance) return errorResponse('FORBIDDEN', 'Only Finance can verify and transfer a bill to Plant Head.');
+      if (fromStatus !== 'Pending Finance Approval') {
+        return errorResponse('INVALID_TRANSITION', 'Only bills in "Pending Finance Approval" can be forwarded to Plant Head (current: ' + fromStatus + ').');
+      }
+      var fwdGateErr = loadLinkedPrAndCheckBlockers_([]);
+      if (fwdGateErr) return fwdGateErr;
+      updated.financeVerifiedBy = userProfile.email;
+      updated.financeVerifiedAt = nowIso;
+      updated.financeNote = cleanNote;
+      updated.approvalStatus = 'Pending Plant Head Approval';
+      updated.recordState = 'ACTIVE';
+      if (cleanNote) updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[Finance Verified → Plant Head] ' + cleanNote;
+      auditAction = 'BILL_FINANCE_FORWARDED_TO_PLANT_HEAD';
+    } else if (dec === 'PLANT_HEAD_APPROVE') {
+      if (!isPlantHead) return errorResponse('FORBIDDEN', 'Plant Head (COO) authorization is strictly required for Stage 2 approval.');
+      if (fromStatus !== 'Pending Plant Head Approval') {
+        return errorResponse('INVALID_TRANSITION', 'Only bills in "Pending Plant Head Approval" can receive Plant Head approval (current: ' + fromStatus + ').');
+      }
+      var phGateErr = loadLinkedPrAndCheckBlockers_([target.financeVerifiedBy]);
+      if (phGateErr) return phGateErr;
+      updated.plantHeadApprovedBy = userProfile.email;
+      updated.plantHeadApprovedAt = nowIso;
+      updated.plantHeadNote = cleanNote;
+      updated.approvalStatus = 'Pending Directors Approval';
+      updated.recordState = 'ACTIVE';
+      if (cleanNote) updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[Plant Head Approved → Directors] ' + cleanNote;
+      auditAction = 'BILL_PLANT_HEAD_APPROVED';
+    } else if (dec === 'DIRECTOR_APPROVE') {
+      if (!isDirector) return errorResponse('FORBIDDEN', 'Directors (BOARD / CEO) authorization is strictly required for final bill clearance.');
+      if (fromStatus !== 'Pending Directors Approval') {
+        return errorResponse('INVALID_TRANSITION', 'Only bills in "Pending Directors Approval" can receive Directors final clearance (current: ' + fromStatus + ').');
+      }
+      var dirGateErr = loadLinkedPrAndCheckBlockers_([target.financeVerifiedBy, target.plantHeadApprovedBy]);
+      if (dirGateErr) return dirGateErr;
+      updated.directorAuthorizedBy = userProfile.email;
+      updated.directorAuthorizedAt = nowIso;
+      updated.directorNote = cleanNote;
       updated.approvalStatus = 'Approved / Cleared';
       updated.paymentOnlyStatus = getEffectiveBillPaymentStatus_(updated);
       updated.paymentStatus = updated.paymentOnlyStatus;
@@ -3591,10 +3886,55 @@ function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note,
       updated.approvedBy = userProfile.email;
       updated.approvedAt = nowIso;
       updated.approvalNote = cleanNote;
-      if (cleanNote) updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[Approved / Cleared] ' + cleanNote;
-      auditAction = 'BILL_APPROVED';
+      if (cleanNote) updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[Directors Authorized & Cleared] ' + cleanNote;
+      auditAction = 'BILL_DIRECTOR_AUTHORIZED_AND_CLEARED';
+    } else if (dec === 'APPROVE') {
+      if (fromStatus === 'Pending Plant Head Approval') {
+        if (!isPlantHead) return errorResponse('FORBIDDEN', 'Plant Head (COO) authorization is required.');
+        var apPhErr = loadLinkedPrAndCheckBlockers_([target.financeVerifiedBy]);
+        if (apPhErr) return apPhErr;
+        updated.plantHeadApprovedBy = userProfile.email;
+        updated.plantHeadApprovedAt = nowIso;
+        updated.plantHeadNote = cleanNote;
+        updated.approvalStatus = 'Pending Directors Approval';
+        auditAction = 'BILL_PLANT_HEAD_APPROVED';
+      } else if (fromStatus === 'Pending Directors Approval') {
+        if (!isDirector) return errorResponse('FORBIDDEN', 'Directors (BOARD / CEO) authorization is required.');
+        var apDirErr = loadLinkedPrAndCheckBlockers_([target.financeVerifiedBy, target.plantHeadApprovedBy]);
+        if (apDirErr) return apDirErr;
+        updated.directorAuthorizedBy = userProfile.email;
+        updated.directorAuthorizedAt = nowIso;
+        updated.directorNote = cleanNote;
+        updated.approvalStatus = 'Approved / Cleared';
+        updated.paymentOnlyStatus = getEffectiveBillPaymentStatus_(updated);
+        updated.paymentStatus = updated.paymentOnlyStatus;
+        updated.recordState = (Number(updated.paidAmount) || 0) > 0 ? 'LOCKED_PAID' : 'LOCKED_APPROVED';
+        updated.approvedBy = userProfile.email;
+        updated.approvedAt = nowIso;
+        updated.approvalNote = cleanNote;
+        auditAction = 'BILL_DIRECTOR_AUTHORIZED_AND_CLEARED';
+      } else {
+        if (!isFinance) return errorResponse('FORBIDDEN', 'Finance authorization is required.');
+        if (fromStatus !== 'Pending Finance Approval') {
+          return errorResponse('INVALID_TRANSITION',
+            'Only bills in "Pending Finance Approval" can be Approved / Cleared (current: ' + fromStatus + '). Complete document review or resume held/returned bills first.');
+        }
+        var finAppErr = loadLinkedPrAndCheckBlockers_([]);
+        if (finAppErr) return finAppErr;
+        updated.approvalStatus = 'Approved / Cleared';
+        updated.paymentOnlyStatus = getEffectiveBillPaymentStatus_(updated);
+        updated.paymentStatus = updated.paymentOnlyStatus;
+        updated.recordState = (Number(updated.paidAmount) || 0) > 0 ? 'LOCKED_PAID' : 'LOCKED_APPROVED';
+        updated.approvedBy = userProfile.email;
+        updated.approvedAt = nowIso;
+        updated.approvalNote = cleanNote;
+        if (cleanNote) updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[Approved / Cleared] ' + cleanNote;
+        auditAction = 'BILL_APPROVED';
+      }
     } else if (dec === 'REJECT') {
-      if (['Draft', 'Document Review', 'Pending Finance Approval', 'Returned for Correction', 'On Hold'].indexOf(fromStatus) === -1) {
+      var rejAuth = enforceStageActor_(fromStatus);
+      if (rejAuth) return rejAuth;
+      if (['Draft', 'Document Review', 'Pending Finance Approval', 'Pending Plant Head Approval', 'Pending Directors Approval', 'Returned for Correction', 'On Hold'].indexOf(fromStatus) === -1) {
         return errorResponse('INVALID_TRANSITION', 'Cannot reject a bill in status "' + fromStatus + '". Use Reverse / Correct for cleared bills.');
       }
       if ((Number(updated.paidAmount) || 0) > 0) {
@@ -3608,7 +3948,9 @@ function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note,
       updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[Rejected] ' + cleanNote;
       auditAction = 'BILL_REJECTED';
     } else if (dec === 'CANCEL') {
-      if (['Draft', 'Document Review', 'Pending Finance Approval', 'Returned for Correction', 'On Hold'].indexOf(fromStatus) === -1) {
+      var canAuth = enforceStageActor_(fromStatus);
+      if (canAuth) return canAuth;
+      if (['Draft', 'Document Review', 'Pending Finance Approval', 'Pending Plant Head Approval', 'Pending Directors Approval', 'Returned for Correction', 'On Hold'].indexOf(fromStatus) === -1) {
         return errorResponse('INVALID_TRANSITION', 'Cannot cancel a bill in status "' + fromStatus + '". Use Reverse / Correct for cleared bills.');
       }
       if ((Number(updated.paidAmount) || 0) > 0) {
@@ -3622,8 +3964,10 @@ function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note,
       updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[Cancelled] ' + cleanNote;
       auditAction = 'BILL_CANCELLED';
     } else if (dec === 'RETURN') {
-      if (['Document Review', 'Pending Finance Approval', 'On Hold'].indexOf(fromStatus) === -1) {
-        return errorResponse('INVALID_TRANSITION', 'Only Document Review, Pending Finance Approval, or On Hold bills can be returned for correction (current: ' + fromStatus + ').');
+      var retAuth = enforceStageActor_(fromStatus);
+      if (retAuth) return retAuth;
+      if (['Document Review', 'Pending Finance Approval', 'Pending Plant Head Approval', 'Pending Directors Approval', 'On Hold'].indexOf(fromStatus) === -1) {
+        return errorResponse('INVALID_TRANSITION', 'Only Document Review, Pending Approval, or On Hold bills can be returned for correction (current: ' + fromStatus + ').');
       }
       updated.approvalStatus = 'Returned for Correction';
       updated.recordState = 'ACTIVE';
@@ -3633,7 +3977,9 @@ function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note,
       updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[Returned] ' + cleanNote;
       auditAction = 'BILL_RETURNED';
     } else if (dec === 'HOLD') {
-      if (['Document Review', 'Pending Finance Approval', 'Returned for Correction'].indexOf(fromStatus) === -1) {
+      var holdAuth = enforceStageActor_(fromStatus);
+      if (holdAuth) return holdAuth;
+      if (['Document Review', 'Pending Finance Approval', 'Pending Plant Head Approval', 'Pending Directors Approval', 'Returned for Correction'].indexOf(fromStatus) === -1) {
         return errorResponse('INVALID_TRANSITION', 'Cannot place a bill On Hold from status "' + fromStatus + '".');
       }
       updated.approvalStatus = 'On Hold';
@@ -3644,11 +3990,12 @@ function approveOrRejectPurchaseBillForUser(userProfile, billId, decision, note,
       updated.notes = (updated.notes ? (updated.notes + ' | ') : '') + '[On Hold] ' + cleanNote;
       auditAction = 'BILL_PLACED_ON_HOLD';
     } else if (dec === 'RESUME') {
+      if (!isFinance) return errorResponse('FORBIDDEN', 'Finance authorization is strictly required to resume held/returned bills.');
       if (['On Hold', 'Returned for Correction', 'Draft'].indexOf(fromStatus) === -1) {
         return errorResponse('INVALID_TRANSITION', 'Only Draft, On Hold, or Returned bills can be resumed into Finance queues (current: ' + fromStatus + ').');
       }
       var resCatalogs = loadPurchaseReferenceCatalogs_(bills, loadAllPurchaseRequests_());
-      var resEnriched = enrichBillForView_(updated, resCatalogs.poMap, getPurchasePolicyConfig(), purchaseTodayIso_());
+      var resEnriched = enrichBillForView_(updated, resCatalogs.poMap, getPurchasePolicyConfig(), purchaseTodayIso_(), resCatalogs.projectById, resCatalogs.projectByMouldNorm);
       var resBlocker = billHasUnresolvedReviewBlockers_(resEnriched, resCatalogs.poMap);
       updated.approvalStatus = resBlocker.blocked ? 'Document Review' : 'Pending Finance Approval';
       updated.recordState = 'ACTIVE';
@@ -4243,9 +4590,9 @@ function savePurchaseRequestForUser(userProfile, payload) {
         ? purchaseTrim_(payload.currency).toUpperCase() : 'INR',
       reason: reason,
       neededByDate: neededByDate,
-      projectId: purchaseTrim_(payload.projectId),
+      projectId: purchaseTrim_(payload.projectId) || ((mouldNo && catalogs.projectByMouldNorm && catalogs.projectByMouldNorm[mouldNo.toLowerCase()]) ? catalogs.projectByMouldNorm[mouldNo.toLowerCase()].projectId : ''),
       jobNumber: purchaseTrim_(payload.jobNumber),
-      mouldNo: category === 'MOULD_COMPONENT' ? mouldNo : '',
+      mouldNo: mouldNo,
       bomStableKey: purchaseTrim_(payload.bomStableKey),
       status: newStatus,
       linkedPoRef: existing ? existing.linkedPoRef : '',
@@ -4951,22 +5298,20 @@ function buildPurchaseBillsCsvForUser(userProfile) {
     var deskBills = bills.filter(function(b) { return b && b.department === deskDept; });
     var deskLines = [[
       'Bill_Number', 'Customer_Name', 'Mode', 'Category', 'Department', 'Supplier_Name',
-      'Supplier_GST_Number', 'GST_Certificate_URL', 'MSME_Certificate_URL', 'Web_Link',
-      'PO_Ref', 'PR_ID', 'Purchase_Date', 'Finance_Date', 'Due_Date',
+      'Supplier_GST_Number', 'GST_Certificate_URL', 'MSME_Certificate_URL',
+      'PO_Ref', 'Mould_No', 'PR_ID', 'Purchase_Date', 'Finance_Date', 'Due_Date',
       'Currency', 'Base_Amount', 'Tax_Amount', 'Total_Amount',
       'Approval_Status', 'Review_Status'
     ].map(esc).join(',')];
 
     for (var di = 0; di < deskBills.length; di++) {
       var db = deskBills[di];
-      var deskWebSafe = redactDriveAttachmentUrl_(db.webLink || db.attachmentUrl || '');
       deskLines.push([
         db.billNumber, db.customerName || '', db.billMode, db.category, db.department, db.supplierName,
         db.supplierGstNumber || '',
         db.gstCertificateFileId ? ('[Protected Drive File: ' + db.gstCertificateFileId + ']') : '',
         db.msmeCertificateFileId ? ('[Protected Drive File: ' + db.msmeCertificateFileId + ']') : '',
-        deskWebSafe || (db.attachmentFileId ? ('[Protected Drive File: ' + db.attachmentFileId + ']') : ''),
-        db.poRef || '', db.prId || '', db.purchaseDate || '', db.financeDate || '', db.dueDate || '',
+        db.poRef || '', db.mouldNo || '', db.prId || '', db.purchaseDate || '', db.financeDate || '', db.dueDate || '',
         db.currency || 'INR', db.baseAmount || 0, db.taxAmount || 0, db.totalAmount || 0,
         db.approvalStatus || '', db.reviewStatus || 'VERIFIED'
       ].map(esc).join(','));
@@ -5002,8 +5347,8 @@ function buildPurchaseBillsCsvForUser(userProfile) {
 
   var lines = [[
     'Bill_Number', 'Customer_Name', 'Mode', 'Category', 'Department', 'Supplier_Name',
-    'Supplier_GST_Number', 'GST_Certificate_URL', 'MSME_Certificate_URL', 'Web_Link',
-    'PO_Ref', 'PR_ID', 'Purchase_Date', 'Finance_Date', 'Due_Date',
+    'Supplier_GST_Number', 'GST_Certificate_URL', 'MSME_Certificate_URL',
+    'PO_Ref', 'Mould_No', 'PR_ID', 'Purchase_Date', 'Finance_Date', 'Due_Date',
     'Currency', 'Base_Amount', 'Tax_Amount', 'Total_Amount', 'Paid_Amount', 'Balance_Due',
     'Approval_Status', 'Payment_Status', 'Supplier_Bill_Status', 'Credit_Period_Days',
     'Review_Status', 'Settlement_Mode', 'Settlement_Ref', 'Variance_Approved'
@@ -5011,14 +5356,12 @@ function buildPurchaseBillsCsvForUser(userProfile) {
 
   for (var i = 0; i < bills.length; i++) {
     var b = bills[i];
-    var finWebSafe = redactDriveAttachmentUrl_(b.webLink || b.attachmentUrl || '');
     lines.push([
       b.billNumber, b.customerName || '', b.billMode, b.category, b.department, b.supplierName,
       b.supplierGstNumber || '',
       b.gstCertificateFileId ? ('[Protected Drive File: ' + b.gstCertificateFileId + ']') : '',
       b.msmeCertificateFileId ? ('[Protected Drive File: ' + b.msmeCertificateFileId + ']') : '',
-      finWebSafe || (b.attachmentFileId ? ('[Protected Drive File: ' + b.attachmentFileId + ']') : ''),
-      b.poRef, b.prId, b.purchaseDate || '', b.financeDate || '', b.creditDueDate || b.dueDate || '',
+      b.poRef, b.mouldNo || '', b.prId, b.purchaseDate || '', b.financeDate || '', b.creditDueDate || b.dueDate || '',
       b.currency, b.baseAmount, b.taxAmount, b.totalAmount, b.paidAmount, b.balanceDue,
       b.approvalStatus, b.paymentStatus, b.supplierBillStatus || 'Open', b.creditPeriodDays || '',
       b.reviewStatus || 'VERIFIED', b.settlementMode, b.creditTransferBankRef || b.creditSettlementRef || '',
@@ -5681,8 +6024,8 @@ function suggestPurchaseImportMapping_(headers) {
       target = 'gstCertificateUrl';
     } else if (/^(msme|msme cert|msme certificate|msme certificate url|msme pdf|udyam)$/.test(norm)) {
       target = 'msmeCertificateUrl';
-    } else if (/^(web link|weblink|url|link|document url|attachment url|invoice url)$/.test(norm)) {
-      target = 'webLink';
+    } else if (/^(mould|mould no|mould number|mold|mold no|mold number|tool|tool no|tool number)$/.test(norm)) {
+      target = 'mouldNo';
     } else if (/^(po|po ref|po no|po number|purchase order)$/.test(norm)) {
       target = 'poRef';
     } else if (/^(pr|pr id|pr no|pr number|purchase request)$/.test(norm)) {
@@ -5727,6 +6070,7 @@ function normalizeImportedBillPayload_(rawObj, catalogs, policy) {
   out.supplierName = purchaseTrim_(out.supplierName);
   out.supplierGstNumber = purchaseTrim_(out.supplierGstNumber).toUpperCase();
   out.poRef = purchaseTrim_(out.poRef);
+  out.mouldNo = purchaseTrim_(out.mouldNo);
   out.prId = purchaseTrim_(out.prId);
   out.nonPoReason = purchaseTrim_(out.nonPoReason);
 

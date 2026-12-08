@@ -55,6 +55,7 @@ function unauthenticatedProfile_(status, email) {
     isAdmin: false,
     isPurchaseDesk: false,
     isStrictSalesOnly: false,
+    isProjectTeam: false,
     status: st
   };
 }
@@ -441,6 +442,7 @@ function resolveCurrentUser(sessionToken) {
   var adminEmails = getAdminEmails();
   var purchaseDeskEmails = (typeof getPurchaseDeskEmails === 'function') ? getPurchaseDeskEmails() : [];
   var strictSalesEmails = (typeof getStrictSalesEmails === 'function') ? getStrictSalesEmails() : [];
+  var projectTeamEmails = (typeof getProjectTeamEmails === 'function') ? getProjectTeamEmails() : [];
 
   var isAdmin = adminEmails.indexOf(email) !== -1;
   var roleKey = roleMap[email] || (isAdmin ? 'CEO' : null);
@@ -464,6 +466,7 @@ function resolveCurrentUser(sessionToken) {
 
   var isPurchaseDesk = purchaseDeskEmails.indexOf(email) !== -1;
   var isStrictSalesOnly = strictSalesEmails.indexOf(email) !== -1;
+  var isProjectTeam = projectTeamEmails.indexOf(email) !== -1;
   var isPurchaseOnly = Boolean(isPurchaseDesk && !isAdmin && roleKey === 'DEPARTMENT_HEAD');
 
   var roleObj = ROLES[roleKey];
@@ -482,6 +485,7 @@ function resolveCurrentUser(sessionToken) {
     isAdmin: isAdmin,
     isPurchaseDesk: isPurchaseDesk,
     isStrictSalesOnly: isStrictSalesOnly,
+    isProjectTeam: isProjectTeam,
     status: status
   };
 }
@@ -1825,7 +1829,11 @@ function formatUserProfileForClient(user) {
     isAdmin: user.isAdmin,
     isPurchaseDesk: Boolean(user.isPurchaseDesk),
     isStrictSalesOnly: Boolean(user.isStrictSalesOnly),
+    isProjectTeam: Boolean(user.isProjectTeam),
+    canAccessSalesTracker: (typeof canAccessSalesTracker === 'function') ? canAccessSalesTracker(user) : Boolean(user.authenticated && (user.isAdmin || user.division === 'SALES' || user.division === 'FINANCE' || user.role === 'COO' || user.role === 'CEO' || user.role === 'BOARD' || user.isProjectTeam)),
+    salesProjectCapabilities: (typeof getSalesAndProjectRoleCapabilities === 'function') ? getSalesAndProjectRoleCapabilities(user) : null,
     canAccessPurchaseBills: (typeof canAccessPurchaseBills === 'function') ? canAccessPurchaseBills(user) : Boolean(user.isPurchaseDesk),
+    canAccessPurchaseApprovalQueues: (typeof canAccessPurchaseApprovalQueues === 'function') ? canAccessPurchaseApprovalQueues(user) : Boolean(user.isAdmin || user.role === 'COO' || user.role === 'BOARD' || user.role === 'CEO' || user.division === 'FINANCE'),
     canAccessPurchaseRequests: (typeof canAccessPurchaseRequests === 'function') ? canAccessPurchaseRequests(user) : Boolean(user.authenticated && !user.isStrictSalesOnly),
     canAccessPurchaseOrders: (typeof canAccessPurchaseOrders === 'function') ? canAccessPurchaseOrders(user) : Boolean(user.isAdmin || user.isPurchaseDesk || user.role === 'BOARD' || user.role === 'CEO' || user.role === 'COO' || user.division === 'FINANCE'),
     canAccessBomWorkspace: (typeof canAccessBomWorkspace === 'function') ? canAccessBomWorkspace(user) : Boolean(user.isAdmin || user.role === 'BOARD' || user.role === 'CEO' || user.division === 'FINANCE' || user.division === 'RND'),

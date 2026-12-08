@@ -147,15 +147,17 @@ function loadAllRawProjects() {
         projectId: pid,
         projectName: String(p.projectName || '').trim(),
         customer: String(p.customer || 'Unassigned').trim(),
+        mouldNumber: String(p.mouldNumber || p.toolNumber || '').trim(),
         fullBudget: Math.max(0, parseMouldNum(p.fullBudget)),
         status: String(p.status || 'Active').trim() || 'Active',
         notes: String(p.notes || '').trim(),
         sourcePoRef: String(p.sourcePoRef || '').trim(),
         sourceSheet: String(p.sourceSheet || '').trim(),
+        linkedTrackerId: String(p.linkedTrackerId || '').trim(),
         createdBy: String(p.createdBy || '').trim(),
         createdAt: String(p.createdAt || '').trim(),
         updatedAt: String(p.updatedAt || '').trim(),
-        source: 'DASHBOARD'
+        source: String(p.source || 'DASHBOARD')
       };
       order.push(pid);
     }
@@ -244,20 +246,24 @@ function loadAllRawProjects() {
           if (!sPid && !sName) continue;
           if (!sPid) sPid = 'PRJ-' + String(r).padStart(3, '0');
 
+          var prevProp = byId[sPid] || {};
           if (!byId[sPid]) order.push(sPid);
+          var sheetMouldNo = String(rowObj.Mould_Number || rowObj.Tool_Number || prevProp.mouldNumber || '').trim();
           byId[sPid] = {
             projectId: sPid,
             projectName: sName || sPid,
             customer: String(rowObj.Customer || 'Unassigned').trim(),
+            mouldNumber: sheetMouldNo,
             fullBudget: Math.max(0, sBudget),
             status: String(rowObj.Status || 'Active').trim() || 'Active',
             notes: String(rowObj.Notes || '').trim(),
             sourcePoRef: String(rowObj.Source_PO_Ref || rowObj.Customer_PO_No || '').trim(),
-            sourceSheet: PROJECT_SHEET_NAMES.PROJECTS,
+            sourceSheet: String(prevProp.sourceSheet || PROJECT_SHEET_NAMES.PROJECTS),
+            linkedTrackerId: prevProp.linkedTrackerId || '',
             createdBy: String(rowObj.Created_By || '').trim(),
             createdAt: formatMouldDate(rowObj.Created_At),
             updatedAt: formatMouldDate(rowObj.Updated_At),
-            source: 'GOOGLE_SHEET'
+            source: prevProp.source || 'GOOGLE_SHEET'
           };
         }
       }
@@ -742,6 +748,7 @@ function sanitizeProjectSummaryForUser(p, canSeeFull, alertHistory) {
     projectName: p.projectName,
     customer: p.customer,
     mouldNumber: p.mouldNumber || '',
+    linkedTrackerId: p.linkedTrackerId || '',
     status: p.status,
     notes: p.notes,
     sourcePoRef: p.sourcePoRef || '',
@@ -837,6 +844,46 @@ function sanitizeProjectDetailForUser(p, canSeeFull, alertHistory, projectAlerts
   detail.mouldRollups = (p.mouldRollups || []).slice();
   detail.alerts = sanitizeProjectAlertsForUser(projectAlerts, canSeeFull);
   return detail;
+}
+
+function attachSalesTrackerSummariesToProjects_(items, userProfile) {
+  if (!items || !items.length) return;
+  if (typeof loadSalesProjectTrackerRowsReadOnly_ !== 'function') return;
+  var caps = (typeof getSalesAndProjectRoleCapabilities === 'function')
+    ? getSalesAndProjectRoleCapabilities(userProfile)
+    : null;
+  if (!caps || !caps.canViewSalesTracker) return;
+
+  var loaded = loadSalesProjectTrackerRowsReadOnly_();
+  var sptRows = (loaded && Array.isArray(loaded.rows)) ? loaded.rows : [];
+  if (!sptRows.length) return;
+
+  var byId = {};
+  var byTool = {};
+  for (var i = 0; i < sptRows.length; i++) {
+    var sr = sptRows[i];
+    if (!sr) continue;
+    var safeSr = (typeof sanitizeSalesTrackerRowForCapabilities_ === 'function')
+      ? sanitizeSalesTrackerRowForCapabilities_(sr, caps)
+      : sr;
+    if (safeSr.trackerId) byId[String(safeSr.trackerId).trim()] = safeSr;
+    var tk = String(safeSr.toolNumber || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (tk && !byTool[tk]) byTool[tk] = safeSr;
+  }
+
+  for (var j = 0; j < items.length; j++) {
+    var p = items[j];
+    if (!p) continue;
+    var match = (p.linkedTrackerId && byId[String(p.linkedTrackerId).trim()]) || null;
+    if (!match && p.mouldNumber) {
+      var mk = String(p.mouldNumber).trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (mk && byTool[mk]) match = byTool[mk];
+    }
+    if (match) {
+      p.linkedTrackerId = match.trackerId;
+      p.salesTracker = match;
+    }
+  }
 }
 
 // ─── 4. Project Dashboard Alert Formatter & Engine (No Email Sending) ────────
@@ -1158,6 +1205,8 @@ function getProjectsDashboardData(userProfile, filters) {
     });
   }
 
+  attachSalesTrackerSummariesToProjects_(sanitizedProjects, userProfile);
+
   return {
     ok: true,
     data: {
@@ -1215,9 +1264,12 @@ function getProjectDetailForUser(userProfile, projectId) {
     });
   }
 
+  var detailOut = sanitizeProjectDetailForUser(target, canSeeFull, history, projAlerts);
+  attachSalesTrackerSummariesToProjects_([detailOut], userProfile);
+
   return {
     ok: true,
-    data: sanitizeProjectDetailForUser(target, canSeeFull, history, projAlerts)
+    data: detailOut
   };
 }
 
@@ -1813,6 +1865,121 @@ function syncProjectsFromPoSheetForUser(userProfile, options) {
       message: 'Synced ' + syncedCount + ' new project(s) and updated ' + updatedCount + ' budget(s) from Customer_POs without altering source POs.'
     };
   }, PROJECT_COSTING_LOCK_TIMEOUT_MS, 'Another PO sheet sync is currently processing. Please retry.');
+}
+
+/**
+ * Establishes or updates initial Project Budget records in `Projects_Master` directly from
+ * Sales-registered Mold / Tool numbers without requiring a PO number at project creation time.
+ */
+function syncSalesTrackerMoldsToProjectCosting_(salesRows, actorEmail) {
+  var rows = Array.isArray(salesRows)
+    ? salesRows
+    : ((typeof loadSalesProjectTrackerRowsReadOnly_ === 'function') ? loadSalesProjectTrackerRowsReadOnly_().rows : []);
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { ok: true, createdCount: 0, updatedCount: 0, linkedProjectMap: {} };
+  }
+
+  return withProjectCostingLock_(function() {
+    var existing = loadAllRawProjects();
+    var deletedIds = getDeletedProjectIdsStore();
+    var byMouldNorm = {};
+    var maxNum = 0;
+
+    for (var i = 0; i < existing.length; i++) {
+      var p = existing[i];
+      if (!p) continue;
+      var m = /^PRJ-(\d+)$/i.exec(String(p.projectId || ''));
+      if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+      var mk = String(p.mouldNumber || '').toLowerCase().trim();
+      if (mk && !byMouldNorm[mk]) byMouldNorm[mk] = p;
+    }
+
+    var createdCount = 0;
+    var updatedCount = 0;
+    var linkedProjectMap = {};
+    var nowIso = new Date().toISOString();
+
+    for (var ri = 0; ri < rows.length; ri++) {
+      var sRow = rows[ri];
+      if (!sRow) continue;
+      var mouldNo = String(sRow.toolNumber || '').trim();
+      var fullBudget = parseMouldNum(sRow.mouldCost);
+      if (!mouldNo || !isFinite(fullBudget) || fullBudget <= 0) continue;
+
+      var normKey = mouldNo.toLowerCase();
+      var matched = byMouldNorm[normKey] || null;
+      var nextStatus = (String(sRow.currentStatus || '').trim() === 'Closed') ? 'Closed' : 'Active';
+      var projName = String(sRow.projectName || ('Mold ' + mouldNo)).trim();
+      var custName = String(sRow.customerName || 'Unassigned').trim();
+
+      if (matched) {
+        linkedProjectMap[sRow.trackerId] = matched.projectId;
+        var isSalesOriginated = (String(matched.sourceSheet || '') === 'SMCR_6_Sales Project Tracker' || !String(matched.sourcePoRef || '').trim());
+        if (isSalesOriginated &&
+            (Math.abs(parseMouldNum(matched.fullBudget) - fullBudget) > 0.01 ||
+             String(matched.customer || '') !== custName ||
+             String(matched.projectName || '') !== projName ||
+             String(matched.status || 'Active') !== nextStatus)) {
+          var updObj = {
+            projectId: matched.projectId,
+            projectName: projName,
+            customer: custName,
+            mouldNumber: mouldNo,
+            fullBudget: fullBudget,
+            status: nextStatus,
+            notes: matched.notes || ('Initial budget auto-created from Sales Project Tracker (' + sRow.trackerId + ') without PO'),
+            sourcePoRef: matched.sourcePoRef || '',
+            sourceSheet: matched.sourceSheet || 'SMCR_6_Sales Project Tracker',
+            createdBy: matched.createdBy || actorEmail || 'sales-sync',
+            createdAt: matched.createdAt || nowIso,
+            updatedAt: nowIso
+          };
+          var updRes = persistProjectRecord(updObj);
+          if (updRes && updRes.ok) {
+            byMouldNorm[normKey] = updObj;
+            updatedCount++;
+          }
+        }
+        continue;
+      }
+
+      maxNum += 1;
+      var nextIdStr = String(maxNum);
+      while (nextIdStr.length < 3) nextIdStr = '0' + nextIdStr;
+      var newProjId = 'PRJ-' + nextIdStr;
+      if (deletedIds.indexOf(newProjId) !== -1) {
+        saveDeletedProjectIdsStore(deletedIds.filter(function(id) { return id !== newProjId; }));
+      }
+
+      var newProj = {
+        projectId: newProjId,
+        projectName: projName,
+        customer: custName,
+        mouldNumber: mouldNo,
+        fullBudget: fullBudget,
+        status: nextStatus,
+        notes: 'Initial budget auto-created from Sales Project Tracker (' + sRow.trackerId + ') without PO',
+        sourcePoRef: '',
+        sourceSheet: 'SMCR_6_Sales Project Tracker',
+        createdBy: actorEmail || sRow.updatedBy || 'sales-sync',
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      var creRes = persistProjectRecord(newProj);
+      if (creRes && creRes.ok) {
+        byMouldNorm[normKey] = newProj;
+        linkedProjectMap[sRow.trackerId] = newProjId;
+        createdCount++;
+      }
+    }
+
+    return {
+      ok: true,
+      createdCount: createdCount,
+      updatedCount: updatedCount,
+      linkedProjectMap: linkedProjectMap
+    };
+  }, PROJECT_COSTING_LOCK_TIMEOUT_MS, 'Project Costing lock busy during Sales budget sync. Please retry.');
 }
 
 /**

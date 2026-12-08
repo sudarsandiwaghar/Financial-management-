@@ -363,9 +363,18 @@ function enforcePurchaseRequestsAccess(userProfile) {
 
 function canAccessPurchaseBills(userProfile) {
   if (!userProfile || !userProfile.authenticated) return false;
+  if (isStrictSalesOnlyScope(userProfile)) return false;
   if (canAccessDivision(userProfile, 'FINANCE')) return true;
+  if (userProfile.role === 'COO' || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.isAdmin === true) return true;
   if (userProfile.isPurchaseDesk === true) return true;
   return false;
+}
+
+function canAccessPurchaseApprovalQueues(userProfile) {
+  if (!userProfile || !userProfile.authenticated) return false;
+  if (isStrictSalesOnlyScope(userProfile) || isStrictPurchaseOnlyScope(userProfile)) return false;
+  if (canAccessDivision(userProfile, 'FINANCE')) return true;
+  return Boolean(userProfile.role === 'COO' || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.isAdmin === true);
 }
 
 function enforcePurchaseBillsAccess(userProfile) {
@@ -539,6 +548,119 @@ function enforceBomWorkspaceAccess(userProfile) {
       error: {
         code: 'FORBIDDEN',
         message: 'BOM access requires Design (R&D) or Finance / Costing authorization.'
+      }
+    };
+  }
+  return null;
+}
+
+/**
+ * Returns granular role-based capabilities across Sales Project Tracker,
+ * ECN, Operational Milestones, and Finance Handover controls.
+ */
+function getSalesAndProjectRoleCapabilities(userProfile) {
+  var u = userProfile || {};
+  if (!u.authenticated || !u.role || !ROLES[u.role]) {
+    return {
+      canViewSalesTracker: false,
+      canViewEcn: false,
+      canViewFinancialAmounts: false,
+      canCreateSalesProject: false,
+      canEditSalesMasterFields: false,
+      canEditPaymentTerms: false,
+      canRecordSalesPayments: false,
+      canUpdateOperationalMilestones: false,
+      canSyncDepartmentMilestones: false,
+      canEditFinanceHandover: false,
+      canOverrideProtectedLocks: false,
+      isReadOnlyDirector: false,
+      isDesignatedProjectTeam: false
+    };
+  }
+
+  var isAdmin = (u.isAdmin === true);
+  var isCeo = (u.role === 'CEO');
+  var isBoardDirector = (u.role === 'BOARD' && !isAdmin);
+  var isPlantHead = (u.role === 'COO');
+  var isSales = Boolean(canAccessDivision(u, 'SALES'));
+  var isFinance = Boolean(canAccessDivision(u, 'FINANCE'));
+  var isProjectTeam = Boolean(u.isProjectTeam === true);
+  var isPurchaseOnly = isStrictPurchaseOnlyScope(u);
+
+  var hasSalesWrite = Boolean((isAdmin || isCeo || (u.division === 'SALES' && !isBoardDirector)) && !isPurchaseOnly && !isProjectTeam);
+  var hasFinanceWrite = Boolean((isAdmin || isCeo || (u.division === 'FINANCE' && !isBoardDirector)) && !isPurchaseOnly && !isProjectTeam);
+  var canViewFin = Boolean(!isProjectTeam || isAdmin || isCeo || isBoardDirector || isPlantHead || isFinance || u.division === 'SALES');
+  var canViewTracker = Boolean(!isPurchaseOnly && (isAdmin || isCeo || isBoardDirector || isPlantHead || isSales || isFinance || isProjectTeam));
+
+  return {
+    canViewSalesTracker: canViewTracker,
+    canViewEcn: Boolean(isAdmin || isCeo || isBoardDirector || u.division === 'SALES' || isFinance),
+    canViewFinancialAmounts: canViewFin,
+    canCreateSalesProject: hasSalesWrite,
+    canEditSalesMasterFields: hasSalesWrite,
+    canEditPaymentTerms: Boolean(hasSalesWrite || (isPlantHead && !isBoardDirector)),
+    canRecordSalesPayments: Boolean(hasSalesWrite || hasFinanceWrite),
+    canUpdateOperationalMilestones: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || (u.division === 'SALES' && !isBoardDirector)),
+    canSyncDepartmentMilestones: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || u.division === 'SALES' || isFinance),
+    canEditFinanceHandover: hasFinanceWrite,
+    canOverrideProtectedLocks: Boolean(isAdmin || isCeo),
+    isReadOnlyDirector: isBoardDirector,
+    isDesignatedProjectTeam: Boolean(isProjectTeam && !isAdmin && !isCeo && !isPlantHead && u.division !== 'SALES' && u.division !== 'FINANCE')
+  };
+}
+
+function canAccessSalesTracker(userProfile) {
+  return getSalesAndProjectRoleCapabilities(userProfile).canViewSalesTracker;
+}
+
+function enforceSalesTrackerReadAccess(userProfile) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
+  var caps = getSalesAndProjectRoleCapabilities(userProfile);
+  if (!caps.canViewSalesTracker) {
+    emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'SALES_TRACKER', '',
+      'Unauthorized account attempted Sales Project Tracker access.', 'WARN');
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'You do not have access to view Sales Project Tracker records.'
+      }
+    };
+  }
+  return null;
+}
+
+function enforceSalesTrackerMilestoneWriteAccess(userProfile) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
+  var caps = getSalesAndProjectRoleCapabilities(userProfile);
+  if (!caps.canUpdateOperationalMilestones) {
+    emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'SALES_MILESTONE_WRITE', '',
+      'Unauthorized account attempted operational milestone update.', 'WARN');
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Only Plant Head (COO), Designated Project Team, Sales, or Admin can update operational trial & milestone statuses.'
+      }
+    };
+  }
+  return null;
+}
+
+function enforceSalesTrackerFinanceHandoverAccess(userProfile) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
+  var caps = getSalesAndProjectRoleCapabilities(userProfile);
+  if (!caps.canEditFinanceHandover) {
+    emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'SALES_FINANCE_HANDOVER', '',
+      'Non-Finance user attempted Finance handover/GST update.', 'HIGH');
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Only authorized Finance or Admin users can update invoice, GST, and final handover settlements.'
       }
     };
   }
