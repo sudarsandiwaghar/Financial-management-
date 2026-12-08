@@ -454,7 +454,8 @@ function formatCellData(header, val) {
 
 // ─── Initialization ─────────────────────────────────────────────────────────
 
-var PORTAL_STARTUP_TIMEOUT_MS = 15000;
+var PORTAL_STARTUP_TIMEOUT_MS = 30000;
+var AUTH_LOGIN_TIMEOUT_MS = 45000;
 var _portalStartupInitialized = false;
 
 function setLoadingMessageSafe_(msg) {
@@ -1013,7 +1014,7 @@ function submitPasswordLogin() {
       submitBtn.innerHTML = '<span>Sign In</span>';
     }
     showSignInError('SERVER_TIMEOUT', 'Authentication request timed out. Please retry.');
-  }, PORTAL_STARTUP_TIMEOUT_MS);
+  }, AUTH_LOGIN_TIMEOUT_MS);
 
   google.script.run
     .withSuccessHandler(function(res) {
