@@ -11693,7 +11693,7 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '      <div class="pb-attr-title"><span>8. PO / PR &amp; Mold Number Link</span></div>';
   html += '      <div id="pbf-po-section">';
   html += '        <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));gap:8px;">';
-  html += '          <div class="form-group" style="margin-bottom:0;"><label for="pbf-poref">PO Reference *</label><div class="pb-po-picker" id="pbf-po-picker"><div class="pb-po-input-wrap"><input id="pbf-poref" type="text" class="form-control" autocomplete="off" value="' + escapeHtml(defPoRef) + '" placeholder="Search or enter PO no., Mold No., or Name" ' + ktplDataEventAttrs('focus', 'open-pb-po-dropdown') + ' ' + ktplDataEventAttrs('input', 'pbf-po-search') + ' ' + ktplDataEventAttrs('change', 'pbf-po-exact') + ' ' + ktplDataEventAttrs('keydown', 'pbf-po-keydown') + ' aria-autocomplete="list" aria-controls="pbf-po-dropdown" aria-expanded="false"><button type="button" class="pb-po-toggle-btn" tabindex="-1" aria-label="Toggle purchase order options" ' + ktplDataActionAttrs('toggle-pb-po-dropdown') + '>▾</button></div><div id="pbf-po-dropdown" class="pb-po-dropdown" role="listbox" style="display:none;"></div></div></div>';
+  html += '          <div class="form-group" style="margin-bottom:0;"><label for="pbf-poref">PO Reference *</label><div class="pb-po-picker" id="pbf-po-picker"><div class="pb-po-input-wrap"><input id="pbf-poref" type="text" class="form-control" autocomplete="off" value="' + escapeHtml(defPoRef) + '" placeholder="Search or enter PO no. or Supplier" ' + ktplDataEventAttrs('focus', 'open-pb-po-dropdown') + ' ' + ktplDataEventAttrs('input', 'pbf-po-search') + ' ' + ktplDataEventAttrs('change', 'pbf-po-exact') + ' ' + ktplDataEventAttrs('keydown', 'pbf-po-keydown') + ' aria-autocomplete="list" aria-controls="pbf-po-dropdown" aria-expanded="false"><button type="button" class="pb-po-toggle-btn" tabindex="-1" aria-label="Toggle purchase order options" ' + ktplDataActionAttrs('toggle-pb-po-dropdown') + '>▾</button></div><div id="pbf-po-dropdown" class="pb-po-dropdown" role="listbox" style="display:none;"></div></div></div>';
   html += '          <div class="form-group" style="margin-bottom:0;"><label>PO Approved Amt</label><input id="pbf-poamt" type="number" step="0.01" min="0" class="form-control" title="PO Approved Amount (if external PO)" placeholder="Approved PO amt" value="' + escapeHtml(defPoAmt) + '"></div>';
   html += '          <div class="form-group" style="margin-bottom:0;"><label>GRN Number (Optional)</label><input id="pbf-grn" class="form-control" value="' + escapeHtml(defGrnNo) + '" placeholder="GRN ref if available"></div>';
   html += '          <div class="form-group" style="margin-bottom:0;"><label>Linked Purchase Request</label><select id="pbf-prid-po" class="form-control" ' + ktplDataEventAttrs('change', 'sync-pr-link') + '><option value="">-- None --</option>' + prs.map(function(r) { return '<option value="' + escapeHtml(r.prId) + '"' + (defPrId === r.prId ? ' selected' : '') + '>' + escapeHtml(r.prId + (r.mouldNo ? (' [Mold ' + r.mouldNo + ']') : '') + ' — ' + r.itemTitle + ' (' + r.status + ')') + '</option>'; }).join('') + '</select></div>';
@@ -11917,14 +11917,6 @@ function renderPbPoDropdownOptions(showAllIfExact) {
       '" aria-selected="' + (isSelected ? 'true' : 'false') +
       '" ' + ktplDataEventAttrs('mousedown', 'select-pb-po-option', i) + '>';
     html += '<span class="pb-po-opt-ref">' + escapeHtml(formatPbPoLabelPrefix(it.poRef)) + '</span>';
-    if (it.mouldNo) {
-      html += '<span class="pb-po-opt-sep">&middot;</span>';
-      html += '<span class="pb-po-opt-pid">Mold ' + escapeHtml(it.mouldNo) + '</span>';
-    }
-    if (it.projectName) {
-      html += '<span class="pb-po-opt-sep">&middot;</span>';
-      html += '<span class="pb-po-opt-pname">' + escapeHtml(it.projectName) + '</span>';
-    }
     if (it.supplierName || it.supplier) {
       html += '<span class="pb-po-opt-sep">&middot;</span>';
       html += '<span class="pb-po-opt-pname">' + escapeHtml(it.supplierName || it.supplier) + '</span>';
