@@ -3401,7 +3401,9 @@ function runPhase2CFinancialProtectionTests(isolatedControl) {
     PROP_KEYS.PURCHASE_ATTACHMENT_META_STORE,
     PROP_KEYS.SENT_UTILIZATION_ALERTS,
     PROP_KEYS.IN_APP_ALERT_EVENTS,
-    PROP_KEYS.MOULD_PO_ENTRIES
+    PROP_KEYS.MOULD_PO_ENTRIES,
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE
   ];
   var backup = {};
   for (var bi = 0; bi < propKeysToBackup.length; bi++) {
@@ -3427,6 +3429,29 @@ function runPhase2CFinancialProtectionTests(isolatedControl) {
       poCommittedAmount: 75000,
       poSupplier: 'Seed Vendor'
     }]));
+    props.setProperty(PROP_KEYS.PURCHASE_ORDERS_STORE, JSON.stringify([{
+      poId: 'PO-2C-SEED-1',
+      poNumber: 'KTPL/PUR/2C1/26-27',
+      poDate: '2026-10-15',
+      fiscalYear: '26-27',
+      sequenceNo: 201,
+      buyerDepartment: 'PRODUCTION',
+      supplierId: 'SUP-2C-SEED',
+      supplierName: 'Seed Vendor',
+      supplierAddress: 'Peenya Industrial Area, Bengaluru',
+      quotationNo: 'Q-2C-1',
+      quotationDate: '2026-10-10',
+      creditDays: 45,
+      paymentTerms: '45 Days from the date of Invoice received',
+      subtotalAmount: 75000,
+      totalPoValue: 75000,
+      finalPayableAmount: 75000,
+      totalPoQty: 1,
+      lineCount: 1,
+      status: 'ISSUED',
+      lines: [{ poLineId: 'POL-2C-1', poId: 'PO-2C-SEED-1', poNumber: 'KTPL/PUR/2C1/26-27', lineNo: 1, mouldNo: '3262', description: 'Seed Block', poQty: 1, uom: "No's", unitPrice: 75000, lineAmount: 75000 }]
+    }]));
+    props.deleteProperty(PROP_KEYS.PURCHASE_ORDER_LINES_STORE);
     props.setProperty(PROP_KEYS.PURCHASE_PAYMENTS_STORE, '[]');
     props.setProperty(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE, '[]');
     props.deleteProperty(PROP_KEYS.PURCHASE_ATTACHMENT_META_STORE);
@@ -6479,6 +6504,104 @@ function runPhase3Module3PoWorkflowTests(options) {
         ', Roles=' + rolesAccurateOk +
         ', OldRev=' + (pubOldRev && pubOldRev.data && pubOldRev.data.verificationResult) +
         ', SupBy=' + (pubSupersededByReissue && pubSupersededByReissue.data && pubSupersededByReissue.data.supersededByPoNumber));
+
+    // 13. Mandatory non-negative whole Credit Days on POs + flagging & safe completion of legacy POs missing Credit Days
+    var noCredSupRes = saveSupplierProfileForUser(purchUser, {
+      supplierName: 'No Terms Tooling Co',
+      registeredAddress: 'Plot 7, Coimbatore',
+      activeStatus: 'ACTIVE'
+    });
+    var propSupsRaw = getPurchaseJsonArrayProp_(PROP_KEYS.SUPPLIER_PROFILES_STORE).map(function(s) {
+      if (s && s.supplierName === 'No Terms Tooling Co') {
+        s.creditDays = '';
+        s.paymentTerms = '';
+      }
+      return s;
+    });
+    savePurchaseJsonProp_(PROP_KEYS.SUPPLIER_PROFILES_STORE, propSupsRaw);
+
+    var missingCdErr = savePurchaseOrderForUser(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'No Terms Tooling Co',
+      quotationNo: 'Q-NOCD-1',
+      quotationDate: '2026-10-05',
+      lines: [{ description: 'Uncosted Terms Item', poQty: 1, unitPrice: 1200 }]
+    });
+    var negCdErr = savePurchaseOrderForUser(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-NEG-CD',
+      quotationDate: '2026-10-05',
+      creditDays: -5,
+      lines: [{ description: 'Item', poQty: 1, unitPrice: 1200 }]
+    });
+    var floatCdErr = savePurchaseOrderForUser(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-FLT-CD',
+      quotationDate: '2026-10-05',
+      creditDays: 12.5,
+      lines: [{ description: 'Item', poQty: 1, unitPrice: 1200 }]
+    });
+    var zeroCdOk = savePurchaseOrderForUser(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-ZERO-CD',
+      quotationDate: '2026-10-05',
+      creditDays: 0,
+      lines: [{ description: 'Immediate Payment Item', poQty: 1, unitPrice: 5000 }]
+    });
+
+    // Simulate legacy PO missing Credit_Days (must flag without guessing 0, block approval, and complete safely)
+    // Trim earlier synthetic POs in test store so ScriptProperty stays well within 8500-byte Apps Script test limit
+    var curPosRaw = [];
+    curPosRaw.push({
+      poId: 'PO-LEGACY-NOCD',
+      poNumber: 'SUB-PO-LEGACY-NOCD',
+      poDate: '2026-10-01',
+      buyerDepartment: 'PRODUCTION',
+      supplierId: 'SUP-LEG-1',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      supplierAddress: 'Plot No 91-B, Belgaum',
+      quotationNo: 'Q-LEG-1',
+      quotationDate: '2026-09-29',
+      creditDays: '',
+      paymentTerms: '',
+      subtotalAmount: 18000,
+      totalPoValue: 18000,
+      finalPayableAmount: 18000,
+      totalPoQty: 2,
+      lineCount: 1,
+      status: 'SUBMITTED',
+      preparedBy: purchUser.email,
+      preparedName: 'Purchase Lead',
+      lines: [{ poLineId: 'POL-LEG-1', poId: 'PO-LEGACY-NOCD', poNumber: 'SUB-PO-LEGACY-NOCD', lineNo: 1, mouldNo: '3283', description: 'Legacy Block', poQty: 2, uom: "No's", unitPrice: 9000, lineAmount: 18000 }]
+    });
+    savePurchaseJsonProp_(PROP_KEYS.PURCHASE_ORDERS_STORE, curPosRaw);
+    var wsWithMissingCd = getPurchaseOrdersWorkspaceData(purchUser);
+    var legOrderView = (wsWithMissingCd.ok && wsWithMissingCd.data.orders || []).filter(function(o) { return o.poId === 'PO-LEGACY-NOCD'; })[0];
+    var blockApproveMissingCd = transitionPurchaseOrderForUser(finUser, { poId: 'PO-LEGACY-NOCD', targetStatus: 'FINANCE_APPROVED', remarks: 'Should block missing credit days' });
+    var completeCdRes = completeMissingPoCreditDaysForUser(purchUser, { poId: 'PO-LEGACY-NOCD', creditDays: 45 });
+    var completedPoData = completeCdRes && completeCdRes.data;
+    var repeatCompleteErr = completeMissingPoCreditDaysForUser(purchUser, { poId: 'PO-LEGACY-NOCD', creditDays: 90 });
+
+    record('13. Mandatory non-negative whole PO Credit Days enforced, 0d immediate allowed, legacy missing Credit Days flagged & completed without overwrite',
+      Boolean(noCredSupRes && noCredSupRes.ok &&
+        missingCdErr && !missingCdErr.ok && missingCdErr.error.code === 'CREDIT_DAYS_REQUIRED' &&
+        negCdErr && !negCdErr.ok && negCdErr.error.code === 'INVALID_CREDIT_DAYS' &&
+        floatCdErr && !floatCdErr.ok && floatCdErr.error.code === 'INVALID_CREDIT_DAYS' &&
+        zeroCdOk && zeroCdOk.ok && zeroCdOk.data.creditDays === 0 && !zeroCdOk.data.creditDaysMissing &&
+        legOrderView && legOrderView.creditDaysMissing === true && legOrderView.creditDays === null &&
+        wsWithMissingCd.data.dashboard.missingCreditDaysCount >= 1 &&
+        blockApproveMissingCd && !blockApproveMissingCd.ok && blockApproveMissingCd.error.code === 'CREDIT_DAYS_REQUIRED' &&
+        completeCdRes && completeCdRes.ok &&
+        completedPoData.creditDays === 45 && completedPoData.creditDaysMissing === false &&
+        completedPoData.totalPoValue === 18000 && completedPoData.lines.length === 1 && completedPoData.status === 'SUBMITTED' &&
+        repeatCompleteErr && !repeatCompleteErr.ok && repeatCompleteErr.error.code === 'CREDIT_DAYS_ALREADY_SET'),
+      'MissingErr=' + (missingCdErr && missingCdErr.error && missingCdErr.error.code) +
+        ', NegErr=' + (negCdErr && negCdErr.error && negCdErr.error.code) +
+        ', ZeroCd=' + (zeroCdOk && zeroCdOk.data && zeroCdOk.data.creditDays) +
+        ', CompletedCd=' + (completedPoData && completedPoData.creditDays));
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];
@@ -6783,7 +6906,7 @@ function runPhase3Module4BillIntegrationTests(options) {
       fileName: 'bills_sep_mould.csv',
       mimeType: 'text/csv',
       csvText: 'Bill Number,Department,Supplier Name,PO / PR Link,PO Approved Amt,Mould Number,Purchase Date,Base Amount\n' +
-        'IMP-M-201,PRODUCTION,Acme Steel,EXT-PO-99,15000,3285,2026-12-15,10000\n' +
+        'IMP-M-201,PRODUCTION,Imosys Engineering Company Pvt Ltd,' + po.poNumber + ',15000,3285,2026-12-15,10000\n' +
         'IMP-M-202,PRODUCTION,Acme Courier,,,,,2026-12-15,900\n'
     });
     // Row 2 has Mode Non-PO implicitly (no PO), needs Non-PO Reason, so validate mapping & row 1 separated mouldNo
@@ -6802,12 +6925,90 @@ function runPhase3Module4BillIntegrationTests(options) {
         manualBillAfterBf && manualBillAfterBf.mouldNo === 'M-CUSTOM-405' &&
         PURCHASE_IMPORT_ALLOWED_TARGETS.indexOf('mouldNo') !== -1 &&
         csvPreviewRes.ok && csvPreviewRes.data.columnMapping[3] === 'poRef' && csvPreviewRes.data.columnMapping[5] === 'mouldNo' &&
-        csvRow1 && csvRow1.mappedRecord.poRef === 'EXT-PO-99' && csvRow1.mappedRecord.mouldNo === '3285' &&
+        csvRow1 && csvRow1.mappedRecord.poRef === po.poNumber && csvRow1.mappedRecord.mouldNo === '3285' &&
         exportCsvRes.ok && csvHeaderLine.indexOf('"PO_Ref","Mould_No","PR_ID"') !== -1),
       'BomMould=' + (bomBillRes.data && bomBillRes.data.mouldNo) +
         ', ManEdit=' + (manualEditRes.data && manualEditRes.data.mouldNo) +
         ', BfPo=' + (poBillAfterBf && poBillAfterBf.mouldNo) +
         ', ImpMould=' + (csvRow1 && csvRow1.mappedRecord.mouldNo));
+
+    // 7. Purchase Bill PO selector uses ONLY real KTPL Purchase Orders (no SCPS_3/PRJ-*), enforces PO Credit Days traceability & flags missing due-date basis
+    var wsFinCheck = getPurchaseBillsWorkspaceData(finUser);
+    var poSrcsFin = (wsFinCheck.ok && wsFinCheck.data.catalogs && wsFinCheck.data.catalogs.poSources) || [];
+    var allRealKtplPos = poSrcsFin.length > 0 && poSrcsFin.every(function(ps) {
+      return ps && ps.sourceType === 'KTPL_PO' && (ps.status === 'ISSUED' || ps.status === 'APPROVED') && !/^PI\d+/i.test(ps.poRef || '');
+    });
+    var fakePoErr = savePurchaseBillForUser(finUser, {
+      billMode: 'PO_BACKED',
+      department: 'PRODUCTION',
+      poRef: 'EXT-PO-FAKE-99',
+      poApprovedAmount: 50000,
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      billNumber: 'INV-FAKE-PO',
+      financeDate: '2026-12-10',
+      baseAmount: 10000
+    });
+    var prjAsPoErr = savePurchaseBillForUser(finUser, {
+      billMode: 'PO_BACKED',
+      department: 'PRODUCTION',
+      poRef: 'PRJ-1001',
+      poApprovedAmount: 50000,
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      billNumber: 'INV-PRJ-PO',
+      financeDate: '2026-12-10',
+      baseAmount: 10000
+    });
+    var scpsSampleErr = savePurchaseBillForUser(finUser, {
+      billMode: 'PO_BACKED',
+      department: 'PRODUCTION',
+      poRef: 'PI0001',
+      poApprovedAmount: 50000,
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      billNumber: 'INV-PI0001-PO',
+      financeDate: '2026-12-10',
+      baseAmount: 10000
+    });
+    // Traceability: attempt to override PO's 120d creditDays with 15d in bill payload — must preserve PO's 120d!
+    var overrideCreditRes = savePurchaseBillForUser(finUser, {
+      billMode: 'PO_BACKED',
+      poId: po.poId,
+      poRef: po.poNumber,
+      billNumber: 'INV-TRACE-CD',
+      financeDate: '2026-12-12',
+      creditPeriodDays: 15,
+      baseAmount: 50000
+    });
+    // Missing due date basis: Purchase Date only without Finance Receipt Date or explicit dueDate -> flagged for review (not guessed!)
+    var missingBasisRes = savePurchaseBillForUser(finUser, {
+      billMode: 'PO_BACKED',
+      poId: po.poId,
+      poRef: po.poNumber,
+      billNumber: 'INV-NOBASIS-1',
+      purchaseDate: '2026-12-12',
+      baseAmount: 25000
+    });
+    var missingBasisFinBlock = missingBasisRes.ok
+      ? approveOrRejectPurchaseBillForUser(finUser, missingBasisRes.data.billId, 'FINANCE_VERIFY', 'Should block missing due-date basis')
+      : { ok: true };
+    record('7. Real PO selector excludes SCPS_3/PRJ-* samples, rejects non-PO refs, enforces PO Credit Days traceability & flags missing due-date basis',
+      Boolean(allRealKtplPos &&
+        fakePoErr && !fakePoErr.ok && fakePoErr.error.code === 'PO_NOT_FOUND' &&
+        prjAsPoErr && !prjAsPoErr.ok && prjAsPoErr.error.code === 'INVALID_PO_LINK' &&
+        scpsSampleErr && !scpsSampleErr.ok && scpsSampleErr.error.code === 'PO_NOT_FOUND' &&
+        overrideCreditRes && overrideCreditRes.ok &&
+        overrideCreditRes.data.creditPeriodDays === 120 &&
+        overrideCreditRes.data.poCreditDaysSource === ('KTPL_PO:' + po.poNumber) &&
+        missingBasisRes && missingBasisRes.ok &&
+        missingBasisRes.data.dueDate === '' &&
+        missingBasisRes.data.dueDateBasisMissing === true &&
+        missingBasisRes.data.approvalStatus === 'Document Review' &&
+        missingBasisFinBlock && !missingBasisFinBlock.ok),
+      'AllReal=' + allRealKtplPos +
+        ', Fake=' + (fakePoErr && fakePoErr.error && fakePoErr.error.code) +
+        ', Prj=' + (prjAsPoErr && prjAsPoErr.error && prjAsPoErr.error.code) +
+        ', TraceDays=' + (overrideCreditRes && overrideCreditRes.data && overrideCreditRes.data.creditPeriodDays) +
+        ', NoBasisStatus=' + (missingBasisRes && missingBasisRes.data && missingBasisRes.data.approvalStatus) +
+        ', FinBlock=' + (missingBasisFinBlock && missingBasisFinBlock.error && missingBasisFinBlock.error.code));
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];

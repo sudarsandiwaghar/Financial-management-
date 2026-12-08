@@ -705,9 +705,16 @@ function computeBillCreditDueDate_(bill, policy) {
     }
   }
   var finDate = parsePurchaseDateIso_(bill.invoiceReceivedDate || bill.financeDate);
+  if (bill.poCreditDaysMissing && !storedDue) {
+    return { dueDate: '', source: 'MISSING_BASIS' };
+  }
   var credDays = parsePurchaseCreditPeriodDays_(bill.creditPeriodDays, bill.paymentTermLabel, bill.porterCycleDaysApplied);
   if (finDate && credDays > 0) {
     return { dueDate: addDaysIso_(finDate, credDays), source: 'FINANCE_RECEIPT_CREDIT' };
+  }
+  if (finDate && bill.poSourceType === 'KTPL_PO' && !bill.poCreditDaysMissing &&
+      bill.creditPeriodDays !== '' && bill.creditPeriodDays !== null && bill.creditPeriodDays !== undefined && credDays === 0) {
+    return { dueDate: finDate, source: 'IMMEDIATE_ON_RECEIPT' };
   }
   if (storedDue && (storedSource !== 'FINANCE_RECEIPT_CREDIT' || !credDays)) {
     return { dueDate: storedDue, source: storedSource || 'EXPLICIT' };
@@ -973,6 +980,12 @@ function billHasUnresolvedReviewBlockers_(bill, poMap) {
   if (bill.billMode === 'PO_BACKED') {
     if (!purchaseTrim_(bill.poRef)) {
       return { blocked: true, code: 'PO_REQUIRED', message: 'PO-backed bills require a linked PO reference before approval.' };
+    }
+    if (bill.dueDateBasisMissing && !parsePurchaseDateIso_(bill.creditDueDate || bill.dueDate)) {
+      return { blocked: true, code: 'DUE_DATE_BASIS_MISSING', message: 'Bill due date basis is missing (missing PO Credit Days or Finance Received Date). Complete the PO Credit Days / Receipt Date or confirm a manual due date before Finance approval.' };
+    }
+    if (bill.poCreditDaysMissing && !(Number(bill.poCreditDays) >= 0) && !parsePurchaseDateIso_(bill.creditDueDate || bill.dueDate)) {
+      return { blocked: true, code: 'PO_CREDIT_DAYS_MISSING', message: 'Linked Purchase Order is missing Credit Days. Complete Credit Days on the PO or review due date before approval.' };
     }
     var poLiveAmt = Number(bill.poApprovedAmountLive || bill.poApprovedAmount) || 0;
     if (poLiveAmt <= 0) {
@@ -1784,13 +1797,18 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
       var billedToDate = compareBaseBeforeGst ? (billedBaseByPoNorm[norm] || 0) : (billedByPoNorm[norm] || 0);
       var approvedVar = approvedVarByPoNorm[norm] || 0;
       var poAmt = purchaseRound2_(Math.max(0, Number(rec.poAmount) || 0));
+      var rawRecCredit = (rec.creditDays !== undefined && rec.creditDays !== null && String(rec.creditDays).trim() !== '' && isFinite(Number(rec.creditDays)))
+        ? Number(rec.creditDays) : null;
+      var recCreditMissing = Boolean(rec.creditDaysMissing || rawRecCredit === null);
       poMap[norm] = {
         poId: rec.poId || '',
         poRef: ref,
+        poNumber: ref,
         poNorm: norm,
-        sourceType: rec.sourceType || 'SCPS_3',
+        sourceType: rec.sourceType || 'KTPL_PO',
         status: rec.status || '',
         supplier: purchaseTrim_(rec.supplier),
+        supplierName: purchaseTrim_(rec.supplier),
         supplierId: rec.supplierId || '',
         supplierLegalName: rec.supplierLegalName || purchaseTrim_(rec.supplier),
         supplierAddress: rec.supplierAddress || '',
@@ -1806,7 +1824,8 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         poAmount: poAmt,
         totalPoQty: rec.totalPoQty || 0,
         paymentTerms: rec.paymentTerms || '',
-        creditDays: rec.creditDays || 0,
+        creditDays: rawRecCredit,
+        creditDaysMissing: recCreditMissing,
         updatedAt: rec.updatedAt || '',
         lines: Array.isArray(rec.lines) ? rec.lines : [],
         approvedVarianceTotal: approvedVar,
@@ -1838,6 +1857,7 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
       for (var ppi = 0; ppi < portalPos.length; ppi++) {
         var kpo = portalPos[ppi];
         if (!kpo) continue;
+        if (String(kpo.poId || '').indexOf('DEMO-') === 0 || String(kpo.poNumber || '').indexOf('DEMO-') === 0) continue;
         if (kpo.status === 'ISSUED' || kpo.status === 'APPROVED') {
           var activeForKpo = bills.filter(function(b) {
             return b && isBillActiveForTotals_(b) && isBillLinkedToKtplPo_(b, kpo);
@@ -1881,6 +1901,7 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
             totalPoQty: kpo.totalPoQty,
             paymentTerms: kpo.paymentTerms,
             creditDays: kpo.creditDays,
+            creditDaysMissing: Boolean(kpo.creditDaysMissing),
             updatedAt: kpo.updatedAt || '',
             lines: enrichedLines,
             description: (kpo.lines && kpo.lines[0] ? kpo.lines[0].description : '') || kpo.mouldNumbersSummary || kpo.poNumber
@@ -1893,62 +1914,18 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     }
   } catch (eKpo) {}
 
-  // 1. Existing SCPS_3_Purchase Orders (from Reporting Workbook)
-  try {
-    var scps3 = (typeof readSheetData === 'function') ? readSheetData('SCPS_3_Purchase Orders') : null;
-    if (scps3 && Array.isArray(scps3.rows)) {
-      for (var i = 0; i < scps3.rows.length; i++) {
-        var r3 = scps3.rows[i];
-        var amt3 = parseMouldNum(r3.PO_Amount_INR || r3.Order_Value_INR);
-        if (amt3 <= 0) amt3 = parseMouldNum(r3.Quantity) * parseMouldNum(r3.Unit_Price_INR);
-        upsertPo({
-          poRef: r3.PO_ID || r3.PO_No,
-          sourceType: 'SCPS_3',
-          supplierId: r3.Supplier_ID || '',
-          supplier: r3.Supplier_Name || r3.Supplier_ID || '',
-          department: validatePurchaseDepartmentKey_(r3.Department || r3.Dept) || 'SUPPLY_CHAIN',
-          poDate: r3.Order_Date,
-          poAmount: amt3,
-          description: r3.Item_Code || 'SCPS Purchase Order'
-        });
-      }
-    }
-  } catch (e3) {}
-
-  // Project Cost Control entries (Project_Cost_Entries, Mould_PO_Transactions, Projects_Master)
-  // are intentionally excluded from Purchase Bill PO Reference selection (PO Reference links strictly
-  // to real supplier POs / PRs, while Project Cost Control stays Finance's budget overview).
-
-  // 2. POs issued from approved Purchase Requests
-  for (var pri = 0; pri < prs.length; pri++) {
-    var pr = prs[pri];
-    if (pr && pr.linkedPoRef && Number(pr.poCommittedAmount) > 0) {
-      upsertPo({
-        poRef: pr.linkedPoRef,
-        sourceType: 'PR_PO',
-        supplier: pr.poSupplier,
-        department: pr.department,
-        projectId: pr.projectId,
-        mouldNo: pr.mouldNo,
-        poDate: pr.poDate,
-        poAmount: pr.poCommittedAmount,
-        description: pr.itemTitle + ' (' + pr.prId + ')'
-      });
-    }
-  }
-
-  // POs issued from approved PRs already processed above; Projects_Master sourcePoRef excluded from PO picker.
+  // Purchase Bill PO Reference selector & linking strictly use real Purchase Orders created
+  // in the Purchase Orders module (`APPROVED` / `ISSUED`, non-demo). Sample `SCPS_3_Purchase Orders`
+  // (`PI0001..PI0006`), `Projects_Master` Project Cost Control rows (`PRJ-*`), and standalone `PR_PO`
+  // placeholders are intentionally excluded so bills only link to authoritative KTPL Purchase Orders.
   for (var pLi = 0; pLi < poList.length; pLi++) {
     if (poList[pLi].projectId && !poList[pLi].projectName && projectById[poList[pLi].projectId]) {
       poList[pLi].projectName = projectById[poList[pLi].projectId].projectName;
     }
   }
   poList.sort(function(a, b) {
-    var aHas = a.projectId ? 0 : 1;
-    var bHas = b.projectId ? 0 : 1;
-    if (aHas !== bHas) return aHas - bHas;
-    var pCmp = String(a.projectId || '').localeCompare(String(b.projectId || ''));
-    if (pCmp !== 0) return pCmp;
+    var dCmp = String(b.poDate || '').localeCompare(String(a.poDate || ''));
+    if (dCmp !== 0) return dCmp;
     return String(a.poRef || '').localeCompare(String(b.poRef || ''));
   });
 
@@ -2049,8 +2026,10 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
       if (!poItem.supplierContact && (matchedSup.contactPhone || matchedSup.contactEmail || matchedSup.contactPerson)) {
         poItem.supplierContact = matchedSup.contactPhone || matchedSup.contactEmail || matchedSup.contactPerson;
       }
-      if (!poItem.paymentTerms && matchedSup.paymentTerms) poItem.paymentTerms = matchedSup.paymentTerms;
-      if (!(Number(poItem.creditDays) > 0) && Number(matchedSup.creditDays) > 0) poItem.creditDays = Number(matchedSup.creditDays);
+      if (!poItem.creditDaysMissing && !poItem.paymentTerms && matchedSup.paymentTerms) poItem.paymentTerms = matchedSup.paymentTerms;
+      if (poItem.sourceType !== 'KTPL_PO' && !poItem.creditDaysMissing && !(Number(poItem.creditDays) >= 0) && matchedSup.creditDays !== null && matchedSup.creditDays !== undefined) {
+        poItem.creditDays = Number(matchedSup.creditDays);
+      }
     }
   }
 
@@ -2451,6 +2430,8 @@ function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectB
   if (computedDue.dueDate) {
     clone.dueDate = computedDue.dueDate;
     clone.dueDateSource = computedDue.source;
+  } else if (clone.poCreditDaysMissing && !parsePurchaseDateIso_(clone.creditDueDate)) {
+    clone.dueDateSource = computedDue.source || 'MISSING_BASIS';
   }
   clone.supplierBillStatus = computeSupplierBillStatus_(clone);
 
@@ -2469,6 +2450,26 @@ function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectB
     clone.poBilledToDate = poMeta ? poMeta.billedToDate : total;
     clone.poApprovedAmountLive = poMeta ? poMeta.poAmount : (Number(clone.poApprovedAmount) || 0);
     clone.poRemainingBalance = purchaseRound2_(clone.poApprovedAmountLive - clone.poBilledToDate);
+    if (poMeta) {
+      clone.poStatus = poMeta.status || clone.poStatus || '';
+      clone.poCreditDaysMissing = Boolean(poMeta.creditDaysMissing);
+      clone.poCreditDays = poMeta.creditDaysMissing ? null : poMeta.creditDays;
+      clone.poCreditDaysSource = 'KTPL_PO:' + (poMeta.poRef || clone.poRef);
+      if (clone.poCreditDaysMissing) {
+        clone.dueDateBasisMissing = !parsePurchaseDateIso_(clone.creditDueDate || clone.dueDate);
+      } else {
+        clone.creditPeriodDays = Number(poMeta.creditDays);
+        if (!clone.paymentTermLabel && poMeta.paymentTerms) clone.paymentTermLabel = poMeta.paymentTerms;
+        if (clone.poCreditDays > 0 && !parsePurchaseDateIso_(clone.invoiceReceivedDate || clone.financeDate) && !parsePurchaseDateIso_(clone.creditDueDate || clone.dueDate)) {
+          clone.dueDateBasisMissing = true;
+        } else {
+          clone.dueDateBasisMissing = false;
+        }
+      }
+      if ((!clone.poLines || !clone.poLines.length) && Array.isArray(poMeta.lines) && poMeta.lines.length) {
+        clone.poLines = poMeta.lines;
+      }
+    }
   } else {
     clone.poBilledToDate = 0;
     clone.poApprovedAmountLive = 0;
@@ -2725,11 +2726,15 @@ function getPurchaseBillsWorkspaceData(userProfile) {
         return {
           poId: po.poId || '',
           poRef: po.poRef,
+          poNumber: po.poNumber || po.poRef,
           poDate: po.poDate || '',
           sourceType: po.sourceType,
+          status: po.status || '',
           label: po.label,
+          description: po.description || '',
           supplierId: po.supplierId || '',
           supplierName: po.supplier || po.supplierName || '',
+          supplierLegalName: po.supplierLegalName || po.supplier || '',
           supplierAddress: po.supplierAddress || '',
           supplierGstin: po.supplierGstin || '',
           department: po.department || '',
@@ -2741,7 +2746,8 @@ function getPurchaseBillsWorkspaceData(userProfile) {
           customerName: po.customerName || '',
           mouldNo: po.mouldNo || '',
           paymentTerms: po.paymentTerms || '',
-          creditDays: po.creditDays || 0,
+          creditDays: po.creditDaysMissing ? null : po.creditDays,
+          creditDaysMissing: Boolean(po.creditDaysMissing),
           lines: Array.isArray(po.lines) ? po.lines.map(function(l) {
             return {
               poLineId: l.poLineId,
@@ -3149,12 +3155,39 @@ function savePurchaseBillForUser(userProfile, payload) {
         'Purchase Order "' + (unapprovedPre.poNumber || unapprovedPre.poId) + '" has status "' +
         unapprovedPre.status + '" and cannot be billed until approved and issued.');
     }
-    var linkedKtplPo = (billMode === 'PO_BACKED')
+    var isPreservingLegacyPoRef = Boolean(
+      billMode === 'PO_BACKED' &&
+      existingBill &&
+      existingBill.billMode === 'PO_BACKED' &&
+      existingBill.poSourceType &&
+      existingBill.poSourceType !== 'KTPL_PO' &&
+      !reqPoIdPre &&
+      reqPoNormPre &&
+      reqPoNormPre === normalizePurchaseMatchKey_(existingBill.poRef)
+    );
+    var linkedKtplPo = (billMode === 'PO_BACKED' && !isPreservingLegacyPoRef)
       ? ((reqPoIdPre && catalogs.poById && catalogs.poById[reqPoIdPre]) ||
          (reqPoNormPre && catalogs.poMap && catalogs.poMap[reqPoNormPre]) || null)
       : null;
     if (linkedKtplPo && linkedKtplPo.sourceType !== 'KTPL_PO') {
       linkedKtplPo = null;
+    }
+    if (billMode === 'PO_BACKED' && !isPreservingLegacyPoRef) {
+      if (!reqPoIdPre && !reqPoRefPre) {
+        return errorResponse('PO_REQUIRED', 'PO-backed bills require a real Purchase Order selected from Purchase Orders.');
+      }
+      if (!linkedKtplPo) {
+        if ((reqPoRefPre && catalogs.projectById && catalogs.projectById[reqPoRefPre]) || /^PRJ-/i.test(reqPoRefPre)) {
+          return errorResponse('INVALID_PO_LINK',
+            'Reference "' + reqPoRefPre + '" is a Project Cost Control project ID, not a Purchase Order. Select a valid Issued/Approved Purchase Order.');
+        }
+        if (reqPoRefPre && ((catalogs.bomByKey && catalogs.bomByKey[reqPoRefPre]) || /^DEMO-/i.test(reqPoRefPre))) {
+          return errorResponse('INVALID_PO_LINK',
+            'Reference "' + reqPoRefPre + '" is not a valid Purchase Order in Purchase Orders.');
+        }
+        return errorResponse('PO_NOT_FOUND',
+          'Purchase Order "' + (reqPoRefPre || reqPoIdPre) + '" was not found among Approved/Issued Purchase Orders. Select a real PO from the Purchase Orders module.');
+      }
     }
     if (linkedKtplPo) {
       var expPoUpdatedAt = purchaseTrim_(payload.expectedPoUpdatedAt);
@@ -3171,6 +3204,11 @@ function savePurchaseBillForUser(userProfile, payload) {
           return errorResponse('SUPPLIER_PO_MISMATCH',
             'Supplier "' + suppliedNameCheck + '" does not match PO "' + linkedKtplPo.poRef + '" supplier "' + linkedKtplPo.supplier + '".');
         }
+      }
+      var suppliedSupIdCheck = purchaseTrim_(payload.supplierId);
+      if (suppliedSupIdCheck && linkedKtplPo.supplierId && suppliedSupIdCheck !== linkedKtplPo.supplierId) {
+        return errorResponse('SUPPLIER_PO_MISMATCH',
+          'Supplier ID "' + suppliedSupIdCheck + '" does not match PO "' + linkedKtplPo.poRef + '" supplier "' + linkedKtplPo.supplier + '".');
       }
     }
 
@@ -3242,8 +3280,13 @@ function savePurchaseBillForUser(userProfile, payload) {
     var paymentTermLabelInput = (linkedKtplPo && linkedKtplPo.paymentTerms)
       ? linkedKtplPo.paymentTerms
       : (purchaseTrim_(payload.paymentTermLabel) || (matchedCatalogSup ? purchaseTrim_(matchedCatalogSup.paymentTerms) : ''));
-    var creditPeriodDays = (linkedKtplPo && linkedKtplPo.creditDays > 0)
-      ? linkedKtplPo.creditDays
+    var poCreditDaysMissing = Boolean(linkedKtplPo && linkedKtplPo.creditDaysMissing);
+    var poCreditDays = (linkedKtplPo && !poCreditDaysMissing && linkedKtplPo.creditDays !== null && linkedKtplPo.creditDays !== undefined)
+      ? Number(linkedKtplPo.creditDays)
+      : null;
+    var poCreditDaysSource = linkedKtplPo ? ('KTPL_PO:' + (linkedKtplPo.poRef || linkedKtplPo.poId)) : '';
+    var creditPeriodDays = linkedKtplPo
+      ? (poCreditDays !== null ? poCreditDays : 0)
       : parsePurchaseCreditPeriodDays_(payload.creditPeriodDays, paymentTermLabelInput, (matchedCatalogSup && matchedCatalogSup.creditDays) ? matchedCatalogSup.creditDays : 0);
     var buyerDepartment = (linkedKtplPo && linkedKtplPo.department)
       ? linkedKtplPo.department
@@ -3374,20 +3417,19 @@ function savePurchaseBillForUser(userProfile, payload) {
       if (!poRef) {
         return errorResponse('PO_REQUIRED', 'PO-backed bills require a Purchase Order (PO) reference.');
       }
-      var poNorm = normalizePurchaseMatchKey_(poRef);
-      var catalogPo = linkedKtplPo || catalogs.poMap[poNorm];
-      if (catalogPo) {
-        poSourceType = catalogPo.sourceType;
-        var explicitPoAmt = purchaseRound2_(Number(payload.poApprovedAmount));
-        poApprovedAmount = (poSourceType === 'PROJECTS_MASTER' && isFinite(explicitPoAmt) && explicitPoAmt > 0)
-          ? explicitPoAmt
-          : catalogPo.poAmount;
-      } else {
-        poSourceType = 'VERIFIED_EXTERNAL_PO';
-        poApprovedAmount = purchaseRound2_(Number(payload.poApprovedAmount));
+      if (linkedKtplPo) {
+        poSourceType = 'KTPL_PO';
+        poId = linkedKtplPo.poId;
+        poRef = linkedKtplPo.poRef;
+        poApprovedAmount = linkedKtplPo.poAmount;
+      } else if (isPreservingLegacyPoRef && existingBill) {
+        poSourceType = existingBill.poSourceType || 'LEGACY_PO';
+        poApprovedAmount = Number(existingBill.poApprovedAmount) || purchaseRound2_(Number(payload.poApprovedAmount));
         if (!isFinite(poApprovedAmount) || poApprovedAmount <= 0) {
-          return errorResponse('PO_AMOUNT_REQUIRED', 'PO "' + poRef + '" was not found in PO sheets. Provide the explicit verified PO Approved Amount (> 0).');
+          return errorResponse('PO_AMOUNT_REQUIRED', 'Legacy PO "' + poRef + '" requires a positive PO Approved Amount.');
         }
+      } else {
+        return errorResponse('PO_NOT_FOUND', 'Purchase Order "' + poRef + '" was not found among Approved/Issued Purchase Orders.');
       }
       if (linkedKtplPo && typeof reconcileBillLinesAgainstKtplPo_ === 'function' && Array.isArray(payload.lines) && payload.lines.length > 0) {
         var activeForRec = bills.filter(function(bItem) {
@@ -3463,6 +3505,8 @@ function savePurchaseBillForUser(userProfile, payload) {
     var settlementMode = 'STANDARD';
     var porterCycleDaysApplied = 0;
 
+    var dueDateBasisMissing = false;
+    var resolvedPoStatusNote = purchaseTrim_(payload.poStatusNote);
     if (billMode === 'NON_PO') {
       if (!nonPoReason) {
         return errorResponse('REASON_REQUIRED', 'Non-PO bills require an explicit business reason / category explanation.');
@@ -3497,6 +3541,24 @@ function savePurchaseBillForUser(userProfile, payload) {
         dueDate = addDaysIso_(invoiceReceivedDate, creditPeriodDays);
         dueDateSource = 'FINANCE_RECEIPT_CREDIT';
       }
+    } else if (linkedKtplPo) {
+      if (poCreditDaysMissing) {
+        if (!dueDate) {
+          dueDateSource = 'MISSING_BASIS';
+          dueDateBasisMissing = true;
+        }
+        if (!resolvedPoStatusNote) resolvedPoStatusNote = 'PO_CREDIT_DAYS_MISSING_REVIEW_REQUIRED';
+      } else if (!dueDate && creditPeriodDays > 0 && invoiceReceivedDate) {
+        dueDate = addDaysIso_(invoiceReceivedDate, creditPeriodDays);
+        dueDateSource = 'FINANCE_RECEIPT_CREDIT';
+      } else if (!dueDate && creditPeriodDays === 0 && invoiceReceivedDate) {
+        dueDate = invoiceReceivedDate;
+        dueDateSource = 'IMMEDIATE_ON_RECEIPT';
+      } else if (!dueDate && creditPeriodDays > 0 && !invoiceReceivedDate) {
+        dueDateSource = 'MISSING_BASIS';
+        dueDateBasisMissing = true;
+        if (!resolvedPoStatusNote) resolvedPoStatusNote = 'DUE_DATE_BASIS_MISSING_REVIEW_REQUIRED';
+      }
     } else if (!dueDate && creditPeriodDays > 0 && invoiceReceivedDate) {
       dueDate = addDaysIso_(invoiceReceivedDate, creditPeriodDays);
       dueDateSource = 'FINANCE_RECEIPT_CREDIT';
@@ -3507,13 +3569,17 @@ function savePurchaseBillForUser(userProfile, payload) {
       : (existingBill && Array.isArray(existingBill.uncertainFields) ? existingBill.uncertainFields : []);
     var hasOpenOcr = uncertainList.some(function(u) { return u && !u.reviewed; });
     var reqReviewStatus = purchaseTrim_(payload.reviewStatus);
-    if (!reqReviewStatus) {
+    if (!reqReviewStatus || reqReviewStatus === 'VERIFIED') {
       if (hasUnapprovedOverPo) reqReviewStatus = 'PO_VARIANCE_REVIEW';
+      else if (poCreditDaysMissing) reqReviewStatus = 'PR_LINK_CONFIRMATION_NEEDED';
+      else if (dueDateBasisMissing) reqReviewStatus = 'OCR_REVIEW_REQUIRED';
       else if (hasOpenOcr) reqReviewStatus = 'OCR_REVIEW_REQUIRED';
       else if (varianceApproved) reqReviewStatus = 'PO_VARIANCE_APPROVED';
-      else reqReviewStatus = (existingBill && existingBill.reviewStatus && existingBill.reviewStatus !== 'VERIFIED')
-        ? existingBill.reviewStatus
-        : 'VERIFIED';
+      else if (!reqReviewStatus) {
+        reqReviewStatus = (existingBill && existingBill.reviewStatus && existingBill.reviewStatus !== 'VERIFIED')
+          ? existingBill.reviewStatus
+          : 'VERIFIED';
+      }
     }
 
     var reqApproval = purchaseTrim_(payload.approvalStatus || payload.paymentStatus);
@@ -3583,8 +3649,14 @@ function savePurchaseBillForUser(userProfile, payload) {
       buyerDepartment: buyerDepartment,
       poId: poId,
       poRef: poRef,
+      poStatus: linkedKtplPo ? (linkedKtplPo.status || '') : (existingBill ? (existingBill.poStatus || '') : ''),
       poSourceType: poSourceType,
       poApprovedAmount: poApprovedAmount,
+      poCreditDays: poCreditDays,
+      poCreditDaysMissing: poCreditDaysMissing,
+      poCreditDaysSource: poCreditDaysSource,
+      dueDateBasisMissing: dueDateBasisMissing,
+      poLines: linkedKtplPo && Array.isArray(linkedKtplPo.lines) ? linkedKtplPo.lines : [],
       prId: prId,
       projectId: resolvedProjectId,
       projectName: resolvedProjectName,
@@ -3611,7 +3683,7 @@ function savePurchaseBillForUser(userProfile, payload) {
       servicePeriodEnd: serviceEnd,
       dueDate: dueDate,
       dueDateSource: dueDateSource,
-      creditPeriodDays: creditPeriodDays,
+      creditPeriodDays: poCreditDaysMissing ? 0 : creditPeriodDays,
       porterCycleDaysApplied: porterCycleDaysApplied,
       settlementMode: settlementMode,
       creditSettlementRef: creditSettlementRef,
@@ -3634,12 +3706,14 @@ function savePurchaseBillForUser(userProfile, payload) {
       paymentStatus: 'Unpaid',
       supplierBillStatus: 'Open',
       settlementStatus: 'UNSETTLED',
-      paymentTermLabel: paymentTermLabelInput || (creditPeriodDays > 0 ? (creditPeriodDays + ' days') : ''),
+      paymentTermLabel: poCreditDaysMissing
+        ? (paymentTermLabelInput || 'PO Credit Days Missing — Review Required')
+        : (paymentTermLabelInput || (creditPeriodDays === 0 ? 'Immediate / Against Delivery' : (creditPeriodDays > 0 ? (creditPeriodDays + ' Days from the date of Invoice received') : ''))),
       paymentMethod: purchaseTrim_(payload.paymentMethod) || (settlementMode === 'CREDIT_TRANSFER' ? 'CREDIT_TRANSFER' : 'STANDARD'),
       paymentRunCadence: purchaseTrim_(payload.paymentRunCadence) || (porterCycleDaysApplied ? (porterCycleDaysApplied + '_DAY_PAYMENT_RUN') : ''),
       scheduledPaymentRunDate: parsePurchaseDateIso_(payload.scheduledPaymentRunDate),
       prStatusNote: prId ? ('LINKED:' + prId) : (purchaseTrim_(payload.prStatusNote) || 'PR_NOT_LINKED_CONFIRMATION_NEEDED'),
-      poStatusNote: purchaseTrim_(payload.poStatusNote),
+      poStatusNote: resolvedPoStatusNote,
       reviewStatus: reqReviewStatus,
       uncertainFields: uncertainList,
       lines: reconciledBillLines,
@@ -6276,8 +6350,25 @@ function normalizeImportedBillPayload_(rawObj, catalogs, policy) {
 
   if (catalogs) {
     var poMatch = (out.poRef && catalogs.poMap) ? catalogs.poMap[normalizePurchaseMatchKey_(out.poRef)] : null;
-    if (poMatch && !(Number(out.poApprovedAmount) > 0)) {
+    if (poMatch) {
+      out.poId = poMatch.poId || '';
+      out.poRef = poMatch.poRef || out.poRef;
       out.poApprovedAmount = poMatch.poAmount;
+      if (!out.supplierName && poMatch.supplier) out.supplierName = poMatch.supplier;
+      if (!out.supplierGstNumber && poMatch.supplierGstin) out.supplierGstNumber = poMatch.supplierGstin;
+      if (!out.department && poMatch.department) out.department = poMatch.department;
+      if (poMatch.creditDaysMissing) {
+        out.poCreditDaysMissing = true;
+      } else if (poMatch.creditDays !== null && poMatch.creditDays !== undefined) {
+        out.creditPeriodDays = Number(poMatch.creditDays);
+        if (!out.dueDate && out.creditPeriodDays > 0 && out.financeDate) {
+          out.dueDate = addDaysIso_(out.financeDate, out.creditPeriodDays);
+          out.dueDateSource = 'FINANCE_RECEIPT_CREDIT';
+        } else if (!out.dueDate && out.creditPeriodDays === 0 && out.financeDate) {
+          out.dueDate = out.financeDate;
+          out.dueDateSource = 'IMMEDIATE_ON_RECEIPT';
+        }
+      }
     }
     if (!out.mouldNo) {
       out.mouldNo = extractConfidentBillMouldNo_(out, catalogs);
@@ -6309,9 +6400,29 @@ function validateImportRowForPreview_(mapped, bills, batchKeys, catalogs) {
     errors.push('At least one valid Purchase Date or Finance Date is required.');
   }
   if (mapped.billMode === 'PO_BACKED') {
-    if (!mapped.poRef) errors.push('PO Ref is required for PO-backed bills.');
-    else if (!(mapped.poApprovedAmount > 0) && !(catalogs && catalogs.poMap && catalogs.poMap[normalizePurchaseMatchKey_(mapped.poRef)])) {
-      errors.push('PO Approved Amount (> 0) is required when PO Ref is not in existing PO ledgers.');
+    var impPoNorm = mapped.poRef ? normalizePurchaseMatchKey_(mapped.poRef) : '';
+    var impPoMatch = (impPoNorm && catalogs && catalogs.poMap) ? catalogs.poMap[impPoNorm] : null;
+    var impUnapprovedPo = (impPoNorm && catalogs && catalogs.unapprovedPortalPoByNorm) ? catalogs.unapprovedPortalPoByNorm[impPoNorm] : null;
+    if (!mapped.poRef) {
+      errors.push('PO Ref is required for PO-backed bills.');
+    } else if (impUnapprovedPo) {
+      errors.push('PO "' + (impUnapprovedPo.poNumber || mapped.poRef) + '" has status "' + impUnapprovedPo.status + '" and cannot be billed until Approved/Issued.');
+    } else if ((catalogs && catalogs.projectById && catalogs.projectById[mapped.poRef]) || /^PRJ-/i.test(mapped.poRef)) {
+      errors.push('"' + mapped.poRef + '" is a Project Cost Control project ID, not a Purchase Order.');
+    } else if (!impPoMatch) {
+      errors.push('PO "' + mapped.poRef + '" was not found among Approved/Issued Purchase Orders.');
+    } else {
+      if (mapped.supplierName && impPoMatch.supplier) {
+        var impSupN = normalizePurchaseMatchKey_(mapped.supplierName);
+        var poSupN = normalizePurchaseMatchKey_(impPoMatch.supplier);
+        var poLegN = normalizePurchaseMatchKey_(impPoMatch.supplierLegalName);
+        if (impSupN !== poSupN && impSupN !== poLegN) {
+          errors.push('Supplier "' + mapped.supplierName + '" does not match PO supplier "' + impPoMatch.supplier + '".');
+        }
+      }
+      if (impPoMatch.creditDaysMissing) {
+        warnings.push('Linked PO is missing Credit Days — bill will be held for review.');
+      }
     }
   } else if (!mapped.nonPoReason) {
     errors.push('Non-PO Reason is required for Non-PO bills.');

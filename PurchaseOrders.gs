@@ -49,14 +49,38 @@ function isValidSupplierEmailFormat_(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean);
 }
 
+function parseStrictNonNegativeWholeCreditDays_(rawVal) {
+  if (rawVal === undefined || rawVal === null) {
+    return { provided: false, valid: true, value: null };
+  }
+  var trimmed = String(rawVal).trim();
+  if (!trimmed) {
+    return { provided: false, valid: true, value: null };
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return { provided: true, valid: false, value: null };
+  }
+  var parsed = parseInt(trimmed, 10);
+  if (!isFinite(parsed) || parsed < 0 || parsed > 3650) {
+    return { provided: true, valid: false, value: null };
+  }
+  return { provided: true, valid: true, value: parsed };
+}
+
 function formatSupplierPaymentTermsLabel_(creditDays, explicitLabel) {
   var lbl = purchaseTrim_(explicitLabel);
   if (lbl) return lbl;
+  if (creditDays === undefined || creditDays === null || String(creditDays).trim() === '') {
+    return '';
+  }
   var days = parseInt(creditDays, 10);
   if (isFinite(days) && days > 0) {
     return days + ' Days from the date of Invoice received';
   }
-  return 'Immediate / Against Delivery';
+  if (days === 0) {
+    return 'Immediate / Against Delivery';
+  }
+  return '';
 }
 
 function formatSupplierContactSummary_(person, email, phone) {
@@ -69,11 +93,14 @@ function normalizeSupplierProfileRecord_(raw) {
   raw = raw || {};
   var supplierName = purchaseTrim_(raw.supplierName || raw.Supplier_Name);
   var gstin = purchaseTrim_(raw.supplierGstin || raw.gstNumber || raw.Supplier_GSTIN || raw.GSTIN).toUpperCase();
-  var creditDays = parsePurchaseCreditPeriodDays_(
-    raw.creditDays !== undefined ? raw.creditDays : raw.Credit_Days,
-    raw.paymentTerms || raw.Payment_Terms || '',
-    0
-  );
+  var rawSupCredit = raw.creditDays !== undefined ? raw.creditDays : raw.Credit_Days;
+  var rawSupTerms = raw.paymentTerms || raw.Payment_Terms || '';
+  var parsedSupCredit = parseStrictNonNegativeWholeCreditDays_(rawSupCredit);
+  var hasTermPattern = Boolean(purchaseTrim_(rawSupTerms) && /(\d{1,3})\s*(?:days?|d\b)|immediate|advance|cod|against\s+delivery/i.test(purchaseTrim_(rawSupTerms)));
+  var creditDaysConfigured = (parsedSupCredit.provided && parsedSupCredit.valid) || hasTermPattern;
+  var creditDays = (parsedSupCredit.provided && parsedSupCredit.valid)
+    ? parsedSupCredit.value
+    : (hasTermPattern ? parsePurchaseCreditPeriodDays_('', rawSupTerms, 0) : null);
   var activeRaw = purchaseTrim_(raw.activeStatus || raw.Active_Status || 'ACTIVE').toUpperCase();
   var activeStatus = (activeRaw === 'INACTIVE' || activeRaw === 'DISABLED') ? 'INACTIVE' : 'ACTIVE';
   var contactPerson = purchaseTrim_(raw.contactPerson || raw.Contact_Person);
@@ -91,7 +118,8 @@ function normalizeSupplierProfileRecord_(raw) {
     contactPhone: contactPhone,
     contactInfo: formatSupplierContactSummary_(contactPerson, contactEmail, contactPhone),
     creditDays: creditDays,
-    paymentTerms: formatSupplierPaymentTermsLabel_(creditDays, raw.paymentTerms || raw.Payment_Terms),
+    creditDaysConfigured: creditDaysConfigured,
+    paymentTerms: formatSupplierPaymentTermsLabel_(creditDays, rawSupTerms),
     activeStatus: activeStatus,
     gstCertificateFileId: purchaseTrim_(raw.gstCertificateFileId || raw.GST_Certificate_File_ID),
     gstCertificateName: purchaseTrim_(raw.gstCertificateName || raw.GST_Certificate_Name),
@@ -119,7 +147,7 @@ function supplierProfileToSheetRow_(p) {
     n.contactEmail,
     n.contactPhone,
     n.paymentTerms,
-    n.creditDays,
+    (n.creditDays === null || n.creditDays === undefined) ? '' : n.creditDays,
     n.activeStatus,
     n.gstCertificateFileId,
     n.gstCertificateName,
@@ -191,17 +219,19 @@ function resolveUnifiedSupplierList_(scpsSuppliers, catalogNames) {
       }
     }
     if (overwriteFields) {
-      if (raw.creditDays !== undefined && raw.creditDays !== null && String(raw.creditDays).trim() !== '') {
+      if (rec.creditDaysConfigured) {
         cur.creditDays = rec.creditDays;
-        cur.paymentTerms = formatSupplierPaymentTermsLabel_(cur.creditDays, raw.paymentTerms || cur.paymentTerms);
+        cur.creditDaysConfigured = true;
+        cur.paymentTerms = formatSupplierPaymentTermsLabel_(cur.creditDays, raw.paymentTerms || raw.Payment_Terms || cur.paymentTerms);
       }
       if (raw.activeStatus) {
         cur.activeStatus = rec.activeStatus;
       }
       cur.sourceCatalog = cur.sourceCatalog || rec.sourceCatalog;
     } else {
-      if (!cur.creditDays && rec.creditDays > 0) {
+      if (!cur.creditDaysConfigured && rec.creditDaysConfigured) {
         cur.creditDays = rec.creditDays;
+        cur.creditDaysConfigured = true;
         cur.paymentTerms = formatSupplierPaymentTermsLabel_(cur.creditDays, cur.paymentTerms);
       }
     }
@@ -831,7 +861,12 @@ function normalizePurchaseOrderRecord_(raw, externalLinesByPoId) {
   var additionalChargesNote = purchaseTrim_(raw.additionalChargesNote || raw.Additional_Charges_Note);
   var computedFinalPayable = purchaseRound2_(effSubtotal + additionalCharges + gstAmount);
   var totalVal = computedFinalPayable;
-  var creditDays = parsePurchaseCreditPeriodDays_(raw.creditDays !== undefined ? raw.creditDays : raw.Credit_Days, raw.paymentTerms || raw.Payment_Terms, 0);
+  var rawPoCredit = raw.creditDays !== undefined ? raw.creditDays : raw.Credit_Days;
+  var rawPoTerms = raw.paymentTerms || raw.Payment_Terms;
+  var parsedPoCredit = parseStrictNonNegativeWholeCreditDays_(rawPoCredit);
+  var hasPoCredit = parsedPoCredit.provided && parsedPoCredit.valid;
+  var creditDays = hasPoCredit ? parsedPoCredit.value : null;
+  var creditDaysMissing = !hasPoCredit;
   var status = purchaseTrim_(raw.status || raw.Status || 'DRAFT').toUpperCase();
   if (PO_STATUS_LIST.indexOf(status) === -1) status = 'DRAFT';
 
@@ -895,8 +930,11 @@ function normalizePurchaseOrderRecord_(raw, externalLinesByPoId) {
     amendmentHistory: parseJsonArraySafe_(raw.amendmentHistory !== undefined ? raw.amendmentHistory : raw.Amendment_History_JSON),
     shipTo: purchaseTrim_(raw.shipTo || raw.Ship_To) || ((typeof KTPL_COMPANY_PROFILE !== 'undefined') ? KTPL_COMPANY_PROFILE.shipTo : 'Karthigeya Tool Room'),
     packingForwarding: purchaseTrim_(raw.packingForwarding || raw.Packing_Forwarding) || 'Supplier Scope',
-    paymentTerms: formatSupplierPaymentTermsLabel_(creditDays, raw.paymentTerms || raw.Payment_Terms),
+    paymentTerms: creditDaysMissing
+      ? (purchaseTrim_(rawPoTerms) || 'Credit Days Missing — Action Required')
+      : formatSupplierPaymentTermsLabel_(creditDays, rawPoTerms),
     creditDays: creditDays,
+    creditDaysMissing: creditDaysMissing,
     termsJson: purchaseTrim_(raw.termsJson || raw.Terms_JSON),
     duplicateBomOverrideReason: purchaseTrim_(raw.duplicateBomOverrideReason || raw.Duplicate_BOM_Override_Reason),
     lineCount: lines.length,
@@ -954,7 +992,7 @@ function purchaseOrderToSheetRow_(po) {
     po.supplierLegalName, po.supplierAddress, po.supplierGstin, po.supplierContact,
     po.quotationNo, po.quotationDate, po.expectedDeliveryType, po.expectedDeliveryDate,
     po.currency, po.subtotalAmount, po.taxNote, po.totalPoValue, po.amountInWords,
-    po.shipTo, po.packingForwarding, po.paymentTerms, po.creditDays, po.termsJson,
+    po.shipTo, po.packingForwarding, po.paymentTerms, (po.creditDaysMissing || po.creditDays === null || po.creditDays === undefined) ? '' : po.creditDays, po.termsJson,
     po.duplicateBomOverrideReason, po.lineCount, po.totalPoQty, po.status,
     po.preparedBy, po.preparedName, po.preparedAt,
     po.financeCheckedBy, po.financeCheckedName, po.financeCheckedAt, po.financeRemarks,
@@ -1580,10 +1618,26 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
       }, poId, poNumber, li));
     }
 
-    var creditDays = (payload.creditDays !== undefined && payload.creditDays !== null && String(payload.creditDays).trim() !== '')
-      ? parsePurchaseCreditPeriodDays_(payload.creditDays, payload.paymentTerms, 0)
-      : (matchedSupplier.creditDays || 0);
-    var paymentTerms = formatSupplierPaymentTermsLabel_(creditDays, payload.paymentTerms || matchedSupplier.paymentTerms);
+    var creditDays = null;
+    var parsedPayloadCredit = parseStrictNonNegativeWholeCreditDays_(payload.creditDays);
+    if (parsedPayloadCredit.provided) {
+      if (!parsedPayloadCredit.valid) {
+        return errorResponse('INVALID_CREDIT_DAYS', 'Credit Days must be a non-negative whole number between 0 and 3650.');
+      }
+      creditDays = parsedPayloadCredit.value;
+    } else if (matchedSupplier && matchedSupplier.creditDaysConfigured !== false && matchedSupplier.creditDays !== null && matchedSupplier.creditDays !== undefined) {
+      var parsedSupFallback = parseStrictNonNegativeWholeCreditDays_(matchedSupplier.creditDays);
+      if (parsedSupFallback.provided && parsedSupFallback.valid) {
+        creditDays = parsedSupFallback.value;
+      }
+    }
+    if (creditDays === null) {
+      return errorResponse('CREDIT_DAYS_REQUIRED',
+        'Credit Days is required (non-negative whole number). Supplier "' + matchedSupplier.supplierName + '" has no agreed Credit Days configured — enter Credit Days before saving.');
+    }
+    var explicitPoPayTerms = purchaseTrim_(payload.paymentTerms);
+    if (/^Credit Days Missing/i.test(explicitPoPayTerms)) explicitPoPayTerms = '';
+    var paymentTerms = formatSupplierPaymentTermsLabel_(creditDays, explicitPoPayTerms || matchedSupplier.paymentTerms);
     var supplierGstin = purchaseTrim_(payload.supplierGstin || matchedSupplier.supplierGstin).toUpperCase();
     var supplierAddress = purchaseTrim_(payload.supplierAddress || matchedSupplier.registeredAddress);
     if (!isValidIndianGstinFormat_(supplierGstin)) {
@@ -1946,6 +2000,11 @@ function transitionPurchaseOrderForUser(userProfile, payload) {
       prevCounterProp = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.PURCHASE_ORDER_COUNTER);
     } catch (ePrevC) {}
 
+    if (targetStatus !== 'CANCELLED' && targetStatus !== 'REJECTED' && target.creditDaysMissing) {
+      return errorResponse('CREDIT_DAYS_REQUIRED',
+        'Purchase Order "' + (target.poNumber || target.poId) + '" has missing Credit Days. Complete Credit Days before submitting or approving.');
+    }
+
     if (targetStatus === 'SUBMITTED') {
       if (!caps.canCreatePo) {
         return errorResponse('FORBIDDEN', 'Only Purchase Desk, Finance, or Executives can submit Purchase Orders.');
@@ -2211,11 +2270,13 @@ function getPurchaseOrdersWorkspaceData(userProfile) {
     rejectedPos: 0,
     cancelledPos: 0,
     missingGsnCount: 0,
+    missingCreditDaysCount: 0,
     totalIssuedValue: 0,
     pendingRecoveryCount: pendingRecoveryQueue.length
   };
   orders.forEach(function(po) {
     if (!po.gsn || !po.verificationToken) dashboard.missingGsnCount++;
+    if (po.creditDaysMissing) dashboard.missingCreditDaysCount++;
     if (po.status === 'DRAFT') dashboard.draftPos++;
     else if (po.status === 'SUBMITTED' || po.status === 'FINANCE_REVIEW') dashboard.pendingFinanceVerification++;
     else if (po.status === 'FINANCE_APPROVED' || po.status === 'PLANT_HEAD_REVIEW') dashboard.pendingPlantHeadApproval++;
@@ -3130,6 +3191,100 @@ function migratePurchaseOrderGsnsForUser(userProfile, options) {
   }
 }
 
+function completeMissingPoCreditDaysForUser(userProfile, payload) {
+  var authErr = enforcePurchaseOrdersAccess(userProfile);
+  if (authErr) return authErr;
+
+  var caps = getPoRoleCapabilities_(userProfile);
+  if (!caps.canCreatePo && !caps.canVerifyFinance && !caps.canApprovePlantHead && !caps.canApproveDirector && !caps.isAdmin) {
+    return errorResponse('FORBIDDEN', 'Only Purchase Desk, Finance, or Executive approvers can complete missing PO Credit Days.');
+  }
+
+  payload = payload || {};
+  var poId = purchaseTrim_(payload.poId);
+  if (!poId) {
+    return errorResponse('INVALID_INPUT', 'PO ID is required.');
+  }
+  var parsedCredit = parseStrictNonNegativeWholeCreditDays_(payload.creditDays);
+  if (!parsedCredit.provided || !parsedCredit.valid) {
+    return errorResponse('INVALID_CREDIT_DAYS', 'Credit Days must be a non-negative whole number between 0 and 3650.');
+  }
+  var explicitPayTerms = purchaseTrim_(payload.paymentTerms);
+  if (/^Credit Days Missing|^As Agreed$/i.test(explicitPayTerms)) {
+    explicitPayTerms = '';
+  }
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    return errorResponse('CONCURRENT_LOCKED', 'Another PO update is in progress. Please retry.');
+  }
+  try {
+    var existingOrders = loadAllPurchaseOrders_();
+    var target = null;
+    for (var i = 0; i < existingOrders.length; i++) {
+      if (existingOrders[i] && existingOrders[i].poId === poId) {
+        target = existingOrders[i];
+        break;
+      }
+    }
+    if (!target) {
+      return errorResponse('NOT_FOUND', 'Purchase Order "' + poId + '" was not found.');
+    }
+    var expUpdated = purchaseTrim_(payload.expectedUpdatedAt);
+    if (expUpdated && target.updatedAt && target.updatedAt !== expUpdated) {
+      return errorResponse('CONCURRENT_MODIFICATION', 'Purchase Order "' + (target.poNumber || target.poId) + '" was updated by another user. Refresh and retry.');
+    }
+    if (!target.creditDaysMissing) {
+      return errorResponse('CREDIT_DAYS_ALREADY_SET',
+        'Purchase Order "' + (target.poNumber || target.poId) + '" already has Credit Days (' + target.creditDays + 'd). Use PO Amendment to modify approved terms.');
+    }
+
+    var updated = JSON.parse(JSON.stringify(target));
+    var nowIso = purchaseNowIso_();
+    var existingTermsClean = (/^Credit Days Missing|^As Agreed$/i.test(purchaseTrim_(updated.paymentTerms)))
+      ? ''
+      : purchaseTrim_(updated.paymentTerms);
+    updated.creditDays = parsedCredit.value;
+    updated.creditDaysMissing = false;
+    updated.paymentTerms = formatSupplierPaymentTermsLabel_(parsedCredit.value, explicitPayTerms || existingTermsClean);
+    updated.updatedBy = userProfile.email;
+    updated.updatedAt = nowIso;
+    updated.approvalHistory = Array.isArray(updated.approvalHistory) ? updated.approvalHistory.slice() : [];
+    updated.approvalHistory.push(buildImmutablePoHistoryEntry_({
+      revisionNo: updated.revisionNo || 0,
+      poNumberSnapshot: updated.poNumber || updated.poId,
+      totalPayableSnapshot: updated.finalPayableAmount || updated.totalPoValue || 0,
+      action: 'PO_CREDIT_DAYS_COMPLETED',
+      fromStatus: updated.status,
+      toStatus: updated.status,
+      stage: 'CREDIT_TERMS_COMPLETION',
+      userProfile: userProfile,
+      actorName: getPoActorDisplayName_(userProfile),
+      timestamp: nowIso,
+      remarks: 'Completed missing Credit Days: ' + parsedCredit.value + ' days (' + updated.paymentTerms + ')'
+    }));
+
+    var normalizedUpdated = normalizePurchaseOrderRecord_(updated, {});
+    normalizedUpdated.lines = Array.isArray(target.lines) ? target.lines : [];
+    var persistRes = persistPurchaseOrderWithLines_(normalizedUpdated, existingOrders);
+    if (!persistRes.ok) {
+      return persistRes;
+    }
+
+    appendPurchaseAuditEvent_(userProfile, 'PO', normalizedUpdated.poId, 'PO_CREDIT_DAYS_COMPLETED',
+      target.status, normalizedUpdated.status, normalizedUpdated.finalPayableAmount || 0, normalizedUpdated.mouldNumbersSummary || '',
+      'Completed missing Credit Days for ' + (normalizedUpdated.poNumber || normalizedUpdated.poId) + ': ' + parsedCredit.value + ' days');
+
+    return {
+      ok: true,
+      data: persistRes.data,
+      message: 'Credit Days (' + parsedCredit.value + ' days) saved for ' + (normalizedUpdated.poNumber || normalizedUpdated.poId) + ' without overwriting other PO data.'
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function escapePoCsvCell_(val) {
   var s = String(val === null || val === undefined ? '' : val);
   if (typeof sanitizeSpreadsheetCell_ === 'function') {
@@ -3189,7 +3344,7 @@ function buildPurchaseOrdersCsvForUser(userProfile, filtersOpt) {
       po.quotationNo || '',
       po.quotationDate || '',
       po.mouldNumbersSummary || '',
-      po.creditDays || 0,
+      (po.creditDaysMissing || po.creditDays === null || po.creditDays === undefined) ? 'MISSING' : po.creditDays,
       po.subtotalAmount || 0,
       po.additionalCharges || 0,
       po.taxNote || 'Extra at Actuals',

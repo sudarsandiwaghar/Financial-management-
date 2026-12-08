@@ -1373,6 +1373,16 @@ function api_amendPurchaseOrder(payload, sessionToken) {
   }
 }
 
+function api_completePoCreditDays(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return completeMissingPoCreditDaysForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_completePoCreditDays error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to complete PO Credit Days.');
+  }
+}
+
 function api_reconcilePurchaseSyncQueue(sessionToken) {
   try {
     var user = resolveCurrentUser(sessionToken);
