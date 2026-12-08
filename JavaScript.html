@@ -1234,7 +1234,7 @@ function onProfileLoaded(response) {
   var bomNavItem = document.getElementById('nav-item-bom-costing');
   if (bomNavItem) {
     bomNavItem.style.display = canUserAccessBomWorkspace() ? 'flex' : 'none';
-    var bomNavLbl = bomNavItem.querySelector('span:not(.sidebar-badge)');
+    var bomNavLbl = bomNavItem.querySelector('.sidebar-link-text');
     if (bomNavLbl) {
       bomNavLbl.textContent = isUserDesignRole() ? 'BOM (Technical)' : 'BOM & Costing';
     }
@@ -15822,6 +15822,7 @@ var PurchaseOrdersState = {
   activeTab: 'dashboard', // 'dashboard' | 'create' | 'suppliers'
   supplierFilter: '',
   bomPickerFilter: '',
+  bomMaterialFilter: 'ALL',
   modalOpen: false,
   openModalOnLoad: false,
   submitting: false,
@@ -16105,6 +16106,8 @@ function openPoFormModal(opts) {
   PurchaseOrdersState.submitNonce = 'PON-' + Date.now() + '-' + Math.floor(1000 + Math.random() * 9000);
   if (!opts.preserveDraft || !PurchaseOrdersState.draft) {
     PurchaseOrdersState.draft = createFreshPoDraft(opts.existingPo || null, { amendmentMode: Boolean(opts.amendmentMode) });
+    PurchaseOrdersState.bomPickerFilter = '';
+    PurchaseOrdersState.bomMaterialFilter = 'ALL';
   }
   PurchaseOrdersState.modalOpen = true;
   PurchaseOrdersState.draftBaselineJson = opts.isDirty
@@ -17996,6 +17999,81 @@ function submitSupplierProfileFormUi() {
     .api_saveSupplierProfile(payload, AppState.sessionToken);
 }
 
+function collectPoBomMaterialOptions_(bomList) {
+  var counts = {};
+  var blankCount = 0;
+  (bomList || []).forEach(function(b) {
+    if (!b) return;
+    var mat = String(b.material || '').trim();
+    if (!mat) {
+      blankCount++;
+    } else {
+      counts[mat] = (counts[mat] || 0) + 1;
+    }
+  });
+  var materials = Object.keys(counts).sort(function(a, b) {
+    return a.localeCompare(b, undefined, { sensitivity: 'base' });
+  });
+  return { materials: materials, counts: counts, blankCount: blankCount };
+}
+
+function getFilteredPoBomCatalog_(bomList) {
+  var pickerQuery = String(PurchaseOrdersState.bomPickerFilter || '').trim().toLowerCase();
+  var matFilter = String(PurchaseOrdersState.bomMaterialFilter || 'ALL');
+  return (bomList || []).filter(function(b) {
+    if (!b) return false;
+    var mat = String(b.material || '').trim();
+    if (matFilter === '__BLANK__') {
+      if (mat) return false;
+    } else if (matFilter !== 'ALL') {
+      if (mat !== matFilter) return false;
+    }
+    if (!pickerQuery) return true;
+    return [b.itemNo, b.description, b.section, b.finishedSize, b.material, b.stableKey, b.jobNumber, b.mouldNo]
+      .join(' ').toLowerCase().indexOf(pickerQuery) !== -1;
+  });
+}
+
+function formatPoBomOptionLabel_(b) {
+  var qLbl = (b.qtyRaw ? b.qtyRaw : (b.quantity !== null && b.quantity !== undefined ? String(b.quantity) : 'Blank Qty'));
+  var matLbl = String(b.material || '').trim() || 'Blank / Unavailable';
+  var appTag = b.approvalStatus === 'Approved' ? ' [Approved]' : (b.approvalStatus ? (' [' + b.approvalStatus + ']') : '');
+  var tag = (b.poAllocatedQty > 0) ? (' [ALREADY ORDERED: ' + (b.linkedPoNumbers || []).join(', ') + ']') : '';
+  var parts = [
+    'Job ' + (b.mouldNo || b.jobNumber || '—'),
+    'P No. ' + (b.itemNo || '—'),
+    String(b.description || ''),
+    'Mat: ' + matLbl
+  ];
+  if (b.finishedSize) parts.push('Size: ' + b.finishedSize);
+  if (b.section) parts.push('Sec: ' + b.section);
+  return parts.join(' | ') + ' (' + qLbl + ')' + appTag + tag;
+}
+
+function renderPoBomPickerOptionsHtml_(filteredBomCatalog) {
+  var list = filteredBomCatalog || [];
+  var optsHtml = '<option value="">-- Select BOM &amp; Costing item (' + list.length + ') --</option>';
+  if (list.length === 0) {
+    optsHtml += '<option value="" disabled>No BOM items match current material / search filter</option>';
+    return optsHtml;
+  }
+  return optsHtml + list.map(function(b) {
+    return '<option value="' + escapeHtml(b.stableKey) + '">' + escapeHtml(formatPoBomOptionLabel_(b)) + '</option>';
+  }).join('');
+}
+
+function updatePoBomPickerDom_() {
+  var pickerEl = document.getElementById('po-bom-picker');
+  if (!pickerEl) return false;
+  var bomList = (PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs && PurchaseOrdersState.data.catalogs.bomItems) || [];
+  var filtered = getFilteredPoBomCatalog_(bomList);
+  pickerEl.innerHTML = renderPoBomPickerOptionsHtml_(filtered);
+  pickerEl.value = '';
+  var cntEl = document.getElementById('po-bom-match-count');
+  if (cntEl) cntEl.textContent = String(filtered.length);
+  return true;
+}
+
 function renderPoFormModalHtml() {
   var data = PurchaseOrdersState.data || {};
   var cats = data.catalogs || {};
@@ -18006,11 +18084,9 @@ function renderPoFormModalHtml() {
   var salesMolds = cats.salesMolds || [];
   var activeSalesMould = getPoSelectedSalesMouldRecord_(d);
   var hasDupLines = (d.lines || []).some(function(l) { return Boolean(l && l.hasExistingPo); });
-  var pickerQuery = String(PurchaseOrdersState.bomPickerFilter || '').trim().toLowerCase();
-  var filteredBomCatalog = bomList.filter(function(b) {
-    if (!pickerQuery) return true;
-    return [b.itemNo, b.description, b.section, b.finishedSize, b.material, b.stableKey, b.jobNumber].join(' ').toLowerCase().indexOf(pickerQuery) !== -1;
-  });
+  var matMeta = collectPoBomMaterialOptions_(bomList);
+  var curMatFilter = String(PurchaseOrdersState.bomMaterialFilter || 'ALL');
+  var filteredBomCatalog = getFilteredPoBomCatalog_(bomList);
 
   var totSubVal = Math.round((d.lines || []).reduce(function(a, l) { return a + ((Number(l.poQty) || 0) * (Number(l.unitPrice) || 0)); }, 0) * 100) / 100;
   var addChgVal = Math.max(0, Math.round((Number(d.additionalCharges) || 0) * 100) / 100);
@@ -18042,9 +18118,20 @@ function renderPoFormModalHtml() {
   h += '      <div class="po-modal-section-title"><span>1. BOM &amp; Costing / Approved Purchase Request Selection</span></div>';
   h += '      <div class="pb-attr-grid">';
   h += '        <div class="pb-attr-box">';
-  h += '          <div class="pb-attr-title"><span>1A. Add BOM Item to PO (' + filteredBomCatalog.length + ' matching)</span></div>';
-  h += '          <input id="po-bom-picker-search" class="form-control" style="margin-bottom:6px;font-size:12px;" value="' + escapeHtml(PurchaseOrdersState.bomPickerFilter || '') + '" placeholder="Filter BOM P No., description, size, material…" ' + ktplDataEventAttrs('input', 'po-bom-filter') + '>';
-  h += '          <select id="po-bom-picker" class="form-control" ' + ktplDataEventAttrs('change', 'po-add-bom-item') + '><option value="">-- Select BOM &amp; Costing item --</option>' + filteredBomCatalog.map(function(b) { var qLbl = (b.qtyRaw ? b.qtyRaw : (b.quantity !== null && b.quantity !== undefined ? String(b.quantity) : 'Blank Qty')); var appTag = b.approvalStatus === 'Approved' ? ' [Approved]' : (b.approvalStatus ? (' [' + b.approvalStatus + ']') : ''); var tag = (b.poAllocatedQty > 0) ? (' [ALREADY ORDERED: ' + (b.linkedPoNumbers || []).join(', ') + ']') : ''; return '<option value="' + escapeHtml(b.stableKey) + '">' + escapeHtml('Job ' + (b.mouldNo || b.jobNumber || '—') + ' | P No. ' + (b.itemNo || '—') + ' | ' + b.description + ' (' + qLbl + (b.finishedSize ? (' · ' + b.finishedSize) : '') + ')' + appTag + tag) + '</option>'; }).join('') + '</select>';
+  h += '          <div class="pb-attr-title"><span>1A. Add BOM Item to PO (<span id="po-bom-match-count">' + filteredBomCatalog.length + '</span> matching)</span></div>';
+  h += '          <div class="po-bom-picker-controls">';
+  h += '            <select id="po-bom-material-filter" aria-label="Filter BOM items by material" class="form-control" style="font-size:12px;" ' + ktplDataEventAttrs('change', 'po-bom-material-filter') + '>';
+  h += '              <option value="ALL"' + (curMatFilter === 'ALL' ? ' selected' : '') + '>All Materials (' + bomList.length + ')</option>';
+  if (matMeta.blankCount > 0 || curMatFilter === '__BLANK__') {
+    h += '            <option value="__BLANK__"' + (curMatFilter === '__BLANK__' ? ' selected' : '') + '>Blank / Unavailable Material (' + matMeta.blankCount + ')</option>';
+  }
+  matMeta.materials.forEach(function(mat) {
+    h += '            <option value="' + escapeHtml(mat) + '"' + (curMatFilter === mat ? ' selected' : '') + '>' + escapeHtml(mat + ' (' + matMeta.counts[mat] + ')') + '</option>';
+  });
+  h += '            </select>';
+  h += '            <input id="po-bom-picker-search" class="form-control" style="font-size:12px;" value="' + escapeHtml(PurchaseOrdersState.bomPickerFilter || '') + '" placeholder="Filter BOM P No., description, size, material, section…" ' + ktplDataEventAttrs('input', 'po-bom-filter') + '>';
+  h += '          </div>';
+  h += '          <select id="po-bom-picker" aria-label="Select BOM &amp; Costing item" class="form-control" ' + ktplDataEventAttrs('change', 'po-add-bom-item') + '>' + renderPoBomPickerOptionsHtml_(filteredBomCatalog) + '</select>';
   h += '        </div>';
   h += '        <div class="pb-attr-box">';
   h += '          <div class="pb-attr-title"><span>1B. Link Approved Purchase Request (PR)</span></div>';
@@ -18125,9 +18212,10 @@ function renderPoFormModalHtml() {
     var traceParts = [];
     if (l.bomStableKey) traceParts.push('BOM: ' + l.bomStableKey);
     if (l.bomItemNo) traceParts.push('P No. ' + l.bomItemNo);
-    if (l.bomSection) traceParts.push(l.bomSection);
-    if (l.finishedSize) traceParts.push(l.finishedSize);
-    if (l.material) traceParts.push(l.material);
+    if (l.bomSection) traceParts.push('Section: ' + l.bomSection);
+    if (l.finishedSize) traceParts.push('Size: ' + l.finishedSize);
+    if (l.material) traceParts.push('Material: ' + l.material);
+    else if (l.bomStableKey) traceParts.push('Material: Blank / Unavailable');
     var qtyValStr = (l.poQty === '' || l.poQty === null || l.poQty === undefined) ? '' : String(l.poQty);
     var priceValStr = (l.unitPrice === '' || l.unitPrice === null || l.unitPrice === undefined) ? '' : String(l.unitPrice);
     h += '<tr class="po-line-main-row' + (traceParts.length ? ' has-trace' : '') + '">';
@@ -18663,7 +18751,14 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'toggle-pb-import-row': toggleImportRowSelection(Number(a0), el.checked); break;
       case 'pbf-poline-calc': recalcPbPoLinesAndBase(); break;
       case 'po-filter': onPoFilterChanged(); break;
-      case 'po-add-bom-item': addBomItemToPoDraft(el.value); el.value = ''; break;
+      case 'po-add-bom-item': if (el.value) { addBomItemToPoDraft(el.value); el.value = ''; } break;
+      case 'po-bom-material-filter':
+        PurchaseOrdersState.bomMaterialFilter = el.value || 'ALL';
+        if (!updatePoBomPickerDom_()) {
+          if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_();
+          else renderPurchaseOrdersWorkspace();
+        }
+        break;
       case 'po-draft-field': onPoDraftFieldChanged(a0, el.value); break;
     }
   });
@@ -18707,7 +18802,18 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'po-draft-field': onPoDraftFieldChanged(a0, el.value); break;
       case 'po-line-field': onPoLineFieldChange(Number(a0), a1, el.value); break;
       case 'po-sup-filter': PurchaseOrdersState.supplierFilter = el.value; renderPurchaseOrdersWorkspace(); break;
-      case 'po-bom-filter': PurchaseOrdersState.bomPickerFilter = el.value; if (PurchaseOrdersState.modalOpen) { var focusSnapBom = captureActiveViewInputFocus(document.getElementById('mould-cost-modal')); refreshPoModalInPlace_(); restoreViewInputFocus(document.getElementById('mould-cost-modal'), focusSnapBom); } else { renderPurchaseOrdersWorkspace(); } break;
+      case 'po-bom-filter':
+        PurchaseOrdersState.bomPickerFilter = el.value;
+        if (!updatePoBomPickerDom_()) {
+          if (PurchaseOrdersState.modalOpen) {
+            var focusSnapBom = captureActiveViewInputFocus(document.getElementById('mould-cost-modal'));
+            refreshPoModalInPlace_();
+            restoreActiveViewInputFocus(focusSnapBom);
+          } else {
+            renderPurchaseOrdersWorkspace();
+          }
+        }
+        break;
     }
   });
 

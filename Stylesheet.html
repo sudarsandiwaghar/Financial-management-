@@ -1389,6 +1389,9 @@
     border-right: 1px solid transparent;
     border-bottom: 1px solid transparent;
     user-select: none;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
   }
 
   .sidebar-link:hover {
@@ -1422,6 +1425,8 @@
 
   .sidebar-link-text {
     flex: 1;
+    min-width: 0;
+    overflow: hidden;
     white-space: normal;
     line-height: 1.3;
     overflow-wrap: break-word;
@@ -5270,12 +5275,28 @@
     background: #f8fafc;
     margin-top: 10px;
   }
+  .po-bom-picker-controls {
+    display: grid;
+    grid-template-columns: minmax(150px, 210px) minmax(0, 1fr);
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  #po-bom-picker,
+  #po-bom-material-filter {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    text-overflow: ellipsis;
+  }
   @media (max-width: 768px) {
     #mould-cost-modal {
       padding: 8px !important;
     }
     .po-modal-shell {
       max-height: 92vh;
+    }
+    .po-bom-picker-controls {
+      grid-template-columns: 1fr;
     }
     .po-modal-foot {
       flex-direction: column;

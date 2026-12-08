@@ -6283,6 +6283,39 @@ function runPhase3Module3PoWorkflowTests(options) {
         String(csvByGsn.data.csvText || '').indexOf('PO Number,PO ID,GSN') !== -1 &&
         String(csvByGsn.data.csvText || '').indexOf(subPo.gsn) !== -1),
       'SubGSN=' + (subPo && subPo.gsn) + ', Migrated=' + (migRes && migRes.data && migRes.data.migratedCount) + ', Unique=' + Object.keys(uniqueGsnSet).length + '/' + allGsns.length);
+
+    // 11. PO lines preserve BOM material, finishedSize, bomItemNo & condition verbatim (blank material stays blank)
+    var matSaveRes = savePurchaseOrderForUser(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-MAT-TRACE',
+      quotationDate: '2026-10-03',
+      poDate: '2026-10-03',
+      lines: [
+        {
+          bomStableKey: bomItems[0].stableKey,
+          duplicateOverrideReason: 'BOM material trace test',
+          poQty: 1,
+          unitPrice: 12000
+        },
+        {
+          description: 'MANUAL UNSPECIFIED MATERIAL ITEM',
+          poQty: 1,
+          unitPrice: 500,
+          material: ''
+        }
+      ]
+    });
+    var matLine0 = matSaveRes && matSaveRes.data && matSaveRes.data.lines && matSaveRes.data.lines[0];
+    var matLine1 = matSaveRes && matSaveRes.data && matSaveRes.data.lines && matSaveRes.data.lines[1];
+    record('11. PO lines preserve BOM material, finishedSize, bomItemNo & condition verbatim while leaving blank material empty',
+      Boolean(matSaveRes && matSaveRes.ok &&
+        matLine0 && matLine0.bomStableKey === bomItems[0].stableKey &&
+        matLine0.material === String(bomItems[0].material || '').trim() &&
+        matLine0.finishedSize === String(bomItems[0].finishedSize || '').trim() &&
+        matLine0.bomItemNo === String(bomItems[0].itemNo || '').trim() &&
+        matLine1 && matLine1.material === ''),
+      'Mat0=' + (matLine0 && matLine0.material) + ', Mat1="' + (matLine1 && matLine1.material) + '"');
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];

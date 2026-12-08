@@ -408,7 +408,8 @@ var PURCHASE_ORDER_LINE_HEADERS = [
   'Mould_No', 'Part_Number', 'Description', 'BOM_Section',
   'BOM_Original_Qty', 'PO_Qty', 'UOM', 'Unit_Price', 'Line_Amount',
   'Billed_Qty', 'Remaining_Qty', 'Billed_Amount', 'Remaining_Amount',
-  'Received_Qty', 'Remaining_To_Receive_Qty', 'Duplicate_Override_Reason', 'Remarks'
+  'Received_Qty', 'Remaining_To_Receive_Qty', 'Duplicate_Override_Reason', 'Remarks',
+  'BOM_Item_No', 'Finished_Size', 'Material', 'Condition'
 ];
 
 function formatNumberToIndianWords_(num) {
@@ -630,7 +631,11 @@ function normalizePurchaseOrderLineRecord_(raw, poId, poNumber, idx) {
     receivedQty: Number(raw.receivedQty !== undefined ? raw.receivedQty : raw.Received_Qty) || 0,
     remainingToReceiveQty: Number(raw.remainingToReceiveQty !== undefined ? raw.remainingToReceiveQty : raw.Remaining_To_Receive_Qty) || poQty,
     duplicateOverrideReason: purchaseTrim_(raw.duplicateOverrideReason || raw.Duplicate_Override_Reason),
-    remarks: purchaseTrim_(raw.remarks || raw.Remarks)
+    remarks: purchaseTrim_(raw.remarks || raw.Remarks),
+    bomItemNo: purchaseTrim_(raw.bomItemNo || raw.BOM_Item_No),
+    finishedSize: purchaseTrim_(raw.finishedSize || raw.Finished_Size),
+    material: purchaseTrim_(raw.material || raw.Material),
+    condition: purchaseTrim_(raw.condition || raw.Condition)
   };
 }
 
@@ -641,7 +646,8 @@ function purchaseOrderLineToSheetRow_(l) {
     l.mouldNo, l.partNumber, l.description, l.bomSection,
     l.bomOriginalQty, l.poQty, l.uom, l.unitPrice, l.lineAmount,
     l.billedQty, l.remainingQty, l.billedAmount, l.remainingAmount,
-    l.receivedQty, l.remainingToReceiveQty, l.duplicateOverrideReason, l.remarks
+    l.receivedQty, l.remainingToReceiveQty, l.duplicateOverrideReason, l.remarks,
+    l.bomItemNo || '', l.finishedSize || '', l.material || '', l.condition || ''
   ];
 }
 
@@ -1371,7 +1377,11 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
         uom: uom,
         unitPrice: purchaseRound2_(unitPrice),
         duplicateOverrideReason: lineOverrideReason,
-        remarks: purchaseTrim_(rawLine.remarks)
+        remarks: purchaseTrim_(rawLine.remarks),
+        bomItemNo: purchaseTrim_(rawLine.bomItemNo) || (bomItem ? purchaseTrim_(bomItem.itemNo) : ''),
+        finishedSize: purchaseTrim_(rawLine.finishedSize) || (bomItem ? purchaseTrim_(bomItem.finishedSize) : ''),
+        material: purchaseTrim_(rawLine.material) || (bomItem ? purchaseTrim_(bomItem.material) : ''),
+        condition: purchaseTrim_(rawLine.condition) || (bomItem ? purchaseTrim_(bomItem.condition) : '')
       }, poId, poNumber, li));
     }
 
