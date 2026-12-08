@@ -445,3 +445,102 @@ function enforcePurchaseOrdersAccess(userProfile) {
   }
   return null;
 }
+
+/**
+ * Identifies Design (R&D / Product Design) users who own technical BOM
+ * entries and must NEVER view or edit confidential pricing/rate data.
+ */
+function isDesignUser(userProfile) {
+  if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
+    return false;
+  }
+  if (userProfile.isAdmin === true || userProfile.isPurchaseDesk === true) return false;
+  if (userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.role === 'COO') return false;
+  if (canAccessDivision(userProfile, 'FINANCE')) return false;
+  return userProfile.division === 'RND' || canAccessDivision(userProfile, 'RND');
+}
+
+function isAuthorizedRateEditor(userProfile) {
+  if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
+    return false;
+  }
+  if (userProfile.isAdmin === true || canAccessDivision(userProfile, 'FINANCE')) {
+    return true;
+  }
+  if (typeof getAuthorizedRateEditors === 'function') {
+    var em = String(userProfile.email || '').trim().toLowerCase();
+    if (em && getAuthorizedRateEditors().indexOf(em) !== -1) return true;
+  }
+  return false;
+}
+
+function isCostingUser(userProfile) {
+  if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
+    return false;
+  }
+  if (userProfile.isAdmin === true || canAccessDivision(userProfile, 'FINANCE')) {
+    return true;
+  }
+  if (typeof getAuthorizedCostingEditors === 'function') {
+    var em = String(userProfile.email || '').trim().toLowerCase();
+    if (em && getAuthorizedCostingEditors().indexOf(em) !== -1) return true;
+  }
+  return false;
+}
+
+/**
+ * Separates technical BOM (Design), Target Price (Costing), Actual Price (Purchase),
+ * and Finance Rate (Finance / Authorized Rate Editor) strictly on the server.
+ */
+function getBomWorkflowCapabilities(userProfile) {
+  var auth = Boolean(userProfile && userProfile.authenticated && userProfile.role && ROLES[userProfile.role]);
+  var isFin = Boolean(auth && (userProfile.isAdmin === true || canAccessDivision(userProfile, 'FINANCE')));
+  var isPurch = Boolean(auth && userProfile.isPurchaseDesk === true && !isFin);
+  var isDesign = isDesignUser(userProfile);
+  var isRate = Boolean(auth && !isDesign && !isPurch && isAuthorizedRateEditor(userProfile));
+  var isCosting = Boolean(auth && !isDesign && isCostingUser(userProfile));
+
+  return {
+    isDesign: isDesign,
+    isPurchase: isPurch,
+    isFinance: isFin,
+    isCosting: isCosting,
+    isRateEditor: isRate,
+    canAccessBomWorkspace: Boolean(auth && (isFin || isDesign || isRate || isCosting)),
+    canViewTechnicalBom: Boolean(auth && (isFin || isDesign || isPurch || isRate || isCosting)),
+    canEditTechnicalBom: Boolean(auth && (isDesign || isFin)),
+    canImportTechnicalBom: Boolean(auth && (isDesign || isFin)),
+    canExportTechnicalBom: Boolean(auth && (isDesign || isFin)),
+    canViewTargetPrice: Boolean(auth && !isDesign && isCosting),
+    canEditTargetPrice: Boolean(auth && !isDesign && isCosting),
+    canViewActualPrice: Boolean(auth && !isDesign && (isFin || isPurch || isCosting)),
+    canEditActualPrice: Boolean(auth && !isDesign && (isPurch || isFin)),
+    canViewFinanceRate: Boolean(auth && !isDesign && !isPurch && isRate),
+    canEditFinanceRate: Boolean(auth && !isDesign && !isPurch && isRate),
+    canExportPricingData: Boolean(auth && !isDesign && !isPurch && (isFin || isRate || isCosting)),
+    canImportPricingData: Boolean(auth && !isDesign && !isPurch && (isFin || isRate || isCosting)),
+    canCreatePo: Boolean(auth && !isDesign && canAccessPurchaseOrders(userProfile)),
+    canMigrate3283: Boolean(auth && isFin)
+  };
+}
+
+function canAccessBomWorkspace(userProfile) {
+  return getBomWorkflowCapabilities(userProfile).canAccessBomWorkspace;
+}
+
+function enforceBomWorkspaceAccess(userProfile) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
+  if (!canAccessBomWorkspace(userProfile)) {
+    emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'BOM_WORKSPACE', '',
+      'Unauthorized account attempted BOM workspace access.', 'WARN');
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'BOM access requires Design (R&D) or Finance / Costing authorization.'
+      }
+    };
+  }
+  return null;
+}

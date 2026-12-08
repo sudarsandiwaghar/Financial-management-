@@ -77,6 +77,8 @@ var PROP_KEYS = {
   ADMIN_EMAILS:             'ADMIN_EMAILS',
   PURCHASE_DESK_EMAILS:     'PURCHASE_DESK_EMAILS',
   STRICT_SALES_EMAILS:      'STRICT_SALES_EMAILS',
+  AUTHORIZED_RATE_EDITORS:  'AUTHORIZED_RATE_EDITORS',
+  AUTHORIZED_COSTING_EDITORS:'AUTHORIZED_COSTING_EDITORS',
   KTPL_ACCOUNTS_SEED_VERSION: 'KTPL_ACCOUNTS_SEED_VERSION',
   DISABLE_LEGACY_SHA256_LOGIN: 'DISABLE_LEGACY_SHA256_LOGIN',
   ALLOWED_GOOGLE_HD:           'ALLOWED_GOOGLE_HD',
@@ -109,6 +111,7 @@ var PROP_KEYS = {
   PURCHASE_ORDERS_STORE:    'PURCHASE_ORDERS_STORE',    // Bounded cache backed by Purchase_Orders sheet
   PURCHASE_ORDER_LINES_STORE:'PURCHASE_ORDER_LINES_STORE', // Bounded cache backed by Purchase_Order_Lines sheet
   PURCHASE_ORDER_COUNTER:   'PURCHASE_ORDER_COUNTER',   // Atomic KTPL/PUR/<SEQ>/<FY> sequence map
+  PO_GSN_COUNTER:           'PO_GSN_COUNTER',           // Monotonic unique PO GSN sequence counter
   PURCHASE_SYNC_RECOVERY_QUEUE: 'PURCHASE_SYNC_RECOVERY_QUEUE', // Cross-workbook sync recovery queue
   AUTHORIZED_DIRECTOR_EMAILS:'AUTHORIZED_DIRECTOR_EMAILS', // Optional explicit email allowlist for final Directors PO approval
   SUPPLIER_PROFILES_STORE:  'SUPPLIER_PROFILES_STORE',  // Bounded cache backed by Supplier_Profiles sheet
@@ -768,6 +771,20 @@ function getPurchaseDeskEmails() {
 
 function getStrictSalesEmails() {
   var raw = getScriptProp(PROP_KEYS.STRICT_SALES_EMAILS);
+  var stored = raw ? raw.split(',') : [];
+  return normalizeEmailListDedup_(stored, []);
+}
+
+function getAuthorizedRateEditors() {
+  var key = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.AUTHORIZED_RATE_EDITORS) ? PROP_KEYS.AUTHORIZED_RATE_EDITORS : 'AUTHORIZED_RATE_EDITORS';
+  var raw = getScriptProp(key);
+  var stored = raw ? raw.split(',') : [];
+  return normalizeEmailListDedup_(stored, []);
+}
+
+function getAuthorizedCostingEditors() {
+  var key = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.AUTHORIZED_COSTING_EDITORS) ? PROP_KEYS.AUTHORIZED_COSTING_EDITORS : 'AUTHORIZED_COSTING_EDITORS';
+  var raw = getScriptProp(key);
   var stored = raw ? raw.split(',') : [];
   return normalizeEmailListDedup_(stored, []);
 }

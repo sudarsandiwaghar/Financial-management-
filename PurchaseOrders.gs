@@ -399,7 +399,7 @@ var PURCHASE_ORDER_HEADERS = [
   'Created_By', 'Created_At', 'Updated_By', 'Updated_At',
   'GST_Mode', 'GST_Amount', 'Additional_Charges', 'Additional_Charges_Note',
   'Final_Payable_Amount', 'Revision_No', 'Last_Amendment_Reason',
-  'Last_Amended_By', 'Last_Amended_At', 'Amendment_History_JSON'
+  'Last_Amended_By', 'Last_Amended_At', 'Amendment_History_JSON', 'GSN'
 ];
 
 var PURCHASE_ORDER_LINE_HEADERS = [
@@ -537,6 +537,64 @@ function allocateNextKtplPoNumber_(fiscalYear, existingOrders) {
   };
 }
 
+/**
+ * Generates a unique, non-GSTIN/non-GRN/non-PO-number GSN (Global Serial Number)
+ * for PO tracking inside ScriptLock, verifying zero collisions against all
+ * existing POs, supplier GSTINs, and sheet rows.
+ */
+function allocateUniquePoGsn_(existingOrders, poDateIso) {
+  var used = {};
+  var forbiddenIds = {};
+  (existingOrders || []).forEach(function(o) {
+    if (!o) return;
+    if (o.gsn) used[String(o.gsn).trim().toUpperCase()] = true;
+    if (o.poNumber) forbiddenIds[String(o.poNumber).trim().toUpperCase()] = true;
+    if (o.poId) forbiddenIds[String(o.poId).trim().toUpperCase()] = true;
+    if (o.supplierGstin) forbiddenIds[String(o.supplierGstin).trim().toUpperCase()] = true;
+  });
+
+  var counterKey = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.PO_GSN_COUNTER) ? PROP_KEYS.PO_GSN_COUNTER : 'PO_GSN_COUNTER';
+  var sp = PropertiesService.getScriptProperties();
+  var seq = 0;
+  try {
+    seq = parseInt(sp.getProperty(counterKey), 10);
+    if (!isFinite(seq) || seq < 0) seq = 0;
+  } catch (eReadGsn) {
+    seq = 0;
+  }
+
+  (existingOrders || []).forEach(function(o) {
+    var m = /^GSN-[0-9]{8}-([0-9]+)/i.exec(purchaseTrim_(o && o.gsn));
+    if (m && m[1]) {
+      var n = parseInt(m[1], 10);
+      if (isFinite(n) && n > seq) seq = n;
+    }
+  });
+
+  var cleanDate = (parsePurchaseDateIso_(poDateIso) || purchaseTodayIso_()).replace(/-/g, '').slice(0, 8);
+  var candidate = '';
+  for (var attempt = 0; attempt < 100; attempt++) {
+    seq += 1;
+    var seqPart = ('0000' + seq).slice(-4);
+    var suffix = '';
+    try {
+      suffix = (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.getUuid === 'function')
+        ? Utilities.getUuid().replace(/-/g, '').slice(0, 4).toUpperCase()
+        : ('0000' + Math.floor(Math.random() * 65536).toString(16).toUpperCase()).slice(-4);
+    } catch (eUuid) {
+      suffix = ('0000' + Math.floor(Math.random() * 65536).toString(16).toUpperCase()).slice(-4);
+    }
+    candidate = 'GSN-' + cleanDate + '-' + seqPart + '-' + suffix;
+    if (!used[candidate] && !forbiddenIds[candidate]) break;
+  }
+
+  try {
+    sp.setProperty(counterKey, String(seq));
+  } catch (eSaveGsn) {}
+
+  return candidate;
+}
+
 function normalizePurchaseOrderLineRecord_(raw, poId, poNumber, idx) {
   raw = raw || {};
   var lineNo = parseInt(raw.lineNo !== undefined ? raw.lineNo : raw.Line_No, 10);
@@ -641,6 +699,7 @@ function normalizePurchaseOrderRecord_(raw, externalLinesByPoId) {
 
   return {
     poId: poId,
+    gsn: purchaseTrim_(raw.gsn || raw.GSN).toUpperCase(),
     poNumber: poNumber,
     poDate: parsePurchaseDateIso_(raw.poDate || raw.PO_Date) || purchaseTodayIso_(),
     fiscalYear: purchaseTrim_(raw.fiscalYear || raw.Fiscal_Year) || computeIndianFiscalYearCode_(raw.poDate || raw.PO_Date),
@@ -751,7 +810,8 @@ function purchaseOrderToSheetRow_(po) {
     po.finalPayableAmount || po.totalPoValue || 0,
     po.revisionNo || 0, po.lastAmendmentReason || '',
     po.lastAmendedBy || '', po.lastAmendedAt || '',
-    JSON.stringify(po.amendmentHistory || [])
+    JSON.stringify(po.amendmentHistory || []),
+    po.gsn || ''
   ];
 }
 
@@ -925,6 +985,7 @@ function checkPoProtectedPayloadTampering_(payload, userProfile, options) {
     (payload.sequenceNo !== undefined && payload.sequenceNo !== '' && Number(payload.sequenceNo) > 0) ||
     (payload.revisionNo !== undefined && payload.revisionNo !== '' && Number(payload.revisionNo) >= 0) ||
     (!options.allowPoNumberField && payload.poNumber) ||
+    (!purchaseTrim_(payload.poId) && purchaseTrim_(payload.gsn)) ||
     (payload.status && ['DRAFT', 'SUBMITTED'].indexOf(String(payload.status).toUpperCase()) === -1) ||
     (payload.createdBy && purchaseTrim_(payload.createdBy).toLowerCase() !== actorLower && !purchaseTrim_(payload.poId))
   );
@@ -1141,6 +1202,10 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
       if (expUpdated && existingPo.updatedAt && existingPo.updatedAt !== expUpdated) {
         return errorResponse('CONCURRENT_MODIFICATION', 'Purchase Order "' + (existingPo.poNumber || existingPo.poId) + '" was modified by another user.');
       }
+      var reqGsn = purchaseTrim_(payload.gsn).toUpperCase();
+      if (reqGsn && reqGsn !== purchaseTrim_(existingPo.gsn).toUpperCase()) {
+        return errorResponse('PAYLOAD_TAMPERING_DETECTED', 'PO GSN is server-assigned and immutable.');
+      }
     } else if (isAmendment) {
       return errorResponse('NOT_FOUND', 'Existing PO ID is required for amendment.');
     }
@@ -1190,6 +1255,9 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     var allocMap = computeBomAllocationsFromOrders_(existingOrders, editPoId);
     var nowIso = purchaseNowIso_();
     var poId = existingPo ? existingPo.poId : purchaseGenId_('PO');
+    var poGsn = (existingPo && existingPo.gsn)
+      ? existingPo.gsn
+      : allocateUniquePoGsn_(existingOrders, poDate);
     var poNumber = existingPo ? existingPo.poNumber : ((submitNow ? 'SUB-' : 'DRAFT-') + poId);
     if (submitNow && (!poNumber || poNumber.indexOf('DRAFT-') === 0)) {
       poNumber = 'SUB-' + poId;
@@ -1361,6 +1429,7 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
 
     var record = normalizePurchaseOrderRecord_({
       poId: poId,
+      gsn: poGsn,
       poNumber: poNumber,
       poDate: poDate,
       fiscalYear: (existingPo && existingPo.fiscalYear) ? existingPo.fiscalYear : computeIndianFiscalYearCode_(poDate),
@@ -1813,10 +1882,12 @@ function getPurchaseOrdersWorkspaceData(userProfile) {
     issuedPos: 0,
     rejectedPos: 0,
     cancelledPos: 0,
+    missingGsnCount: 0,
     totalIssuedValue: 0,
     pendingRecoveryCount: pendingRecoveryQueue.length
   };
   orders.forEach(function(po) {
+    if (!po.gsn) dashboard.missingGsnCount++;
     if (po.status === 'DRAFT') dashboard.draftPos++;
     else if (po.status === 'SUBMITTED' || po.status === 'FINANCE_REVIEW') dashboard.pendingFinanceVerification++;
     else if (po.status === 'FINANCE_APPROVED' || po.status === 'PLANT_HEAD_REVIEW') dashboard.pendingPlantHeadApproval++;
@@ -1829,10 +1900,15 @@ function getPurchaseOrdersWorkspaceData(userProfile) {
     else if (po.status === 'CANCELLED') dashboard.cancelledPos++;
   });
 
+  var canSeeFinRate = Boolean(typeof isAuthorizedRateEditor === 'function' ? isAuthorizedRateEditor(userProfile) : canAccessPurchaseFinance_(userProfile));
   var safeBomItems = (catalogs.bomItems || []).map(function(bi) {
-    if (isFinOrExec) return bi;
     var copy = JSON.parse(JSON.stringify(bi));
-    copy.extendedCost = 0;
+    if (!canSeeFinRate) {
+      copy.extendedCost = 0;
+      delete copy.unitRate;
+      delete copy.financeRate;
+      delete copy.targetPrice;
+    }
     return copy;
   });
 
@@ -1983,6 +2059,9 @@ function reconcileBillLinesAgainstKtplPo_(ktplPo, rawPayloadLines, activeBillsFo
       lineId: purchaseTrim_(rl.lineId) || ('BL-' + (i + 1)),
       lineNo: i + 1,
       poLineId: poLine ? poLine.poLineId : '',
+      bomStableKey: poLine ? (poLine.bomStableKey || '') : purchaseTrim_(rl.bomStableKey),
+      bomSection: poLine ? (poLine.bomSection || '') : purchaseTrim_(rl.bomSection),
+      prId: poLine ? (poLine.prId || ktplPo.prId || '') : purchaseTrim_(rl.prId || ktplPo.prId),
       mouldNo: poLine ? poLine.mouldNo : purchaseTrim_(rl.mouldNo),
       description: poLine ? poLine.description : purchaseTrim_(rl.description),
       uom: poLine ? poLine.uom : (purchaseTrim_(rl.uom) || "No's"),
@@ -2293,37 +2372,60 @@ function getPoVerificationRecordForUser(userProfile, poRef) {
   if (authErr) return authErr;
 
   var cleanRef = purchaseTrim_(poRef);
+  if (cleanRef.toUpperCase().indexOf('KTPL-PO-GSN:') === 0) {
+    cleanRef = purchaseTrim_(cleanRef.slice('KTPL-PO-GSN:'.length));
+  } else if (cleanRef.toUpperCase().indexOf('KTPL-PO-VERIFY:') === 0) {
+    cleanRef = purchaseTrim_(cleanRef.slice('KTPL-PO-VERIFY:'.length));
+  }
   if (!cleanRef) {
-    return errorResponse('INVALID_INPUT', 'Purchase Order reference is required for verification.');
+    return errorResponse('INVALID_INPUT', 'A valid PO GSN or PO Number is required for verification.');
+  }
+  if (!/^[A-Za-z0-9/_-]{3,80}$/.test(cleanRef)) {
+    return errorResponse('INVALID_INPUT', 'Invalid PO/GSN reference format "' + cleanRef + '". Allowed characters: letters, digits, -, _, /.');
   }
 
   var refUpper = cleanRef.toUpperCase();
   var orders = loadAllPurchaseOrders_();
-  var matched = null;
+  var gsnMatches = [];
+  var poMatches = [];
   for (var i = 0; i < orders.length; i++) {
     var o = orders[i];
     if (!o) continue;
-    if (String(o.poId || '').trim().toUpperCase() === refUpper ||
-        String(o.poNumber || '').trim().toUpperCase() === refUpper) {
-      matched = o;
-      break;
+    if (String(o.gsn || '').trim().toUpperCase() === refUpper) {
+      gsnMatches.push(o);
+    } else if (String(o.poId || '').trim().toUpperCase() === refUpper ||
+               String(o.poNumber || '').trim().toUpperCase() === refUpper) {
+      poMatches.push(o);
     }
   }
+  if (gsnMatches.length > 1) {
+    return errorResponse('DUPLICATE_GSN_DETECTED', 'Multiple PO records share GSN "' + cleanRef + '". Contact Finance/Admin to reconcile before trusting this PO.');
+  }
+  var matched = gsnMatches.length === 1 ? gsnMatches[0] : (poMatches.length > 0 ? poMatches[0] : null);
   if (!matched) {
-    return errorResponse('NOT_FOUND', 'Purchase Order "' + cleanRef + '" was not found in KTPL records.');
+    return errorResponse('NOT_FOUND', 'No KTPL Purchase Order record was found for GSN or PO reference "' + cleanRef + '".');
   }
 
   var cleanGstin = purchaseTrim_(matched.supplierGstin).toUpperCase();
   var hasGstin = Boolean(cleanGstin);
   var gstinFormatValid = hasGstin && isValidIndianGstinFormat_(cleanGstin);
+  var isCancelled = matched.status === 'CANCELLED';
 
   return {
     ok: true,
     data: {
+      gsn: matched.gsn || '',
       poId: matched.poId,
       poNumber: matched.poNumber,
       poDate: matched.poDate,
       status: matched.status,
+      isCancelled: isCancelled,
+      cancelReason: matched.cancelReason || '',
+      cancelledAt: matched.cancelledAt || '',
+      cancelledBy: matched.cancelledBy || '',
+      verificationBanner: isCancelled
+        ? ('CANCELLED PO — Cancelled on ' + ((matched.cancelledAt || '').slice(0, 10) || 'record') + (matched.cancelReason ? (' (' + matched.cancelReason + ')') : '') + '. Do not fulfill or bill.')
+        : ('Verified against KTPL Portal PO & GSN records (' + matched.status + ').'),
       revisionNo: Number(matched.revisionNo) || 0,
       buyerDepartment: matched.buyerDepartment,
       mouldNumbersSummary: matched.mouldNumbersSummary || '',
@@ -2332,7 +2434,7 @@ function getPoVerificationRecordForUser(userProfile, poRef) {
       supplierGstin: cleanGstin,
       hasGstin: hasGstin,
       gstinFormatValid: gstinFormatValid,
-      gstinDisclaimer: 'PO record and GSTIN format verified against internal KTPL portal records only; not verified against government GST portal.',
+      gstinDisclaimer: 'PO GSN & record verified against internal KTPL portal records only; supplier GSTIN is not verified against government GST portal.',
       subtotalAmount: matched.subtotalAmount || 0,
       additionalCharges: matched.additionalCharges || 0,
       taxNote: matched.taxNote || 'Extra at Actuals',
@@ -2352,6 +2454,131 @@ function getPoVerificationRecordForUser(userProfile, poRef) {
       issuedAt: matched.issuedAt || ''
     }
   };
+}
+
+function patchPurchaseOrderGsnInSheetOnly_(poId, gsnValue) {
+  try {
+    var wb = (typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null;
+    if (!wb) return { synced: false, reason: 'NO_WORKBOOK' };
+    var sh = wb.getSheetByName(PO_SHEET_NAMES.ORDERS);
+    if (!sh || sh.getLastRow() <= 1 || sh.getLastColumn() <= 0) return { synced: false, reason: 'NO_SHEET' };
+    var lastCol = sh.getLastColumn();
+    var headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function(h) { return purchaseTrim_(h); });
+    var idCol = headers.indexOf('PO_ID') + 1;
+    var gsnCol = headers.indexOf('GSN') + 1;
+    if (idCol <= 0) return { synced: false, reason: 'NO_PO_ID_COL' };
+    if (gsnCol <= 0) {
+      gsnCol = lastCol + 1;
+      sh.getRange(1, gsnCol).setValue('GSN');
+    }
+    var lastRow = sh.getLastRow();
+    var idVals = sh.getRange(2, idCol, lastRow - 1, 1).getValues();
+    for (var r = 0; r < idVals.length; r++) {
+      if (purchaseTrim_(idVals[r][0]) === poId) {
+        var rng = sh.getRange(r + 2, gsnCol);
+        rng.setNumberFormat('@');
+        rng.setValue(gsnValue);
+        return { synced: true };
+      }
+    }
+    return { synced: false, reason: 'ROW_NOT_FOUND' };
+  } catch (ePatch) {
+    return { synced: false, reason: ePatch.message };
+  }
+}
+
+/**
+ * Safely assigns a unique GSN to existing POs that have a blank GSN without
+ * overwriting PO numbers, amounts, supplier data, approval history, or line items.
+ * Checks for existing duplicate GSNs first and refuses blind overwrites.
+ */
+function migratePurchaseOrderGsnsForUser(userProfile, options) {
+  var authErr = enforceAuth(userProfile);
+  if (authErr) return authErr;
+  var allowed = Boolean(canAccessPurchaseFinance_(userProfile) || (userProfile && userProfile.isAdmin === true));
+  if (!allowed) {
+    return errorResponse('FORBIDDEN', 'Only Finance or Admin users can run the PO GSN migration.');
+  }
+
+  options = options || {};
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    return errorResponse('CONCURRENT_LOCKED', 'Another PO update is in progress. Please retry.');
+  }
+  try {
+    var allOrders = loadAllPurchaseOrders_();
+    var gsnOwnerMap = {};
+    var duplicatesFound = [];
+    for (var i = 0; i < allOrders.length; i++) {
+      var po = allOrders[i];
+      if (!po || !po.poId || !po.gsn) continue;
+      var gk = String(po.gsn).trim().toUpperCase();
+      if (gsnOwnerMap[gk] && gsnOwnerMap[gk] !== po.poId) {
+        duplicatesFound.push({ gsn: gk, poIds: [gsnOwnerMap[gk], po.poId] });
+      } else {
+        gsnOwnerMap[gk] = po.poId;
+      }
+    }
+    if (duplicatesFound.length > 0 && options.ignoreExistingDuplicates !== true) {
+      return errorResponse('DUPLICATE_GSN_DETECTED', 'Found duplicate GSN(s) across existing POs (' + duplicatesFound.map(function(d) { return d.gsn; }).join(', ') + '); aborting migration without overwriting records.');
+    }
+
+    var propOrders = getPurchaseJsonArrayProp_(PROP_KEYS.PURCHASE_ORDERS_STORE);
+    var propById = {};
+    propOrders.forEach(function(po) {
+      if (po && po.poId) propById[po.poId] = po;
+    });
+
+    var migratedCount = 0;
+    var skippedCount = 0;
+    var sheetSyncedCount = 0;
+    var updatedList = [];
+
+    for (var j = 0; j < allOrders.length; j++) {
+      var cur = allOrders[j];
+      if (!cur || !cur.poId) continue;
+      if (cur.gsn) {
+        skippedCount++;
+        updatedList.push(cur);
+        continue;
+      }
+      var newGsn = allocateUniquePoGsn_(allOrders, cur.poDate);
+      cur.gsn = newGsn;
+      if (propById[cur.poId]) {
+        propById[cur.poId].gsn = newGsn;
+      }
+      var patchRes = patchPurchaseOrderGsnInSheetOnly_(cur.poId, newGsn);
+      if (patchRes.synced) sheetSyncedCount++;
+      updatedList.push(cur);
+      migratedCount++;
+    }
+
+    if (migratedCount > 0 && propOrders.length > 0) {
+      var propSave = savePurchaseJsonProp_(PROP_KEYS.PURCHASE_ORDERS_STORE, propOrders);
+      if (!propSave.ok && sheetSyncedCount === 0) {
+        return errorResponse('PERSISTENCE_FAILED', propSave.message || 'Failed to persist migrated GSNs.');
+      }
+    }
+
+    appendPurchaseAuditEvent_(userProfile, 'PO_MIGRATION', 'PO-GSN', 'PO_GSN_MIGRATED', '', 'COMPLETED', 0, '',
+      'Assigned unique GSN to ' + migratedCount + ' existing PO(s) (' + skippedCount + ' already had GSN; zero PO fields overwritten).');
+
+    return {
+      ok: true,
+      data: {
+        totalPos: allOrders.length,
+        migratedCount: migratedCount,
+        skippedAlreadyAssignedCount: skippedCount,
+        sheetSyncedCount: sheetSyncedCount,
+        duplicateCount: duplicatesFound.length
+      },
+      message: migratedCount > 0
+        ? ('Safely assigned unique GSNs to ' + migratedCount + ' existing PO(s) without overwriting existing PO fields.')
+        : ('All ' + skippedCount + ' existing PO(s) already have unique GSNs.')
+    };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function escapePoCsvCell_(val) {
@@ -2374,7 +2601,14 @@ function buildPurchaseOrdersCsvForUser(userProfile, filtersOpt) {
   var flt = filtersOpt || {};
   var orders = loadAllPurchaseOrders_().filter(function(po) {
     if (!po) return false;
-    if (flt.poNumber && String(po.poNumber || '').toLowerCase().indexOf(String(flt.poNumber).toLowerCase()) === -1) return false;
+    if (flt.gsn && String(po.gsn || '').toLowerCase().indexOf(String(flt.gsn).toLowerCase()) === -1) return false;
+    if (flt.poNumber) {
+      var qNum = String(flt.poNumber).toLowerCase();
+      var numMatch = String(po.poNumber || '').toLowerCase().indexOf(qNum) !== -1 ||
+        String(po.gsn || '').toLowerCase().indexOf(qNum) !== -1 ||
+        String(po.poId || '').toLowerCase().indexOf(qNum) !== -1;
+      if (!numMatch) return false;
+    }
     if (flt.supplierName && String(po.supplierName || '').toLowerCase().indexOf(String(flt.supplierName).toLowerCase()) === -1) return false;
     if (flt.supplierGstin && String(po.supplierGstin || '').toLowerCase().indexOf(String(flt.supplierGstin).toLowerCase()) === -1) return false;
     if (flt.mouldNo && String(po.mouldNumbersSummary || '').toLowerCase().indexOf(String(flt.mouldNo).toLowerCase()) === -1) return false;
@@ -2386,7 +2620,7 @@ function buildPurchaseOrdersCsvForUser(userProfile, filtersOpt) {
   });
 
   var header = [
-    'PO Number', 'PO ID', 'PO Date', 'Status', 'Revision', 'Department',
+    'PO Number', 'PO ID', 'GSN', 'PO Date', 'Status', 'Revision', 'Department',
     'Supplier Name', 'Supplier GSTIN', 'Quotation No', 'Quotation Date',
     'Mould Numbers', 'Credit Days', 'Subtotal (INR)', 'Additional Charges (INR)',
     'GST Terms', 'Final Payable (INR)', 'Billed Amount (INR)', 'Remaining Amount (INR)'
@@ -2396,6 +2630,7 @@ function buildPurchaseOrdersCsvForUser(userProfile, filtersOpt) {
     lines.push([
       po.poNumber || '',
       po.poId || '',
+      po.gsn || '',
       po.poDate || '',
       po.status || '',
       po.revisionNo || 0,

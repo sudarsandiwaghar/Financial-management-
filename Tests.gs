@@ -5383,6 +5383,7 @@ function runPhase3Module1SupplierTests(options) {
   var props = PropertiesService.getScriptProperties();
   var prevProfiles = props.getProperty(PROP_KEYS.SUPPLIER_PROFILES_STORE);
   var prevAudit = props.getProperty(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE);
+  var prevSalesTracker = props.getProperty(PROP_KEYS.SALES_PROJECT_TRACKER_STORE);
 
   try {
     props.deleteProperty(PROP_KEYS.SUPPLIER_PROFILES_STORE);
@@ -5448,6 +5449,8 @@ function runPhase3Module1SupplierTests(options) {
     else props.deleteProperty(PROP_KEYS.SUPPLIER_PROFILES_STORE);
     if (prevAudit !== null && prevAudit !== undefined) props.setProperty(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE, prevAudit);
     else props.deleteProperty(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE);
+    if (prevSalesTracker !== null && prevSalesTracker !== undefined) props.setProperty(PROP_KEYS.SALES_PROJECT_TRACKER_STORE, prevSalesTracker);
+    else props.deleteProperty(PROP_KEYS.SALES_PROJECT_TRACKER_STORE);
   }
 
   var total = results.length;
@@ -5493,26 +5496,46 @@ function runPhase3Module2DesignBomTests(options) {
   var origResolveUser = rootGlobal.resolveCurrentUser;
   var props = PropertiesService.getScriptProperties();
   var prevAudit = props.getProperty(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE);
+  var prevSalesTracker = props.getProperty(PROP_KEYS.SALES_PROJECT_TRACKER_STORE);
 
   try {
     var rndUser = { authenticated: true, email: 'design.rnd@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'RND', accessibleDivisions: ['RND'], isAdmin: false };
+    var prodUser = { authenticated: true, email: 'prod.m2@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isAdmin: false };
     var finUser = { authenticated: true, email: 'fin.m2@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
     var purchUser = { authenticated: true, email: 'purch.m2@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
 
-    // 1. Design BOM Upload handlers removed & Finance BOM Costing strictly Finance-only
+    // 1. Design accesses technical BOM ONLY (strict confidential price redaction); non-Design/non-Finance blocked
     var uploadRemoved = (typeof api_getDesignBomWorkspace === 'undefined') &&
       (typeof api_uploadDesignBom === 'undefined') &&
       (typeof getDesignBomUploadWorkspaceForUser === 'undefined') &&
       (typeof uploadDesignBomRowsForUser === 'undefined');
+    rootGlobal.resolveCurrentUser = function() { return prodUser; };
+    var prodBomDeny = getBomCostingWorkspaceData({ sessionToken: 'tok-prod' });
     rootGlobal.resolveCurrentUser = function() { return rndUser; };
-    var rndFinBomDeny = getBomCostingWorkspaceData({ sessionToken: 'tok-rnd' });
+    var rndTechWs = getBomCostingWorkspaceData({ sessionToken: 'tok-rnd' });
+    var rndSampleRow = ((rndTechWs && rndTechWs.data && rndTechWs.data.rows) || []).filter(function(r) {
+      return r && r.rowType === BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM;
+    })[0];
+    var rndZeroPriceLeaks = Boolean(
+      rndTechWs && rndTechWs.ok && rndTechWs.data && rndTechWs.data.userRoleScope === 'DESIGN' &&
+      rndTechWs.data.summary && rndTechWs.data.summary.confidentialPricingRedacted === true &&
+      rndTechWs.data.summary.estimatedBomCostTotal === undefined &&
+      rndTechWs.data.headerMeta.approvedBudget === undefined &&
+      rndTechWs.data.projectComparison === null &&
+      rndTechWs.data.workbook.spreadsheetUrl === '' &&
+      rndSampleRow && rndSampleRow.unitRate === undefined &&
+      rndSampleRow.targetPrice === undefined && rndSampleRow.actualPrice === undefined &&
+      rndSampleRow.extendedCost === undefined && rndSampleRow.committedAmount === undefined &&
+      rndSampleRow.actualSpend === undefined && rndSampleRow.financeNotes === undefined
+    );
     rootGlobal.resolveCurrentUser = function() { return finUser; };
     var finBomWs = getBomCostingWorkspaceData({ sessionToken: 'tok-fin' });
-    record('1. Design BOM Upload handlers are removed & BOM Costing stays strictly Finance-only',
+    record('1. Design reads technical BOM with confidential price redaction while Production stays FORBIDDEN and Finance gets full costing',
       Boolean(uploadRemoved &&
-        rndFinBomDeny && !rndFinBomDeny.ok && rndFinBomDeny.error.code === 'FORBIDDEN' &&
+        prodBomDeny && !prodBomDeny.ok && prodBomDeny.error.code === 'FORBIDDEN' &&
+        rndZeroPriceLeaks &&
         finBomWs && finBomWs.ok && finBomWs.data),
-      'UploadRemoved=' + uploadRemoved + ', RndFin=' + (rndFinBomDeny.error && rndFinBomDeny.error.code));
+      'UploadRemoved=' + uploadRemoved + ', ProdDeny=' + (prodBomDeny.error && prodBomDeny.error.code) + ', RndRedacted=' + rndZeroPriceLeaks);
 
     // 2. Authoritative 3283_D5-SHELL_BOM_23MAR26.xlsx structure, compound qty & missing-qty accuracy
     var itemRows = ((finBomWs && finBomWs.data && finBomWs.data.rows) || []).filter(function(r) {
@@ -5534,13 +5557,29 @@ function runPhase3Module2DesignBomTests(options) {
     var deskWs = getPurchaseBillsWorkspaceData(purchUser);
     var deskBom = (deskWs && deskWs.data && deskWs.data.catalogs && deskWs.data.catalogs.bomItems) || [];
     var deskItem = deskBom.filter(function(i) { return i.stableKey === '3283-B01-R008-1'; })[0];
-    record('3. Purchase Desk workspace receives rebuilt 3283 BOM items for PO creation without Finance cost exposure',
-      Boolean(deskWs && deskWs.ok && deskItem && deskItem.mouldNo === '3283' && deskItem.description === 'CAVITY BOLSTER' && deskItem.extendedCost === 0),
+    record('3. Purchase Desk workspace receives rebuilt 3283 BOM items for PO creation without Finance cost/rate exposure',
+      Boolean(deskWs && deskWs.ok && deskItem && deskItem.mouldNo === '3283' && deskItem.description === 'CAVITY BOLSTER' &&
+        deskItem.extendedCost === 0 && deskItem.unitRate === undefined && deskItem.targetPrice === undefined),
       'DeskBomCount=' + deskBom.length);
 
-    // 4. BOM Upload preview: format validation, custom mapping, duplicate-in-file & existing-match handling, confirmation guard
+    // 4. BOM Upload preview: Design imports technical columns only (price cols redacted & price mapping FORBIDDEN)
     var badFmtPrev = previewBomImportForUser(finUser, { fileName: 'scan.pdf', fileKind: 'PDF' });
-    var rndUploadDeny = previewBomImportForUser(rndUser, { fileName: 'extra.csv', csvText: 'P NO.,DESCRIPTION,QTY\n901,SPECIAL PIN,2' });
+    var prodUploadDeny = previewBomImportForUser(prodUser, { fileName: 'extra.csv', csvText: 'P NO.,DESCRIPTION,QTY\n901,SPECIAL PIN,2' });
+    var rndPriceColPrev = previewBomImportForUser(rndUser, {
+      fileName: 'design_with_prices.csv',
+      csvText: 'P NO.,DESCRIPTION,QTY,Target Price,Finance Rate\n902,COOLING BAFFLE,3,450,520'
+    });
+    var rndPriceMapDeny = previewBomImportForUser(rndUser, {
+      fileName: 'design_map_price.csv',
+      csvText: 'P NO.,DESCRIPTION,QTY,Rate\n902,COOLING BAFFLE,3,520',
+      columnMapping: { 0: 'itemNo', 1: 'description', 2: 'qtyRaw', 3: 'unitRate' }
+    });
+    var rndPricePayloadDeny = confirmBomImportForUser(rndUser, {
+      fileName: 'design_confirm_price.csv',
+      confirmImport: true,
+      confirmDuplicatePolicyAck: true,
+      rows: [{ include: true, mappedRecord: { itemNo: '902', description: 'COOLING BAFFLE', qtyRaw: '3', unitRate: 520, targetPrice: 450 } }]
+    });
     var csvPrev = previewBomImportForUser(finUser, {
       fileName: 'bom_additions.csv',
       csvText: 'Part Item,Comp Desc,Qty Req,Size Spec,Grade,Cond,Note,Group,Job No\n' +
@@ -5553,9 +5592,12 @@ function runPhase3Module2DesignBomTests(options) {
     rootGlobal.resolveCurrentUser = function() { return { authenticated: false }; };
     var unauthPrevApi = api_previewBomImport({ fileName: 'extra.csv', csvText: 'DESCRIPTION,QTY\nPIN,1' }, 'invalid-token');
     rootGlobal.resolveCurrentUser = function() { return finUser; };
-    record('4. BOM Upload preview enforces auth/formats, maps columns, flags duplicates & requires confirmation',
+    record('4. BOM Upload enforces formats, allows Design technical preview with price redaction, and blocks Design price mapping/import',
       Boolean(badFmtPrev && !badFmtPrev.ok && badFmtPrev.error.code === 'UNSUPPORTED_FILE_FORMAT' &&
-        rndUploadDeny && !rndUploadDeny.ok && rndUploadDeny.error.code === 'FORBIDDEN' &&
+        prodUploadDeny && !prodUploadDeny.ok && prodUploadDeny.error.code === 'FORBIDDEN' &&
+        rndPriceColPrev && rndPriceColPrev.ok && rndPriceColPrev.data.matrix[1][3] === '' && rndPriceColPrev.data.matrix[1][4] === '' &&
+        rndPriceMapDeny && !rndPriceMapDeny.ok && rndPriceMapDeny.error.code === 'FORBIDDEN' &&
+        rndPricePayloadDeny && !rndPricePayloadDeny.ok && rndPricePayloadDeny.error.code === 'FORBIDDEN' &&
         unauthPrevApi && !unauthPrevApi.ok && unauthPrevApi.error.code === 'UNAUTHENTICATED' &&
         unconfirmedImp && !unconfirmedImp.ok && unconfirmedImp.error.code === 'CONFIRMATION_REQUIRED' &&
         csvPrev && csvPrev.ok && csvPrev.data &&
@@ -5594,12 +5636,13 @@ function runPhase3Module2DesignBomTests(options) {
         confirmImp.data.importedCount === 1 && confirmImp.data.skippedUncheckedCount === 2 &&
         replayImp && replayImp.ok && replayImp.data.importedCount === 0 && replayImp.data.skippedDuplicateCount >= 1 &&
         uploadedBomRow && uploadedBomRow.isUploadedItem === true && uploadedBomRow.material === 'H-13' &&
-        poCatUploaded && poCatUploaded.stableKey === uploadedBomRow.stableKey),
+        poCatUploaded && poCatUploaded.stableKey === uploadedBomRow.stableKey && poCatUploaded.unitRate === undefined),
       'Imp=' + JSON.stringify(confirmImp && confirmImp.data) + ', Replay=' + JSON.stringify(replayImp && replayImp.data));
 
-    // 6. UPDATE_SOURCE_KEEP_COSTING preserves Finance costing & approval on re-import
+    // 6. Separated Price Ownership (Target Price, Actual Price, Finance Rate) + UPDATE_SOURCE_KEEP_COSTING preservation
     var costSave901 = saveBomItemCostingFields({
       stableKey: uploadedBomRow ? uploadedBomRow.stableKey : '',
+      targetPrice: 1180,
       unitRate: 1250,
       currency: 'INR',
       pricingUom: 'PER_PC',
@@ -5609,6 +5652,21 @@ function runPhase3Module2DesignBomTests(options) {
       approvedBy: finUser.email,
       approvedDate: '2026-12-07'
     }, { sessionToken: 'tok-fin' });
+    var purchActSave901 = saveBomActualPriceForUser(purchUser, {
+      stableKey: uploadedBomRow ? uploadedBomRow.stableKey : '',
+      actualPrice: 1215
+    });
+    var purchFinRateDeny = saveBomActualPriceForUser(purchUser, {
+      stableKey: uploadedBomRow ? uploadedBomRow.stableKey : '',
+      actualPrice: 1215,
+      unitRate: 999
+    });
+    rootGlobal.resolveCurrentUser = function() { return rndUser; };
+    var rndCostDeny = saveBomItemCostingFields({
+      stableKey: uploadedBomRow ? uploadedBomRow.stableKey : '',
+      targetPrice: 500
+    }, { sessionToken: 'tok-rnd' });
+    rootGlobal.resolveCurrentUser = function() { return finUser; };
     var updPrev = previewBomImportForUser(finUser, {
       fileName: 'bom_update.csv',
       duplicateMode: 'UPDATE_SOURCE_KEEP_COSTING',
@@ -5621,21 +5679,113 @@ function runPhase3Module2DesignBomTests(options) {
       confirmDuplicatePolicyAck: true,
       rows: (updPrev && updPrev.data && updPrev.data.previewRows) || []
     });
+    rootGlobal.resolveCurrentUser = function() { return finUser; };
     var finAfterUpd = getBomCostingWorkspaceData({ sessionToken: 'tok-fin' });
     var updated901 = ((finAfterUpd && finAfterUpd.data && finAfterUpd.data.rows) || []).filter(function(r) {
       return r && uploadedBomRow && r.stableKey === uploadedBomRow.stableKey;
     })[0];
-    record('6. Updating matched BOM source preserves Finance costing, approval status & updates source columns',
+    record('6. Separate Target/Actual/Finance Rate ownership enforced and preserved across BOM source updates',
       Boolean(costSave901 && costSave901.ok &&
+        purchActSave901 && purchActSave901.ok && purchActSave901.data.actualPrice === 1215 &&
+        purchFinRateDeny && !purchFinRateDeny.ok && purchFinRateDeny.error.code === 'FORBIDDEN' &&
+        rndCostDeny && !rndCostDeny.ok && rndCostDeny.error.code === 'FORBIDDEN' &&
         updConfirm && updConfirm.ok && updConfirm.data.updatedCount === 1 && updConfirm.data.importedCount === 0 &&
         updated901 && updated901.qtyRaw === '6' && updated901.finishedSize === '22 X 125' &&
+        updated901.targetPrice === 1180 && updated901.actualPrice === 1215 &&
         updated901.unitRate === 1250 && updated901.approvalStatus === 'Approved' && updated901.extendedCost === 7500),
-      'Upd=' + JSON.stringify(updConfirm && updConfirm.data) + ', PostRate=' + (updated901 && updated901.unitRate) + ', PostExt=' + (updated901 && updated901.extendedCost));
+      'Target=' + (updated901 && updated901.targetPrice) + ', Actual=' + (updated901 && updated901.actualPrice) + ', FinRate=' + (updated901 && updated901.unitRate));
+
+    // 7. Design user maintains technical BOM & sees ZERO confidential prices via API/Export/PO/Bills after prices saved
+    var rndTechCreate = saveBomTechnicalItemForUser(rndUser, {
+      itemNo: '905',
+      description: 'GUIDE BUSH DESIGN TEST',
+      qtyRaw: '2+2',
+      finishedSize: '40 X 65',
+      material: 'EN-353',
+      condition: 'CASE HARDENED',
+      remarks: 'DESIGN ENTRY',
+      bomSection: 'GUIDE ELEMENTS',
+      jobNumber: '3283'
+    });
+    var rndTechUpdate = saveBomTechnicalItemForUser(rndUser, {
+      stableKey: uploadedBomRow ? uploadedBomRow.stableKey : '',
+      itemNo: '901',
+      description: 'SPECIAL SPRUE PIN',
+      qtyRaw: '6',
+      finishedSize: '24 X 130',
+      material: 'H-13',
+      condition: 'NITRIDED',
+      remarks: 'DESIGN TECH UPDATE',
+      bomSection: 'CUSTOM INSERTS',
+      jobNumber: '3283'
+    });
+    var rndTechPriceInjectDeny = saveBomTechnicalItemForUser(rndUser, {
+      itemNo: '906',
+      description: 'BLOCKED PRICE INJECT',
+      qtyRaw: '1',
+      unitRate: 999
+    });
+    rootGlobal.resolveCurrentUser = function() { return finUser; };
+    var finAfterDesignEdit = getBomCostingWorkspaceData({ sessionToken: 'tok-fin' });
+    var row901AfterDesign = ((finAfterDesignEdit && finAfterDesignEdit.data && finAfterDesignEdit.data.rows) || []).filter(function(r) {
+      return r && uploadedBomRow && r.stableKey === uploadedBomRow.stableKey;
+    })[0];
+    rootGlobal.resolveCurrentUser = function() { return rndUser; };
+    var rndAfterPrices = getBomCostingWorkspaceData({ sessionToken: 'tok-rnd' });
+    var rndRow901 = ((rndAfterPrices && rndAfterPrices.data && rndAfterPrices.data.rows) || []).filter(function(r) {
+      return r && uploadedBomRow && r.stableKey === uploadedBomRow.stableKey;
+    })[0];
+    var rndCsvTech = buildBomCsvForUser(rndUser, {});
+    var rndCsvPriceDeny = buildBomCsvForUser(rndUser, { includePricing: true });
+    var finCsvFull = buildBomCsvForUser(finUser, { includePricing: true });
+    var rndPoDeny = getPurchaseOrdersWorkspaceData(rndUser);
+    var rndPoCsvDeny = buildPurchaseOrdersCsvForUser(rndUser, {});
+    var rndPoQrDeny = getPoVerificationRecordForUser(rndUser, 'KTPL/PUR/001/26-27');
+    var rndBillDeny = getPurchaseBillsWorkspaceData(rndUser);
+    record('7. Design updates technical BOM safely, exports technical CSV only, and is blocked from confidential prices everywhere',
+      Boolean(rndTechCreate && rndTechCreate.ok && rndTechCreate.data.quantity === 4 && rndTechCreate.data.unitRate === undefined &&
+        rndTechUpdate && rndTechUpdate.ok && rndTechUpdate.data.finishedSize === '24 X 130' &&
+        rndTechPriceInjectDeny && !rndTechPriceInjectDeny.ok && rndTechPriceInjectDeny.error.code === 'FORBIDDEN' &&
+        row901AfterDesign && row901AfterDesign.finishedSize === '24 X 130' &&
+        row901AfterDesign.targetPrice === 1180 && row901AfterDesign.actualPrice === 1215 && row901AfterDesign.unitRate === 1250 &&
+        rndRow901 && rndRow901.targetPrice === undefined && rndRow901.actualPrice === undefined && rndRow901.unitRate === undefined && rndRow901.extendedCost === undefined &&
+        rndCsvTech && rndCsvTech.ok && rndCsvTech.data.exportScope === 'TECHNICAL_ONLY' &&
+        rndCsvTech.data.csvText.indexOf('Finance Unit Rate') === -1 && rndCsvTech.data.csvText.indexOf('Target Price') === -1 && rndCsvTech.data.csvText.indexOf('1250') === -1 &&
+        rndCsvPriceDeny && !rndCsvPriceDeny.ok && rndCsvPriceDeny.error.code === 'FORBIDDEN' &&
+        finCsvFull && finCsvFull.ok && finCsvFull.data.exportScope === 'FINANCE_PRICING' &&
+        finCsvFull.data.csvText.indexOf('Target Price (Costing)') !== -1 && finCsvFull.data.csvText.indexOf('Actual Price (Purchase)') !== -1 && finCsvFull.data.csvText.indexOf('Finance Unit Rate') !== -1 &&
+        rndPoDeny && !rndPoDeny.ok && rndPoDeny.error.code === 'FORBIDDEN' &&
+        rndPoCsvDeny && !rndPoCsvDeny.ok && rndPoCsvDeny.error.code === 'FORBIDDEN' &&
+        rndPoQrDeny && !rndPoQrDeny.ok && rndPoQrDeny.error.code === 'FORBIDDEN' &&
+        rndBillDeny && !rndBillDeny.ok && rndBillDeny.error.code === 'FORBIDDEN'),
+      'TechCsvScope=' + (rndCsvTech && rndCsvTech.data && rndCsvTech.data.exportScope) + ', FinCsvScope=' + (finCsvFull && finCsvFull.data && finCsvFull.data.exportScope));
+
+    // 8. Customer PO manual email-to-proforma workflow stays unchanged (no Customer PO upload/attachment gate)
+    var salesUserM2 = { authenticated: true, email: 'sales.m2@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SALES', accessibleDivisions: ['SALES'], isStrictSalesOnly: true, isAdmin: false };
+    var noCustomerPoUploadApi = (typeof api_uploadCustomerPo === 'undefined') && (typeof api_attachCustomerPo === 'undefined');
+    var salesSaveNoAttach = saveSalesProjectTrackerRowForUser(salesUserM2, {
+      customerName: 'PREMIER TEST',
+      toolNumber: '3999-M2',
+      projectName: 'MANUAL PO EMAIL PROFORMA FLOW',
+      quantity: 1,
+      mouldCost: 500000,
+      mouldStatus: 'Design',
+      remarkPreset: '40_30_20_10',
+      advancePaymentProgress: 'Not Paid',
+      currentStatus: 'Active',
+      receivedCost: 0,
+      pendingCost: 500000
+    });
+    record('8. Customer PO remains manual email-to-proforma flow with zero Customer PO file-upload or attachment blocker',
+      Boolean(noCustomerPoUploadApi && salesSaveNoAttach && salesSaveNoAttach.ok),
+      'NoUploadApi=' + noCustomerPoUploadApi + ', SalesOk=' + Boolean(salesSaveNoAttach && salesSaveNoAttach.ok));
   } finally {
     if (origResolveUser === undefined) delete rootGlobal.resolveCurrentUser;
     else rootGlobal.resolveCurrentUser = origResolveUser;
     if (prevAudit !== null && prevAudit !== undefined) props.setProperty(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE, prevAudit);
     else props.deleteProperty(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE);
+    if (prevSalesTracker !== null && prevSalesTracker !== undefined) props.setProperty(PROP_KEYS.SALES_PROJECT_TRACKER_STORE, prevSalesTracker);
+    else props.deleteProperty(PROP_KEYS.SALES_PROJECT_TRACKER_STORE);
   }
 
   var total = results.length;
@@ -5683,6 +5833,7 @@ function runPhase3Module3PoWorkflowTests(options) {
     PROP_KEYS.PURCHASE_ORDERS_STORE,
     PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
     PROP_KEYS.PURCHASE_ORDER_COUNTER,
+    PROP_KEYS.PO_GSN_COUNTER,
     PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS,
     PROP_KEYS.PURCHASE_SYNC_RECOVERY_QUEUE,
     PROP_KEYS.PURCHASE_REQUESTS_STORE,
@@ -5695,6 +5846,7 @@ function runPhase3Module3PoWorkflowTests(options) {
     props.deleteProperty(PROP_KEYS.PURCHASE_ORDERS_STORE);
     props.deleteProperty(PROP_KEYS.PURCHASE_ORDER_LINES_STORE);
     props.deleteProperty(PROP_KEYS.PURCHASE_ORDER_COUNTER);
+    props.deleteProperty(PROP_KEYS.PO_GSN_COUNTER);
     props.deleteProperty(PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS);
     props.deleteProperty(PROP_KEYS.PURCHASE_SYNC_RECOVERY_QUEUE);
     props.deleteProperty(PROP_KEYS.PURCHASE_REQUESTS_STORE);
@@ -6037,6 +6189,100 @@ function runPhase3Module3PoWorkflowTests(options) {
         qrSalesDeny && !qrSalesDeny.ok && qrSalesDeny.error.code === 'FORBIDDEN' &&
         csvExportRes && csvExportRes.ok && String(csvExportRes.data.csvText || '').indexOf(subPo.poNumber) !== -1),
       'SubNo=' + (subPo && subPo.poNumber) + ', Dedup=' + (subCreate2 && subCreate2.deduplicated) + ', Rows=' + (csvExportRes.data && csvExportRes.data.rowCount));
+
+    // 10. Unique persistent GSN lifecycle, retention, tamper rejection, safe backfill migration, cancelled/invalid/unknown QR verify & GSN CSV
+    var brkGsnBeforeAmend = brkIssued && brkIssued.gsn;
+    var amGsnAfterAmend = amPo && amPo.gsn;
+    var gsnForgeNew = savePurchaseOrderForUser(purchUser, {
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      gsn: 'GSN-FORGED-9999',
+      lines: [{ description: 'Forged GSN Item', poQty: 1, unitPrice: 100 }]
+    });
+    var gsnEditDraft = savePurchaseOrderForUser(purchUser, {
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-GSN-EDIT',
+      quotationDate: '2026-10-02',
+      poDate: '2026-10-02',
+      lines: [{ description: 'GSN Retention Draft Line', poQty: 2, unitPrice: 400 }]
+    });
+    var draftGsn = gsnEditDraft && gsnEditDraft.data && gsnEditDraft.data.gsn;
+    var gsnEditRes = savePurchaseOrderForUser(purchUser, {
+      poId: gsnEditDraft && gsnEditDraft.data && gsnEditDraft.data.poId,
+      expectedUpdatedAt: gsnEditDraft && gsnEditDraft.data && gsnEditDraft.data.updatedAt,
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-GSN-EDIT-2',
+      quotationDate: '2026-10-02',
+      poDate: '2026-10-02',
+      lines: [{ description: 'GSN Retention Draft Line Revised', poQty: 3, unitPrice: 450 }]
+    });
+    var gsnTamperEdit = savePurchaseOrderForUser(purchUser, {
+      poId: gsnEditDraft && gsnEditDraft.data && gsnEditDraft.data.poId,
+      expectedUpdatedAt: gsnEditRes && gsnEditRes.data && gsnEditRes.data.updatedAt,
+      gsn: 'GSN-20261002-9999-XXXX',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      lines: [{ description: 'Tampered GSN edit', poQty: 1, unitPrice: 100 }]
+    });
+    var gsnDraftCancel = transitionPurchaseOrderForUser(purchUser, {
+      poId: gsnEditDraft && gsnEditDraft.data && gsnEditDraft.data.poId,
+      targetStatus: 'CANCELLED',
+      remarks: 'Cancelled before submit for GSN QR banner check'
+    });
+    var qrByGsnValid = getPoVerificationRecordForUser(finUser, subPo && subPo.gsn);
+    var qrByGsnCancelled = getPoVerificationRecordForUser(finUser, draftGsn);
+    var qrByGsnInvalid = getPoVerificationRecordForUser(finUser, 'GSN INVALID!@#');
+    var qrByGsnUnknown = getPoVerificationRecordForUser(finUser, 'GSN-20990101-9999-ABCD');
+    var qrByGsnRndDeny = getPoVerificationRecordForUser(rndUser, subPo && subPo.gsn);
+
+    // Seed legacy PO without GSN and verify safe non-destructive backfill migration
+    var poStoreList = JSON.parse(props.getProperty(PROP_KEYS.PURCHASE_ORDERS_STORE) || '[]');
+    poStoreList.push({
+      poId: 'PO-LEGACY-NOGSN-1',
+      poNumber: 'KTPL/PUR/598/26-27',
+      gsn: '',
+      revisionNo: 0,
+      poDate: '2026-09-01',
+      buyerDepartment: 'PRODUCTION',
+      supplierId: subPo ? subPo.supplierId : '',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      supplierGstin: '29AACCI4116L1ZG',
+      finalPayableAmount: 15000,
+      totalPoValue: 15000,
+      status: 'ISSUED',
+      lines: []
+    });
+    props.setProperty(PROP_KEYS.PURCHASE_ORDERS_STORE, JSON.stringify(poStoreList));
+    var wsBeforeMig = getPurchaseOrdersWorkspaceData(finUser);
+    var migRes = migratePurchaseOrderGsnsForUser(finUser);
+    var wsAfterMig = getPurchaseOrdersWorkspaceData(finUser);
+    var legacyAfter = ((wsAfterMig && wsAfterMig.data && wsAfterMig.data.orders) || []).filter(function(o) { return o.poId === 'PO-LEGACY-NOGSN-1'; })[0];
+    var subAfter = ((wsAfterMig && wsAfterMig.data && wsAfterMig.data.orders) || []).filter(function(o) { return subPo && o.poId === subPo.poId; })[0];
+    var allGsns = ((wsAfterMig && wsAfterMig.data && wsAfterMig.data.orders) || []).map(function(o) { return o.gsn; }).filter(Boolean);
+    var uniqueGsnSet = {};
+    allGsns.forEach(function(g) { uniqueGsnSet[g] = true; });
+    var csvByGsn = buildPurchaseOrdersCsvForUser(finUser, { gsn: subPo && subPo.gsn });
+    record('10. Persistent GSN assigned once & retained across edits/amendments, tamper blocked, safe backfill migration, GSN QR verify states (valid/cancelled/invalid/unknown/forbidden), & GSN CSV',
+      Boolean(subPo && subPo.gsn && subPo.gsn.indexOf('GSN-') === 0 &&
+        subPo.gsn !== subPo.poNumber && subPo.gsn !== subPo.supplierGstin &&
+        brkGsnBeforeAmend && amGsnAfterAmend === brkGsnBeforeAmend &&
+        gsnForgeNew && !gsnForgeNew.ok && gsnForgeNew.error.code === 'PAYLOAD_TAMPERING_DETECTED' &&
+        draftGsn && gsnEditRes && gsnEditRes.ok && gsnEditRes.data.gsn === draftGsn &&
+        gsnTamperEdit && !gsnTamperEdit.ok && gsnTamperEdit.error.code === 'PAYLOAD_TAMPERING_DETECTED' &&
+        gsnDraftCancel && gsnDraftCancel.ok && gsnDraftCancel.data.status === 'CANCELLED' &&
+        qrByGsnValid && qrByGsnValid.ok && qrByGsnValid.data.gsn === subPo.gsn && qrByGsnValid.data.poNumber === subPo.poNumber &&
+        qrByGsnCancelled && qrByGsnCancelled.ok && qrByGsnCancelled.data.isCancelled === true &&
+        qrByGsnInvalid && !qrByGsnInvalid.ok && qrByGsnInvalid.error.code === 'INVALID_INPUT' &&
+        qrByGsnUnknown && !qrByGsnUnknown.ok && qrByGsnUnknown.error.code === 'NOT_FOUND' &&
+        qrByGsnRndDeny && !qrByGsnRndDeny.ok && qrByGsnRndDeny.error.code === 'FORBIDDEN' &&
+        wsBeforeMig && wsBeforeMig.data.dashboard.missingGsnCount === 1 &&
+        migRes && migRes.ok && migRes.data.migratedCount === 1 &&
+        wsAfterMig && wsAfterMig.data.dashboard.missingGsnCount === 0 &&
+        legacyAfter && legacyAfter.gsn && legacyAfter.gsn.indexOf('GSN-') === 0 && legacyAfter.poNumber === 'KTPL/PUR/598/26-27' &&
+        subAfter && subAfter.gsn === subPo.gsn &&
+        Object.keys(uniqueGsnSet).length === allGsns.length &&
+        csvByGsn && csvByGsn.ok && csvByGsn.data.rowCount === 1 &&
+        String(csvByGsn.data.csvText || '').indexOf('PO Number,PO ID,GSN') !== -1 &&
+        String(csvByGsn.data.csvText || '').indexOf(subPo.gsn) !== -1),
+      'SubGSN=' + (subPo && subPo.gsn) + ', Migrated=' + (migRes && migRes.data && migRes.data.migratedCount) + ', Unique=' + Object.keys(uniqueGsnSet).length + '/' + allGsns.length);
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];

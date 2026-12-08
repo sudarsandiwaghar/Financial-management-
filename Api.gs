@@ -11,8 +11,10 @@
 
 function doGet(e) {
   var template = HtmlService.createTemplateFromFile('Index');
-  var rawVerify = (e && e.parameter && e.parameter.poVerify) ? String(e.parameter.poVerify).trim() : '';
-  template.initialPoVerifyRef = /^[A-Za-z0-9/_-]{4,80}$/.test(rawVerify) ? rawVerify : '';
+  var rawVerify = (e && e.parameter && (e.parameter.gsn || e.parameter.poVerify))
+    ? String(e.parameter.gsn || e.parameter.poVerify).trim()
+    : '';
+  template.initialPoVerifyRef = /^[A-Za-z0-9/_:-]{3,80}$/.test(rawVerify) ? rawVerify : '';
   var output = template.evaluate()
     .setTitle('Manufacturing Strategic Reporting Portal')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
@@ -935,6 +937,39 @@ function api_confirmBomImport(payload, sessionToken) {
   }
 }
 
+function api_saveBomTechnicalItem(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    if (!user.authenticated) return errorResponse('UNAUTHENTICATED', 'Authentication is required to edit technical BOM items.');
+    return saveBomTechnicalItemForUser(user, payload || {}, { sessionToken: sessionToken });
+  } catch (e) {
+    Logger.log('API: api_saveBomTechnicalItem error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save technical BOM item.');
+  }
+}
+
+function api_saveBomActualPrice(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    if (!user.authenticated) return errorResponse('UNAUTHENTICATED', 'Authentication is required to save Actual Price.');
+    return saveBomActualPriceForUser(user, payload || {}, { sessionToken: sessionToken });
+  } catch (e) {
+    Logger.log('API: api_saveBomActualPrice error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save BOM Actual Price.');
+  }
+}
+
+function api_exportBomCsv(options, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    if (!user.authenticated) return errorResponse('UNAUTHENTICATED', 'Authentication is required to export BOM CSV.');
+    return buildBomCsvForUser(user, options || {});
+  } catch (e) {
+    Logger.log('API: api_exportBomCsv error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to export BOM CSV.');
+  }
+}
+
 // ─── Purchase Bills & Purchase Requests Endpoints ───────────────────────────
 
 function api_getPurchaseBillsWorkspace(sessionToken) {
@@ -1311,6 +1346,16 @@ function api_exportPurchaseOrdersCsv(filters, sessionToken) {
   } catch (e) {
     Logger.log('API: api_exportPurchaseOrdersCsv error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Failed to export Purchase Orders CSV.');
+  }
+}
+
+function api_migratePurchaseOrderGsns(sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return migratePurchaseOrderGsnsForUser(user);
+  } catch (e) {
+    Logger.log('API: api_migratePurchaseOrderGsns error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to migrate Purchase Order GSNs.');
   }
 }
 

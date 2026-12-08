@@ -1828,6 +1828,8 @@ function formatUserProfileForClient(user) {
     canAccessPurchaseBills: (typeof canAccessPurchaseBills === 'function') ? canAccessPurchaseBills(user) : Boolean(user.isPurchaseDesk),
     canAccessPurchaseRequests: (typeof canAccessPurchaseRequests === 'function') ? canAccessPurchaseRequests(user) : Boolean(user.authenticated && !user.isStrictSalesOnly),
     canAccessPurchaseOrders: (typeof canAccessPurchaseOrders === 'function') ? canAccessPurchaseOrders(user) : Boolean(user.isAdmin || user.isPurchaseDesk || user.role === 'BOARD' || user.role === 'CEO' || user.role === 'COO' || user.division === 'FINANCE'),
+    canAccessBomWorkspace: (typeof canAccessBomWorkspace === 'function') ? canAccessBomWorkspace(user) : Boolean(user.isAdmin || user.role === 'BOARD' || user.role === 'CEO' || user.division === 'FINANCE' || user.division === 'RND'),
+    bomCapabilities: (typeof getBomWorkflowCapabilities === 'function') ? getBomWorkflowCapabilities(user) : null,
     canAccessOverview: (typeof canAccessOverview === 'function') ? canAccessOverview(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),
     canAccessMouldCosting: (typeof canAccessMouldCosting === 'function') ? canAccessMouldCosting(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),
     canAccessSystemHealth: (typeof canAccessSystemHealth === 'function') ? canAccessSystemHealth(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),

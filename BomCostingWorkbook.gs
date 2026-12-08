@@ -3689,7 +3689,9 @@ function getBomItemsColumnIndexMapFromRow_(headerRow) {
     financeNotes: findCol(['Finance Notes'], null),
     sourceQty: findCol(['Source Qty (As Printed)', 'Source Qty'], null),
     docType: findCol(['Doc Type'], null),
-    cadSizeRef: findCol(['CAD Ref (Non-Print)'], null)
+    cadSizeRef: findCol(['CAD Ref (Non-Print)'], null),
+    targetPrice: findCol(['Target Price', 'Target Cost'], null),
+    actualPrice: findCol(['Actual Price', 'Actual Purchase Price'], null)
   };
 }
 
@@ -6592,6 +6594,122 @@ function enforceBomFinanceAccess_(sessionToken) {
   return { ok: true, user: user };
 }
 
+var BOM_CONFIDENTIAL_PRICE_FIELDS_ = [
+  'unitRate', 'financeRate', 'targetPrice', 'actualPrice',
+  'currency', 'pricingUom', 'conversionFactor', 'supplierRef',
+  'costingStatus', 'extendedCost', 'committedAmount', 'actualSpend',
+  'approvalStatus', 'approvedBy', 'approvedDate', 'financeNotes',
+  'poAllocatedAmount'
+];
+
+function payloadHasAnyBomConfidentialField_(payload, keysList) {
+  if (!payload || typeof payload !== 'object') return false;
+  var keys = keysList || BOM_CONFIDENTIAL_PRICE_FIELDS_;
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (Object.prototype.hasOwnProperty.call(payload, k) && payload[k] !== undefined) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeBomRowForCapabilities_(row, caps) {
+  if (!row || typeof row !== 'object') return row;
+  if (caps && caps.canViewTargetPrice && caps.canViewActualPrice && caps.canViewFinanceRate) {
+    return row;
+  }
+  if (row.rowType === BOM_COSTING_CONFIG.ROW_TYPE.SECTION_HEADING) {
+    return {
+      sheetRowNumber: row.sheetRowNumber,
+      stableKey: row.stableKey,
+      rowType: row.rowType,
+      projectName: row.projectName,
+      partNumber: row.partNumber,
+      jobNumber: row.jobNumber,
+      revisionDate: row.revisionDate,
+      docType: row.docType,
+      bomSection: row.bomSection,
+      sourcePage: row.sourcePage,
+      docRef: row.docRef,
+      docRev: row.docRev,
+      issueNo: row.issueNo,
+      effDate: row.effDate,
+      preparedBy: row.preparedBy,
+      checkedBy: row.checkedBy,
+      approvedByBlock: row.approvedByBlock || row.approvedBy,
+      filePath: row.filePath,
+      isUploadedSection: Boolean(row.isUploadedSection),
+      itemNo: '',
+      description: row.description,
+      ocrStatus: row.ocrStatus
+    };
+  }
+  var out = {
+    sheetRowNumber: row.sheetRowNumber,
+    sourceRow: row.sourceRow,
+    blockIndex: row.blockIndex,
+    stableKey: row.stableKey,
+    rowType: row.rowType,
+    projectName: row.projectName,
+    partNumber: row.partNumber,
+    jobNumber: row.jobNumber,
+    revisionDate: row.revisionDate,
+    docType: row.docType,
+    bomSection: row.bomSection,
+    sourcePage: row.sourcePage,
+    docRef: row.docRef,
+    docRev: row.docRev,
+    issueNo: row.issueNo,
+    effDate: row.effDate,
+    preparedBy: row.preparedBy,
+    checkedBy: row.checkedBy,
+    approvedByBlock: row.approvedByBlock,
+    filePath: row.filePath,
+    itemNo: row.itemNo,
+    description: row.description,
+    qtyRaw: row.qtyRaw,
+    quantity: row.quantity,
+    isCompoundQty: Boolean(row.isCompoundQty),
+    isBlankSourceQty: Boolean(row.isBlankSourceQty),
+    finishedSize: row.finishedSize,
+    cadSizeRef: row.cadSizeRef,
+    material: row.material,
+    condition: row.condition,
+    remarks: row.remarks,
+    isUploadedItem: Boolean(row.isUploadedItem),
+    isSourceUpdatedFromUpload: Boolean(row.isSourceUpdatedFromUpload),
+    ocrStatus: row.ocrStatus,
+    needsOcrReview: Boolean(row.needsOcrReview),
+    linkedPoNumbers: Array.isArray(row.linkedPoNumbers) ? row.linkedPoNumbers.slice() : [],
+    poAllocatedQty: row.poAllocatedQty || 0,
+    linkedPrIds: Array.isArray(row.linkedPrIds) ? row.linkedPrIds.slice() : [],
+    linkedProjectId: row.linkedProjectId || ''
+  };
+  if (caps && caps.canViewTargetPrice) {
+    out.targetPrice = row.targetPrice;
+  }
+  if (caps && caps.canViewActualPrice) {
+    out.actualPrice = row.actualPrice;
+    out.committedAmount = row.committedAmount;
+    out.actualSpend = row.actualSpend;
+  }
+  if (caps && caps.canViewFinanceRate) {
+    out.unitRate = row.unitRate;
+    out.currency = row.currency;
+    out.pricingUom = row.pricingUom;
+    out.conversionFactor = row.conversionFactor;
+    out.supplierRef = row.supplierRef;
+    out.costingStatus = row.costingStatus;
+    out.extendedCost = row.extendedCost;
+    out.approvalStatus = row.approvalStatus;
+    out.approvedBy = row.approvedBy;
+    out.approvedDate = row.approvedDate;
+    out.financeNotes = row.financeNotes;
+  }
+  return out;
+}
+
 function bomError_(code, message) {
   if (typeof errorResponse === 'function') {
     return errorResponse(code, message);
@@ -6886,6 +7004,10 @@ function readLegacyOrSavedBomSheetIndexSafe_(bomSheet) {
     var actSpend = (rawAct !== '' && rawAct !== null && !isNaN(Number(rawAct))) ? Number(rawAct) : null;
     var rawExt = colMap.extendedCost ? cellVal(raw, colMap.extendedCost) : '';
     var extCost = (rawExt !== '' && rawExt !== null && !isNaN(Number(rawExt))) ? Number(rawExt) : null;
+    var rawTarget = colMap.targetPrice ? cellVal(raw, colMap.targetPrice) : '';
+    var targetPrice = (rawTarget !== '' && rawTarget !== null && !isNaN(Number(rawTarget))) ? Number(rawTarget) : null;
+    var rawActual = colMap.actualPrice ? cellVal(raw, colMap.actualPrice) : '';
+    var actualPrice = (rawActual !== '' && rawActual !== null && !isNaN(Number(rawActual))) ? Number(rawActual) : null;
 
     var rawQtyCell = colMap.quantity ? cellVal(raw, colMap.quantity) : '';
     var srcQtyRaw = colMap.sourceQty ? outerTrim_(cellVal(raw, colMap.sourceQty)) : '';
@@ -6927,6 +7049,8 @@ function readLegacyOrSavedBomSheetIndexSafe_(bomSheet) {
       extendedCost: extCost,
       committedAmount: commAmt,
       actualSpend: actSpend,
+      targetPrice: targetPrice,
+      actualPrice: actualPrice,
       approvalStatus: outerTrim_(cellVal(raw, colMap.approvalStatus)),
       approvedBy: outerTrim_(cellVal(raw, colMap.approvedBy)),
       approvedDate: formatBomSheetDateValue_(cellVal(raw, colMap.approvedDate)),
@@ -6963,13 +7087,16 @@ function buildBomProcurementLinksIndexSafe_(jobNumber, mappingStore) {
           var bk = outerTrim_(ln && ln.bomStableKey);
           if (!bk) return;
           if (!poByBomKey[bk]) {
-            poByBomKey[bk] = { poNumbers: [], qty: 0, amount: 0 };
+            poByBomKey[bk] = { poNumbers: [], qty: 0, amount: 0, latestUnitPrice: null };
           }
           if (poLabel && poByBomKey[bk].poNumbers.indexOf(poLabel) === -1) {
             poByBomKey[bk].poNumbers.push(poLabel);
           }
           poByBomKey[bk].qty = Math.round((poByBomKey[bk].qty + (Number(ln.poQty) || 0)) * 100) / 100;
           poByBomKey[bk].amount = Math.round((poByBomKey[bk].amount + (Number(ln.lineAmount) || 0)) * 100) / 100;
+          if (ln.unitPrice !== undefined && ln.unitPrice !== null && Number(ln.unitPrice) > 0) {
+            poByBomKey[bk].latestUnitPrice = Number(ln.unitPrice);
+          }
         });
       });
     }
@@ -7009,8 +7136,16 @@ function buildBomProcurementLinksIndexSafe_(jobNumber, mappingStore) {
 
 function getBomCostingWorkspaceData(options) {
   options = options || {};
-  var authResult = enforceBomFinanceAccess_(options.sessionToken);
-  if (!authResult.ok) return authResult;
+  if (typeof resolveCurrentUser !== 'function' || typeof enforceBomWorkspaceAccess !== 'function' || typeof getBomWorkflowCapabilities !== 'function') {
+    return bomError_('AUTH_MODULE_MISSING', 'Server-side authorization module (Auth.gs / Authorization.gs) is required.');
+  }
+  var user = (options && options.userProfile && options.userProfile.authenticated)
+    ? options.userProfile
+    : resolveCurrentUser(options.sessionToken);
+  var wsErr = enforceBomWorkspaceAccess(user);
+  if (wsErr) return wsErr;
+  var authResult = { ok: true, user: user };
+  var caps = getBomWorkflowCapabilities(user);
 
   var primaryJobNumber = '';
   try {
@@ -7148,6 +7283,7 @@ function getBomCostingWorkspaceData(options) {
       var partVal = useSavedSource && savedOverlay && savedOverlay.partNumber ? savedOverlay.partNumber : (srcItem.partNumber || primaryPartNumber);
 
       var unitRate = (savedOverlay && savedOverlay.unitRate !== null) ? savedOverlay.unitRate : null;
+      var targetPrice = (savedOverlay && savedOverlay.targetPrice !== null && savedOverlay.targetPrice !== undefined) ? savedOverlay.targetPrice : null;
       var currency = (savedOverlay && savedOverlay.currency) ? savedOverlay.currency : '';
       var pricingUom = (savedOverlay && savedOverlay.pricingUom) ? savedOverlay.pricingUom : '';
       var conversionFactor = (savedOverlay && savedOverlay.conversionFactor !== null) ? savedOverlay.conversionFactor : null;
@@ -7181,6 +7317,9 @@ function getBomCostingWorkspaceData(options) {
 
       var committedAmount = poAllocatedAmount > 0 ? poAllocatedAmount : ((savedOverlay && savedOverlay.committedAmount !== null) ? savedOverlay.committedAmount : null);
       var actualSpend = (savedOverlay && savedOverlay.actualSpend !== null) ? savedOverlay.actualSpend : null;
+      var actualPrice = (savedOverlay && savedOverlay.actualPrice !== null && savedOverlay.actualPrice !== undefined)
+        ? savedOverlay.actualPrice
+        : ((poLink && poLink.latestUnitPrice !== null && poLink.latestUnitPrice !== undefined) ? poLink.latestUnitPrice : null);
 
       metrics.totalBomItems++;
       if (costingStatus === 'COSTED') {
@@ -7251,6 +7390,8 @@ function getBomCostingWorkspaceData(options) {
         isSourceUpdatedFromUpload: Boolean(!isUploaded && savedOverlay && savedOverlay.originalOcrText && savedOverlay.originalOcrText.indexOf('UPDATED_FROM_BOM_UPLOAD') === 0),
         ocrStatus: ocrStatus,
         unitRate: unitRate,
+        targetPrice: targetPrice,
+        actualPrice: actualPrice,
         currency: currency,
         pricingUom: pricingUom,
         conversionFactor: conversionFactor,
@@ -7292,7 +7433,8 @@ function getBomCostingWorkspaceData(options) {
     metrics.committedAmountTotal = Math.round(metrics.committedAmountTotal * 100) / 100;
     metrics.actualSpendTotal = Math.round(metrics.actualSpendTotal * 100) / 100;
 
-    var summaryMap = fSheet ? readFinanceSummaryMetricMap_(fSheet) : {};
+    var canSeePricingSummary = Boolean(caps.canViewFinanceRate || caps.canViewTargetPrice || caps.canViewActualPrice);
+    var summaryMap = (canSeePricingSummary && fSheet) ? readFinanceSummaryMetricMap_(fSheet) : {};
     var dropdowns = readBomApprovedDropdownOptions_(vSheet);
     var refVal = dataset.validationLists || {};
     var mergeValList = function(a, b) {
@@ -7311,24 +7453,73 @@ function getBomCostingWorkspaceData(options) {
     dropdowns.conditions = mergeValList(dropdowns.conditions, refVal.conditions);
     dropdowns.remarks = mergeValList(dropdowns.remarks, refVal.remarks);
     dropdowns.finishedSizes = mergeValList(dropdowns.finishedSizes, refVal.finishedSizes);
+    if (!caps.canViewFinanceRate && !caps.canViewTargetPrice) {
+      dropdowns.currencies = [];
+      dropdowns.pricingUoms = [];
+      dropdowns.approvalStatuses = [];
+    }
 
-    var projectComparison = buildBomProjectComparisonReadOnly_(primaryJobNumber, metrics, mappingStore);
+    var projectComparison = (caps.canViewFinanceRate || caps.canViewTargetPrice)
+      ? buildBomProjectComparisonReadOnly_(primaryJobNumber, metrics, mappingStore)
+      : null;
+
+    var scopedRows = rows.map(function(rw) {
+      return sanitizeBomRowForCapabilities_(rw, caps);
+    });
+
+    var scopedSummary = canSeePricingSummary
+      ? metrics
+      : {
+          totalBomItems: metrics.totalBomItems,
+          sectionHeadingsCount: metrics.sectionHeadingsCount,
+          verifiedItemsCount: metrics.verifiedItemsCount,
+          reviewRequiredItemsCount: metrics.reviewRequiredItemsCount,
+          missingQtyCount: metrics.missingQtyCount,
+          invalidQtyCount: metrics.invalidQtyCount,
+          linkedPoCount: metrics.linkedPoCount,
+          confidentialPricingRedacted: true
+        };
+
+    var scopedHeaderMeta = {
+      projectName: primaryProjectName,
+      partNumber: primaryPartNumber,
+      jobNumber: primaryJobNumber,
+      docRef: refMeta.docRef || 'DIN/STR/F/07'
+    };
+    if (canSeePricingSummary) {
+      scopedHeaderMeta.budgetPeriod = outerTrim_(summaryMap.BUDGET_PERIOD) || 'FY2026-27';
+      scopedHeaderMeta.departmentKey = outerTrim_(summaryMap.DEPARTMENT_KEY) || 'PRODUCTION';
+      scopedHeaderMeta.approvedBudget = summaryMap.APPROVED_BUDGET;
+      scopedHeaderMeta.budgetApprovalRef = outerTrim_(summaryMap.BUDGET_APPROVAL_REF);
+      scopedHeaderMeta.budgetApprovalStatus = outerTrim_(summaryMap.BUDGET_APPROVAL_STATUS) || 'Pending';
+    }
+
+    var scopedFilterOptions = {
+      jobs: Object.keys(filterOptions.jobs).sort(),
+      projects: Object.keys(filterOptions.projects).sort(),
+      sections: Object.keys(filterOptions.sections),
+      pages: Object.keys(filterOptions.pages),
+      materials: Object.keys(filterOptions.materials).sort(),
+      costingStatuses: caps.canViewFinanceRate ? Object.keys(filterOptions.costingStatuses).sort() : [],
+      approvalStatuses: caps.canViewFinanceRate ? Object.keys(filterOptions.approvalStatuses).sort() : [],
+      ocrStatuses: Object.keys(filterOptions.ocrStatuses).sort()
+    };
 
     var sheetMigrated = sheetIdx.stats.existing3283MatchCount === refItems.length && sheetIdx.stats.existingLegacyOrStaleCount === 0;
     var sheetMigrationInfo = {
       sourceWorkbookFile: refMeta.sourceFileName || '3283_D5-SHELL_BOM_23MAR26.xlsx',
       sourceWorksheetName: refMeta.sourceSheetName || 'BOM',
-      targetSpreadsheetName: ss.getName(),
+      targetSpreadsheetName: canSeePricingSummary ? ss.getName() : 'Technical BOM View',
       targetSheetName: BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS,
       existingSheetItemCount: sheetIdx.stats.existingSheetItemCount,
       existing3283MatchCount: sheetIdx.stats.existing3283MatchCount,
       existingUploadedCount: sheetIdx.stats.existingUploadedCount || 0,
       existingLegacyOrStaleCount: sheetIdx.stats.existingLegacyOrStaleCount,
-      existingCostedCount: sheetIdx.stats.existingCostedCount,
+      existingCostedCount: canSeePricingSummary ? sheetIdx.stats.existingCostedCount : 0,
       designBomFallbackCount: designFallbackCount,
       backupSheetCount: backupSheetCount,
       alreadyMigratedTo3283: sheetMigrated,
-      requiresExplicitMigration: !sheetMigrated
+      requiresExplicitMigration: Boolean(caps.canMigrate3283 && !sheetMigrated)
     };
 
     var lastImport = null;
@@ -7351,10 +7542,12 @@ function getBomCostingWorkspaceData(options) {
     return {
       ok: true,
       data: {
+        userRoleScope: caps.isDesign ? 'DESIGN' : (caps.isFinance ? 'FINANCE' : (caps.isCosting ? 'COSTING' : 'RESTRICTED')),
+        permissions: caps,
         workbook: {
-          spreadsheetId: ss.getId(),
-          spreadsheetName: ss.getName(),
-          spreadsheetUrl: ss.getUrl(),
+          spreadsheetId: canSeePricingSummary ? ss.getId() : '',
+          spreadsheetName: canSeePricingSummary ? ss.getName() : 'Technical BOM Structure',
+          spreadsheetUrl: canSeePricingSummary ? ss.getUrl() : '',
           hasBackupSheet: Boolean(backupSheet || backupSheetCount > 0),
           backupSheetName: backupSheet ? backupSheet.getName() : null,
           sourceFileName: refMeta.sourceFileName
@@ -7367,35 +7560,17 @@ function getBomCostingWorkspaceData(options) {
           linkedPoCount: metrics.linkedPoCount,
           linkedProjectId: procLinks.projectInfo ? procLinks.projectInfo.projectId : ''
         },
-        headerMeta: {
-          projectName: primaryProjectName,
-          partNumber: primaryPartNumber,
-          jobNumber: primaryJobNumber,
-          docRef: refMeta.docRef || 'DIN/STR/F/07',
-          budgetPeriod: outerTrim_(summaryMap.BUDGET_PERIOD) || 'FY2026-27',
-          departmentKey: outerTrim_(summaryMap.DEPARTMENT_KEY) || 'PRODUCTION',
-          approvedBudget: summaryMap.APPROVED_BUDGET,
-          budgetApprovalRef: outerTrim_(summaryMap.BUDGET_APPROVAL_REF),
-          budgetApprovalStatus: outerTrim_(summaryMap.BUDGET_APPROVAL_STATUS) || 'Pending'
-        },
-        summary: metrics,
-        filterOptions: {
-          jobs: Object.keys(filterOptions.jobs).sort(),
-          projects: Object.keys(filterOptions.projects).sort(),
-          sections: Object.keys(filterOptions.sections),
-          pages: Object.keys(filterOptions.pages),
-          materials: Object.keys(filterOptions.materials).sort(),
-          costingStatuses: Object.keys(filterOptions.costingStatuses).sort(),
-          approvalStatuses: Object.keys(filterOptions.approvalStatuses).sort(),
-          ocrStatuses: Object.keys(filterOptions.ocrStatuses).sort()
-        },
+        headerMeta: scopedHeaderMeta,
+        summary: scopedSummary,
+        filterOptions: scopedFilterOptions,
         dropdowns: dropdowns,
         lastImport: lastImport,
         projectComparison: projectComparison,
-        rows: rows,
-        userCanEdit: sheetMigrated,
-        userCanCreatePo: Boolean(typeof canAccessPurchaseOrders === 'function' ? canAccessPurchaseOrders(authResult.user) : false),
-        userCanUploadBom: true
+        rows: scopedRows,
+        userCanEdit: Boolean(caps.canViewFinanceRate && sheetMigrated),
+        userCanEditTechnical: Boolean(caps.canEditTechnicalBom),
+        userCanCreatePo: Boolean(caps.canCreatePo),
+        userCanUploadBom: Boolean(caps.canImportTechnicalBom)
       }
     };
   } catch (err) {
@@ -7420,18 +7595,415 @@ function getBomCostingWorkspaceData(options) {
   }
 }
 
+function ensureBomHeaderColumnsSafe_(bomSheet, colNames) {
+  if (!bomSheet || !Array.isArray(colNames) || colNames.length === 0) return;
+  var lastCol = bomSheet.getLastColumn();
+  if (lastCol <= 0) return;
+  var hdrs = bomSheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  var existingLower = {};
+  hdrs.forEach(function(h) {
+    var s = outerTrim_(h).toLowerCase();
+    if (s) existingLower[s] = true;
+  });
+  var toAppend = [];
+  colNames.forEach(function(nm) {
+    if (nm && !existingLower[nm.toLowerCase()]) {
+      toAppend.push(nm);
+      existingLower[nm.toLowerCase()] = true;
+    }
+  });
+  if (toAppend.length > 0) {
+    bomSheet.getRange(1, lastCol + 1, 1, toAppend.length).setValues([toAppend]);
+  }
+}
+
 /**
- * Finance-only endpoint to update editable Finance costing fields on a single BOM
- * item row identified by its immutable Stable Key (never by UI row index).
- * Preserves all PDF-extracted source fields and existing spreadsheet formulas.
+ * Technical BOM endpoint for Design (R&D) and authorized Finance users.
+ * Creates or updates ONLY technical BOM fields and strictly rejects confidential
+ * Target Price, Actual Price, Finance Rate, and Finance Approval inputs.
+ */
+function saveBomTechnicalItemForUser(userProfile, payload, options) {
+  options = options || {};
+  var authErr = (typeof enforceAuth === 'function') ? enforceAuth(userProfile) : null;
+  if (authErr) return authErr;
+  var caps = (typeof getBomWorkflowCapabilities === 'function') ? getBomWorkflowCapabilities(userProfile) : null;
+  if (!caps || !caps.canEditTechnicalBom) {
+    if (typeof emitRbacDeniedEvent_ === 'function') {
+      emitRbacDeniedEvent_('BOM_TECHNICAL_WRITE_DENIED', userProfile, 'BOM_TECHNICAL', '', 'Unauthorized user attempted technical BOM edit.', 'WARN');
+    }
+    return bomError_('FORBIDDEN', 'Only Design (R&D) or authorized Finance users can create or edit technical BOM items.');
+  }
+  if (!payload || typeof payload !== 'object') {
+    return bomError_('INVALID_INPUT', 'Technical BOM payload is required.');
+  }
+
+  // Strictly block any attempt to inject confidential pricing/approval values via technical endpoint
+  var forbiddenKeys = [
+    'unitRate', 'financeRate', 'targetPrice', 'actualPrice',
+    'currency', 'pricingUom', 'conversionFactor', 'supplierRef',
+    'extendedCost', 'committedAmount', 'actualSpend',
+    'approvalStatus', 'approvedBy', 'approvedDate', 'financeNotes'
+  ];
+  for (var fk = 0; fk < forbiddenKeys.length; fk++) {
+    var kName = forbiddenKeys[fk];
+    if (Object.prototype.hasOwnProperty.call(payload, kName) && payload[kName] !== undefined) {
+      if (typeof emitRbacDeniedEvent_ === 'function') {
+        emitRbacDeniedEvent_('BOM_CONFIDENTIAL_WRITE_DENIED', userProfile, 'BOM_PRICE_FIELD', kName,
+          'Rejected attempt to write confidential pricing/approval field "' + kName + '" via technical BOM endpoint.', 'HIGH');
+      }
+      return bomError_('FORBIDDEN', 'Confidential price, rate, or Finance approval field "' + kName + '" cannot be set through technical BOM entry.');
+    }
+  }
+
+  var desc = outerTrim_(payload.description);
+  if (!desc) {
+    return bomError_('INVALID_INPUT', 'Technical BOM item Description is required.');
+  }
+  var itemNo = outerTrim_(payload.itemNo);
+  var qtyRaw = outerTrim_(payload.qtyRaw !== undefined ? payload.qtyRaw : payload.quantity);
+  var finSize = outerTrim_(payload.finishedSize);
+  var cadRef = outerTrim_(payload.cadSizeRef);
+  var matVal = outerTrim_(payload.material);
+  var condVal = outerTrim_(payload.condition);
+  var remVal = outerTrim_(payload.remarks);
+  var secVal = outerTrim_(payload.bomSection) || 'DESIGN TECHNICAL BOM';
+  var pageVal = outerTrim_(payload.sourcePage) || 'Design Entry';
+  var revVal = outerTrim_(payload.revisionDate);
+  var jobNo = outerTrim_(payload.jobNumber) || '3283';
+  var projName = outerTrim_(payload.projectName) || 'D5 - SHELL-PAINTED';
+  var partNo = outerTrim_(payload.partNumber) || 'SPM01040043';
+
+  if (typeof validateFreeTextFields_ === 'function') {
+    var txtErr = validateFreeTextFields_([
+      [itemNo, 'P NO.', 60, false],
+      [desc, 'Description', 500, true],
+      [finSize, 'Finished Size', 200, false],
+      [cadRef, 'CAD Ref', 200, false],
+      [matVal, 'Material', 120, false],
+      [condVal, 'Condition', 120, false],
+      [remVal, 'Remarks', 400, true],
+      [secVal, 'BOM Section', 120, false],
+      [revVal, 'Revision / Date', 120, false]
+    ]);
+    if (txtErr) return bomError_('INVALID_INPUT', txtErr.error.message);
+  }
+
+  var qtyNum = null;
+  if (qtyRaw !== '') {
+    qtyNum = (typeof parseBomSourceQuantity_ === 'function') ? parseBomSourceQuantity_(qtyRaw) : Number(qtyRaw);
+    if (qtyNum === null || !isFinite(qtyNum) || qtyNum <= 0) {
+      return bomError_('INVALID_QTY', 'Quantity must be a positive number or compound sum (e.g., 1+1), or left blank if unspecified in drawing.');
+    }
+  }
+
+  var reqKey = outerTrim_(payload.stableKey);
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(BOM_COSTING_CONFIG.LOCK_TIMEOUT_MS)) {
+    return bomError_('LOCK_TIMEOUT', 'Another BOM workbook operation is currently in progress. Please retry.');
+  }
+
+  try {
+    var ss = resolveOrCreateBomSpreadsheet_(options, false);
+    var bomSheet = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS);
+    if (!bomSheet) {
+      bomSheet = ss.insertSheet(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS);
+    }
+    if (bomSheet.getLastRow() === 0 || bomSheet.getLastColumn() === 0) {
+      bomSheet.getRange(1, 1, 1, BOM_3283_EXTENDED_HEADERS.length).setValues([BOM_3283_EXTENDED_HEADERS]);
+    }
+    var lastRow = bomSheet.getLastRow();
+    var lastCol = bomSheet.getLastColumn();
+    var headers = bomSheet.getRange(1, 1, 1, lastCol).getValues()[0];
+    var colMap = getBomItemsColumnIndexMapFromRow_(headers);
+    if (!colMap.stableKey) {
+      return bomError_('MISSING_HEADER', 'Required column "Stable Key" not found in BOM Items.');
+    }
+
+    var nowIso = new Date().toISOString();
+    function writeCell(rowNum, colIdx, value, isText) {
+      if (!colIdx) return;
+      var rng = bomSheet.getRange(rowNum, colIdx);
+      if (isText) rng.setNumberFormat('@');
+      rng.setValue(isText ? asLiteralSheetText_(value) : value);
+    }
+
+    if (reqKey) {
+      var keyColVals = lastRow > 1 ? bomSheet.getRange(2, colMap.stableKey, lastRow - 1, 1).getValues() : [];
+      var matches = [];
+      for (var i = 0; i < keyColVals.length; i++) {
+        if (outerTrim_(keyColVals[i][0]) === reqKey) matches.push(i + 2);
+      }
+      if (matches.length === 0) {
+        if (reqKey.indexOf('3283-B') === 0) {
+          return bomError_('WORKBOOK_MIGRATION_REQUIRED', 'Live worksheet "BOM Items" does not yet hold this 3283 item row. Ask Finance to apply the 3283 sheet sync first, or add a new technical BOM row.');
+        }
+        return bomError_('ROW_NOT_FOUND', 'BOM row "' + reqKey + '" was not found.');
+      }
+      if (matches.length > 1) {
+        return bomError_('AMBIGUOUS_STABLE_KEY', 'Duplicate Stable Key "' + reqKey + '" found; aborting unsafe write.');
+      }
+      var targetRow = matches[0];
+      var existingRow = bomSheet.getRange(targetRow, 1, 1, lastCol).getValues()[0];
+      if (colMap.rowType && outerTrim_(existingRow[colMap.rowType - 1]) === BOM_COSTING_CONFIG.ROW_TYPE.SECTION_HEADING) {
+        return bomError_('INVALID_ROW_TYPE', 'Section heading rows cannot be edited as BOM items.');
+      }
+
+      // Update ONLY technical BOM fields; preserve Finance Rate, Target Price, Actual Price, and Approval Status intact
+      writeCell(targetRow, colMap.projectName, projName, true);
+      writeCell(targetRow, colMap.partNumber, partNo, true);
+      writeCell(targetRow, colMap.jobNumber, jobNo, true);
+      writeCell(targetRow, colMap.bomSection, secVal, true);
+      writeCell(targetRow, colMap.sourcePage, pageVal, true);
+      writeCell(targetRow, colMap.revisionDate, revVal, true);
+      writeCell(targetRow, colMap.itemNo, itemNo, true);
+      writeCell(targetRow, colMap.description, desc, true);
+      writeCell(targetRow, colMap.quantity, qtyNum !== null ? qtyNum : '', false);
+      writeCell(targetRow, colMap.sourceQty, qtyRaw, true);
+      writeCell(targetRow, colMap.finishedSize, finSize, true);
+      writeCell(targetRow, colMap.splitDimensions, finSize, true);
+      writeCell(targetRow, colMap.material, matVal, true);
+      writeCell(targetRow, colMap.condition, condVal, true);
+      writeCell(targetRow, colMap.remarks, remVal, true);
+      writeCell(targetRow, colMap.cadSizeRef, cadRef, true);
+      writeCell(targetRow, colMap.originalOcrText, 'UPDATED_FROM_BOM_UPLOAD:' + (userProfile.email || 'design'), true);
+      writeCell(targetRow, colMap.importTimestamp, nowIso, true);
+      SpreadsheetApp.flush();
+
+      return {
+        ok: true,
+        message: 'Updated technical BOM fields for "' + (itemNo || reqKey) + '" without modifying pricing or approvals.',
+        data: sanitizeBomRowForCapabilities_({
+          stableKey: reqKey,
+          sheetRowNumber: targetRow,
+          rowType: BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM,
+          projectName: projName,
+          partNumber: partNo,
+          jobNumber: jobNo,
+          bomSection: secVal,
+          sourcePage: pageVal,
+          revisionDate: revVal,
+          itemNo: itemNo,
+          description: desc,
+          qtyRaw: qtyRaw,
+          quantity: qtyNum,
+          finishedSize: finSize,
+          cadSizeRef: cadRef,
+          material: matVal,
+          condition: condVal,
+          remarks: remVal
+        }, caps)
+      };
+    }
+
+    // Create new technical BOM row with BOM-UP- prefix so sheet loader indexes it cleanly
+    var newKey = buildProposedUploadedBomKey_(jobNo, itemNo || 'NEW', desc);
+    var existingKeyMap = {};
+    if (lastRow > 1) {
+      bomSheet.getRange(2, colMap.stableKey, lastRow - 1, 1).getValues().forEach(function(r) {
+        var ek = outerTrim_(r[0]);
+        if (ek) existingKeyMap[ek] = true;
+      });
+    }
+    var suffix = 1;
+    while (existingKeyMap[newKey]) {
+      newKey = newKey + '-' + suffix++;
+    }
+
+    var newMap = {
+      'Stable Key': newKey,
+      'Row Type': BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM,
+      'Project Name': projName,
+      'Part Number': partNo,
+      'Job Number': jobNo,
+      'Revision / Date': revVal,
+      'BOM Section': secVal,
+      'Source Page': pageVal,
+      'Source Item Number': itemNo,
+      'Description': desc,
+      'Quantity': qtyNum !== null ? qtyNum : '',
+      'Finished Size (As Printed)': finSize,
+      'Split Dimensions (Clear Only)': finSize,
+      'Material': matVal,
+      'Condition': condVal,
+      'Remarks': remVal,
+      'Original OCR Text': 'UPLOADED_BOM:DESIGN_ENTRY',
+      'OCR Review Status': BOM_COSTING_CONFIG.OCR_STATUS.VERIFIED,
+      'Import Timestamp': nowIso,
+      'Finance Unit Rate': '',
+      'Currency': '',
+      'Pricing Basis / UOM': '',
+      'Conversion Factor (UOM per BOM Qty)': '',
+      'Supplier or Quote Reference': '',
+      'Costing Status': qtyNum !== null ? 'UNCOSTED' : 'MISSING_QTY',
+      'Extended Cost': '',
+      'Committed Amount': '',
+      'Actual Spend': '',
+      'Approval Status': 'Pending',
+      'Approved By': '',
+      'Approved Date': '',
+      'Finance Notes': '',
+      'Source Qty (As Printed)': qtyRaw,
+      'Doc Type': 'DESIGN BOM ENTRY',
+      'CAD Ref (Non-Print)': cadRef,
+      'Target Price': '',
+      'Actual Price': ''
+    };
+    var rowOut = headers.map(function(h) {
+      var hn = outerTrim_(h);
+      var v = newMap.hasOwnProperty(hn) ? newMap[hn] : '';
+      return (typeof sanitizeSpreadsheetCell_ === 'function') ? sanitizeSpreadsheetCell_(v) : v;
+    });
+    bomSheet.getRange(lastRow + 1, 1, 1, headers.length).setValues([rowOut]);
+    SpreadsheetApp.flush();
+
+    return {
+      ok: true,
+      message: 'Added technical BOM item "' + (itemNo || desc) + '".',
+      data: sanitizeBomRowForCapabilities_({
+        stableKey: newKey,
+        sheetRowNumber: lastRow + 1,
+        rowType: BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM,
+        projectName: projName,
+        partNumber: partNo,
+        jobNumber: jobNo,
+        bomSection: secVal,
+        sourcePage: pageVal,
+        revisionDate: revVal,
+        itemNo: itemNo,
+        description: desc,
+        qtyRaw: qtyRaw,
+        quantity: qtyNum,
+        finishedSize: finSize,
+        cadSizeRef: cadRef,
+        material: matVal,
+        condition: condVal,
+        remarks: remVal,
+        isUploadedItem: true
+      }, caps)
+    };
+  } catch (err) {
+    Logger.log('BomCostingWorkbook: saveBomTechnicalItemForUser error: ' + err.message);
+    return bomError_('BOM_TECH_SAVE_FAILED', 'Failed to save technical BOM item: ' + err.message);
+  } finally {
+    try { lock.releaseLock(); } catch (eRelT) {}
+  }
+}
+
+/**
+ * Allows authorized Purchase Desk or Finance users to record Actual Price on a BOM item.
+ * Strictly blocks Design users and blocks modifying Target Price or Finance Rate.
+ */
+function saveBomActualPriceForUser(userProfile, payload, options) {
+  options = options || {};
+  var authErr = (typeof enforceAuth === 'function') ? enforceAuth(userProfile) : null;
+  if (authErr) return authErr;
+  var caps = (typeof getBomWorkflowCapabilities === 'function') ? getBomWorkflowCapabilities(userProfile) : null;
+  if (!caps || !caps.canEditActualPrice) {
+    if (typeof emitRbacDeniedEvent_ === 'function') {
+      emitRbacDeniedEvent_('BOM_ACTUAL_PRICE_DENIED', userProfile, 'BOM_ACTUAL_PRICE', '', 'Unauthorized user attempted Actual Price write.', 'WARN');
+    }
+    return bomError_('FORBIDDEN', 'Only Purchase Desk or Finance users can record Actual Price.');
+  }
+  if (!payload || typeof payload !== 'object') {
+    return bomError_('INVALID_INPUT', 'Actual Price payload is required.');
+  }
+  var blockedForPurchase = ['unitRate', 'financeRate', 'targetPrice', 'extendedCost', 'approvalStatus', 'approvedBy', 'approvedDate', 'financeNotes'];
+  for (var bi = 0; bi < blockedForPurchase.length; bi++) {
+    var bKey = blockedForPurchase[bi];
+    if (Object.prototype.hasOwnProperty.call(payload, bKey) && payload[bKey] !== undefined && !caps.isFinance) {
+      return bomError_('FORBIDDEN', 'Cannot modify Costing or Finance Rate field "' + bKey + '" via Actual Price update.');
+    }
+  }
+
+  var stableKey = outerTrim_(payload.stableKey);
+  if (!stableKey) return bomError_('MISSING_STABLE_KEY', 'Stable Key is required.');
+  var actualPriceOut = '';
+  if (payload.actualPrice !== '' && payload.actualPrice !== null && payload.actualPrice !== undefined) {
+    var pAct = Number(payload.actualPrice);
+    if (!isFinite(pAct) || pAct < 0) return bomError_('INVALID_RATE', 'Actual Price must be a non-negative number.');
+    actualPriceOut = Math.round(pAct * 100) / 100;
+  }
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(BOM_COSTING_CONFIG.LOCK_TIMEOUT_MS)) {
+    return bomError_('LOCK_TIMEOUT', 'Another BOM workbook operation is currently in progress. Please retry.');
+  }
+  try {
+    var ss = resolveOrCreateBomSpreadsheet_(options, false);
+    var bomSheet = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS);
+    if (!bomSheet || bomSheet.getLastRow() <= 1 || bomSheet.getLastColumn() <= 0) {
+      return bomError_('WORKBOOK_INCOMPLETE', 'BOM Items sheet is missing or empty.');
+    }
+    ensureBomHeaderColumnsSafe_(bomSheet, ['Actual Price']);
+    var lastRow = bomSheet.getLastRow();
+    var lastCol = bomSheet.getLastColumn();
+    var colMap = getBomItemsColumnIndexMapFromRow_(bomSheet.getRange(1, 1, 1, lastCol).getValues()[0]);
+    if (!colMap.stableKey) return bomError_('MISSING_HEADER', 'Required column "Stable Key" not found.');
+    var keyVals = bomSheet.getRange(2, colMap.stableKey, lastRow - 1, 1).getValues();
+    var matchRow = -1;
+    for (var i = 0; i < keyVals.length; i++) {
+      if (outerTrim_(keyVals[i][0]) === stableKey) { matchRow = i + 2; break; }
+    }
+    if (matchRow === -1) return bomError_('ROW_NOT_FOUND', 'BOM row with Stable Key "' + stableKey + '" was not found.');
+    if (colMap.actualPrice) bomSheet.getRange(matchRow, colMap.actualPrice).setValue(actualPriceOut);
+    SpreadsheetApp.flush();
+    return {
+      ok: true,
+      message: 'Recorded Actual Price for ' + stableKey + '.',
+      data: { stableKey: stableKey, actualPrice: actualPriceOut === '' ? null : actualPriceOut }
+    };
+  } finally {
+    try { lock.releaseLock(); } catch (eRelA) {}
+  }
+}
+
+/**
+ * Field-ownership-enforced costing endpoint:
+ * - Design users: strictly FORBIDDEN.
+ * - Target Price: Costing / Finance only.
+ * - Actual Price: Purchase / Finance only.
+ * - Finance Rate & Finance Approval: Finance / authorized rate editor only.
  */
 function saveBomItemCostingFields(payload, options) {
   options = options || {};
-  var authResult = enforceBomFinanceAccess_(options.sessionToken || (payload && payload.sessionToken));
-  if (!authResult.ok) return authResult;
+  if (typeof resolveCurrentUser !== 'function' || typeof getBomWorkflowCapabilities !== 'function') {
+    return bomError_('AUTH_MODULE_MISSING', 'Server-side authorization module (Auth.gs / Authorization.gs) is required.');
+  }
+  var user = resolveCurrentUser(options.sessionToken || (payload && payload.sessionToken));
+  var authErr = (typeof enforceAuth === 'function') ? enforceAuth(user) : null;
+  if (authErr) return authErr;
+  var caps = getBomWorkflowCapabilities(user);
+  if (caps.isDesign || (!caps.canEditTargetPrice && !caps.canEditFinanceRate && !caps.canEditActualPrice)) {
+    if (typeof emitRbacDeniedEvent_ === 'function') {
+      emitRbacDeniedEvent_('BOM_COSTING_WRITE_DENIED', user, 'BOM_COSTING', '', 'Unauthorized role attempted BOM costing/rate update.', 'HIGH');
+    }
+    return bomError_('FORBIDDEN', 'You do not have permission to edit BOM costing, Target Price, Actual Price, or Finance Rate fields.');
+  }
+  var authResult = { ok: true, user: user };
 
   if (!payload || typeof payload !== 'object') {
     return bomError_('INVALID_INPUT', 'Costing payload is required.');
+  }
+  var hasTargetIn = Object.prototype.hasOwnProperty.call(payload, 'targetPrice') && payload.targetPrice !== undefined;
+  var hasActualIn = Object.prototype.hasOwnProperty.call(payload, 'actualPrice') && payload.actualPrice !== undefined;
+  var hasFinanceRateIn = (
+    (Object.prototype.hasOwnProperty.call(payload, 'unitRate') && payload.unitRate !== undefined) ||
+    (Object.prototype.hasOwnProperty.call(payload, 'financeRate') && payload.financeRate !== undefined) ||
+    (Object.prototype.hasOwnProperty.call(payload, 'currency') && payload.currency !== undefined) ||
+    (Object.prototype.hasOwnProperty.call(payload, 'pricingUom') && payload.pricingUom !== undefined) ||
+    (Object.prototype.hasOwnProperty.call(payload, 'conversionFactor') && payload.conversionFactor !== undefined) ||
+    (Object.prototype.hasOwnProperty.call(payload, 'supplierRef') && payload.supplierRef !== undefined) ||
+    (Object.prototype.hasOwnProperty.call(payload, 'approvalStatus') && payload.approvalStatus !== undefined) ||
+    (Object.prototype.hasOwnProperty.call(payload, 'financeNotes') && payload.financeNotes !== undefined)
+  );
+  if (hasTargetIn && !caps.canEditTargetPrice) {
+    return bomError_('FORBIDDEN', 'Only Costing or Finance users can modify Target Price.');
+  }
+  if (hasActualIn && !caps.canEditActualPrice) {
+    return bomError_('FORBIDDEN', 'Only Purchase or Finance users can modify Actual Price.');
+  }
+  if (hasFinanceRateIn && !caps.canEditFinanceRate) {
+    return bomError_('FORBIDDEN', 'Only Finance or authorized rate editors can modify Finance Rate.');
   }
   var stableKey = outerTrim_(payload.stableKey);
   if (!stableKey) {
@@ -7449,6 +8021,12 @@ function saveBomItemCostingFields(payload, options) {
     var vSheet = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS);
     if (!bomSheet || bomSheet.getLastRow() <= 1 || bomSheet.getLastColumn() <= 0) {
       return bomError_('WORKBOOK_INCOMPLETE', 'BOM Items sheet is missing or empty.');
+    }
+    if (hasTargetIn || hasActualIn) {
+      var missingHdrs = [];
+      if (hasTargetIn) missingHdrs.push('Target Price');
+      if (hasActualIn) missingHdrs.push('Actual Price');
+      ensureBomHeaderColumnsSafe_(bomSheet, missingHdrs);
     }
 
     var lastRow = bomSheet.getLastRow();
@@ -7486,13 +8064,32 @@ function saveBomItemCostingFields(payload, options) {
     // Validate editable Finance fields against workbook types & approved Validation Lists
     var dropdowns = readBomApprovedDropdownOptions_(vSheet);
 
+    var rawUnitRateIn = (payload.financeRate !== undefined && payload.unitRate === undefined) ? payload.financeRate : payload.unitRate;
     var unitRateOut = '';
-    if (payload.unitRate !== '' && payload.unitRate !== null && payload.unitRate !== undefined) {
-      var parsedRate = Number(payload.unitRate);
+    if (rawUnitRateIn !== '' && rawUnitRateIn !== null && rawUnitRateIn !== undefined) {
+      var parsedRate = Number(rawUnitRateIn);
       if (!isFinite(parsedRate) || parsedRate < 0) {
         return bomError_('INVALID_RATE', 'Finance Unit Rate must be a valid non-negative number.');
       }
       unitRateOut = parsedRate;
+    }
+
+    var targetPriceOut = '';
+    if (hasTargetIn && payload.targetPrice !== '' && payload.targetPrice !== null) {
+      var parsedTarget = Number(payload.targetPrice);
+      if (!isFinite(parsedTarget) || parsedTarget < 0) {
+        return bomError_('INVALID_RATE', 'Target Price must be a valid non-negative number.');
+      }
+      targetPriceOut = Math.round(parsedTarget * 100) / 100;
+    }
+
+    var actualPriceOut = '';
+    if (hasActualIn && payload.actualPrice !== '' && payload.actualPrice !== null) {
+      var parsedActual = Number(payload.actualPrice);
+      if (!isFinite(parsedActual) || parsedActual < 0) {
+        return bomError_('INVALID_RATE', 'Actual Price must be a valid non-negative number.');
+      }
+      actualPriceOut = Math.round(parsedActual * 100) / 100;
     }
 
     var convOut = '';
@@ -7548,15 +8145,23 @@ function saveBomItemCostingFields(payload, options) {
       rng.setValue(isText ? asLiteralSheetText_(value) : value);
     }
 
-    setField(colMap.unitRate, unitRateOut, false);
-    setField(colMap.currency, currencyOut, true);
-    setField(colMap.pricingUom, uomOut, true);
-    setField(colMap.conversionFactor, convOut, false);
-    setField(colMap.supplierRef, supplierOut, true);
-    setField(colMap.approvalStatus, approvalOut, true);
-    setField(colMap.approvedBy, approvedByOut, true);
-    setField(colMap.approvedDate, approvedDateOut, true);
-    setField(colMap.financeNotes, notesOut, true);
+    if (hasFinanceRateIn) {
+      setField(colMap.unitRate, unitRateOut, false);
+      setField(colMap.currency, currencyOut, true);
+      setField(colMap.pricingUom, uomOut, true);
+      setField(colMap.conversionFactor, convOut, false);
+      setField(colMap.supplierRef, supplierOut, true);
+      setField(colMap.approvalStatus, approvalOut, true);
+      setField(colMap.approvedBy, approvedByOut, true);
+      setField(colMap.approvedDate, approvedDateOut, true);
+      setField(colMap.financeNotes, notesOut, true);
+    }
+    if (hasTargetIn && colMap.targetPrice) {
+      setField(colMap.targetPrice, targetPriceOut, false);
+    }
+    if (hasActualIn && colMap.actualPrice) {
+      setField(colMap.actualPrice, actualPriceOut, false);
+    }
 
     // Ensure Costing Status & Extended Cost formulas exist on target row without ever replacing formulas with static values
     if (colMap.costingStatus) {
@@ -7583,15 +8188,24 @@ function saveBomItemCostingFields(payload, options) {
     SpreadsheetApp.flush();
 
     var refreshedRow = bomSheet.getRange(targetRow, 1, 1, lastCol).getValues()[0];
+    var sheetUnitRate = colMap.unitRate ? refreshedRow[colMap.unitRate - 1] : '';
+    var effectiveUnitRate = hasFinanceRateIn
+      ? (unitRateOut === '' ? null : unitRateOut)
+      : ((sheetUnitRate !== '' && sheetUnitRate !== null && !isNaN(Number(sheetUnitRate))) ? Number(sheetUnitRate) : null);
+    var effectiveUom = hasFinanceRateIn ? uomOut : (colMap.pricingUom ? outerTrim_(refreshedRow[colMap.pricingUom - 1]) : '');
+    var sheetConv = colMap.conversionFactor ? refreshedRow[colMap.conversionFactor - 1] : '';
+    var effectiveConv = hasFinanceRateIn
+      ? (convOut === '' ? null : convOut)
+      : ((sheetConv !== '' && sheetConv !== null && !isNaN(Number(sheetConv))) ? Number(sheetConv) : null);
     var computedCost = evaluateBomRowCostingByWorkbookRules_({
       rowType: rowType,
       itemNo: colMap.itemNo ? refreshedRow[colMap.itemNo - 1] : '',
       description: colMap.description ? refreshedRow[colMap.description - 1] : '',
       quantity: colMap.quantity ? refreshedRow[colMap.quantity - 1] : '',
       ocrStatus: colMap.ocrStatus ? refreshedRow[colMap.ocrStatus - 1] : '',
-      unitRate: unitRateOut === '' ? null : unitRateOut,
-      pricingUom: uomOut,
-      conversionFactor: convOut === '' ? null : convOut
+      unitRate: effectiveUnitRate,
+      pricingUom: effectiveUom,
+      conversionFactor: effectiveConv
     });
 
     var sheetCostStatus = colMap.costingStatus ? outerTrim_(refreshedRow[colMap.costingStatus - 1]) : '';
@@ -7601,24 +8215,34 @@ function saveBomItemCostingFields(payload, options) {
     var finalCostStatus = computedCost.costingStatus || sheetCostStatus;
     var finalExtVal = computedCost.extendedCost !== null ? computedCost.extendedCost : (sheetExtVal !== null ? Math.round(sheetExtVal * 100) / 100 : null);
 
+    var outSaved = {
+      stableKey: stableKey,
+      sheetRowNumber: targetRow,
+      costingStatus: finalCostStatus,
+      extendedCost: caps.canViewFinanceRate ? finalExtVal : undefined
+    };
+    if (caps.canViewFinanceRate) {
+      outSaved.unitRate = hasFinanceRateIn ? (unitRateOut === '' ? null : unitRateOut) : (colMap.unitRate && refreshedRow[colMap.unitRate - 1] !== '' ? Number(refreshedRow[colMap.unitRate - 1]) : null);
+      outSaved.currency = currencyOut;
+      outSaved.pricingUom = uomOut;
+      outSaved.conversionFactor = convOut === '' ? null : convOut;
+      outSaved.supplierRef = supplierOut;
+      outSaved.approvalStatus = approvalOut;
+      outSaved.approvedBy = approvedByOut;
+      outSaved.approvedDate = approvedDateOut;
+      outSaved.financeNotes = notesOut;
+    }
+    if (caps.canViewTargetPrice) {
+      outSaved.targetPrice = hasTargetIn ? (targetPriceOut === '' ? null : targetPriceOut) : (colMap.targetPrice && refreshedRow[colMap.targetPrice - 1] !== '' ? Number(refreshedRow[colMap.targetPrice - 1]) : null);
+    }
+    if (caps.canViewActualPrice) {
+      outSaved.actualPrice = hasActualIn ? (actualPriceOut === '' ? null : actualPriceOut) : (colMap.actualPrice && refreshedRow[colMap.actualPrice - 1] !== '' ? Number(refreshedRow[colMap.actualPrice - 1]) : null);
+    }
+
     return {
       ok: true,
-      message: 'Saved Finance costing fields for "' + (colMap.itemNo ? outerTrim_(refreshedRow[colMap.itemNo - 1]) : stableKey) + '".',
-      data: {
-        stableKey: stableKey,
-        sheetRowNumber: targetRow,
-        unitRate: unitRateOut === '' ? null : unitRateOut,
-        currency: currencyOut,
-        pricingUom: uomOut,
-        conversionFactor: convOut === '' ? null : convOut,
-        supplierRef: supplierOut,
-        approvalStatus: approvalOut,
-        approvedBy: approvedByOut,
-        approvedDate: approvedDateOut,
-        financeNotes: notesOut,
-        costingStatus: finalCostStatus,
-        extendedCost: finalExtVal
-      }
+      message: 'Saved BOM costing / price fields for "' + (colMap.itemNo ? outerTrim_(refreshedRow[colMap.itemNo - 1]) : stableKey) + '".',
+      data: outSaved
     };
   } catch (err) {
     Logger.log('BomCostingWorkbook: saveBomItemCostingFields error: ' + err.message);
@@ -7833,7 +8457,9 @@ function saveExplicitBomJobProjectMapping(jobNumber, projectId, note, options) {
 var BOM_3283_EXTENDED_HEADERS = BOM_ITEM_HEADERS.concat([
   'Source Qty (As Printed)',
   'Doc Type',
-  'CAD Ref (Non-Print)'
+  'CAD Ref (Non-Print)',
+  'Target Price',
+  'Actual Price'
 ]);
 
 function copySheetToTimestampedBackup_(ss, sourceSheet, backupPrefix) {
@@ -7955,7 +8581,9 @@ function seed3283BomIntoSheet_(ss, bomSheet, vSheet, fSheet, logSheet, options) 
       'Finance Notes': financeNotes,
       'Source Qty (As Printed)': src.qtyRaw || '',
       'Doc Type': src.docType || '',
-      'CAD Ref (Non-Print)': src.cadSizeRef || ''
+      'CAD Ref (Non-Print)': src.cadSizeRef || '',
+      'Target Price': (saved && saved.targetPrice !== null && saved.targetPrice !== undefined) ? saved.targetPrice : '',
+      'Actual Price': (saved && saved.actualPrice !== null && saved.actualPrice !== undefined) ? saved.actualPrice : ''
     };
     matrixRows.push(BOM_3283_EXTENDED_HEADERS.map(function(hdr) {
       var v = byHeader.hasOwnProperty(hdr) ? byHeader[hdr] : '';
@@ -8013,7 +8641,9 @@ function seed3283BomIntoSheet_(ss, bomSheet, vSheet, fSheet, logSheet, options) 
       'Finance Notes': up.financeNotes || '',
       'Source Qty (As Printed)': up.qtyRaw || '',
       'Doc Type': up.docType || 'UPLOADED BOM',
-      'CAD Ref (Non-Print)': up.cadSizeRef || ''
+      'CAD Ref (Non-Print)': up.cadSizeRef || '',
+      'Target Price': (up.targetPrice !== null && up.targetPrice !== undefined) ? up.targetPrice : '',
+      'Actual Price': (up.actualPrice !== null && up.actualPrice !== undefined) ? up.actualPrice : ''
     };
     matrixRows.push(BOM_3283_EXTENDED_HEADERS.map(function(hdr) {
       var v = upMap.hasOwnProperty(hdr) ? upMap[hdr] : '';
@@ -8520,11 +9150,39 @@ function buildExistingBomLookupForImport_() {
   return { byKey: byKey, bySig: bySig, byNoDescSig: byNoDescSig };
 }
 
+function isConfidentialPriceHeaderName_(hdr) {
+  var s = outerTrim_(hdr).toLowerCase();
+  if (!s) return false;
+  return /\b(target[\s_]?price|target[\s_]?cost|actual[\s_]?price|actual[\s_]?rate|actual[\s_]?spend|finance[\s_]?(unit[\s_]?)?rate|unit[\s_]?(rate|price)|extended[\s_]?cost|committed[\s_]?amount|pricing[\s_]?uom|conversion[\s_]?factor|supplier[\s_]?ref|costing[\s_]?status|finance[\s_]?notes|price|rate|cost)\b/i.test(s);
+}
+
 function previewBomImportForUser(userProfile, payload) {
-  var authErr = (typeof enforceDivisionAccess === 'function') ? enforceDivisionAccess(userProfile, 'FINANCE') : null;
+  var authErr = (typeof enforceAuth === 'function') ? enforceAuth(userProfile) : null;
   if (authErr) return authErr;
+  var caps = (typeof getBomWorkflowCapabilities === 'function') ? getBomWorkflowCapabilities(userProfile) : null;
+  if (!caps || !caps.canImportTechnicalBom) {
+    if (typeof emitRbacDeniedEvent_ === 'function') {
+      emitRbacDeniedEvent_('BOM_IMPORT_DENIED', userProfile, 'BOM_IMPORT', '', 'Unauthorized role attempted BOM upload preview.', 'WARN');
+    }
+    return bomError_('FORBIDDEN', 'Only Design (R&D) or authorized Finance users can upload or preview technical BOM files.');
+  }
 
   payload = payload || {};
+  if (!caps.canImportPricingData && payload.includePricingData === true) {
+    return bomError_('FORBIDDEN', 'Design users cannot import Target Price, Actual Price, or Finance Rate data.');
+  }
+  if (!caps.canImportPricingData && payload.columnMapping && typeof payload.columnMapping === 'object') {
+    var mapVals = Object.keys(payload.columnMapping).map(function(k) { return outerTrim_(payload.columnMapping[k]); });
+    for (var mi = 0; mi < mapVals.length; mi++) {
+      var mv = mapVals[mi];
+      if (mv && BOM_IMPORT_ALLOWED_TARGETS.indexOf(mv) === -1) {
+        if (typeof emitRbacDeniedEvent_ === 'function') {
+          emitRbacDeniedEvent_('BOM_PRICE_IMPORT_DENIED', userProfile, 'BOM_IMPORT', mv, 'Design user attempted confidential price column mapping "' + mv + '".', 'HIGH');
+        }
+        return bomError_('FORBIDDEN', 'Column target "' + mv + '" is confidential pricing/rate data and cannot be mapped by Design users.');
+      }
+    }
+  }
   var fileName = outerTrim_(payload.fileName);
   var mimeType = outerTrim_(payload.mimeType).toLowerCase();
   var fileKind = outerTrim_(payload.fileKind).toUpperCase();
@@ -8604,10 +9262,32 @@ function previewBomImportForUser(userProfile, payload) {
   } else {
     var hdrRow = Array.isArray(matrix[0]) ? matrix[0] : [];
     headers = hdrRow.map(function(h) { return outerTrim_(h); });
+    if (!caps.canImportPricingData && Array.isArray(headers)) {
+      var redactedColIndices = [];
+      for (var hci = 0; hci < headers.length; hci++) {
+        if (isConfidentialPriceHeaderName_(headers[hci])) {
+          redactedColIndices.push(hci);
+        }
+      }
+      if (redactedColIndices.length > 0) {
+        matrix = matrix.map(function(rowArr, rIdx) {
+          if (!Array.isArray(rowArr)) return rowArr;
+          var copy = rowArr.slice();
+          redactedColIndices.forEach(function(ci) {
+            copy[ci] = (rIdx === 0) ? (headers[ci] + ' [Redacted]') : '';
+          });
+          return copy;
+        });
+        headers = matrix[0].map(function(h) { return outerTrim_(h); });
+      }
+    }
     var suggested = suggestBomImportColumnMapping_(headers);
     var customMap = payload.columnMapping || null;
     for (var ci = 0; ci < headers.length; ci++) {
       var reqT = (customMap && customMap.hasOwnProperty(ci)) ? outerTrim_(customMap[ci]) : suggested[ci];
+      if (!caps.canImportPricingData && isConfidentialPriceHeaderName_(headers[ci])) {
+        reqT = '';
+      }
       activeMap[ci] = BOM_IMPORT_ALLOWED_TARGETS.indexOf(reqT) !== -1 ? reqT : '';
     }
     var mappedDesc = Object.keys(activeMap).some(function(k) { return activeMap[k] === 'description'; });
@@ -8771,10 +9451,20 @@ function previewBomImportForUser(userProfile, payload) {
 }
 
 function confirmBomImportForUser(userProfile, payload) {
-  var authErr = (typeof enforceDivisionAccess === 'function') ? enforceDivisionAccess(userProfile, 'FINANCE') : null;
+  var authErr = (typeof enforceAuth === 'function') ? enforceAuth(userProfile) : null;
   if (authErr) return authErr;
+  var caps = (typeof getBomWorkflowCapabilities === 'function') ? getBomWorkflowCapabilities(userProfile) : null;
+  if (!caps || !caps.canImportTechnicalBom) {
+    if (typeof emitRbacDeniedEvent_ === 'function') {
+      emitRbacDeniedEvent_('BOM_IMPORT_DENIED', userProfile, 'BOM_IMPORT', '', 'Unauthorized role attempted BOM import confirmation.', 'WARN');
+    }
+    return bomError_('FORBIDDEN', 'Only Design (R&D) or authorized Finance users can confirm technical BOM imports.');
+  }
 
   payload = payload || {};
+  if (!caps.canImportPricingData && payload.includePricingData === true) {
+    return bomError_('FORBIDDEN', 'Design users cannot import confidential Target Price, Actual Price, or Finance Rate values.');
+  }
   if (payload.confirmImport !== true) {
     return bomError_('CONFIRMATION_REQUIRED', 'Preview confirmation is required before importing BOM rows.');
   }
@@ -8785,6 +9475,18 @@ function confirmBomImportForUser(userProfile, payload) {
   var incoming = Array.isArray(payload.rows) ? payload.rows : [];
   if (incoming.length === 0) {
     return bomError_('INVALID_INPUT', 'No preview BOM rows were submitted for import.');
+  }
+  if (!caps.canImportPricingData) {
+    for (var piCheck = 0; piCheck < incoming.length; piCheck++) {
+      var pEntry = incoming[piCheck] || {};
+      var pRec = pEntry.mappedRecord || pEntry;
+      if (payloadHasAnyBomConfidentialField_(pEntry) || payloadHasAnyBomConfidentialField_(pRec)) {
+        if (typeof emitRbacDeniedEvent_ === 'function') {
+          emitRbacDeniedEvent_('BOM_PRICE_IMPORT_DENIED', userProfile, 'BOM_IMPORT', '', 'Design user attempted to submit confidential price/rate values during BOM import.', 'HIGH');
+        }
+        return bomError_('FORBIDDEN', 'Design users cannot import Target Price, Actual Price, Finance Rate, or Finance approval fields.');
+      }
+    }
   }
 
   var duplicateMode = outerTrim_(payload.duplicateMode) === 'UPDATE_SOURCE_KEEP_COSTING'
@@ -8808,7 +9510,9 @@ function confirmBomImportForUser(userProfile, payload) {
 
     var backupSheetName = copySheetToTimestampedBackup_(ss, bomSheet, 'BOM_Items_Backup');
     var priorIndex = readLegacyOrSavedBomSheetIndexSafe_(bomSheet);
-    if (priorIndex.stats.existing3283MatchCount === 0 && typeof getBom3283ReferenceDataset_ === 'function') {
+    if (bomSheet.getLastRow() === 0 || bomSheet.getLastColumn() === 0) {
+      bomSheet.getRange(1, 1, 1, BOM_3283_EXTENDED_HEADERS.length).setValues([BOM_3283_EXTENDED_HEADERS]);
+    } else if (caps.isFinance && priorIndex.stats.existing3283MatchCount === 0 && typeof getBom3283ReferenceDataset_ === 'function') {
       seed3283BomIntoSheet_(ss, bomSheet, validationLists, financeSummary, null, {
         priorIndex: priorIndex,
         actorEmail: userProfile && userProfile.email
@@ -8976,7 +9680,9 @@ function confirmBomImportForUser(userProfile, payload) {
         'Finance Notes': '',
         'Source Qty (As Printed)': qtyRaw,
         'Doc Type': outerTrim_(rec.docType) || 'UPLOADED BOM',
-        'CAD Ref (Non-Print)': cadVal
+        'CAD Ref (Non-Print)': cadVal,
+        'Target Price': '',
+        'Actual Price': ''
       };
       var rowOut = new Array(headers.length);
       for (var hc = 0; hc < headers.length; hc++) {
@@ -9053,4 +9759,119 @@ function confirmBomImportForUser(userProfile, payload) {
   } finally {
     try { lock.releaseLock(); } catch (eRelImp) {}
   }
+}
+
+function escapeBomCsvCell_(val) {
+  var s = String(val === null || val === undefined ? '' : val);
+  if (typeof sanitizeSpreadsheetCell_ === 'function') {
+    s = String(sanitizeSpreadsheetCell_(s));
+  } else if (/^[\s]*[=+\-@\t\r]/.test(s)) {
+    s = "'" + s;
+  }
+  if (s.indexOf('"') !== -1 || s.indexOf(',') !== -1 || s.indexOf('\n') !== -1 || s.indexOf('\r') !== -1) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
+}
+
+/**
+ * Role-sanitized BOM CSV export:
+ * - Design users export ONLY technical BOM columns and are blocked if requesting pricing.
+ * - Finance / authorized costing / rate users can export full costing & price columns.
+ */
+function buildBomCsvForUser(userProfile, options) {
+  options = options || {};
+  var authErr = (typeof enforceAuth === 'function') ? enforceAuth(userProfile) : null;
+  if (authErr) return authErr;
+  var caps = (typeof getBomWorkflowCapabilities === 'function') ? getBomWorkflowCapabilities(userProfile) : null;
+  if (!caps || !caps.canExportTechnicalBom) {
+    return bomError_('FORBIDDEN', 'Only Design (R&D) or authorized Finance users can export BOM CSV.');
+  }
+
+  var reqMode = outerTrim_(options.mode).toUpperCase();
+  var reqPricing = Boolean(options.includePricing === true || reqMode === 'FINANCE_INTERNAL');
+  if (reqPricing && !caps.canExportPricingData) {
+    if (typeof emitRbacDeniedEvent_ === 'function') {
+      emitRbacDeniedEvent_('BOM_PRICE_EXPORT_DENIED', userProfile, 'BOM_EXPORT', reqMode || 'PRICING',
+        'Blocked attempt by non-Finance / Design user to export confidential BOM pricing columns.', 'HIGH');
+    }
+    return bomError_('FORBIDDEN', 'Design users cannot export confidential Target Price, Actual Price, or Finance Rate data.');
+  }
+
+  var wsRes = getBomCostingWorkspaceData({
+    sessionToken: options.sessionToken,
+    userProfile: userProfile
+  });
+  if (!wsRes || !wsRes.ok || !wsRes.data) return wsRes;
+
+  var includePricingCols = Boolean(caps.canExportPricingData && (options.includePricing !== false && reqMode !== 'TECHNICAL_ONLY'));
+  var items = (wsRes.data.rows || []).filter(function(r) {
+    return r && r.rowType !== BOM_COSTING_CONFIG.ROW_TYPE.SECTION_HEADING;
+  });
+
+  var hdrs = [
+    'Stable Key', 'Job Number', 'Part Number', 'BOM Section', 'Source Page',
+    'P NO.', 'Description', 'QTY (As Printed)', 'Numeric Qty',
+    'Finished Size', 'Material', 'Condition', 'Remarks', 'Revision / Date', 'Linked PO Numbers'
+  ];
+  if (includePricingCols) {
+    if (caps.canViewTargetPrice) hdrs.push('Target Price (Costing)');
+    if (caps.canViewActualPrice) hdrs.push('Actual Price (Purchase)', 'Committed Amount', 'Actual Spend');
+    if (caps.canViewFinanceRate) hdrs.push('Finance Unit Rate', 'Currency', 'Pricing UOM', 'Extended Cost (Calc)', 'Costing Status', 'Approval Status');
+  }
+
+  var lines = [hdrs.map(escapeBomCsvCell_).join(',')];
+  items.forEach(function(r) {
+    var row = [
+      r.stableKey || '',
+      r.jobNumber || '',
+      r.partNumber || '',
+      r.bomSection || '',
+      r.sourcePage || '',
+      r.itemNo || '',
+      r.description || '',
+      r.qtyRaw || '',
+      (r.quantity !== null && r.quantity !== undefined) ? r.quantity : '',
+      r.finishedSize || '',
+      r.material || '',
+      r.condition || '',
+      r.remarks || '',
+      r.revisionDate || '',
+      Array.isArray(r.linkedPoNumbers) ? r.linkedPoNumbers.join('; ') : ''
+    ];
+    if (includePricingCols) {
+      if (caps.canViewTargetPrice) row.push(r.targetPrice !== null && r.targetPrice !== undefined ? r.targetPrice : '');
+      if (caps.canViewActualPrice) {
+        row.push(
+          r.actualPrice !== null && r.actualPrice !== undefined ? r.actualPrice : '',
+          r.committedAmount !== null && r.committedAmount !== undefined ? r.committedAmount : '',
+          r.actualSpend !== null && r.actualSpend !== undefined ? r.actualSpend : ''
+        );
+      }
+      if (caps.canViewFinanceRate) {
+        row.push(
+          r.unitRate !== null && r.unitRate !== undefined ? r.unitRate : '',
+          r.currency || '',
+          r.pricingUom || '',
+          r.extendedCost !== null && r.extendedCost !== undefined ? r.extendedCost : '',
+          r.costingStatus || '',
+          r.approvalStatus || ''
+        );
+      }
+    }
+    lines.push(row.map(escapeBomCsvCell_).join(','));
+  });
+
+  var stamp = (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.formatDate === 'function')
+    ? Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyyMMdd_HHmm')
+    : String(new Date().getTime());
+  return {
+    ok: true,
+    data: {
+      exportScope: includePricingCols ? 'FINANCE_PRICING' : 'TECHNICAL_ONLY',
+      filename: 'ktpl_bom_' + (includePricingCols ? 'costing_' : 'technical_') + stamp + '.csv',
+      rowCount: items.length,
+      csvText: '\uFEFF' + lines.join('\r\n')
+    }
+  };
 }
