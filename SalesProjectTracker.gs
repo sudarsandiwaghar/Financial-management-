@@ -14,7 +14,7 @@ var SALES_PROJECT_TRACKER_SHEET_NAME = 'SMCR_6_Sales Project Tracker';
 
 var SALES_PROJECT_TRACKER_HEADERS = [
   'Customer Name',
-  'Tool Number',
+  'Mold Number',
   'Project Name / Description',
   'Quantity',
   'Mould Cost',
@@ -670,10 +670,13 @@ function normalizeSalesTrackerRow_(raw, idx) {
   var finInvSt = String(raw.financeInvoiceStatus || 'Not Invoiced').trim();
   if (SALES_TRACKER_FINANCE_INVOICE_STATUS_OPTIONS.indexOf(finInvSt) === -1) finInvSt = 'Not Invoiced';
 
+  var toolNo = String(raw.toolNumber || raw.mouldNumber || raw.moldNumber || '').trim();
+  var mouldNo = String(raw.mouldNumber || raw.moldNumber || toolNo || '').trim();
   return {
     trackerId: String(raw.trackerId || ('SPT-' + (idx + 1))).trim(),
     customerName: String(raw.customerName || '').trim(),
-    toolNumber: String(raw.toolNumber || '').trim(),
+    toolNumber: toolNo,
+    mouldNumber: mouldNo,
     projectName: String(raw.projectName || '').trim(),
     quantity: quantity,
     mouldCost: mouldCost,
@@ -774,10 +777,12 @@ function readSalesTrackerFromWorksheetOnly_() {
     };
     var hasRemarkCol = idxOf('Remark') !== -1;
     var hasPeriodCol = idxOf('Period') !== -1;
+    var sheetMoldNo = idxOf('Mold Number') !== -1 ? getVal('Mold Number', -1) : (idxOf('Mould Number') !== -1 ? getVal('Mould Number', -1) : getVal('Tool Number', 1));
     out.push(normalizeSalesTrackerRow_({
       trackerId: 'SPT-ROW-' + (r + 2),
       customerName: getVal('Customer Name', 0),
-      toolNumber: getVal('Tool Number', 1),
+      toolNumber: sheetMoldNo,
+      mouldNumber: sheetMoldNo,
       projectName: getVal('Project Name / Description', 2),
       quantity: getVal('Quantity', 3),
       mouldCost: getVal('Mould Cost', 4),
@@ -1039,16 +1044,19 @@ function getSalesProjectTrackerForUser(userProfile) {
 function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowIso) {
   payload = payload || {};
   var customerName = String(payload.customerName || '').trim();
-  var toolNumber = String(payload.toolNumber || '').trim();
+  var mouldNumber = String(payload.mouldNumber || payload.moldNumber || payload.toolNumber || '').trim();
+  var toolNumber = String(payload.toolNumber || mouldNumber || '').trim();
+  if (!toolNumber && mouldNumber) toolNumber = mouldNumber;
+  if (!mouldNumber && toolNumber) mouldNumber = toolNumber;
   var projectName = String(payload.projectName || '').trim();
 
   if (!customerName) return { ok: false, error: errorResponse('INVALID_INPUT', 'Customer Name is required.') };
-  if (!toolNumber) return { ok: false, error: errorResponse('INVALID_INPUT', 'Tool Number is required.') };
+  if (!mouldNumber) return { ok: false, error: errorResponse('INVALID_INPUT', 'Mold Number is required.') };
   if (!projectName) return { ok: false, error: errorResponse('INVALID_INPUT', 'Project Name / Description is required.') };
   if (typeof validateFreeTextFields_ === 'function') {
     var sptTxtErr = validateFreeTextFields_([
       [customerName, 'Customer Name', 200, false],
-      [toolNumber, 'Tool Number', 80, false],
+      [mouldNumber, 'Mold Number', 80, false],
       [projectName, 'Project Name / Description', 200, false],
       [payload.remark, 'Remark', 200, false]
     ]);
@@ -1223,6 +1231,7 @@ function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowI
       trackerId: existingRow ? existingRow.trackerId : ('SPT-' + new Date().getTime() + '-' + Math.floor(Math.random() * 10000)),
       customerName: customerName,
       toolNumber: toolNumber,
+      mouldNumber: mouldNumber,
       projectName: projectName,
       quantity: quantity,
       mouldCost: mouldCost,
@@ -1280,6 +1289,7 @@ function compactSalesTrackerRowForProp_(r) {
     trackerId: r.trackerId,
     customerName: r.customerName,
     toolNumber: r.toolNumber,
+    mouldNumber: r.mouldNumber || r.toolNumber,
     projectName: r.projectName,
     quantity: r.quantity,
     mouldCost: r.mouldCost,
@@ -1418,6 +1428,7 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
         var masterChanged = (
           String(built.row.customerName || '') !== String(prevRow.customerName || '') ||
           String(built.row.toolNumber || '') !== String(prevRow.toolNumber || '') ||
+          String(built.row.mouldNumber || built.row.toolNumber || '') !== String(prevRow.mouldNumber || prevRow.toolNumber || '') ||
           String(built.row.projectName || '') !== String(prevRow.projectName || '') ||
           Number(built.row.quantity || 1) !== Number(prevRow.quantity || 1) ||
           Math.abs((built.row.mouldCost || 0) - (prevRow.mouldCost || 0)) > 0.01
@@ -1428,7 +1439,7 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
               'Blocked non-Sales attempt to alter Customer/Tool/Project/Mold Cost on ' + prevRow.toolNumber + '.', 'HIGH');
           }
           return errorResponse('FORBIDDEN',
-            'Only Sales/BD or Admin can modify Customer Name, Tool Number, Project Name, Quantity, or Mold Cost.');
+            'Only Sales/BD or Admin can modify Customer Name, Mold Number, Project Name, Quantity, or Mold Cost.');
         }
       }
       if (prevRow.mouldCostLocked && Math.abs((built.row.mouldCost || 0) - (prevRow.mouldCost || 0)) > 0.01 && !caps.canOverrideProtectedLocks) {
@@ -1469,10 +1480,10 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
       var normTool = String(built.row.toolNumber || '').toLowerCase().trim();
       var normProj = String(built.row.projectName || '').toLowerCase().trim();
       for (var di = 0; di < rows.length; di++) {
-        if (String(rows[di].toolNumber || '').toLowerCase().trim() === normTool &&
+        if (String(rows[di].mouldNumber || rows[di].toolNumber || '').toLowerCase().trim() === normTool &&
             String(rows[di].projectName || '').toLowerCase().trim() === normProj) {
           return errorResponse('DUPLICATE_TRACKER_ROW',
-            'Sales Project Tracker row "' + rows[di].trackerId + '" already exists for Tool "' + built.row.toolNumber + '" and Project "' + built.row.projectName + '".');
+            'Sales Project Tracker row "' + rows[di].trackerId + '" already exists for Mold "' + (built.row.mouldNumber || built.row.toolNumber) + '" and Project "' + built.row.projectName + '".');
         }
       }
     }
@@ -1600,7 +1611,7 @@ function updateSalesProjectTrackerMilestoneForUser(userProfile, payload) {
         actorRole: userProfile.role,
         targetEntity: 'SALES_MILESTONE',
         resourceId: rows[idx].toolNumber || trackerId,
-        summary: 'Updated milestone/trial status on Tool ' + rows[idx].toolNumber + ': ' + rows[idx].trialStatus + ' (' + rows[idx].eligibleStage + ').'
+        summary: 'Updated milestone/trial status on Mold ' + (rows[idx].mouldNumber || rows[idx].toolNumber) + ': ' + rows[idx].trialStatus + ' (' + rows[idx].eligibleStage + ').'
       });
     }
     return {
@@ -1609,7 +1620,7 @@ function updateSalesProjectTrackerMilestoneForUser(userProfile, payload) {
         row: sanitizeSalesTrackerRowForCapabilities_(rows[idx], caps),
         rows: rows.map(function(r) { return sanitizeSalesTrackerRowForCapabilities_(r, caps); })
       },
-      message: 'Updated operational milestone for Tool ' + rows[idx].toolNumber + ' -> Payment Eligibility: ' + rows[idx].eligibleStage + '.'
+      message: 'Updated operational milestone for Mold ' + (rows[idx].mouldNumber || rows[idx].toolNumber) + ' -> Payment Eligibility: ' + rows[idx].eligibleStage + '.'
     };
   } finally {
     try { lock.releaseLock(); } catch (eRel) {}
@@ -1678,7 +1689,7 @@ function updateSalesTrackerFinanceHandoverForUser(userProfile, payload) {
     return {
       ok: true,
       data: { row: rows[idx], rows: rows },
-      message: 'Saved Finance handover & GST details for Tool ' + rows[idx].toolNumber + '.'
+      message: 'Saved Finance handover & GST details for Mold ' + (rows[idx].mouldNumber || rows[idx].toolNumber) + '.'
     };
   } finally {
     try { lock.releaseLock(); } catch (eRel) {}
@@ -1803,6 +1814,7 @@ function syncApprovedMilestonesFromWorkbookForUser(userProfile, options) {
 var SALES_TRACKER_IMPORT_ALLOWED_TARGETS = [
   'customerName',
   'toolNumber',
+  'mouldNumber',
   'projectName',
   'quantity',
   'mouldCost',
@@ -1827,7 +1839,7 @@ function suggestSalesTrackerImportMapping_(headers) {
     var norm = h.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     var target = '';
     if (/^(customer|customer name|client|oem)$/.test(norm)) target = 'customerName';
-    else if (/^(tool no|tool number|tool|mould no|mould number)$/.test(norm)) target = 'toolNumber';
+    else if (/^(tool no|tool number|tool|mould no|mold no|mould number|mold number)$/.test(norm)) target = 'mouldNumber';
     else if (/^(project name|project name description|project description|description|part name|tooling)$/.test(norm) || (norm.indexOf('project') !== -1 && norm.indexOf('name') !== -1)) target = 'projectName';
     else if (/^(qty|quantity)$/.test(norm)) target = 'quantity';
     else if (/^(mould cost|mold cost|cost|total cost)$/.test(norm)) target = 'mouldCost';
@@ -1889,9 +1901,15 @@ function normalizeSalesTrackerImportedRecord_(rawObj, defaultDateIso) {
     period: rawObj.period
   }, defaultDateIso);
 
+  var impToolNo = String(rawObj.toolNumber || '').trim();
+  var impMouldNo = String(rawObj.mouldNumber || rawObj.moldNumber || '').trim();
+  if (!impToolNo && impMouldNo) impToolNo = impMouldNo;
+  if (!impMouldNo && impToolNo) impMouldNo = impToolNo;
+
   return {
     customerName: String(rawObj.customerName || '').trim(),
-    toolNumber: String(rawObj.toolNumber || '').trim(),
+    toolNumber: impToolNo,
+    mouldNumber: impMouldNo,
     projectName: String(rawObj.projectName || '').trim(),
     quantity: (isFinite(qtyRaw) && qtyRaw > 0) ? qtyRaw : (rawObj.quantity === undefined || rawObj.quantity === '' ? 1 : rawObj.quantity),
     mouldCost: mouldCost,
@@ -1920,7 +1938,7 @@ function validateSalesTrackerImportRow_(mapped, existingRows, batchTools) {
   var errors = [];
   var warnings = [];
   if (!mapped.customerName) errors.push('Customer Name is required.');
-  if (!mapped.toolNumber) errors.push('Tool Number is required.');
+  if (!mapped.mouldNumber && !mapped.toolNumber) errors.push('Mold Number is required.');
   if (!mapped.projectName) errors.push('Project Name / Description is required.');
 
   var q = parseSalesTrackerNumber_(mapped.quantity);
@@ -1957,15 +1975,15 @@ function validateSalesTrackerImportRow_(mapped, existingRows, batchTools) {
     errors.push('Invalid Current Status.');
   }
 
-  var tKey = String(mapped.toolNumber || '').toLowerCase().trim();
+  var tKey = String(mapped.mouldNumber || mapped.toolNumber || '').toLowerCase().trim();
   var dupMatch = null;
   if (tKey) {
-    if (batchTools[tKey]) warnings.push('Duplicate Tool Number within upload batch.');
+    if (batchTools[tKey]) warnings.push('Duplicate Mold Number within upload batch.');
     batchTools[tKey] = true;
     for (var i = 0; i < existingRows.length; i++) {
-      if (String(existingRows[i].toolNumber || '').toLowerCase().trim() === tKey) {
+      if (String(existingRows[i].mouldNumber || existingRows[i].toolNumber || '').toLowerCase().trim() === tKey) {
         dupMatch = existingRows[i];
-        warnings.push('Tool ' + mapped.toolNumber + ' already exists (will update if kept checked).');
+        warnings.push('Mold ' + (mapped.mouldNumber || mapped.toolNumber) + ' already exists (will update if kept checked).');
         break;
       }
     }
@@ -2250,11 +2268,11 @@ function confirmSalesTrackerImportForUser(userProfile, payload) {
       if (matchIdx !== -1) {
         rows[matchIdx] = built.row;
         updatedCount++;
-        results.push({ rowNumber: rowNum, status: 'UPDATED', toolNumber: built.row.toolNumber });
+        results.push({ rowNumber: rowNum, status: 'UPDATED', toolNumber: built.row.toolNumber, mouldNumber: built.row.mouldNumber });
       } else {
         rows.push(built.row);
         importedCount++;
-        results.push({ rowNumber: rowNum, status: 'IMPORTED', toolNumber: built.row.toolNumber });
+        results.push({ rowNumber: rowNum, status: 'IMPORTED', toolNumber: built.row.toolNumber, mouldNumber: built.row.mouldNumber });
       }
     }
 

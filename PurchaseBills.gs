@@ -1780,7 +1780,8 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     var recCust = purchaseTrim_(rec.customerName) || (projRef ? projRef.customer : '');
     if (!poMap[norm]) {
       var isKtplPo = rec.sourceType === 'KTPL_PO';
-      var billedToDate = isKtplPo ? (billedBaseByPoNorm[norm] || 0) : (billedByPoNorm[norm] || 0);
+      var compareBaseBeforeGst = isKtplPo || rec.sourceType === 'SCPS_3' || rec.sourceType === 'PR_PO';
+      var billedToDate = compareBaseBeforeGst ? (billedBaseByPoNorm[norm] || 0) : (billedByPoNorm[norm] || 0);
       var approvedVar = approvedVarByPoNorm[norm] || 0;
       var poAmt = purchaseRound2_(Math.max(0, Number(rec.poAmount) || 0));
       poMap[norm] = {
@@ -1903,8 +1904,9 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         upsertPo({
           poRef: r3.PO_ID || r3.PO_No,
           sourceType: 'SCPS_3',
-          supplier: r3.Supplier_ID || r3.Supplier_Name || '',
-          department: 'SUPPLY_CHAIN',
+          supplierId: r3.Supplier_ID || '',
+          supplier: r3.Supplier_Name || r3.Supplier_ID || '',
+          department: validatePurchaseDepartmentKey_(r3.Department || r3.Dept) || 'SUPPLY_CHAIN',
           poDate: r3.Order_Date,
           poAmount: amt3,
           description: r3.Item_Code || 'SCPS Purchase Order'
@@ -1913,50 +1915,11 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     }
   } catch (e3) {}
 
-  // 2. Project_Cost_Entries POs (ProjectCosting)
-  try {
-    if (typeof loadAllRawProjectEntries === 'function') {
-      var peList = loadAllRawProjectEntries() || [];
-      for (var pei = 0; pei < peList.length; pei++) {
-        var pe = peList[pei];
-        if (pe && pe.poNumber && parseMouldNum(pe.poCost) > 0) {
-          upsertPo({
-            poRef: pe.poNumber,
-            sourceType: 'PROJECT_PO',
-            department: 'PRODUCTION',
-            projectId: pe.projectId,
-            mouldNo: pe.mouldNo,
-            poDate: pe.poDate,
-            poAmount: parseMouldNum(pe.poCost),
-            description: pe.description || 'Project PO'
-          });
-        }
-      }
-    }
-  } catch (ePe) {}
+  // Project Cost Control entries (Project_Cost_Entries, Mould_PO_Transactions, Projects_Master)
+  // are intentionally excluded from Purchase Bill PO Reference selection (PO Reference links strictly
+  // to real supplier POs / PRs, while Project Cost Control stays Finance's budget overview).
 
-  // 3. Mould_PO_Transactions POs (MouldCosting)
-  try {
-    if (typeof loadMouldPortalTransactions === 'function') {
-      var mtList = loadMouldPortalTransactions() || [];
-      for (var mti = 0; mti < mtList.length; mti++) {
-        var mt = mtList[mti];
-        if (mt && mt.poNumber && parseMouldNum(mt.poCost) > 0) {
-          upsertPo({
-            poRef: mt.poNumber,
-            sourceType: 'MOULD_PO',
-            department: validatePurchaseDepartmentKey_(mt.department) || 'PRODUCTION',
-            mouldNo: mt.mouldNo,
-            poDate: mt.poDate,
-            poAmount: parseMouldNum(mt.poCost),
-            description: mt.description || 'Mould PO'
-          });
-        }
-      }
-    }
-  } catch (eMt) {}
-
-  // 4. POs issued from approved Purchase Requests
+  // 2. POs issued from approved Purchase Requests
   for (var pri = 0; pri < prs.length; pri++) {
     var pr = prs[pri];
     if (pr && pr.linkedPoRef && Number(pr.poCommittedAmount) > 0) {
@@ -1974,28 +1937,7 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     }
   }
 
-  // 5. Project Source POs directly from Projects_Master / Customer_POs
-  for (var pjIdx = 0; pjIdx < projects.length; pjIdx++) {
-    var projSrc = projects[pjIdx];
-    if (!projSrc || !projSrc.sourcePoRef) continue;
-    var splitRefs = String(projSrc.sourcePoRef).split(',');
-    for (var sri = 0; sri < splitRefs.length; sri++) {
-      var singlePoRef = purchaseTrim_(splitRefs[sri]);
-      if (!singlePoRef) continue;
-      upsertPo({
-        poRef: singlePoRef,
-        sourceType: 'PROJECTS_MASTER',
-        department: 'PRODUCTION',
-        projectId: projSrc.projectId,
-        projectName: projSrc.projectName,
-        mouldNo: projSrc.mouldNumber,
-        poAmount: projSrc.fullBudget,
-        description: projSrc.projectName
-      });
-    }
-  }
-
-  // Final pass: guarantee projectName enrichment and surface project-linked POs first cleanly
+  // POs issued from approved PRs already processed above; Projects_Master sourcePoRef excluded from PO picker.
   for (var pLi = 0; pLi < poList.length; pLi++) {
     if (poList[pLi].projectId && !poList[pLi].projectName && projectById[poList[pLi].projectId]) {
       poList[pLi].projectName = projectById[poList[pLi].projectId].projectName;
@@ -2073,6 +2015,45 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         return fallback;
       })();
 
+  // Enrich PO entries with resolved Supplier Register / Supplier Profile metadata (handles Supplier_ID like SUP-02 on SCPS_3)
+  var supByIdNorm = {};
+  var supByNameNorm = {};
+  for (var esi = 0; esi < suppliers.length; esi++) {
+    var supEntry = suppliers[esi];
+    if (!supEntry) continue;
+    var sIdK = purchaseTrim_(supEntry.supplierId).toLowerCase();
+    var sNmK = purchaseTrim_(supEntry.supplierName).toLowerCase();
+    var sLegK = purchaseTrim_(supEntry.legalName).toLowerCase();
+    if (sIdK && !supByIdNorm[sIdK]) supByIdNorm[sIdK] = supEntry;
+    if (sNmK && !supByNameNorm[sNmK]) supByNameNorm[sNmK] = supEntry;
+    if (sLegK && !supByNameNorm[sLegK]) supByNameNorm[sLegK] = supEntry;
+  }
+  for (var epo = 0; epo < poList.length; epo++) {
+    var poItem = poList[epo];
+    if (!poItem) continue;
+    var sKeyId = purchaseTrim_(poItem.supplierId).toLowerCase();
+    var sKeyName = purchaseTrim_(poItem.supplier).toLowerCase();
+    var matchedSup = (sKeyId && supByIdNorm[sKeyId]) || (sKeyName && (supByNameNorm[sKeyName] || supByIdNorm[sKeyName])) || null;
+    if (matchedSup) {
+      if (!poItem.supplierId && matchedSup.supplierId) poItem.supplierId = matchedSup.supplierId;
+      if ((!poItem.supplier || poItem.supplier.toLowerCase() === sKeyId || poItem.supplier.toLowerCase() === purchaseTrim_(matchedSup.supplierId).toLowerCase()) && matchedSup.supplierName) {
+        poItem.supplier = matchedSup.supplierName;
+      }
+      if (!poItem.supplierLegalName && (matchedSup.legalName || matchedSup.supplierName)) {
+        poItem.supplierLegalName = matchedSup.legalName || matchedSup.supplierName;
+      }
+      if (!poItem.supplierAddress && matchedSup.registeredAddress) poItem.supplierAddress = matchedSup.registeredAddress;
+      if (!poItem.supplierGstin && (matchedSup.supplierGstin || matchedSup.gstNumber)) {
+        poItem.supplierGstin = matchedSup.supplierGstin || matchedSup.gstNumber;
+      }
+      if (!poItem.supplierContact && (matchedSup.contactPhone || matchedSup.contactEmail || matchedSup.contactPerson)) {
+        poItem.supplierContact = matchedSup.contactPhone || matchedSup.contactEmail || matchedSup.contactPerson;
+      }
+      if (!poItem.paymentTerms && matchedSup.paymentTerms) poItem.paymentTerms = matchedSup.paymentTerms;
+      if (!(Number(poItem.creditDays) > 0) && Number(matchedSup.creditDays) > 0) poItem.creditDays = Number(matchedSup.creditDays);
+    }
+  }
+
   // Legacy FA_3_Supplier Invoices (read-only reference only)
   var legacyInvoices = [];
   try {
@@ -2098,10 +2079,11 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
       var allEntriesForBudget = (typeof loadAllRawProjectEntries === 'function') ? loadAllRawProjectEntries() : [];
       var opRatio = (typeof MOULD_OPERATIONAL_BUDGET_RATIO === 'number' && MOULD_OPERATIONAL_BUDGET_RATIO > 0) ? MOULD_OPERATIONAL_BUDGET_RATIO : 0.40;
       (sptLoaded && Array.isArray(sptLoaded.rows) ? sptLoaded.rows : []).forEach(function(sr) {
-        if (!sr || !sr.toolNumber) return;
-        var toolNo = purchaseTrim_(sr.toolNumber);
-        var toolNorm = toolNo.toLowerCase();
-        var linkedProj = (sr.linkedProjectId && projectById[sr.linkedProjectId]) ? projectById[sr.linkedProjectId] : (projectByMouldNorm[toolNorm] || null);
+        if (!sr || (!sr.toolNumber && !sr.mouldNumber)) return;
+        var toolNo = purchaseTrim_(sr.toolNumber || sr.mouldNumber);
+        var mouldNo = purchaseTrim_(sr.mouldNumber || sr.toolNumber);
+        var toolNorm = mouldNo.toLowerCase();
+        var linkedProj = (sr.linkedProjectId && projectById[sr.linkedProjectId]) ? projectById[sr.linkedProjectId] : (projectByMouldNorm[toolNorm] || projectByMouldNorm[toolNo.toLowerCase()] || null);
         var fullAmt = linkedProj ? Number(linkedProj.fullBudget || 0) : (Number(sr.mouldCost) || 0);
         var opBudget = purchaseRound2_(fullAmt * opRatio);
         var committed = 0;
@@ -2114,7 +2096,7 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         salesMolds.push({
           trackerId: sr.trackerId || '',
           toolNumber: toolNo,
-          mouldNo: toolNo,
+          mouldNo: mouldNo,
           customerName: purchaseTrim_(sr.customerName),
           projectName: purchaseTrim_(sr.projectName),
           projectId: linkedProj ? linkedProj.projectId : '',
@@ -2591,6 +2573,9 @@ function getPurchaseBillsWorkspaceData(userProfile) {
           supplierAddress: po.supplierAddress || '',
           supplierGstin: po.supplierGstin || '',
           department: po.department || '',
+          category: po.category || '',
+          currency: po.currency || 'INR',
+          prId: po.prId || '',
           projectId: po.projectId || '',
           projectName: po.projectName || '',
           customerName: po.customerName || '',
@@ -3267,19 +3252,20 @@ function savePurchaseBillForUser(userProfile, payload) {
         billNumber + '" (' + dup.billId + (dup.poRef ? (' on PO ' + dup.poRef) : '') + ').');
     }
 
-    // Partial Billing & Over-PO Variance Gate (KTPL_PO compares taxable baseAmount before Extra GST; legacy compares totalAmount)
+    // Partial Billing & Over-PO Variance Gate (KTPL_PO, SCPS_3, PR_PO compare taxable baseAmount before Extra GST; external compares totalAmount)
     if (billMode === 'PO_BACKED' && poApprovedAmount > 0) {
+      var compareBaseAgainstPo = Boolean(linkedKtplPo || poSourceType === 'SCPS_3' || poSourceType === 'PR_PO');
       var existingBilled = 0;
       for (var bi = 0; bi < bills.length; bi++) {
         var bItem = bills[bi];
         if (!bItem || bItem.billId === editBillId) continue;
         if (!isBillActiveForTotals_(bItem)) continue;
         if (normalizePurchaseMatchKey_(bItem.poRef) === normalizePurchaseMatchKey_(poRef)) {
-          existingBilled += (linkedKtplPo ? (Number(bItem.baseAmount) || 0) : (Number(bItem.totalAmount) || 0));
+          existingBilled += (compareBaseAgainstPo ? (Number(bItem.baseAmount) || 0) : (Number(bItem.totalAmount) || 0));
         }
       }
       existingBilled = purchaseRound2_(existingBilled);
-      var thisBillCompareAmt = linkedKtplPo ? baseAmount : totalAmount;
+      var thisBillCompareAmt = compareBaseAgainstPo ? baseAmount : totalAmount;
       var newCumulative = purchaseRound2_(existingBilled + thisBillCompareAmt);
       var exceedsPoCeiling = newCumulative > poApprovedAmount + 0.01;
       if (exceedsPoCeiling || Boolean(lineMismatchReason)) {

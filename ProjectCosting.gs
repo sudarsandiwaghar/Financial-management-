@@ -1902,7 +1902,7 @@ function syncSalesTrackerMoldsToProjectCosting_(salesRows, actorEmail) {
     for (var ri = 0; ri < rows.length; ri++) {
       var sRow = rows[ri];
       if (!sRow) continue;
-      var mouldNo = String(sRow.toolNumber || '').trim();
+      var mouldNo = String(sRow.mouldNumber || sRow.toolNumber || '').trim();
       var fullBudget = parseMouldNum(sRow.mouldCost);
       if (!mouldNo || !isFinite(fullBudget) || fullBudget <= 0) continue;
 
