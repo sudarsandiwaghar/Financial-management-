@@ -520,7 +520,9 @@ function isSafePublicKtplWebAppUrl_(url) {
       lower.indexOf('127.0.0.1') !== -1) {
     return false;
   }
-  if (lower.indexOf('script.google.com') !== -1 && !/\/exec(?:\?|#|$)/i.test(u)) {
+  if (lower.indexOf('script.google.com') !== -1 &&
+      (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec(?:\?|#|$)/i.test(u) ||
+       /\/macros\/u\/\d+\//i.test(u))) {
     return false;
   }
   return true;

@@ -6703,6 +6703,111 @@ function runPhase3Module4BillIntegrationTests(options) {
         poRestoredAfterCancel.remainingPoQty === 2 && poRestoredAfterCancel.remainingPoAmount === 405000),
       'Stale=' + (stalePoBill.error && stalePoBill.error.code) + ', Exceed=' + (secondExceedAfter.error && secondExceedAfter.error.code) +
         ', RestoredQty=' + poRestoredAfterCancel.remainingPoQty + ', RestoredAmt=' + poRestoredAfterCancel.remainingPoAmount);
+
+    // 6. Separated Mould Number attribute: BOM/PO auto-population, manual entry/correction, CSV/Import mapping & safe backfill
+    var bomBillRes = savePurchaseBillForUser(finUser, {
+      billMode: 'NON_PO',
+      category: 'COMPONENT_SERVICE',
+      department: 'PRODUCTION',
+      supplierName: 'Kasturi Precision Engineering',
+      billNumber: 'MOLD-BOM-101',
+      billDate: '2026-12-15',
+      financeDate: '2026-12-15',
+      nonPoReason: 'Machining on BOM item without formal PO',
+      bomStableKey: '3283-B01-R017-21',
+      baseAmount: 5000,
+      taxAmount: 900
+    });
+    var manualCreateRes = savePurchaseBillForUser(finUser, {
+      billMode: 'NON_PO',
+      category: 'COMPONENT_SERVICE',
+      department: 'PRODUCTION',
+      supplierName: 'Local Tool Grinder',
+      billNumber: 'MOLD-MAN-102',
+      billDate: '2026-12-15',
+      financeDate: '2026-12-15',
+      nonPoReason: 'Custom mould polishing',
+      mouldNo: 'M-CUSTOM-404',
+      baseAmount: 3000,
+      taxAmount: 540
+    });
+    var manualEditRes = manualCreateRes.ok ? savePurchaseBillForUser(finUser, {
+      billId: manualCreateRes.data.billId,
+      billMode: 'NON_PO',
+      category: 'COMPONENT_SERVICE',
+      department: 'PRODUCTION',
+      supplierName: 'Local Tool Grinder',
+      billNumber: 'MOLD-MAN-102',
+      billDate: '2026-12-15',
+      financeDate: '2026-12-15',
+      nonPoReason: 'Custom mould polishing',
+      mouldNo: 'M-CUSTOM-405',
+      baseAmount: 3000,
+      taxAmount: 540
+    }) : { ok: false };
+    var unlinkedBlankRes = savePurchaseBillForUser(finUser, {
+      billMode: 'NON_PO',
+      category: 'COURIER_CHARGES',
+      department: 'FINANCE',
+      supplierName: 'DTDC Courier',
+      billNumber: 'MOLD-BLK-103',
+      billDate: '2026-12-15',
+      financeDate: '2026-12-15',
+      servicePeriodStart: '2026-12-14',
+      servicePeriodEnd: '2026-12-15',
+      creditDueDate: '2026-12-30',
+      creditSettlementRef: 'CR-103',
+      nonPoReason: 'Office courier dispatch',
+      baseAmount: 450,
+      taxAmount: 81
+    });
+
+    // Simulate legacy stored bill missing Mould_No despite confident PO link, alongside unlinked blank bill
+    var rawLegacyBills = loadAllPurchaseBills_();
+    var targetLegacyPoBill = null;
+    for (var lbi = 0; lbi < rawLegacyBills.length; lbi++) {
+      if (rawLegacyBills[lbi].billId === bill1Res.data.billId) {
+        rawLegacyBills[lbi].mouldNo = '';
+        targetLegacyPoBill = rawLegacyBills[lbi];
+        break;
+      }
+    }
+    if (targetLegacyPoBill) persistPurchaseBill_(targetLegacyPoBill, rawLegacyBills);
+    var bfRes = backfillPurchaseBillsMouldNoForUser(finUser);
+    var billsPostBf = loadAllPurchaseBills_();
+    var poBillAfterBf = billsPostBf.filter(function(b) { return b.billId === bill1Res.data.billId; })[0];
+    var blankBillAfterBf = billsPostBf.filter(function(b) { return b.billId === unlinkedBlankRes.data.billId; })[0];
+    var manualBillAfterBf = billsPostBf.filter(function(b) { return b.billId === manualCreateRes.data.billId; })[0];
+
+    var csvPreviewRes = previewPurchaseBillImportForUser(finUser, {
+      fileName: 'bills_sep_mould.csv',
+      mimeType: 'text/csv',
+      csvText: 'Bill Number,Department,Supplier Name,PO / PR Link,PO Approved Amt,Mould Number,Purchase Date,Base Amount\n' +
+        'IMP-M-201,PRODUCTION,Acme Steel,EXT-PO-99,15000,3285,2026-12-15,10000\n' +
+        'IMP-M-202,PRODUCTION,Acme Courier,,,,,2026-12-15,900\n'
+    });
+    // Row 2 has Mode Non-PO implicitly (no PO), needs Non-PO Reason, so validate mapping & row 1 separated mouldNo
+    var csvRow1 = csvPreviewRes.ok && csvPreviewRes.data.previewRows && csvPreviewRes.data.previewRows[0];
+    var exportCsvRes = buildPurchaseBillsCsvForUser(finUser);
+    var csvHeaderLine = (exportCsvRes.ok && exportCsvRes.data.csvContent) ? exportCsvRes.data.csvContent.split('\n')[0] : '';
+
+    record('6. Separated Mould Number auto-populates from BOM/PO, supports manual create/edit, separate CSV/import mapping, and safe confident backfill',
+      Boolean(bomBillRes.ok && bomBillRes.data.mouldNo === '3283' &&
+        manualCreateRes.ok && manualCreateRes.data.mouldNo === 'M-CUSTOM-404' &&
+        manualEditRes.ok && manualEditRes.data.mouldNo === 'M-CUSTOM-405' &&
+        unlinkedBlankRes.ok && unlinkedBlankRes.data.mouldNo === '' &&
+        bfRes.ok && bfRes.data.backfilledCount >= 1 &&
+        poBillAfterBf && poBillAfterBf.mouldNo === '3262/3281' &&
+        blankBillAfterBf && blankBillAfterBf.mouldNo === '' &&
+        manualBillAfterBf && manualBillAfterBf.mouldNo === 'M-CUSTOM-405' &&
+        PURCHASE_IMPORT_ALLOWED_TARGETS.indexOf('mouldNo') !== -1 &&
+        csvPreviewRes.ok && csvPreviewRes.data.columnMapping[3] === 'poRef' && csvPreviewRes.data.columnMapping[5] === 'mouldNo' &&
+        csvRow1 && csvRow1.mappedRecord.poRef === 'EXT-PO-99' && csvRow1.mappedRecord.mouldNo === '3285' &&
+        exportCsvRes.ok && csvHeaderLine.indexOf('"PO_Ref","Mould_No","PR_ID"') !== -1),
+      'BomMould=' + (bomBillRes.data && bomBillRes.data.mouldNo) +
+        ', ManEdit=' + (manualEditRes.data && manualEditRes.data.mouldNo) +
+        ', BfPo=' + (poBillAfterBf && poBillAfterBf.mouldNo) +
+        ', ImpMould=' + (csvRow1 && csvRow1.mappedRecord.mouldNo));
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];

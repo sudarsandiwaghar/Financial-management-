@@ -2185,7 +2185,36 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
   bills.forEach(function(b) { if (b) addCust(b.customerName); });
   customers.sort();
 
+  var prById = {};
+  prs.forEach(function(prItem) {
+    if (prItem && prItem.prId) prById[prItem.prId] = prItem;
+  });
+
   var bomInfo = loadBomReferenceItemsSafe_();
+  var bomByKey = {};
+  (bomInfo.items || []).forEach(function(bi) {
+    if (bi && bi.stableKey) bomByKey[bi.stableKey] = bi;
+  });
+  for (var piBom = 0; piBom < poList.length; piBom++) {
+    var poRecB = poList[piBom];
+    if (!poRecB || poRecB.mouldNo || !Array.isArray(poRecB.lines)) continue;
+    var bMoulds = [];
+    for (var liB = 0; liB < poRecB.lines.length; liB++) {
+      var lnB = poRecB.lines[liB];
+      var mCand = purchaseTrim_(lnB && lnB.mouldNo);
+      if (!mCand && lnB && lnB.bomStableKey && bomByKey[lnB.bomStableKey]) {
+        mCand = purchaseTrim_(bomByKey[lnB.bomStableKey].mouldNo || bomByKey[lnB.bomStableKey].jobNumber);
+      }
+      if (mCand && bMoulds.indexOf(mCand) === -1) bMoulds.push(mCand);
+    }
+    if (bMoulds.length > 0) {
+      poRecB.mouldNo = bMoulds.join(', ');
+      if (!poRecB.projectId && projectByMouldQuick[bMoulds[0].toLowerCase()]) {
+        poRecB.projectId = projectByMouldQuick[bMoulds[0].toLowerCase()].projectId;
+        if (!poRecB.projectName) poRecB.projectName = projectByMouldQuick[bMoulds[0].toLowerCase()].projectName || '';
+      }
+    }
+  }
   if (typeof loadAllPurchaseOrders_ === 'function' && typeof computeBomAllocationsFromOrders_ === 'function') {
     try {
       var poOrdersForBom = loadAllPurchaseOrders_();
@@ -2212,9 +2241,11 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
     projects: projects,
     projectById: projectById,
     projectByMouldNorm: projectByMouldNorm,
+    prById: prById,
     moulds: moulds,
     salesMolds: salesMolds,
     bomItems: bomInfo.items,
+    bomByKey: bomByKey,
     bomApprovedEstimatedTotal: bomInfo.approvedEstimatedTotal
   };
 }
@@ -2263,9 +2294,138 @@ function validateExplicitRecordLinks_(payload, catalogs, opts) {
 
 // ─── 4. Bill Lifecycle Enrichment, Summary Metrics & Re-Sync Helpers ──────────
 
-function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectByMouldNorm) {
+/**
+ * Extracts Mould Number from an explicit bill value or confident linked sources
+ * (PO -> PO Lines / BOM -> direct BOM item -> PR -> Project). Never guesses from unrelated fields.
+ */
+function extractConfidentBillMouldNo_(bill, catalogs) {
+  if (!bill || typeof bill !== 'object') return '';
+  var explicit = purchaseTrim_(bill.mouldNo);
+  if (explicit) return explicit;
+  catalogs = catalogs || {};
+  var bomByKey = catalogs.bomByKey || {};
+  var poById = catalogs.poById || {};
+  var poMap = catalogs.poMap || {};
+  var prById = catalogs.prById || {};
+  var projectById = catalogs.projectById || {};
+
+  var poMeta = (bill.poId && poById[bill.poId])
+    ? poById[bill.poId]
+    : (bill.poRef ? poMap[normalizePurchaseMatchKey_(bill.poRef)] : null);
+  if (poMeta) {
+    if (purchaseTrim_(poMeta.mouldNo)) return purchaseTrim_(poMeta.mouldNo);
+    if (Array.isArray(poMeta.lines) && poMeta.lines.length > 0) {
+      var poLineMoulds = [];
+      for (var pli = 0; pli < poMeta.lines.length; pli++) {
+        var pl = poMeta.lines[pli];
+        var plM = purchaseTrim_(pl && pl.mouldNo);
+        if (!plM && pl && pl.bomStableKey && bomByKey[pl.bomStableKey]) {
+          plM = purchaseTrim_(bomByKey[pl.bomStableKey].mouldNo || bomByKey[pl.bomStableKey].jobNumber);
+        }
+        if (plM && poLineMoulds.indexOf(plM) === -1) poLineMoulds.push(plM);
+      }
+      if (poLineMoulds.length > 0) return poLineMoulds.join(', ');
+    }
+  }
+
+  var bomKey = purchaseTrim_(bill.bomStableKey);
+  if (bomKey && bomByKey[bomKey]) {
+    var bomM = purchaseTrim_(bomByKey[bomKey].mouldNo || bomByKey[bomKey].jobNumber);
+    if (bomM) return bomM;
+  }
+
+  if (Array.isArray(bill.lines) && bill.lines.length > 0) {
+    var bLineMoulds = [];
+    for (var bli = 0; bli < bill.lines.length; bli++) {
+      var bl = bill.lines[bli];
+      var blM = purchaseTrim_(bl && bl.mouldNo);
+      if (!blM && bl && bl.bomStableKey && bomByKey[bl.bomStableKey]) {
+        blM = purchaseTrim_(bomByKey[bl.bomStableKey].mouldNo || bomByKey[bl.bomStableKey].jobNumber);
+      }
+      if (blM && bLineMoulds.indexOf(blM) === -1) bLineMoulds.push(blM);
+    }
+    if (bLineMoulds.length > 0) return bLineMoulds.join(', ');
+  }
+
+  var prId = purchaseTrim_(bill.prId);
+  if (prId && prById[prId] && purchaseTrim_(prById[prId].mouldNo)) {
+    return purchaseTrim_(prById[prId].mouldNo);
+  }
+
+  var pid = purchaseTrim_(bill.projectId) || (poMeta ? purchaseTrim_(poMeta.projectId) : '');
+  if (pid && projectById[pid] && purchaseTrim_(projectById[pid].mouldNumber)) {
+    return purchaseTrim_(projectById[pid].mouldNumber);
+  }
+
+  return '';
+}
+
+/**
+ * Safely backfills Mould_No on stored Purchase Bills only when a confident link
+ * provides one and Mould_No is currently blank; existing records with no confident
+ * source remain blank for review and populated Mould_No values are preserved.
+ */
+function backfillPurchaseBillsMouldNoForUser(userProfile) {
+  var authErr = enforcePurchaseFinanceAccess_(userProfile);
+  if (authErr) return authErr;
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    return errorResponse('CONCURRENT_LOCKED', 'Purchase Bill ledger lock busy. Please retry.');
+  }
+  try {
+    var bills = loadAllPurchaseBills_();
+    var prs = loadAllPurchaseRequests_();
+    var catalogs = loadPurchaseReferenceCatalogs_(bills, prs);
+    var backfilledCount = 0;
+    var preservedCount = 0;
+    var blankForReviewCount = 0;
+
+    for (var i = 0; i < bills.length; i++) {
+      var b = bills[i];
+      if (!b) continue;
+      if (purchaseTrim_(b.mouldNo)) {
+        preservedCount++;
+        continue;
+      }
+      var extracted = extractConfidentBillMouldNo_(b, catalogs);
+      if (extracted) {
+        b.mouldNo = extracted;
+        var pRes = persistPurchaseBill_(b, bills);
+        if (pRes && !pRes.ok) return pRes.error;
+        backfilledCount++;
+      } else {
+        blankForReviewCount++;
+      }
+    }
+
+    if (backfilledCount > 0) {
+      appendPurchaseAuditEvent_(userProfile, 'BILL', 'MOULD_BACKFILL', 'MOULD_NO_BACKFILL',
+        'BLANK', 'BACKFILLED', String(backfilledCount), '',
+        'Backfilled Mould_No on ' + backfilledCount + ' existing bill(s); left ' + blankForReviewCount + ' blank for review.');
+    }
+
+    return {
+      ok: true,
+      data: {
+        scannedCount: bills.length,
+        backfilledCount: backfilledCount,
+        preservedCount: preservedCount,
+        blankForReviewCount: blankForReviewCount
+      }
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectByMouldNorm, catalogsOpt) {
   var clone = JSON.parse(JSON.stringify(bill));
   normalizeBillLifecycleFields_(clone);
+  if (!purchaseTrim_(clone.mouldNo)) {
+    var viewMould = extractConfidentBillMouldNo_(clone, catalogsOpt || { poMap: poMap, projectById: projectById });
+    if (viewMould) clone.mouldNo = viewMould;
+  }
   if (clone.projectId && projectById && projectById[clone.projectId]) {
     var linkedProjRec = projectById[clone.projectId];
     if (!clone.projectName) clone.projectName = linkedProjRec.projectName || '';
@@ -2492,7 +2652,7 @@ function getPurchaseBillsWorkspaceData(userProfile) {
   var catalogs = loadPurchaseReferenceCatalogs_(rawBills, rawPrs);
 
   var enrichedBills = rawBills.map(function(b) {
-    return enrichBillForView_(b, catalogs.poMap, policy, todayIso, catalogs.projectById, catalogs.projectByMouldNorm);
+    return enrichBillForView_(b, catalogs.poMap, policy, todayIso, catalogs.projectById, catalogs.projectByMouldNorm, catalogs);
   });
 
   var allBillsForView = isStageReviewer
@@ -2586,6 +2746,7 @@ function getPurchaseBillsWorkspaceData(userProfile) {
             return {
               poLineId: l.poLineId,
               mouldNo: l.mouldNo,
+              bomStableKey: l.bomStableKey || '',
               description: l.description,
               uom: l.uom,
               poQty: l.poQty,
@@ -3041,6 +3202,7 @@ function savePurchaseBillForUser(userProfile, payload) {
         [billNumber, 'Bill number', 80, false],
         [payload.customerName, 'Customer name', 200, false],
         [payload.poRef, 'PO reference', 80, false],
+        [payload.mouldNo, 'Mould number', 60, false],
         [payload.grnNumber, 'GRN Number', 80, false],
         [payload.supplierAddress, 'Supplier Address', 600, true],
         [payload.creditSettlementRef, 'Credit settlement reference', 120, false],
@@ -3146,7 +3308,7 @@ function savePurchaseBillForUser(userProfile, payload) {
           bomStableKey: purchaseTrim_(payload.bomStableKey)
         }
       : payload;
-    var linkErr = validateExplicitRecordLinks_(effectiveLinkPayload, catalogs, { allowCustomMouldNo: Boolean(linkedKtplPo) });
+    var linkErr = validateExplicitRecordLinks_(effectiveLinkPayload, catalogs, { allowCustomMouldNo: true });
     if (linkErr) return linkErr;
 
     var prId = purchaseTrim_(payload.prId) || (linkedKtplPo ? purchaseTrim_(linkedKtplPo.prId) : '');
@@ -3376,9 +3538,15 @@ function savePurchaseBillForUser(userProfile, payload) {
     var prevApprovalStatus = existingBill ? getEffectiveBillApprovalStatus_(existingBill) : '';
 
     var resolvedPoMeta = linkedKtplPo || (poRef ? catalogs.poMap[normalizePurchaseMatchKey_(poRef)] : null);
-    var resolvedMouldNo = purchaseTrim_(payload.mouldNo) ||
-      (resolvedPoMeta ? purchaseTrim_(resolvedPoMeta.mouldNo) : '') ||
-      (prObj ? purchaseTrim_(prObj.mouldNo) : '');
+    var resolvedMouldNo = extractConfidentBillMouldNo_({
+      mouldNo: payload.mouldNo,
+      poId: poId,
+      poRef: poRef,
+      bomStableKey: payload.bomStableKey,
+      lines: reconciledBillLines,
+      prId: prId,
+      projectId: payload.projectId
+    }, catalogs);
     var resolvedProjectId = purchaseTrim_(payload.projectId) ||
       (resolvedPoMeta ? purchaseTrim_(resolvedPoMeta.projectId) : '') ||
       (prObj ? purchaseTrim_(prObj.projectId) : '');
@@ -5569,6 +5737,8 @@ function correctPurchaseBillOcrFieldForUser(userProfile, payload) {
       updated.billNumber = correctedVal;
     } else if (fieldKey === 'supplierName' && correctedVal) {
       updated.supplierName = correctedVal;
+    } else if (fieldKey === 'mouldNo') {
+      updated.mouldNo = correctedVal;
     }
 
     var hasOpen = updated.uncertainFields.some(function(u) { return !u.reviewed; });
@@ -5614,12 +5784,13 @@ function resetPurchaseDemoOverridesForUser(userProfile) {
   };
 }
 
-// ─── 10. Excel / CSV / PDF Upload, 14-Attribute Mapping & Confirmed Import ──
+// ─── 10. Excel / CSV / PDF Upload, 15-Attribute Mapping & Confirmed Import ──
 
 var PURCHASE_IMPORT_ALLOWED_TARGETS = [
   'billNumber', 'customerName', 'billMode', 'category', 'department',
   'supplierName', 'supplierGstNumber', 'gstCertificateUrl',
   'msmeCertificateUrl', 'webLink', 'poRef', 'prId', 'nonPoReason', 'poApprovedAmount',
+  'mouldNo',
   'purchaseDate', 'financeDate', 'dueDate',
   'baseAmount', 'taxAmount', 'totalAmount', 'currency',
   'approvalStatus', 'creditPeriodDays', 'reviewStatus'
@@ -6012,7 +6183,7 @@ function suggestPurchaseImportMapping_(headers) {
       target = 'msmeCertificateUrl';
     } else if (/^(mould|mould no|mould number|mold|mold no|mold number|tool|tool no|tool number)$/.test(norm)) {
       target = 'mouldNo';
-    } else if (/^(po|po ref|po no|po number|purchase order)$/.test(norm)) {
+    } else if (/^(po|po ref|po no|po number|purchase order|po pr link|po link)$/.test(norm)) {
       target = 'poRef';
     } else if (/^(pr|pr id|pr no|pr number|purchase request)$/.test(norm)) {
       target = 'prId';
@@ -6103,10 +6274,13 @@ function normalizeImportedBillPayload_(rawObj, catalogs, policy) {
   out.currency = PURCHASE_CONSTANTS.CURRENCIES.indexOf(purchaseTrim_(out.currency).toUpperCase()) !== -1
     ? purchaseTrim_(out.currency).toUpperCase() : (policy.defaultCurrency || 'INR');
 
-  if (out.poRef && catalogs && catalogs.poMap) {
-    var poMatch = catalogs.poMap[normalizePurchaseMatchKey_(out.poRef)];
+  if (catalogs) {
+    var poMatch = (out.poRef && catalogs.poMap) ? catalogs.poMap[normalizePurchaseMatchKey_(out.poRef)] : null;
     if (poMatch && !(Number(out.poApprovedAmount) > 0)) {
       out.poApprovedAmount = poMatch.poAmount;
+    }
+    if (!out.mouldNo) {
+      out.mouldNo = extractConfidentBillMouldNo_(out, catalogs);
     }
   }
   out.poApprovedAmount = Number(out.poApprovedAmount) || 0;
@@ -6235,6 +6409,7 @@ function parsePurchasePdfToReviewPayload_(ocrText, fileName, attachmentMeta, pdf
   var invMatch = /(?:Invoice|Bill|Tax\s*Invoice)\s*(?:No\.?|Number|#)\s*[:\-]?\s*([A-Z0-9\/\-]{2,40})/i.exec(text);
   var poMatch = /(?:PO|Purchase\s*Order)\s*(?:No\.?|Ref\.?|#)?\s*[:\-]?\s*([A-Z0-9\/\-]{3,40})/i.exec(text);
   var prMatch = /\b(PR[-#]?\s*[A-Z0-9\-]{2,30})\b/i.exec(text);
+  var mouldMatch = /(?:Mould|Mold)\s*(?:No\.?|Number|#)\s*[:\-]?\s*([A-Za-z0-9\-]{2,30})/i.exec(text);
   var supMatch = /(?:Supplier|Vendor|From|Legal\s*Name|Trade\s*Name|Name\s*of\s*Enterprise)\s*[:\-]\s*([^\r\n]{3,90})/i.exec(text);
   var custMatch = /(?:Customer|Bill\s*To|Buyer|Consignee)\s*[:\-]\s*([^\r\n]{3,90})/i.exec(text);
   var dateMatches = text.match(/\b(\d{4}-\d{2}-\d{2}|\d{2}[.\/-]\d{2}[.\/-]\d{4})\b/g) || [];
@@ -6277,6 +6452,7 @@ function parsePurchasePdfToReviewPayload_(ocrText, fileName, attachmentMeta, pdf
     attachmentName: attachmentMeta.attachmentName || fileName,
     poRef: poMatch ? purchaseTrim_(poMatch[1]) : '',
     prId: prMatch ? purchaseTrim_(prMatch[1]).replace(/\s+/g, '') : '',
+    mouldNo: mouldMatch ? purchaseTrim_(mouldMatch[1]) : '',
     nonPoReason: (!poMatch && fileName) ? ('PDF Upload: ' + fileName) : '',
     purchaseDate: firstIso,
     financeDate: '',

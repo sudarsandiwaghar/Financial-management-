@@ -10704,6 +10704,7 @@ var PurchaseBillsState = {
     gstNumber: '',
     certFilter: 'ALL',
     poPrStatus: 'ALL',
+    mouldNo: '',
     billMode: 'ALL',
     category: 'ALL',
     dateField: 'ANY',
@@ -10850,6 +10851,7 @@ function applyPurchaseBillsFilters(bills, f) {
   f = f || PurchaseBillsState.billFilters;
   var q = String(f.search || '').toLowerCase().trim();
   var gstQ = String(f.gstNumber || '').toLowerCase().trim();
+  var mouldQ = String(f.mouldNo || '').toLowerCase().trim();
   var minAmt = (f.minAmount !== undefined && f.minAmount !== '' && isFinite(Number(f.minAmount))) ? Number(f.minAmount) : null;
   var maxAmt = (f.maxAmount !== undefined && f.maxAmount !== '' && isFinite(Number(f.maxAmount))) ? Number(f.maxAmount) : null;
   var dateField = f.dateField || 'ANY';
@@ -10883,6 +10885,14 @@ function applyPurchaseBillsFilters(bills, f) {
       if (f.poPrStatus === 'HAS_PR' && !b.prId) return false;
       if (f.poPrStatus === 'NO_PO' && b.poRef) return false;
       if (f.poPrStatus === 'NO_PR' && b.prId) return false;
+    }
+    if (mouldQ) {
+      var bMouldVal = String(b.mouldNo || '').toLowerCase().trim();
+      if (mouldQ === 'blank' || mouldQ === '__blank__' || mouldQ === 'unassigned') {
+        if (bMouldVal) return false;
+      } else if (bMouldVal.indexOf(mouldQ) === -1) {
+        return false;
+      }
     }
     if (dFrom || dTo) {
       var candDates = [];
@@ -11027,7 +11037,7 @@ function renderPurchaseBillsTableHtml_(rows, opts) {
   var deptLabelMap = opts.deptLabelMap || {};
   var tableId = opts.tableId || (isDemoTable ? 'pb-demo-register-table' : 'pb-register-table');
   var html = '<div class="util-table-wrap"><table class="util-table" id="' + escapeHtml(tableId) + '"><thead><tr>';
-  html += '  <th>Bill Number</th><th>Customer Name</th><th>Mode / Category</th><th>Department</th><th>Supplier Name</th><th>Supplier GST Number &amp; GST Certificate</th><th>MSME Certificate</th><th>PO / PR / Mold Link</th><th>Bill Dates</th><th style="text-align:right;">Total / Balance Due</th><th>Approval / Payment</th><th>Supplier Bill Status / Credit Terms</th><th>Review Status</th><th style="text-align:right;">Action</th>';
+  html += '  <th>Bill Number</th><th>Customer Name</th><th>Mode / Category</th><th>Department</th><th>Supplier Name</th><th>Supplier GST Number &amp; GST Certificate</th><th>MSME Certificate</th><th>PO / PR Link</th><th>Mould Number</th><th>Bill Dates</th><th style="text-align:right;">Total / Balance Due</th><th>Approval / Payment</th><th>Supplier Bill Status / Credit Terms</th><th>Review Status</th><th style="text-align:right;">Action</th>';
   html += '</tr></thead><tbody>';
   (rows || []).forEach(function(b) {
     var isDemo = Boolean(isDemoTable || b.isDemoRecord || String(b.billId || '').indexOf('DEMO-') === 0);
@@ -11123,13 +11133,19 @@ function renderPurchaseBillsTableHtml_(rows, opts) {
       }) + '</div>';
     }
     html += '  </td>';
-    // 8. PO / PR / Mold Link
+    // 8. PO / PR Link (link reference only — Mould Number separated into column 9)
     var poLiveRefAmt = b.poApprovedAmountLive !== undefined ? b.poApprovedAmountLive : (b.poApprovedAmount || 0);
     var poBilledAmt = b.poBilledToDate !== undefined ? b.poBilledToDate : (b.totalAmount || 0);
     html += '  <td style="font-size:11px;">' +
       (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(poBilledAmt) + ' / ' + formatInr(poLiveRefAmt) + ')') : ('Non-PO: ' + escapeHtml(b.nonPoReason || b.settlementMode || 'Standard'))) +
-      (b.mouldNo ? ('<br>Mold: <code>' + escapeHtml(b.mouldNo) + '</code>' + (b.projectName ? (' · <span style="color:var(--slate);">' + escapeHtml(b.projectName) + '</span>') : '')) : (b.projectName ? ('<br>' + escapeHtml(b.projectName)) : '')) +
       (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '') + '</td>';
+    // 9. Mould Number (dedicated independent column)
+    var billMouldVal = String(b.mouldNo || '').trim();
+    html += '  <td style="font-size:11px;">' +
+      (billMouldVal
+        ? ('<code>' + escapeHtml(billMouldVal) + '</code>' + (b.projectName ? ('<br><span style="color:var(--slate);">' + escapeHtml(b.projectName) + '</span>') : ''))
+        : ('<span style="color:var(--slate);">—</span>' + (b.projectName ? ('<br><span style="color:var(--slate);">' + escapeHtml(b.projectName) + '</span>') : ''))) +
+      '</td>';
     // 10. Bill Dates (Purchase Date, Finance Date, Due Date)
     html += '  <td style="font-size:11px;white-space:nowrap;">Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: <strong>' + escapeHtml(effDue || '—') + '</strong>' + (b.effectiveDueLabel && b.effectiveDueLabel !== '—' ? ('<br><span style="color:' + (b.isOverdue ? '#b91c1c' : 'var(--slate)') + ';">' + escapeHtml(b.effectiveDueLabel) + '</span>') : '') + '</td>';
     // 11. Total / Balance Due
@@ -11166,15 +11182,25 @@ function renderPurchaseBillsWorkspaceView(data) {
   var seenSup = {};
   var uniqueCustomers = [];
   var seenCust = {};
+  var uniqueMoulds = [];
+  var seenMouldFilter = {};
+  var addFilterMould = function(rawM) {
+    var s = String(rawM || '').trim();
+    if (s && !seenMouldFilter[s.toLowerCase()]) { seenMouldFilter[s.toLowerCase()] = true; uniqueMoulds.push(s); }
+  };
   var uniqueCreditDays = {};
   (cats.suppliers || []).forEach(function(s) {
     if (s && s.supplierName && !seenSup[s.supplierName]) { seenSup[s.supplierName] = true; uniqueSuppliers.push(s.supplierName); }
   });
+  (cats.salesMolds || []).forEach(function(sm) { if (sm) addFilterMould(sm.mouldNo || sm.toolNumber); });
+  (cats.moulds || []).forEach(function(m) { if (m) addFilterMould(m.mouldNo); });
   (data.bills || []).forEach(function(b) {
     if (b && b.supplierName && !seenSup[b.supplierName]) { seenSup[b.supplierName] = true; uniqueSuppliers.push(b.supplierName); }
     if (b && b.customerName && !seenCust[b.customerName]) { seenCust[b.customerName] = true; uniqueCustomers.push(b.customerName); }
+    if (b && b.mouldNo) addFilterMould(b.mouldNo);
     if (b && Number(b.creditPeriodDays) > 0) uniqueCreditDays[String(parseInt(b.creditPeriodDays, 10))] = true;
   });
+  uniqueMoulds.sort();
   [15, 30, 45, 60, 90, 120].forEach(function(d) { uniqueCreditDays[String(d)] = true; });
   var creditDayOptions = Object.keys(uniqueCreditDays).map(Number).sort(function(a, b) { return a - b; });
 
@@ -11302,6 +11328,7 @@ function renderPurchaseBillsWorkspaceView(data) {
     html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Supplier GST Number</label><input type="text" id="pb-filter-gst" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Filter GSTIN…" value="' + escapeHtml(bf.gstNumber || '') + '" ' + ktplDataEventAttrs('keyup', 'pb-filter') + '></div>';
     html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">GST / MSME Documents</label><select id="pb-filter-cert" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ALL">All Doc States</option><option value="HAS_GST_CERT"' + (bf.certFilter === 'HAS_GST_CERT' ? ' selected' : '') + '>Has GST PDF</option><option value="MISSING_GST_CERT"' + (bf.certFilter === 'MISSING_GST_CERT' ? ' selected' : '') + '>Missing GST PDF</option><option value="HAS_MSME_CERT"' + (bf.certFilter === 'HAS_MSME_CERT' ? ' selected' : '') + '>Has MSME PDF</option><option value="MISSING_MSME_CERT"' + (bf.certFilter === 'MISSING_MSME_CERT' ? ' selected' : '') + '>Missing MSME PDF</option></select></div>';
     html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">PO / PR Link</label><select id="pb-filter-popr" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ALL">All PO / PR States</option><option value="HAS_PO"' + (bf.poPrStatus === 'HAS_PO' ? ' selected' : '') + '>Has PO Ref</option><option value="NO_PO"' + (bf.poPrStatus === 'NO_PO' ? ' selected' : '') + '>No Formal PO</option><option value="HAS_PR"' + (bf.poPrStatus === 'HAS_PR' ? ' selected' : '') + '>Has PR Linked</option><option value="NO_PR"' + (bf.poPrStatus === 'NO_PR' ? ' selected' : '') + '>PR Not Linked</option></select></div>';
+    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Mould Number</label><input type="text" id="pb-filter-mould" list="pb-filter-mould-list" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Filter Mould # (or Blank)…" value="' + escapeHtml(bf.mouldNo || '') + '" ' + ktplDataEventAttrs('keyup', 'pb-filter') + ' ' + ktplDataEventAttrs('change', 'pb-filter') + '><datalist id="pb-filter-mould-list"><option value="Blank">' + uniqueMoulds.map(function(mn) { return '<option value="' + escapeHtml(mn) + '">'; }).join('') + '</datalist></div>';
     html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date Basis</label><select id="pb-filter-datefield" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ANY"' + (bf.dateField === 'ANY' ? ' selected' : '') + '>Any Bill Date</option><option value="PURCHASE"' + (bf.dateField === 'PURCHASE' ? ' selected' : '') + '>Purchase Date</option><option value="FINANCE"' + (bf.dateField === 'FINANCE' ? ' selected' : '') + '>Finance Date</option><option value="DUE"' + (bf.dateField === 'DUE' ? ' selected' : '') + '>Due Date</option></select></div>';
     html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date From</label><input type="date" id="pb-filter-datefrom" class="form-control" style="padding:6px 8px;font-size:12px;" value="' + escapeHtml(bf.dateFrom || '') + '" ' + ktplDataEventAttrs('change', 'pb-filter') + '></div>';
     html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date To</label><input type="date" id="pb-filter-dateto" class="form-control" style="padding:6px 8px;font-size:12px;" value="' + escapeHtml(bf.dateTo || '') + '" ' + ktplDataEventAttrs('change', 'pb-filter') + '></div>';
@@ -11448,6 +11475,7 @@ function getActiveMorePurchaseBillFilters(f) {
     var poMap = { 'HAS_PO': 'Has PO Ref', 'NO_PO': 'No Formal PO', 'HAS_PR': 'Has PR Linked', 'NO_PR': 'PR Not Linked' };
     badges.push('Link: ' + (poMap[f.poPrStatus] || f.poPrStatus));
   }
+  if (String(f.mouldNo || '').trim()) badges.push('Mould #: ' + String(f.mouldNo).trim());
   if ((f.dateField && f.dateField !== 'ANY') || f.dateFrom || f.dateTo) {
     var basisMap = { 'ANY': 'Date', 'PURCHASE': 'Purchase Date', 'FINANCE': 'Finance Date', 'DUE': 'Due Date' };
     var dParts = [basisMap[f.dateField || 'ANY'] || 'Date'];
@@ -11495,6 +11523,7 @@ function onPurchaseBillFilterChange() {
   f.gstNumber = g('pb-filter-gst') || '';
   f.certFilter = g('pb-filter-cert') || 'ALL';
   f.poPrStatus = g('pb-filter-popr') || 'ALL';
+  f.mouldNo = g('pb-filter-mould') || '';
   f.billMode = g('pb-filter-mode') || 'ALL';
   f.category = g('pb-filter-cat') || 'ALL';
   f.dateField = g('pb-filter-datefield') || 'ANY';
@@ -11525,7 +11554,7 @@ function onPurchaseBillFilterChange() {
 function resetPurchaseBillFilters() {
   PurchaseBillsState.billFilters = {
     search: '', customer: 'ALL', department: 'ALL', supplier: 'ALL', gstNumber: '', certFilter: 'ALL',
-    poPrStatus: 'ALL', billMode: 'ALL', category: 'ALL', dateField: 'ANY', dateFrom: '', dateTo: '',
+    poPrStatus: 'ALL', mouldNo: '', billMode: 'ALL', category: 'ALL', dateField: 'ANY', dateFrom: '', dateTo: '',
     minAmount: '', maxAmount: '', paymentStatus: 'ALL', supplierBillStatus: 'ALL', creditTerms: 'ALL',
     reviewStatus: 'ALL', dueWindow: 'ALL'
   };
@@ -11747,6 +11776,26 @@ function openPurchaseBillFormModal(billId, prefill) {
   }
   var defMouldNo = existing ? existing.mouldNo : (pre.mouldNo || '');
   var defBomKey = existing ? existing.bomStableKey : (pre.bomStableKey || '');
+  if (!defMouldNo && defBomKey && Array.isArray(cats.bomItems)) {
+    for (var bmk = 0; bmk < cats.bomItems.length; bmk++) {
+      if (cats.bomItems[bmk] && cats.bomItems[bmk].stableKey === defBomKey) {
+        defMouldNo = String(cats.bomItems[bmk].mouldNo || cats.bomItems[bmk].jobNumber || '').trim();
+        break;
+      }
+    }
+  }
+  if (!defMouldNo && (defPoId || defPoRef)) {
+    var poCatList = getPbPoCatalogEntries();
+    for (var pmIdx = 0; pmIdx < poCatList.length; pmIdx++) {
+      var poCand = poCatList[pmIdx];
+      if (!poCand) continue;
+      if ((defPoId && poCand.poId === defPoId) ||
+          (defPoRef && String(poCand.poRef || '').trim().toLowerCase() === String(defPoRef).trim().toLowerCase())) {
+        if (poCand.mouldNo) defMouldNo = poCand.mouldNo;
+        break;
+      }
+    }
+  }
 
   var defPurchaseDate = existing ? (existing.purchaseDate || '') : (pre.purchaseDate || '');
   var defFinanceDate = existing ? (existing.financeDate || '') : (pre.financeDate || '');
@@ -11875,9 +11924,9 @@ function openPurchaseBillFormModal(billId, prefill) {
     return out.join('');
   })();
 
-  // 8. PO / PR / Mold Link (full width group)
+  // 8. PO / PR Link (full width group — Mould Number separated into box 9)
   html += '    <div class="pb-attr-box" style="grid-column:1 / -1;">';
-  html += '      <div class="pb-attr-title"><span>8. PO / PR &amp; Mold Number Link</span></div>';
+  html += '      <div class="pb-attr-title"><span>8. PO / PR Link</span></div>';
   html += '      <div id="pbf-po-section">';
   html += '        <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));gap:8px;">';
   html += '          <div class="form-group" style="margin-bottom:0;"><label for="pbf-poref">PO Reference *</label><div class="pb-po-picker" id="pbf-po-picker"><div class="pb-po-input-wrap"><input id="pbf-poref" type="text" class="form-control" autocomplete="off" value="' + escapeHtml(defPoRef) + '" placeholder="Search or enter PO no. or Supplier" ' + ktplDataEventAttrs('focus', 'open-pb-po-dropdown') + ' ' + ktplDataEventAttrs('input', 'pbf-po-search') + ' ' + ktplDataEventAttrs('change', 'pbf-po-exact') + ' ' + ktplDataEventAttrs('keydown', 'pbf-po-keydown') + ' aria-autocomplete="list" aria-controls="pbf-po-dropdown" aria-expanded="false"><button type="button" class="pb-po-toggle-btn" tabindex="-1" aria-label="Toggle purchase order options" ' + ktplDataActionAttrs('toggle-pb-po-dropdown') + '>▾</button></div><div id="pbf-po-dropdown" class="pb-po-dropdown" role="listbox" style="display:none;"></div></div></div>';
@@ -11898,17 +11947,22 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '          <div class="form-group" style="margin-bottom:0;"><label>Linked Purchase Request</label><select id="pbf-prid-nonpo" class="form-control" ' + ktplDataEventAttrs('change', 'sync-pr-link') + '><option value="">-- None --</option>' + prs.map(function(r) { return '<option value="' + escapeHtml(r.prId) + '"' + (defPrId === r.prId ? ' selected' : '') + '>' + escapeHtml(r.prId + (r.mouldNo ? (' [Mold ' + r.mouldNo + ']') : '') + ' — ' + r.itemTitle + ' (' + r.status + ')') + '</option>'; }).join('') + '</select></div>';
   html += '        </div>';
   html += '      </div>';
-  html += '      <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:10px;margin-top:10px;">';
-  html += '        <div class="form-group" style="margin-bottom:0;"><label for="pbf-mouldno">Mold Number</label><input id="pbf-mouldno" list="pb-mould-datalist" class="form-control" value="' + escapeHtml(defMouldNo) + '" placeholder="Select or type Mold No. (e.g. 3356)" ' + ktplDataEventAttrs('input', 'pbf-mould-change') + ' ' + ktplDataEventAttrs('change', 'pbf-mould-change') + '><datalist id="pb-mould-datalist">' + mouldDatalistOpts + '</datalist></div>';
-  html += '        <div class="form-group" style="margin-bottom:0;"><label for="pbf-prjname">Mold / Project Name</label><input id="pbf-prjname" class="form-control" value="' + escapeHtml(defProjName) + '" placeholder="Auto-filled from Mold No. or PO" readonly style="background:var(--surface-muted);color:var(--navy);"></div>';
-  html += '      </div>';
-  html += '      <div id="pbf-mould-link-hint" style="font-size:11px;color:var(--slate);margin-top:5px;"></div>';
   html += '      <input id="pbf-prid" type="hidden" value="' + escapeHtml(defPrId) + '">';
   html += '    </div>';
 
-  // 9. Bill Dates (Purchase Date & Finance Date + Due Date)
+  // 9. Mould Number (dedicated attribute box — independent of PO / PR Link)
+  html += '    <div class="pb-attr-box" style="grid-column:1 / -1;">';
+  html += '      <div class="pb-attr-title"><span>9. Mould Number</span></div>';
+  html += '      <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:10px;">';
+  html += '        <div class="form-group" style="margin-bottom:0;"><label for="pbf-mouldno">Mould Number</label><input id="pbf-mouldno" list="pb-mould-datalist" class="form-control" value="' + escapeHtml(defMouldNo) + '" placeholder="Auto-filled from PO / BOM or enter Mould No." ' + ktplDataEventAttrs('input', 'pbf-mould-change') + ' ' + ktplDataEventAttrs('change', 'pbf-mould-change') + '><datalist id="pb-mould-datalist">' + mouldDatalistOpts + '</datalist></div>';
+  html += '        <div class="form-group" style="margin-bottom:0;"><label for="pbf-prjname">Mould / Project Name</label><input id="pbf-prjname" class="form-control" value="' + escapeHtml(defProjName) + '" placeholder="Auto-filled from Mould No. or PO" readonly style="background:var(--surface-muted);color:var(--navy);"></div>';
+  html += '      </div>';
+  html += '      <div id="pbf-mould-link-hint" style="font-size:11px;color:var(--slate);margin-top:5px;"></div>';
+  html += '    </div>';
+
+  // 10. Bill Dates (Purchase Date & Finance Date + Due Date)
   html += '    <div class="pb-attr-box" style="grid-column:span 2;">';
-  html += '      <div class="pb-attr-title"><span>9. Bill Dates</span></div>';
+  html += '      <div class="pb-attr-title"><span>10. Bill Dates</span></div>';
   html += '      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));gap:8px;align-items:start;">';
   html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:4px;white-space:nowrap;">Purchase Date *</label><input id="pbf-purchasedate" type="date" class="form-control" value="' + escapeHtml(defPurchaseDate) + '" ' + ktplDataEventAttrs('change', 'pbf-preview') + '><span style="display:block;font-size:10px;color:var(--slate);margin-top:2px;">Goods reach receiving point</span></div>';
   html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:4px;white-space:nowrap;">Finance Received Date *</label><input id="pbf-financedate" type="date" class="form-control" value="' + escapeHtml(defFinanceDate) + '" ' + ktplDataEventAttrs('change', 'pbf-preview') + '><span style="display:block;font-size:10px;color:var(--slate);margin-top:2px;">Actual date invoice reached Finance (drives due date)</span></div>';
@@ -11916,9 +11970,9 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '      </div>';
   html += '    </div>';
 
-  // 10. Total / Balance Due
+  // 11. Total / Balance Due
   html += '    <div class="pb-attr-box">';
-  html += '      <div class="pb-attr-title"><span>10. Total / Balance Due *</span></div>';
+  html += '      <div class="pb-attr-title"><span>11. Total / Balance Due *</span></div>';
   html += '      <div style="display:grid;grid-template-columns:1fr 1fr 78px;gap:6px;">';
   html += '        <div><label style="display:block;font-size:10.5px;color:var(--slate);">Base *</label><input id="pbf-base" type="number" step="0.01" min="0.01" class="form-control" required value="' + escapeHtml(defBase) + '" ' + ktplDataEventAttrs('input', 'pbf-base-change') + '></div>';
   html += '        <div><label style="display:block;font-size:10.5px;color:var(--slate);">Tax</label><input id="pbf-tax" type="number" step="0.01" min="0" class="form-control" value="' + escapeHtml(defTax) + '" ' + ktplDataEventAttrs('input', 'pbf-tax-manual') + '></div>';
@@ -11927,17 +11981,17 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '      <div id="pbf-total-preview" style="font-size:11px;color:var(--navy);font-weight:700;margin-top:5px;">Total: ₹0 · Bal Due: ₹0</div>';
   html += '    </div>';
 
-  // 11. Approval / Payment
+  // 12. Approval / Payment
   html += '    <div class="pb-attr-box">';
-  html += '      <div class="pb-attr-title"><span>11. Approval / Payment</span></div>';
+  html += '      <div class="pb-attr-title"><span>12. Approval / Payment</span></div>';
   html += '      <label style="display:block;font-size:10.5px;color:var(--slate);margin-bottom:2px;">Transfer Queue (Purchase → Finance → Plant Head → Directors)</label>';
   html += '      <select id="pbf-initstatus" class="form-control"><option value="Pending Finance Approval"' + (existingApp === 'Pending Finance Approval' || existingApp === 'Returned for Correction' ? ' selected' : '') + '>Submit to Finance Queue</option><option value="Document Review"' + (existingApp === 'Document Review' ? ' selected' : '') + '>Document Review (OCR / Check)</option><option value="Draft"' + (existingApp === 'Draft' ? ' selected' : '') + '>Draft</option></select>';
   html += '      <div style="font-size:11px;color:var(--slate);margin-top:5px;">Payment Status (Separate): <span class="bom-status-pill bom-pill-uncosted">' + escapeHtml(existingPay) + '</span></div>';
   html += '    </div>';
 
-  // 12. Supplier Bill Status / Credit Terms
+  // 13. Supplier Bill Status / Credit Terms
   html += '    <div class="pb-attr-box">';
-  html += '      <div class="pb-attr-title"><span>12. Supplier Bill Status / Credit Terms</span></div>';
+  html += '      <div class="pb-attr-title"><span>13. Supplier Bill Status / Credit Terms</span></div>';
   html += '      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">';
   html += '        <div><label style="display:block;font-size:10.5px;color:var(--slate);">Credit Period (Days)</label><input id="pbf-creditdays" list="pb-credit-days-list" type="number" min="0" max="3650" class="form-control" value="' + escapeHtml(defCreditDays) + '" ' + ktplDataEventAttrs('input', 'pbf-creditdays-change') + ' placeholder="e.g. 60, 90"><datalist id="pb-credit-days-list">' + [15, 30, 45, 60, 90, 120].map(function(d) { return '<option value="' + d + '">'; }).join('') + '</datalist></div>';
   html += '        <div><label style="display:block;font-size:10.5px;color:var(--slate);">Credit Terms Note</label><input id="pbf-creditterm" class="form-control" value="' + escapeHtml(defCreditTerm) + '" placeholder="e.g. 60d from receipt" ' + ktplDataEventAttrs('input', 'pbf-creditterm-manual') + '></div>';
@@ -11945,9 +11999,9 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '      <div id="pbf-supstatus-preview" style="font-size:11px;margin-top:5px;">Bill Status: <span class="bom-status-pill bom-pill-uncosted">Open</span></div>';
   html += '    </div>';
 
-  // 13. Review Status
+  // 14. Review Status
   html += '    <div class="pb-attr-box">';
-  html += '      <div class="pb-attr-title"><span>13. Review Status</span></div>';
+  html += '      <div class="pb-attr-title"><span>14. Review Status</span></div>';
   html += '      <select id="pbf-reviewstatus" class="form-control">' + [
     { v: 'VERIFIED', l: 'Clear / Verified' },
     { v: 'OCR_REVIEW_REQUIRED', l: 'OCR Review Required' },
@@ -11992,6 +12046,10 @@ function getPbPoCatalogEntries() {
   var projects = Array.isArray(cats.projects) ? cats.projects : [];
   var salesMolds = Array.isArray(cats.salesMolds) ? cats.salesMolds : [];
   var mouldsList = Array.isArray(cats.moulds) ? cats.moulds : [];
+  var bomByKey = {};
+  (Array.isArray(cats.bomItems) ? cats.bomItems : []).forEach(function(bi) {
+    if (bi && bi.stableKey) bomByKey[bi.stableKey] = bi;
+  });
   var projMap = {};
   var projByMould = {};
   for (var i = 0; i < projects.length; i++) {
@@ -12022,6 +12080,9 @@ function getPbPoCatalogEntries() {
       var lineMoulds = [];
       p.lines.forEach(function(ln) {
         var lm = String((ln && ln.mouldNo) || '').trim();
+        if (!lm && ln && ln.bomStableKey && bomByKey[ln.bomStableKey]) {
+          lm = String(bomByKey[ln.bomStableKey].mouldNo || bomByKey[ln.bomStableKey].jobNumber || '').trim();
+        }
         if (lm && lineMoulds.indexOf(lm) === -1) lineMoulds.push(lm);
       });
       mNo = lineMoulds.join(', ');
@@ -12358,7 +12419,15 @@ function applyPbPoSelection_(item, shouldClose) {
       }
     }
   }
-  if (mouldEl && item.mouldNo) mouldEl.value = item.mouldNo;
+  if (mouldEl) {
+    if (item.mouldNo) {
+      mouldEl.value = item.mouldNo;
+      mouldEl._autoFromPo = item.mouldNo;
+    } else if (mouldEl._autoFromPo && String(mouldEl.value || '').trim() === mouldEl._autoFromPo) {
+      mouldEl.value = '';
+      mouldEl._autoFromPo = '';
+    }
+  }
   if (mouldEl && String(mouldEl.value || '').trim()) {
     var mouldResolved = findPbMoldMatch_(mouldEl.value);
     if (mouldResolved) {
@@ -12525,6 +12594,7 @@ function onPbMouldInput() {
   var projNameEl = document.getElementById('pbf-prjname');
   var custEl = document.getElementById('pbf-customer');
   if (!mouldEl) return;
+  mouldEl._autoFromPo = '';
   var match = findPbMoldMatch_(mouldEl.value);
   if (match) {
     if (projIdEl) projIdEl.value = match.projectId || '';
@@ -12867,12 +12937,13 @@ function openPurchaseBillDetailModal(billId, isDemo) {
     : (b.msmeCertificateUrl ? renderSafeExternalLinkHtml(b.msmeCertificateUrl, b.msmeCertificateName || 'View MSME Certificate PDF ↗') : '—');
   html += '  <div><div class="bom-readonly-label">6. Supplier GST &amp; Certificate</div>' + (b.supplierGstNumber ? ('<code>' + escapeHtml(b.supplierGstNumber) + '</code>' + (b.supplierGstSourceRef ? ('<br><span style="font-size:10.5px;color:var(--slate);">Src: ' + escapeHtml(b.supplierGstSourceRef) + '</span>') : '')) : '<span class="bom-status-pill bom-pill-uncosted">GST Verification Needed</span><br><span style="font-size:10.5px;color:var(--slate);">No verified GST doc</span>') + (modalGstHtml ? ('<br>' + modalGstHtml) : '') + '</div>';
   html += '  <div><div class="bom-readonly-label">7. MSME Certificate</div>' + modalMsmeHtml + '</div>';
-  html += '  <div><div class="bom-readonly-label">8. PO / PR / Mold Link</div>' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(b.poBilledToDate) + ' / ' + formatInr(b.poApprovedAmountLive) + ')') : escapeHtml(b.nonPoReason || 'Non-PO')) + (b.mouldNo ? ('<br>Mold No: <code>' + escapeHtml(b.mouldNo) + '</code>' + (b.projectName ? (' · ' + escapeHtml(b.projectName)) : '')) : (b.projectName ? ('<br>' + escapeHtml(b.projectName)) : '')) + (linkedPr ? ('<br>PR: <code>' + escapeHtml(linkedPr.prId) + '</code> (' + escapeHtml(linkedPr.status) + ')') : (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '')) + '</div>';
-  html += '  <div><div class="bom-readonly-label">9. Bill Dates</div>Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: <strong>' + escapeHtml(b.creditDueDate || b.dueDate || '—') + '</strong></div>';
-  html += '  <div><div class="bom-readonly-label">10. Total / Balance Due</div>Payable: <strong>' + formatInr(b.totalAmount) + '</strong> · Paid: ' + formatInr(b.paidAmount) + '<br><strong>Bal Due: ' + formatInr(b.balanceDue) + '</strong><br><span style="font-size:10.5px;color:var(--slate);">Taxable ' + formatInr(b.baseAmount) + ' + GST ' + formatInr(b.taxAmount || 0) + '</span>' + (b.reverseChargeTaxAmount > 0 ? ('<br><strong style="color:#b45309;">RCM Tax: ' + formatInr(b.reverseChargeTaxAmount) + '</strong>') : '') + '</div>';
-  html += '  <div><div class="bom-readonly-label">11. Approval / Payment</div><span class="bom-status-pill ' + getPurchaseApprovalPillClass(appSt) + '">' + escapeHtml(appSt) + '</span><br><span class="bom-status-pill ' + getPurchaseBillStatusPillClass(b) + '" style="margin-top:3px;">Pay: ' + escapeHtml(paySt) + '</span></div>';
-  html += '  <div><div class="bom-readonly-label">12. Bill Status / Credit Terms</div><span class="bom-status-pill ' + getSupplierBillStatePillClass(supBillSt) + '">' + escapeHtml(supBillSt) + '</span><br>Terms: ' + escapeHtml(credLabel) + '</div>';
-  html += '  <div><div class="bom-readonly-label">13. Review Status</div>' + renderPurchaseBillReviewBadgeHtml(b) + '</div>';
+  html += '  <div><div class="bom-readonly-label">8. PO / PR Link</div>' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(b.poBilledToDate) + ' / ' + formatInr(b.poApprovedAmountLive) + ')') : escapeHtml(b.nonPoReason || 'Non-PO')) + (linkedPr ? ('<br>PR: <code>' + escapeHtml(linkedPr.prId) + '</code> (' + escapeHtml(linkedPr.status) + ')') : (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '')) + '</div>';
+  html += '  <div><div class="bom-readonly-label">9. Mould Number</div>' + (b.mouldNo ? ('<code>' + escapeHtml(b.mouldNo) + '</code>' + (b.projectName ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.projectName) + '</span>') : '')) : ('<span style="color:var(--slate);">—</span>' + (b.projectName ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.projectName) + '</span>') : ''))) + '</div>';
+  html += '  <div><div class="bom-readonly-label">10. Bill Dates</div>Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: <strong>' + escapeHtml(b.creditDueDate || b.dueDate || '—') + '</strong></div>';
+  html += '  <div><div class="bom-readonly-label">11. Total / Balance Due</div>Payable: <strong>' + formatInr(b.totalAmount) + '</strong> · Paid: ' + formatInr(b.paidAmount) + '<br><strong>Bal Due: ' + formatInr(b.balanceDue) + '</strong><br><span style="font-size:10.5px;color:var(--slate);">Taxable ' + formatInr(b.baseAmount) + ' + GST ' + formatInr(b.taxAmount || 0) + '</span>' + (b.reverseChargeTaxAmount > 0 ? ('<br><strong style="color:#b45309;">RCM Tax: ' + formatInr(b.reverseChargeTaxAmount) + '</strong>') : '') + '</div>';
+  html += '  <div><div class="bom-readonly-label">12. Approval / Payment</div><span class="bom-status-pill ' + getPurchaseApprovalPillClass(appSt) + '">' + escapeHtml(appSt) + '</span><br><span class="bom-status-pill ' + getPurchaseBillStatusPillClass(b) + '" style="margin-top:3px;">Pay: ' + escapeHtml(paySt) + '</span></div>';
+  html += '  <div><div class="bom-readonly-label">13. Bill Status / Credit Terms</div><span class="bom-status-pill ' + getSupplierBillStatePillClass(supBillSt) + '">' + escapeHtml(supBillSt) + '</span><br>Terms: ' + escapeHtml(credLabel) + '</div>';
+  html += '  <div><div class="bom-readonly-label">14. Review Status</div>' + renderPurchaseBillReviewBadgeHtml(b) + '</div>';
   html += '</div></div>';
 
   if (b.poLines && b.poLines.length > 0) {
@@ -15647,21 +15718,21 @@ var PURCHASE_IMPORT_TARGET_LABELS = {
   'supplierGstNumber': '6. Supplier GST Number',
   'gstCertificateUrl': '6. GST Certificate PDF Link',
   'msmeCertificateUrl': '7. MSME Certificate PDF Link',
-  'mouldNo': '8. PO / PR / Mold Link — Mold Number',
-  'poRef': '8. PO / PR / Mold Link — PO Ref',
-  'prId': '8. PO / PR / Mold Link — PR ID',
-  'nonPoReason': '8. PO / PR / Mold Link — Non-PO Reason',
-  'poApprovedAmount': '8. PO / PR / Mold Link — PO Approved Amt',
-  'purchaseDate': '9. Bill Dates — Purchase Date',
-  'financeDate': '9. Bill Dates — Finance Date',
-  'dueDate': '9. Bill Dates — Due Date',
-  'baseAmount': '10. Total / Balance Due — Base Amount',
-  'taxAmount': '10. Total / Balance Due — Tax Amount',
-  'totalAmount': '10. Total / Balance Due — Total Amount',
-  'currency': '10. Total / Balance Due — Currency',
-  'approvalStatus': '11. Approval / Payment — Approval Queue',
-  'creditPeriodDays': '12. Supplier Bill Status / Credit Terms — Credit Period (Days)',
-  'reviewStatus': '13. Review Status'
+  'poRef': '8. PO / PR Link — PO Ref',
+  'prId': '8. PO / PR Link — PR ID',
+  'nonPoReason': '8. PO / PR Link — Non-PO Reason',
+  'poApprovedAmount': '8. PO / PR Link — PO Approved Amt',
+  'mouldNo': '9. Mould Number',
+  'purchaseDate': '10. Bill Dates — Purchase Date',
+  'financeDate': '10. Bill Dates — Finance Date',
+  'dueDate': '10. Bill Dates — Due Date',
+  'baseAmount': '11. Total / Balance Due — Base Amount',
+  'taxAmount': '11. Total / Balance Due — Tax Amount',
+  'totalAmount': '11. Total / Balance Due — Total Amount',
+  'currency': '11. Total / Balance Due — Currency',
+  'approvalStatus': '12. Approval / Payment — Approval Queue',
+  'creditPeriodDays': '13. Supplier Bill Status / Credit Terms — Credit Period (Days)',
+  'reviewStatus': '14. Review Status'
 };
 
 function openPurchaseBillImportModal() {
@@ -15680,7 +15751,7 @@ function openPurchaseBillImportModal() {
   html += '    <div style="min-width:210px;"><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">PDF Document Role (if PDF)</label><select id="pbi-pdf-role" class="form-control"><option value="AUTO">Auto-Detect (Invoice / GST / MSME)</option><option value="BILL">Purchase Bill / Tax Invoice PDF</option><option value="GST_CERT">GST Certificate PDF (Attribute 6)</option><option value="MSME_CERT">MSME Certificate PDF (Attribute 7)</option></select></div>';
   html += '    <button type="button" id="pbi-preview-btn" class="button button-primary button-sm" style="min-height:42px;" ' + ktplDataActionAttrs('pbi-preview') + '>Parse &amp; Preview</button>';
   html += '  </div>';
-  html += '  <div style="margin-top:6px;font-size:11px;color:var(--slate);">Columns map strictly to the 14 defined Purchase Bill attributes. Duplicates and OCR-extracted PDF fields require explicit human review &amp; confirmation before saving.</div>';
+  html += '  <div style="margin-top:6px;font-size:11px;color:var(--slate);">Columns map strictly to the 15 defined Purchase Bill attributes (including dedicated Mould Number). Duplicates and OCR-extracted PDF fields require explicit human review &amp; confirmation before saving.</div>';
   html += '</div>';
   html += '<div id="pbi-preview-body"></div>';
   html += '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Close</button></div>';
@@ -15803,7 +15874,8 @@ function renderPurchaseBillImportPreviewBody(data) {
       html += '    <div><label style="font-size:10.5px;font-weight:700;">4. Department *</label><select id="pbi-pdf-dept" class="form-control"><option value="">-- Select Dept --</option>' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (cand.department === d.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(d.label)) + '</option>'; }).join('') + '</select></div>';
       html += '    <div><label style="font-size:10.5px;font-weight:700;">5. Supplier Name *</label><input id="pbi-pdf-sup" class="form-control" value="' + escapeHtml(cand.supplierName || '') + '"></div>';
       html += '    <div><label style="font-size:10.5px;font-weight:700;">6. Supplier GST #</label><input id="pbi-pdf-gst" class="form-control" value="' + escapeHtml(cand.supplierGstNumber || '') + '"></div>';
-      html += '    <div><label style="font-size:10.5px;font-weight:700;">9. PO Ref / Reason</label><input id="pbi-pdf-poref" class="form-control" value="' + escapeHtml(cand.poRef || '') + '" placeholder="PO Ref"><input id="pbi-pdf-poamt" type="number" step="0.01" class="form-control" style="margin-top:4px;" value="' + escapeHtml(cand.poApprovedAmount || '') + '" placeholder="PO Approved Amt"><input id="pbi-pdf-nonpo" class="form-control" style="margin-top:4px;" value="' + escapeHtml(cand.nonPoReason || '') + '" placeholder="Non-PO Reason"></div>';
+      html += '    <div><label style="font-size:10.5px;font-weight:700;">8. PO Ref / Reason</label><input id="pbi-pdf-poref" class="form-control" value="' + escapeHtml(cand.poRef || '') + '" placeholder="PO Ref"><input id="pbi-pdf-poamt" type="number" step="0.01" class="form-control" style="margin-top:4px;" value="' + escapeHtml(cand.poApprovedAmount || '') + '" placeholder="PO Approved Amt"><input id="pbi-pdf-nonpo" class="form-control" style="margin-top:4px;" value="' + escapeHtml(cand.nonPoReason || '') + '" placeholder="Non-PO Reason"></div>';
+      html += '    <div><label style="font-size:10.5px;font-weight:700;">9. Mould Number</label><input id="pbi-pdf-mouldno" class="form-control" value="' + escapeHtml(cand.mouldNo || '') + '" placeholder="Mould Number"></div>';
       html += '    <div><label style="font-size:10.5px;font-weight:700;">10. Purchase Date</label><input id="pbi-pdf-pdate" type="date" class="form-control" value="' + escapeHtml(cand.purchaseDate || '') + '"></div>';
       html += '    <div><label style="font-size:10.5px;font-weight:700;">10. Finance Date</label><input id="pbi-pdf-fdate" type="date" class="form-control" value="' + escapeHtml(cand.financeDate || '') + '"></div>';
       html += '    <div><label style="font-size:10.5px;font-weight:700;">11. Base / Tax Amt</label><input id="pbi-pdf-base" type="number" step="0.01" class="form-control" value="' + escapeHtml(cand.baseAmount || '') + '" placeholder="Base *"><input id="pbi-pdf-tax" type="number" step="0.01" class="form-control" style="margin-top:4px;" value="' + escapeHtml(cand.taxAmount || 0) + '" placeholder="Tax"></div>';
@@ -15811,7 +15883,7 @@ function renderPurchaseBillImportPreviewBody(data) {
       html += '  </div>';
       html += '  <div style="margin-top:10px;"><label style="font-size:12px;font-weight:600;"><input id="pbi-pdf-confirm" type="checkbox"> I have verified these PDF OCR values against the source PDF. Save to Document Review (not auto-verified).</label></div>';
       html += '  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px;">';
-      html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pdf-bill-create') + '>Open in 14-Attribute Form</button>';
+      html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pdf-bill-create') + '>Open in Purchase Bill Form</button>';
       html += '    <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('save-pdf-bill-import') + '>Confirm &amp; Save to Document Review</button>';
       html += '  </div>';
       html += '</div>';
@@ -15833,7 +15905,7 @@ function renderPurchaseBillImportPreviewBody(data) {
 
   html += '<div class="bom-readonly-box">';
   html += '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">';
-  html += '    <strong style="font-size:12.5px;color:var(--navy);">Column Mapping to the 14 Bill Attributes (Extra columns ignored)</strong>';
+  html += '    <strong style="font-size:12.5px;color:var(--navy);">Column Mapping to the 15 Bill Attributes (Extra columns ignored)</strong>';
   html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('reapply-pb-import-map') + '>Re-apply Mapping &amp; Validate</button>';
   html += '  </div>';
   html += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:8px;">';
@@ -15857,7 +15929,7 @@ function renderPurchaseBillImportPreviewBody(data) {
   html += '</div>';
 
   html += '<div class="util-table-wrap" style="max-height:280px;overflow:auto;border:1px solid var(--line);border-radius:8px;">';
-  html += '<table class="util-table"><thead><tr><th>Import?</th><th>Row</th><th>Status</th><th>1. Bill #</th><th>2. Customer</th><th>4. Dept</th><th>5. Supplier</th><th>6. GST #</th><th>9. PO/PR</th><th>10. Dates</th><th style="text-align:right;">11. Total</th><th>13. Credit</th><th>Validation / Duplicate Details</th></tr></thead><tbody>';
+  html += '<table class="util-table"><thead><tr><th>Import?</th><th>Row</th><th>Status</th><th>1. Bill #</th><th>2. Customer</th><th>4. Dept</th><th>5. Supplier</th><th>6. GST #</th><th>8. PO / PR Link</th><th>9. Mould #</th><th>10. Dates</th><th style="text-align:right;">11. Total</th><th>13. Credit</th><th>Validation / Duplicate Details</th></tr></thead><tbody>';
   pRows.forEach(function(pr) {
     var mr = pr.mappedRecord || {};
     var checked = PurchaseBillImportState.selectedInclude[pr.rowNumber] !== false && pr.status === 'READY';
@@ -15876,6 +15948,7 @@ function renderPurchaseBillImportPreviewBody(data) {
     html += '  <td>' + escapeHtml(mr.supplierName || '—') + '</td>';
     html += '  <td>' + escapeHtml(mr.supplierGstNumber || '—') + '</td>';
     html += '  <td>' + escapeHtml(mr.poRef || mr.prId || mr.nonPoReason || '—') + '</td>';
+    html += '  <td>' + escapeHtml(mr.mouldNo || '—') + '</td>';
     html += '  <td style="font-size:10.5px;">P:' + escapeHtml(mr.purchaseDate || '—') + '<br>F:' + escapeHtml(mr.financeDate || '—') + '<br>D:' + escapeHtml(mr.dueDate || '—') + '</td>';
     html += '  <td style="text-align:right;">' + formatInr(mr.totalAmount || 0) + '</td>';
     html += '  <td>' + escapeHtml(mr.creditPeriodDays ? (mr.creditPeriodDays + 'd') : '—') + '</td>';
@@ -16051,6 +16124,7 @@ function openPdfBillInCreateFormUi() {
   cand.poRef = g('pbi-pdf-poref') || cand.poRef;
   cand.poApprovedAmount = g('pbi-pdf-poamt') || cand.poApprovedAmount;
   cand.nonPoReason = g('pbi-pdf-nonpo') || cand.nonPoReason;
+  cand.mouldNo = g('pbi-pdf-mouldno') || cand.mouldNo;
   cand.purchaseDate = g('pbi-pdf-pdate') || cand.purchaseDate;
   cand.financeDate = g('pbi-pdf-fdate') || cand.financeDate;
   cand.baseAmount = g('pbi-pdf-base') || cand.baseAmount;
@@ -16086,6 +16160,7 @@ function savePdfBillFromImportUi() {
   cand.poRef = g('pbi-pdf-poref');
   cand.poApprovedAmount = g('pbi-pdf-poamt');
   cand.nonPoReason = g('pbi-pdf-nonpo');
+  cand.mouldNo = g('pbi-pdf-mouldno');
   cand.purchaseDate = g('pbi-pdf-pdate');
   cand.financeDate = g('pbi-pdf-fdate');
   cand.billDate = cand.purchaseDate || cand.financeDate;
@@ -17195,7 +17270,9 @@ function isSafeKtplQrBaseUrl_(url) {
       lower.indexOf('127.0.0.1') !== -1) {
     return false;
   }
-  if (lower.indexOf('script.google.com') !== -1 && !/\/exec(?:\?|#|$)/i.test(u)) {
+  if (lower.indexOf('script.google.com') !== -1 &&
+      (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec(?:\?|#|$)/i.test(u) ||
+       /\/macros\/u\/\d+\//i.test(u))) {
     return false;
   }
   return true;
