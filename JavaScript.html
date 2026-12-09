@@ -19073,12 +19073,14 @@ function openPoDetailModal(poId) {
   h += '<div style="margin-top:14px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;">';
   h += '  <div style="margin-bottom:8px;"><label style="font-size:11.5px;font-weight:700;">Verification / Approval / Rejection Remarks</label><input id="po-action-remarks" class="form-control" placeholder="Enter remarks (mandatory on rejection/cancellation)"></div>';
   h += '  <div style="display:flex;gap:8px;flex-wrap:wrap;">';
-  if ((po.status === 'DRAFT' || po.status === 'REJECTED') && caps.canEditPo) {
-    h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-edit-in-wizard', po.poId) + '>Edit Draft / Fix</button>';
-    h += '    <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-transition', po.poId, 'SUBMITTED') + '>Submit to Finance →</button>';
+  if (po.status !== 'ISSUED' && po.status !== 'APPROVED' && po.status !== 'CANCELLED' && caps.canEditPo) {
+    h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-edit-in-wizard', po.poId) + '>' + ((po.status === 'DRAFT' || po.status === 'REJECTED') ? 'Edit Draft / Fix' : 'Edit PO (Resets Approvals)') + '</button>';
+    if (po.status === 'DRAFT' || po.status === 'REJECTED') {
+      h += '    <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-transition', po.poId, 'SUBMITTED') + '>Submit to Finance →</button>';
+    }
   }
   if ((po.status === 'ISSUED' || po.status === 'APPROVED') && caps.canAmendPo) {
-    h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-amend-in-wizard', po.poId) + '>Request Authorized Amendment (New Revision)</button>';
+    h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-amend-in-wizard', po.poId) + '>Edit / Amend PO (New Revision)</button>';
   }
   if ((po.status === 'SUBMITTED' || po.status === 'FINANCE_REVIEW') && caps.canVerifyFinance) {
     h += '    <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-transition', po.poId, 'FINANCE_APPROVED') + '>Finance Verify &amp; Approve →</button>';
@@ -19663,6 +19665,7 @@ function renderPurchaseOrdersWorkspace() {
       h += '  <div class="empty-state-box" style="margin:20px;"><div class="empty-state-title">No Purchase Orders match the selected filters</div></div>';
     } else {
       h += '  <div class="util-table-wrap"><table class="util-table po-tracking-table"><thead><tr><th>PO Number</th><th>GSN</th><th>Date</th><th>Supplier &amp; GSTIN</th><th>Dept</th><th>Mould(s)</th><th>Credit Terms</th><th>PO Value</th><th>Remaining</th><th>Status</th><th>Actions</th></tr></thead><tbody>';
+      var canShowPoRowEdit = Boolean(caps.canEditPo || caps.canAmendPo || canUserEditPurchaseOrdersUi_());
       filtered.forEach(function(po) {
         h += '<tr>';
         h += '  <td class="po-col-num"><strong>' + escapeHtml(po.poNumber || po.poId) + '</strong></td>';
@@ -19675,7 +19678,13 @@ function renderPurchaseOrdersWorkspace() {
         h += '  <td class="po-col-value" style="font-family:var(--font-mono);font-weight:700;">' + formatInr(po.totalPoValue || 0) + '</td>';
         h += '  <td style="font-family:var(--font-mono);"><div class="po-rem-cell"><span>' + formatInr(po.remainingPoAmount !== undefined ? po.remainingPoAmount : (po.totalPoValue || 0)) + '</span><span class="po-rem-qty">(' + escapeHtml(String(po.remainingPoQty !== undefined ? po.remainingPoQty : (po.totalPoQty || 0))) + ' qty)</span></div></td>';
         h += '  <td class="po-col-status"><span class="bom-status-pill ' + getPoStatusBadgeClass(po.status) + '">' + escapeHtml(po.status) + '</span></td>';
-        h += '  <td class="po-col-actions"><div class="pcc-actions-group"><button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-open-detail', po.poId) + '>Open →</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-open-qr-verify', po.gsn || po.poNumber || po.poId) + '>QR</button></div></td>';
+        var rowEditBtnHtml = '';
+        if (canShowPoRowEdit && po.status !== 'CANCELLED') {
+          rowEditBtnHtml = (po.status === 'ISSUED' || po.status === 'APPROVED')
+            ? ('<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-amend-in-wizard', po.poId) + '>Edit</button>')
+            : ('<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-edit-in-wizard', po.poId) + '>Edit</button>');
+        }
+        h += '  <td class="po-col-actions"><div class="pcc-actions-group"><button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-open-detail', po.poId) + '>Open →</button>' + rowEditBtnHtml + '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-open-qr-verify', po.gsn || po.poNumber || po.poId) + '>QR</button></div></td>';
         h += '</tr>';
       });
       h += '  </tbody></table></div>';

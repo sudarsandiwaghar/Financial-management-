@@ -1429,8 +1429,8 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
         }
         if (!quotationNo) quotationNo = existingPo.quotationNo;
         if (!quotationDate) quotationDate = existingPo.quotationDate;
-      } else if (existingPo.status !== 'DRAFT' && existingPo.status !== 'REJECTED') {
-        return errorResponse('PO_LOCKED_EDIT_FORBIDDEN', 'Issued or in-review Purchase Orders cannot be silently edited (current: ' + existingPo.status + '). Use an authorized PO Amendment or Cancellation.');
+      } else if (existingPo.status === 'ISSUED' || existingPo.status === 'APPROVED' || existingPo.status === 'CANCELLED') {
+        return errorResponse('PO_LOCKED_EDIT_FORBIDDEN', 'Issued, Approved, or Cancelled Purchase Orders cannot be silently edited (current: ' + existingPo.status + '). Use an authorized PO Amendment or Cancellation.');
       }
       var expUpdated = purchaseTrim_(payload.expectedUpdatedAt);
       if (expUpdated && existingPo.updatedAt && existingPo.updatedAt !== expUpdated) {

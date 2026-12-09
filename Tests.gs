@@ -6641,6 +6641,59 @@ function runPhase3Module3PoWorkflowTests(options) {
         prodPoDeny && !prodPoDeny.ok && prodPoDeny.error.code === 'FORBIDDEN' &&
         finPoSaveOk && finPoSaveOk.ok && adminPoSaveOk && adminPoSaveOk.ok),
       'BoardEdit=' + capsBoard.canEditPo + ', CooEdit=' + capsCoo.canEditPo + ', FinOk=' + (finPoSaveOk && finPoSaveOk.ok) + ', AdminOk=' + (adminPoSaveOk && adminPoSaveOk.ok));
+
+    // 15. Editing an in-review PO works for authorized editors and resets prior approvals, while ISSUED POs block silent edits
+    var draft15Res = savePurchaseOrderForUser(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      supplierAddress: 'Plot No 91-B, Belgaum',
+      quotationNo: 'Q-M3-15',
+      quotationDate: '2026-10-01',
+      creditDays: 30,
+      lines: [{ mouldNo: '3283', description: 'Initial In-Review Item', poQty: 1, uom: "No's", unitPrice: 500 }]
+    });
+    var reviewEditId = draft15Res && draft15Res.ok ? draft15Res.data.poId : '';
+    var subRes15 = transitionPurchaseOrderForUser(purchUser, { poId: reviewEditId, targetStatus: 'SUBMITTED', remarks: 'Submit for review edit test' });
+    var finAppRes15 = transitionPurchaseOrderForUser(finUser, { poId: reviewEditId, targetStatus: 'FINANCE_APPROVED', remarks: 'Finance approve before edit' });
+    var editInReviewRes = savePurchaseOrderForUser(purchUser, {
+      poId: reviewEditId,
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      supplierAddress: 'Plot No 91-B, Belgaum',
+      quotationNo: 'Q-M3-15',
+      quotationDate: '2026-10-01',
+      creditDays: 30,
+      lines: [{ mouldNo: '3283', description: 'Edited In-Review Item', poQty: 2, uom: "No's", unitPrice: 600 }]
+    });
+    var editedInReview = editInReviewRes && editInReviewRes.data;
+    var subAgain15 = transitionPurchaseOrderForUser(purchUser, { poId: reviewEditId, targetStatus: 'SUBMITTED', remarks: 'Re-submit after edit' });
+    var finAgain15 = transitionPurchaseOrderForUser(finUser, { poId: reviewEditId, targetStatus: 'FINANCE_APPROVED', remarks: 'Re-approve Fin' });
+    var plantAgain15 = transitionPurchaseOrderForUser(cooUser, { poId: reviewEditId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Approve Plant' });
+    var dirIssue15 = transitionPurchaseOrderForUser(boardUser, { poId: reviewEditId, targetStatus: 'ISSUED', remarks: 'Issue PO' });
+    var issuedSilentEditDeny = savePurchaseOrderForUser(purchUser, {
+      poId: reviewEditId,
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      supplierAddress: 'Plot No 91-B, Belgaum',
+      quotationNo: 'Q-M3-15',
+      quotationDate: '2026-10-01',
+      creditDays: 30,
+      lines: [{ description: 'Silent Edit Should Fail', poQty: 1, unitPrice: 100 }]
+    });
+
+    record('15. Authorized editors can edit SUBMITTED / FINANCE_APPROVED POs (resetting higher approvals) while ISSUED POs block silent edits',
+      Boolean(draft15Res && draft15Res.ok && subRes15 && subRes15.ok && finAppRes15 && finAppRes15.ok &&
+        editInReviewRes && editInReviewRes.ok &&
+        editedInReview.status === 'DRAFT' && !editedInReview.financeCheckedBy && editedInReview.totalPoValue === 1200 &&
+        subAgain15 && subAgain15.ok && finAgain15 && finAgain15.ok && plantAgain15 && plantAgain15.ok && dirIssue15 && dirIssue15.ok &&
+        issuedSilentEditDeny && !issuedSilentEditDeny.ok && issuedSilentEditDeny.error.code === 'PO_LOCKED_EDIT_FORBIDDEN'),
+      'Sub=' + (subRes15 && subRes15.ok) +
+        ', FinApp=' + (finAppRes15 && finAppRes15.ok) +
+        ', InReviewEditOk=' + (editInReviewRes && editInReviewRes.ok) +
+        ', StatusAfterEdit=' + (editedInReview && editedInReview.status) +
+        ', FinCleared=' + Boolean(editedInReview && !editedInReview.financeCheckedBy) +
+        ', Issued=' + (dirIssue15 && dirIssue15.ok) +
+        ', IssuedBlock=' + (issuedSilentEditDeny && issuedSilentEditDeny.error && issuedSilentEditDeny.error.code));
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];
