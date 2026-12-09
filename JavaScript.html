@@ -12628,7 +12628,7 @@ function applyPurchaseBillsFilters(bills, f) {
 
   return bills.filter(function(b) {
     if (!b) return false;
-    var appSt = b.approvalStatus || 'Pending Finance Approval';
+    var appSt = b.approvalStatus || 'PURCHASE_REVIEW';
     var paySt = b.paymentStatus || 'Unpaid';
     var supBillSt = b.supplierBillStatus || (paySt === 'Paid' && (Number(b.balanceDue) || 0) <= 0.005 ? 'Closed' : ((Number(b.paidAmount) || 0) > 0 ? 'Partially Paid' : 'Open'));
     var effDue = b.creditDueDate || b.dueDate || '';
@@ -12691,7 +12691,7 @@ function applyPurchaseBillsFilters(bills, f) {
     }
     if (f.paymentStatus && f.paymentStatus !== 'ALL') {
       if (f.paymentStatus === 'UNPAID_ACTIVE') {
-        if (!(b.balanceDue > 0 && b.recordState !== 'REVERSED' && appSt !== 'Rejected' && appSt !== 'Reversed')) return false;
+        if (!(b.balanceDue > 0 && b.recordState !== 'REVERSED' && appSt !== 'REJECTED' && appSt !== 'Rejected' && appSt !== 'Reversed' && appSt !== 'Cancelled')) return false;
       } else if (paySt !== f.paymentStatus && appSt !== f.paymentStatus) {
         return false;
       }
@@ -12739,11 +12739,11 @@ function applyPurchasePrFilters(prs, f) {
 }
 
 function getPurchaseApprovalPillClass(status) {
-  if (status === 'Approved / Cleared') return 'bom-pill-verified';
-  if (status === 'Pending Finance Approval' || status === 'Pending Plant Head Approval' || status === 'Pending Directors Approval') return 'bom-pill-costed';
+  if (status === 'CLEARED' || status === 'Approved / Cleared') return 'bom-pill-verified';
+  if (status === 'PLANT_HEAD_REVIEW' || status === 'FINANCE_FINAL_REVIEW' || status === 'Pending Finance Approval' || status === 'Pending Plant Head Approval' || status === 'Pending Directors Approval') return 'bom-pill-costed';
   if (status === 'On Hold') return 'pb-pill-hold';
-  if (status === 'Returned for Correction') return 'pb-pill-returned';
-  if (status === 'Rejected' || status === 'Reversed') return 'bom-pill-review';
+  if (status === 'RETURNED_FOR_CORRECTION' || status === 'Returned for Correction') return 'pb-pill-returned';
+  if (status === 'REJECTED' || status === 'Rejected' || status === 'Reversed' || status === 'Cancelled') return 'bom-pill-review';
   if (status === 'Draft') return 'bom-pill-neutral';
   return 'bom-pill-uncosted';
 }
@@ -12780,8 +12780,8 @@ function renderPurchaseBillReviewBadgeHtml(b) {
   if (b && (b.reviewStatus === 'REVIEWED_CORRECTED' || b.reviewStatus === 'PO_VARIANCE_APPROVED')) {
     return '<span class="bom-status-pill bom-pill-verified">Reviewed</span>';
   }
-  if (b && (b.approvalStatus === 'Approved / Cleared' || b.paymentStatus === 'Paid')) {
-    return '<span class="bom-status-pill bom-pill-verified">Approved</span>';
+  if (b && (b.approvalStatus === 'CLEARED' || b.approvalStatus === 'Approved / Cleared' || b.paymentStatus === 'Paid')) {
+    return '<span class="bom-status-pill bom-pill-verified">Cleared</span>';
   }
   return '<span class="bom-status-pill bom-pill-verified">Clear</span>';
 }
@@ -12812,9 +12812,9 @@ function renderPurchaseBillsTableHtml_(rows, opts) {
     var isDemo = Boolean(isDemoTable || b.isDemoRecord || String(b.billId || '').indexOf('DEMO-') === 0);
     var rowCls = b.isOverdue ? 'pb-overdue-row' : (b.isDueSoon ? 'pb-duesoon-row' : (isDemo && billHasReviewConditionUi(b) ? 'bom-row-review' : ''));
     var encId = encodeURIComponent(b.billId);
-    var appSt = b.approvalStatus || 'Pending Finance Approval';
+    var appSt = b.approvalStatus || 'PURCHASE_REVIEW';
     var paySt = b.paymentStatus || 'Unpaid';
-    var isLocked = isDemo || (appSt === 'Approved / Cleared' || appSt === 'Reversed' || appSt === 'Rejected' || b.recordState === 'LOCKED_APPROVED' || b.recordState === 'LOCKED_PAID' || b.recordState === 'REVERSED' || paySt === 'Paid' || paySt === 'Partially Paid');
+    var isLocked = isDemo || (appSt === 'CLEARED' || appSt === 'Approved / Cleared' || appSt === 'Reversed' || appSt === 'REJECTED' || appSt === 'Rejected' || appSt === 'Cancelled' || b.recordState === 'LOCKED_APPROVED' || b.recordState === 'LOCKED_PAID' || b.recordState === 'REVERSED' || paySt === 'Paid' || paySt === 'Partially Paid');
     var supBillSt = b.supplierBillStatus || (paySt === 'Paid' && (Number(b.balanceDue) || 0) <= 0.005 ? 'Closed' : ((Number(b.paidAmount) || 0) > 0 ? 'Partially Paid' : 'Open'));
     var credDays = resolvePbBillCreditDays_(b);
     var effDue = b.creditDueDate || b.dueDate || '';
@@ -13088,7 +13088,7 @@ function renderPurchaseBillsWorkspaceView(data) {
     html += '    <div id="pb-primary-filters-grid" class="bom-filter-grid">';
     html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Department</label><select id="pb-filter-dept" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ALL">All Departments</option>' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (bf.department === d.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(d.label)) + '</option>'; }).join('') + '</select></div>';
     html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Supplier</label><select id="pb-filter-sup" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ALL">All Suppliers</option>' + uniqueSuppliers.map(function(s) { return '<option value="' + escapeHtml(s) + '"' + (bf.supplier === s ? ' selected' : '') + '>' + escapeHtml(s) + '</option>'; }).join('') + '</select></div>';
-    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Approval / Payment</label><select id="pb-filter-status" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ALL">All Statuses</option><option value="UNPAID_ACTIVE"' + (bf.paymentStatus === 'UNPAID_ACTIVE' ? ' selected' : '') + '>Unpaid / Open Balance</option>' + ['Draft','Document Review','Pending Finance Approval','Pending Plant Head Approval','Pending Directors Approval','Returned for Correction','On Hold','Approved / Cleared','Unpaid','Partially Paid','Paid','Rejected','Reversed'].map(function(s) { return '<option value="' + s + '"' + (bf.paymentStatus === s ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div>';
+    html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Approval / Payment</label><select id="pb-filter-status" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ALL">All Statuses</option><option value="UNPAID_ACTIVE"' + (bf.paymentStatus === 'UNPAID_ACTIVE' ? ' selected' : '') + '>Unpaid / Open Balance</option>' + ['Draft','PURCHASE_REVIEW','PLANT_HEAD_REVIEW','FINANCE_FINAL_REVIEW','CLEARED','RETURNED_FOR_CORRECTION','On Hold','REJECTED','Cancelled','Reversed','Unpaid','Partially Paid','Paid'].map(function(s) { return '<option value="' + s + '"' + (bf.paymentStatus === s ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div>';
     html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Supplier Bill Status</label><select id="pb-filter-billstatus" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ALL">All Bill States</option>' + ['Open','Partially Paid','Closed'].map(function(s) { return '<option value="' + s + '"' + (bf.supplierBillStatus === s ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div>';
     html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Review Status</label><select id="pb-filter-review" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ALL">All Review States</option><option value="NEEDS_REVIEW"' + (bf.reviewStatus === 'NEEDS_REVIEW' ? ' selected' : '') + '>Needs Review</option><option value="OCR_REVIEW_REQUIRED"' + (bf.reviewStatus === 'OCR_REVIEW_REQUIRED' ? ' selected' : '') + '>OCR Review</option><option value="PO_VARIANCE_REVIEW"' + (bf.reviewStatus === 'PO_VARIANCE_REVIEW' ? ' selected' : '') + '>PO Variance</option><option value="PR_LINK_CONFIRMATION_NEEDED"' + (bf.reviewStatus === 'PR_LINK_CONFIRMATION_NEEDED' ? ' selected' : '') + '>PR / PO Confirmation</option><option value="DEPARTMENT_CONFIRMATION_NEEDED"' + (bf.reviewStatus === 'DEPARTMENT_CONFIRMATION_NEEDED' ? ' selected' : '') + '>Department Confirmation</option><option value="REVIEWED_CORRECTED"' + (bf.reviewStatus === 'REVIEWED_CORRECTED' ? ' selected' : '') + '>Reviewed</option><option value="VERIFIED"' + (bf.reviewStatus === 'VERIFIED' ? ' selected' : '') + '>Clear / Verified</option></select></div>';
     html += '      <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Due Window</label><select id="pb-filter-due" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ALL">All Due Dates</option><option value="OVERDUE"' + (bf.dueWindow === 'OVERDUE' ? ' selected' : '') + '>Overdue Only</option><option value="DUE_SOON"' + (bf.dueWindow === 'DUE_SOON' ? ' selected' : '') + '>Due Soon (' + (policy.dueSoonWindowDays || 7) + 'd)</option></select></div>';
@@ -13584,7 +13584,7 @@ function openPurchaseBillFormModal(billId, prefill) {
   var defCur = existing ? existing.currency : (pre.currency || policy.defaultCurrency || 'INR');
   var defPaidAmt = existing ? (Number(existing.paidAmount) || 0) : 0;
 
-  var existingApp = existing ? (existing.approvalStatus || 'Pending Finance Approval') : (pre.approvalStatus || 'Pending Finance Approval');
+  var existingApp = existing ? (existing.approvalStatus || 'PURCHASE_REVIEW') : (pre.approvalStatus || 'PURCHASE_REVIEW');
   var existingPay = existing ? (existing.paymentStatus || 'Unpaid') : 'Unpaid';
   var exCredVal = existing ? resolvePbBillCreditDays_(existing) : null;
   var preCredVal = (pre.creditDays !== null && pre.creditDays !== undefined && String(pre.creditDays).trim() !== '')
@@ -13768,8 +13768,8 @@ function openPurchaseBillFormModal(billId, prefill) {
   // 12. Approval / Payment
   html += '    <div class="pb-attr-box">';
   html += '      <div class="pb-attr-title"><span>12. Approval / Payment</span></div>';
-  html += '      <label style="display:block;font-size:10.5px;color:var(--slate);margin-bottom:2px;">Transfer Queue (Purchase → Finance → Plant Head → Directors)</label>';
-  html += '      <select id="pbf-initstatus" class="form-control"><option value="Pending Finance Approval"' + (existingApp === 'Pending Finance Approval' || existingApp === 'Returned for Correction' ? ' selected' : '') + '>Submit to Finance Queue</option><option value="Document Review"' + (existingApp === 'Document Review' ? ' selected' : '') + '>Document Review (OCR / Check)</option><option value="Draft"' + (existingApp === 'Draft' ? ' selected' : '') + '>Draft</option></select>';
+  html += '      <label style="display:block;font-size:10.5px;color:var(--slate);margin-bottom:2px;">Approval Stage (Purchase Dept → Plant Head → Final Finance → Cleared)</label>';
+  html += '      <select id="pbf-initstatus" class="form-control"><option value="PURCHASE_REVIEW"' + (existingApp !== 'Draft' ? ' selected' : '') + '>Submit to Purchase Dept Review</option><option value="Draft"' + (existingApp === 'Draft' ? ' selected' : '') + '>Draft</option></select>';
   html += '      <div style="font-size:11px;color:var(--slate);margin-top:5px;">Payment Status (Separate): <span class="bom-status-pill bom-pill-uncosted">' + escapeHtml(existingPay) + '</span></div>';
   html += '    </div>';
 
@@ -14726,10 +14726,11 @@ function submitPurchaseBillForm(billId) {
 
   if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
 
-  var dest = g('pbf-initstatus') || 'Pending Finance Approval';
+  var dest = g('pbf-initstatus') || 'PURCHASE_REVIEW';
   var revStatus = g('pbf-reviewstatus') || '';
-  if (dest === 'Document Review' && (!revStatus || revStatus === 'VERIFIED')) {
-    revStatus = 'OCR_REVIEW_REQUIRED';
+  if (dest === 'Document Review') {
+    dest = 'PURCHASE_REVIEW';
+    if (!revStatus || revStatus === 'VERIFIED') revStatus = 'OCR_REVIEW_REQUIRED';
   }
   var uncertainArr = [];
   try { uncertainArr = JSON.parse(g('pbf-uncertain-json') || '[]'); } catch (eJson) {}
@@ -14783,7 +14784,7 @@ function submitPurchaseBillForm(billId) {
     baseAmount: g('pbf-base'),
     taxAmount: g('pbf-tax'),
     currency: g('pbf-cur'),
-    approvalStatus: g('pbf-from-pdf-ocr') === '1' ? 'Document Review' : dest,
+    approvalStatus: g('pbf-from-pdf-ocr') === '1' ? 'PURCHASE_REVIEW' : dest,
     creditDays: g('pbf-creditdays'),
     creditPeriodDays: g('pbf-creditdays'),
     paymentTermLabel: g('pbf-creditterm'),
@@ -14818,10 +14819,10 @@ function openPurchaseBillDetailModal(billId, isDemo) {
   if (!b) return;
   var enc = encodeURIComponent(b.billId);
   var demoFlag = Boolean(b.isDemoRecord);
-  var appSt = b.approvalStatus || 'Pending Finance Approval';
+  var appSt = b.approvalStatus || 'PURCHASE_REVIEW';
   var paySt = b.paymentStatus || 'Unpaid';
-  var isApproved = appSt === 'Approved / Cleared';
-  var isLocked = (isApproved || appSt === 'Reversed' || b.recordState === 'LOCKED_APPROVED' || b.recordState === 'LOCKED_PAID');
+  var isApproved = (appSt === 'CLEARED' || appSt === 'Approved / Cleared');
+  var isLocked = (isApproved || appSt === 'REJECTED' || appSt === 'Rejected' || appSt === 'Cancelled' || appSt === 'Reversed' || b.recordState === 'LOCKED_APPROVED' || b.recordState === 'LOCKED_PAID' || b.recordState === 'REVERSED');
   var canFinanceApprove = canUserAccessFinanceBom();
   var linkedPr = (b.prId && PurchaseBillsState.prById) ? PurchaseBillsState.prById[b.prId] : null;
   var blocker = b.approvalBlocker || { blocked: false };
@@ -14832,18 +14833,21 @@ function openPurchaseBillDetailModal(billId, isDemo) {
   html += '</div>';
 
   if (demoFlag) {
-    html += '<div class="bom-review-banner" style="padding:10px 12px;margin-bottom:12px;"><div><strong>' + escapeHtml(b.demoLabel || 'DEMO / NOT POSTED / PENDING REVIEW') + '</strong> — Source PDF: <code>' + escapeHtml(b.sourceFileName) + '</code> (' + escapeHtml(b.sourcePageRefs || (b.sourcePageCount + ' pages')) + '). Isolated from live Finance approval queues &amp; ledger writes.</div></div>';
+    html += '<div class="bom-review-banner" style="padding:10px 12px;margin-bottom:12px;"><div><strong>' + escapeHtml(b.demoLabel || 'DEMO / NOT POSTED / PENDING REVIEW') + '</strong> — Source PDF: <code>' + escapeHtml(b.sourceFileName) + '</code> (' + escapeHtml(b.sourcePageRefs || (b.sourcePageCount + ' pages')) + '). Isolated from live Purchase Bill approval queues &amp; ledger writes.</div></div>';
   } else if (isApproved) {
-    var appDateText = b.approvedAt ? String(b.approvedAt).split('T')[0] : 'Recorded';
+    var finClearActor = b.financeFinalApprovedBy || b.approvedBy || 'Finance';
+    var appDateText = (b.financeFinalApprovedAt || b.approvedAt) ? String(b.financeFinalApprovedAt || b.approvedAt).split('T')[0] : 'Recorded';
+    var finClearNote = b.financeFinalNote || b.approvalNote || '';
     html += '<div class="fa-cleared-banner">';
-    html += '  <div><strong>Approved / Cleared by ' + escapeHtml(b.approvedBy || 'Finance') + ' on ' + escapeHtml(appDateText) + '</strong>' + (b.approvalNote ? ('<br><span style="font-size:11.5px;">Note: ' + escapeHtml(b.approvalNote) + '</span>') : '') + '</div>';
+    html += '  <div><strong>Bill Cleared by Finance (' + escapeHtml(finClearActor) + ') on ' + escapeHtml(appDateText) + '</strong>' + (finClearNote ? ('<br><span style="font-size:11.5px;">Remarks: ' + escapeHtml(finClearNote) + '</span>') : '') + '</div>';
     html += '  <span class="bom-status-pill ' + getPurchaseBillStatusPillClass(b) + '">Payment Status: ' + escapeHtml(paySt) + '</span>';
     html += '</div>';
-  } else if (appSt === 'Rejected' || appSt === 'Returned for Correction' || appSt === 'On Hold') {
-    var bannerStyle = appSt === 'Rejected' ? 'fa-banner-error' : 'fa-banner-info';
+  } else if (appSt === 'REJECTED' || appSt === 'Rejected' || appSt === 'RETURNED_FOR_CORRECTION' || appSt === 'Returned for Correction' || appSt === 'On Hold' || appSt === 'Cancelled') {
+    var bannerStyle = (appSt === 'REJECTED' || appSt === 'Rejected') ? 'fa-banner-error' : 'fa-banner-info';
     var excReason = b.rejectionReason || b.returnNote || b.holdReason || '';
     var excActor = b.rejectedBy || b.returnedBy || b.heldBy || '';
-    html += '<div class="fa-action-banner ' + bannerStyle + '"><div><strong>' + escapeHtml(appSt) + '</strong>' + (excActor ? (' by ' + escapeHtml(excActor)) : '') + (excReason ? (': ' + escapeHtml(excReason)) : '') + '</div></div>';
+    var retMeta = (appSt === 'RETURNED_FOR_CORRECTION' && b.returnedToStage) ? (' → Returned to ' + (b.returnedToStage === 'PURCHASE_REVIEW' ? 'Purchase Department' : (b.returnedToStage === 'PLANT_HEAD_REVIEW' ? 'Plant Head' : 'Creator'))) : '';
+    html += '<div class="fa-action-banner ' + bannerStyle + '"><div><strong>' + escapeHtml(appSt) + escapeHtml(retMeta) + '</strong>' + (excActor ? (' by ' + escapeHtml(excActor)) : '') + (excReason ? (': ' + escapeHtml(excReason)) : '') + '</div></div>';
   }
 
   var supBillSt = b.supplierBillStatus || (paySt === 'Paid' && (Number(b.balanceDue) || 0) <= 0.005 ? 'Closed' : ((Number(b.paidAmount) || 0) > 0 ? 'Partially Paid' : 'Open'));
@@ -14854,9 +14858,9 @@ function openPurchaseBillDetailModal(billId, isDemo) {
   var credSourceHtml = b.poRef && b.poSourceType === 'KTPL_PO'
     ? ('<br><span style="font-size:10.5px;color:var(--slate);">From PO: <code>' + escapeHtml(b.poRef) + '</code></span>') : '';
   var pbPerms = (PurchaseBillsState.data && PurchaseBillsState.data.permissions) || {};
-  var canVerifyFin = Boolean(pbPerms.canVerifyFinanceBills !== undefined ? pbPerms.canVerifyFinanceBills : canFinanceApprove);
+  var canPurchaseReview = Boolean(pbPerms.canPurchaseReviewBills !== undefined ? pbPerms.canPurchaseReviewBills : (AppState && AppState.user && (AppState.user.isAdmin === true || AppState.user.isPurchaseDesk === true || AppState.user.division === 'SUPPLY_CHAIN')));
   var canApprovePh = Boolean(pbPerms.canApprovePlantHeadBills !== undefined ? pbPerms.canApprovePlantHeadBills : (AppState && AppState.user && (AppState.user.role === 'COO' || AppState.user.isAdmin === true)));
-  var canApproveDir = Boolean(pbPerms.canApproveDirectorBills !== undefined ? pbPerms.canApproveDirectorBills : (AppState && AppState.user && (AppState.user.role === 'BOARD' || AppState.user.role === 'CEO' || AppState.user.isAdmin === true)));
+  var canApproveFinFinal = Boolean(pbPerms.canApproveFinanceFinalBills !== undefined ? pbPerms.canApproveFinanceFinalBills : (AppState && AppState.user && (AppState.user.isAdmin === true || AppState.user.division === 'FINANCE')));
   var canRecordPay = Boolean(pbPerms.canRecordBillPayments !== undefined ? pbPerms.canRecordBillPayments : canFinanceApprove);
 
   var modalBillAttHtml = (b.attachmentFileId || b.hasAttachment)
@@ -14864,11 +14868,18 @@ function openPurchaseBillDetailModal(billId, isDemo) {
     : '';
 
   if (!demoFlag) {
+    var s1Actor = b.purchaseReviewedBy || b.docReviewCompletedBy || (appSt === 'PURCHASE_REVIEW' ? 'Awaiting Purchase Dept' : '—');
+    var s1Date = (b.purchaseReviewedAt || b.docReviewCompletedAt || '').slice(0, 10) || '—';
+    var s2Actor = b.plantHeadApprovedBy || (appSt === 'PLANT_HEAD_REVIEW' ? 'Awaiting Plant Head' : '—');
+    var s2Date = (b.plantHeadApprovedAt || '').slice(0, 10) || '—';
+    var s3Actor = b.financeFinalApprovedBy || b.approvedBy || (appSt === 'FINANCE_FINAL_REVIEW' ? 'Awaiting Finance' : '—');
+    var s3Date = (b.financeFinalApprovedAt || b.approvedAt || '').slice(0, 10) || '—';
+    var s3Rem = b.financeFinalNote || b.approvalNote || '';
     html += '<div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(150px, 1fr));gap:8px;margin-bottom:12px;padding:10px 12px;background:#f8fafc;border:1px solid var(--line);border-radius:10px;font-size:11.5px;">';
-    html += '  <div><div style="font-size:10px;font-weight:700;color:var(--slate);text-transform:uppercase;">1. Purchase Submitted</div><strong>' + escapeHtml(b.createdBy || 'Purchase Desk') + '</strong><br><span style="color:var(--slate);">' + escapeHtml((b.createdAt || '').slice(0, 10) || 'Recorded') + '</span></div>';
-    html += '  <div><div style="font-size:10px;font-weight:700;color:var(--slate);text-transform:uppercase;">2. Finance Verification</div><strong>' + escapeHtml(b.financeVerifiedBy || (appSt === 'Pending Finance Approval' ? 'Awaiting Finance' : '—')) + '</strong><br><span style="color:var(--slate);">' + escapeHtml((b.financeVerifiedAt || '').slice(0, 10) || '—') + '</span></div>';
-    html += '  <div><div style="font-size:10px;font-weight:700;color:var(--slate);text-transform:uppercase;">3. Plant Head Approval</div><strong>' + escapeHtml(b.plantHeadApprovedBy || (appSt === 'Pending Plant Head Approval' ? 'Awaiting Plant Head' : '—')) + '</strong><br><span style="color:var(--slate);">' + escapeHtml((b.plantHeadApprovedAt || '').slice(0, 10) || '—') + '</span></div>';
-    html += '  <div><div style="font-size:10px;font-weight:700;color:var(--slate);text-transform:uppercase;">4. Directors Authorization</div><strong>' + escapeHtml(b.directorAuthorizedBy || b.approvedBy || (appSt === 'Pending Directors Approval' ? 'Awaiting Directors' : '—')) + '</strong><br><span style="color:var(--slate);">' + escapeHtml((b.directorAuthorizedAt || b.approvedAt || '').slice(0, 10) || '—') + '</span></div>';
+    html += '  <div><div style="font-size:10px;font-weight:700;color:var(--slate);text-transform:uppercase;">1. Purchase Dept Review</div><strong>' + escapeHtml(s1Actor) + '</strong><br><span style="color:var(--slate);">' + escapeHtml(s1Date) + '</span>' + (b.purchaseNote ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.purchaseNote) + '</span>') : '') + '</div>';
+    html += '  <div><div style="font-size:10px;font-weight:700;color:var(--slate);text-transform:uppercase;">2. Plant Head Approval</div><strong>' + escapeHtml(s2Actor) + '</strong><br><span style="color:var(--slate);">' + escapeHtml(s2Date) + '</span>' + (b.plantHeadNote ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.plantHeadNote) + '</span>') : '') + '</div>';
+    html += '  <div><div style="font-size:10px;font-weight:700;color:var(--slate);text-transform:uppercase;">3. Final Finance Approval</div><strong>' + escapeHtml(s3Actor) + '</strong>' + (b.financeFinalAction ? (' <code style="font-size:10px;">' + escapeHtml(b.financeFinalAction) + '</code>') : '') + '<br><span style="color:var(--slate);">' + escapeHtml(s3Date) + '</span>' + (s3Rem ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(s3Rem) + '</span>') : '') + '</div>';
+    html += '  <div><div style="font-size:10px;font-weight:700;color:var(--slate);text-transform:uppercase;">4. Bill Clearance / Payment</div><strong>' + escapeHtml(isApproved ? 'CLEARED' : appSt) + '</strong><br><span style="color:var(--slate);">Pay Status: ' + escapeHtml(paySt) + '</span></div>';
     html += '</div>';
   }
 
@@ -14923,25 +14934,25 @@ function openPurchaseBillDetailModal(billId, isDemo) {
     html += '</tbody></table></div>';
   }
 
-  // Section 1: OCR / Document Review & Discrepancies (Explicitly separate from Finance Approval)
-  if ((b.uncertainFields && b.uncertainFields.length > 0) || appSt === 'Document Review') {
+  // Section 1: OCR / Document Review & Discrepancies
+  if ((b.uncertainFields && b.uncertainFields.length > 0) || blocker.blocked) {
     html += '<div style="margin-bottom:12px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:10px 12px;">';
-    html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><strong style="font-size:12px;color:#92400e;">Step 1 · Document / OCR Review &amp; Discrepancies (Separate from Finance Approval)</strong>';
-    if (!isLocked && canFinanceApprove) {
+    html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><strong style="font-size:12px;color:#92400e;">Document / OCR Verification &amp; Discrepancy Checks</strong>';
+    if (!isLocked && (canPurchaseReview || canApproveFinFinal || canFinanceApprove)) {
       html += '<button type="button" class="button button-secondary button-sm" style="padding:3px 8px;font-size:11px;white-space:nowrap;" ' + ktplDataActionAttrs('open-ocr-correction', 'BILL', b.billId, 'general', demoFlag ? '1' : '0') + '>+ Log / Correct OCR Check</button>';
     }
     html += '</div>';
     if (b.uncertainFields && b.uncertainFields.length > 0) {
       b.uncertainFields.forEach(function(uf) {
         html += '<div style="border-top:1px solid #fde68a;padding-top:8px;margin-top:8px;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;font-size:11.5px;">';
-        html += '  <div><strong>' + escapeHtml(uf.fieldLabel || uf.fieldKey) + '</strong> (' + escapeHtml(uf.pageRef || 'Scan') + ')<br>Extracted: <code>' + escapeHtml(uf.extractedValue) + '</code>' + (uf.conflictingValue ? ('<br>Conflict / PO: <code>' + escapeHtml(uf.conflictingValue) + '</code>') : '') + '<br>Note: ' + escapeHtml(uf.note || '') + (uf.reviewed ? ('<br><span style="color:#166534;font-weight:700;">Reviewed by ' + escapeHtml(uf.reviewedBy) + ': ' + escapeHtml(uf.reviewedValue || 'Noted') + '</span>') : '<br><span style="color:#b45309;font-weight:700;">Unreviewed — blocks clearance</span>') + '</div>';
-        if (!isLocked && canFinanceApprove) {
+        html += '  <div><strong>' + escapeHtml(uf.fieldLabel || uf.fieldKey) + '</strong> (' + escapeHtml(uf.pageRef || 'Scan') + ')<br>Extracted: <code>' + escapeHtml(uf.extractedValue) + '</code>' + (uf.conflictingValue ? ('<br>Conflict / PO: <code>' + escapeHtml(uf.conflictingValue) + '</code>') : '') + '<br>Note: ' + escapeHtml(uf.note || '') + (uf.reviewed ? ('<br><span style="color:#166534;font-weight:700;">Reviewed by ' + escapeHtml(uf.reviewedBy) + ': ' + escapeHtml(uf.reviewedValue || 'Noted') + '</span>') : '<br><span style="color:#b45309;font-weight:700;">Unreviewed — blocks Plant Head submission / clearance</span>') + '</div>';
+        if (!isLocked && (canPurchaseReview || canApproveFinFinal || canFinanceApprove)) {
           html += '  <button type="button" class="button button-secondary button-sm" style="padding:3px 8px;font-size:11px;white-space:nowrap;" ' + ktplDataActionAttrs('open-ocr-correction', 'BILL', b.billId, uf.fieldKey, demoFlag ? '1' : '0') + '>Review / Correct OCR</button>';
         }
         html += '</div>';
       });
     } else {
-      html += '<div style="margin-top:6px;font-size:11.5px;color:#92400e;">This bill is in <strong>Document Review</strong> with no open OCR field discrepancies. Verify the attached scan and invoice fields, log any manual OCR adjustment if needed, then click <strong>Complete Document Review &rarr; Approval Queue</strong> below.</div>';
+      html += '<div style="margin-top:6px;font-size:11.5px;color:#92400e;">Resolve any bill review discrepancies before submitting to Plant Head or Final Finance clearance.</div>';
     }
     html += '</div>';
   }
@@ -14950,68 +14961,66 @@ function openPurchaseBillDetailModal(billId, isDemo) {
     // Visible Status & Audit History
     html += renderEntityStatusHistoryHtml('BILL', b.billId, false);
 
-    // Section 2: Separated Document Review Completion vs Multi-Stage Approval Controls (Finance -> Plant Head -> Directors)
-    if (!isLocked && appSt !== 'Rejected' && appSt !== 'Reversed' && appSt !== 'Cancelled') {
-      var canActOnCurrentStage = (appSt === 'Pending Plant Head Approval' && canApprovePh) ||
-        (appSt === 'Pending Directors Approval' && canApproveDir) ||
-        (['Draft', 'Document Review', 'Pending Finance Approval', 'Returned for Correction', 'On Hold'].indexOf(appSt) !== -1 && canVerifyFin);
+    // Section 2: Strict Sequential 3-Stage Approval Controls (Purchase Dept -> Plant Head -> Final Finance -> Cleared)
+    if (!isLocked) {
+      var canActPurchaseStage = (['Draft', 'PURCHASE_REVIEW', 'RETURNED_FOR_CORRECTION', 'On Hold'].indexOf(appSt) !== -1 && appSt !== 'PLANT_HEAD_REVIEW' && appSt !== 'FINANCE_FINAL_REVIEW' && (appSt !== 'RETURNED_FOR_CORRECTION' || !b.returnedToStage || b.returnedToStage === 'PURCHASE_REVIEW' || b.returnedToStage === 'CREATOR') && canPurchaseReview);
+      var canActPlantHeadStage = ((appSt === 'PLANT_HEAD_REVIEW' || (appSt === 'RETURNED_FOR_CORRECTION' && b.returnedToStage === 'PLANT_HEAD_REVIEW')) && canApprovePh);
+      var canActFinanceFinalStage = (appSt === 'FINANCE_FINAL_REVIEW' && canApproveFinFinal);
+      var canEditCurrentFields = (['Draft', 'PURCHASE_REVIEW', 'RETURNED_FOR_CORRECTION', 'On Hold'].indexOf(appSt) !== -1 && (canPurchaseReview || canApproveFinFinal || canFinanceApprove));
+      var canActOnCurrentStage = canActPurchaseStage || canActPlantHeadStage || canActFinanceFinalStage;
 
-      if (canActOnCurrentStage || canVerifyFin) {
-        html += '<div class="fa-decision-panel">';
-        html += '  <div style="font-weight:750;font-size:12.5px;color:var(--navy);margin-bottom:6px;">Stage Approval Controls (Purchase → Finance → Plant Head → Directors)</div>';
-        if (blocker.blocked) {
-          html += '<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:8px 10px;font-size:12px;color:#92400e;margin-bottom:8px;"><strong>Blocked from Forwarding / Clearance:</strong> ' + escapeHtml(blocker.message) + '</div>';
-        }
-        if (canVerifyFin && b.reviewStatus === 'PO_VARIANCE_REVIEW' && !b.varianceApproved) {
-          html += '<div style="margin-bottom:8px;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-resolve-bill-variance', b.billId) + '>Approve Over-PO Variance (with Reason)</button></div>';
-        }
-        html += '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">';
-        if (canVerifyFin && ['Draft', 'Document Review', 'Pending Finance Approval', 'Returned for Correction', 'On Hold'].indexOf(appSt) !== -1) {
-          html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pb-form', b.billId) + '>Edit Bill Fields</button>';
-        }
-        if (canVerifyFin && (appSt === 'Document Review' || appSt === 'Returned for Correction' || appSt === 'Draft')) {
-          html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('complete-bill-doc-review', b.billId) + '>Complete Document Review → Approval Queue</button>';
-        }
-        if (canVerifyFin && (appSt === 'On Hold' || appSt === 'Returned for Correction' || appSt === 'Draft')) {
-          html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'RESUME') + '>Resume to Queue</button>';
-        }
-        if (appSt === 'Pending Finance Approval') {
-          if (canVerifyFin && !blocker.blocked) {
-            html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'FINANCE_FORWARD') + '>Verify &amp; Forward to Plant Head →</button>';
-          } else {
-            html += '  <button type="button" class="button button-primary button-sm" disabled title="' + escapeHtml(canVerifyFin ? 'Complete document review and clear blockers before forwarding' : 'Finance verification required') + '">Verify &amp; Forward to Plant Head</button>';
-          }
-        } else if (appSt === 'Pending Plant Head Approval') {
-          if (canApprovePh && !blocker.blocked) {
-            html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'PLANT_HEAD_APPROVE') + '>Plant Head Approve → Forward to Directors</button>';
-          } else {
-            html += '  <span class="bom-status-pill bom-pill-costed">Awaiting Plant Head Approval</span>';
-          }
-        } else if (appSt === 'Pending Directors Approval') {
-          if (canApproveDir && !blocker.blocked) {
-            html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'DIRECTOR_APPROVE') + '>Directors Authorize &amp; Clear Bill ✓</button>';
-          } else {
-            html += '  <span class="bom-status-pill bom-pill-costed">Awaiting Directors Authorization</span>';
-          }
-        }
-        if (canActOnCurrentStage && ['Document Review', 'Pending Finance Approval', 'Pending Plant Head Approval', 'Pending Directors Approval', 'On Hold'].indexOf(appSt) !== -1) {
-          html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'RETURN') + '>Return for Correction</button>';
-        }
-        if (canActOnCurrentStage && ['Document Review', 'Pending Finance Approval', 'Pending Plant Head Approval', 'Pending Directors Approval', 'Returned for Correction'].indexOf(appSt) !== -1) {
-          html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'HOLD') + '>Place On Hold</button>';
-        }
-        if (canActOnCurrentStage) {
-          html += '  <button type="button" class="button button-secondary button-sm" style="color:#b91c1c;" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'REJECT') + '>Reject Bill</button>';
-          html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'CANCEL') + '>Cancel Bill</button>';
-        }
-        html += '  </div>';
-        html += '</div>';
-      } else {
-        html += '<div class="fa-decision-panel">';
-        html += '  <div style="font-size:12px;color:var(--slate);margin-bottom:8px;">Approval transfers sequentially: Purchase → Finance → Plant Head → Directors.</div>';
-        html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pb-form', b.billId) + '>Edit Bill Fields</button>';
-        html += '</div>';
+      html += '<div class="fa-decision-panel">';
+      html += '  <div style="font-weight:750;font-size:12.5px;color:var(--navy);margin-bottom:6px;">Stage Approval Controls (Purchase Dept → Plant Head → Final Finance → Cleared)</div>';
+      if (blocker.blocked) {
+        html += '<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:8px 10px;font-size:12px;color:#92400e;margin-bottom:8px;"><strong>Blocked from Forwarding / Clearance:</strong> ' + escapeHtml(blocker.message) + '</div>';
       }
+      if ((canApproveFinFinal || canFinanceApprove) && b.reviewStatus === 'PO_VARIANCE_REVIEW' && !b.varianceApproved) {
+        html += '<div style="margin-bottom:8px;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-resolve-bill-variance', b.billId) + '>Approve Over-PO Variance (with Reason)</button></div>';
+      }
+      html += '  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">';
+      if (canEditCurrentFields) {
+        html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pb-form', b.billId) + '>Edit Bill Fields</button>';
+      }
+      if (appSt === 'PURCHASE_REVIEW' || appSt === 'Draft') {
+        if (canPurchaseReview && !blocker.blocked) {
+          html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'PURCHASE_SUBMIT') + '>Submit to Plant Head →</button>';
+        } else if (canPurchaseReview) {
+          html += '  <button type="button" class="button button-primary button-sm" disabled title="Resolve discrepancies / blockers before submitting to Plant Head">Submit to Plant Head →</button>';
+        } else {
+          html += '  <span class="bom-status-pill bom-pill-uncosted">Awaiting Purchase Department Review</span>';
+        }
+      } else if (appSt === 'PLANT_HEAD_REVIEW') {
+        if (canApprovePh && !blocker.blocked) {
+          html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'PLANT_HEAD_APPROVE') + '>Plant Head Approve → Forward to Finance</button>';
+        } else {
+          html += '  <span class="bom-status-pill bom-pill-costed">Awaiting Plant Head Approval</span>';
+        }
+      } else if (appSt === 'FINANCE_FINAL_REVIEW') {
+        if (canApproveFinFinal && !blocker.blocked) {
+          html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'FINANCE_APPROVE') + '>Final Finance Approve &amp; Clear Bill ✓</button>';
+        } else {
+          html += '  <span class="bom-status-pill bom-pill-costed">Awaiting Final Finance Approval</span>';
+        }
+      } else if (appSt === 'RETURNED_FOR_CORRECTION' || appSt === 'On Hold') {
+        if (canActOnCurrentStage) {
+          html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'RESUME') + '>Resubmit for Review →</button>';
+          if (b.returnedToStage === 'PURCHASE_REVIEW' && canPurchaseReview && !blocker.blocked) {
+            html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'PURCHASE_SUBMIT') + '>Resubmit to Plant Head →</button>';
+          }
+        }
+      }
+      if (canActOnCurrentStage && ['PURCHASE_REVIEW', 'PLANT_HEAD_REVIEW', 'FINANCE_FINAL_REVIEW', 'On Hold'].indexOf(appSt) !== -1) {
+        var retBtnLabel = appSt === 'PLANT_HEAD_REVIEW' ? 'Return to Purchase' : 'Return for Correction';
+        html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'RETURN') + '>' + retBtnLabel + '</button>';
+      }
+      if (canActOnCurrentStage) {
+        html += '  <button type="button" class="button button-secondary button-sm" style="color:#b91c1c;" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'REJECT') + '>Reject Bill</button>';
+      }
+      if (canActOnCurrentStage || canApproveFinFinal || canFinanceApprove) {
+        html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'CANCEL') + '>Cancel Bill</button>';
+      }
+      html += '  </div>';
+      html += '</div>';
     }
 
     // Section 3: Separate Payment Recording & Reversal (Finance-only)
@@ -15081,31 +15090,31 @@ function completeBillDocumentReviewUi(billId) {
       }
       closeMouldModal();
       if (typeof AppState !== 'undefined' && AppState.currentView === 'finance-approvals' && typeof FinanceApprovalsState !== 'undefined') {
-        FinanceApprovalsState.activeQueue = 'bill-approval';
+        FinanceApprovalsState.activeQueue = 'bill-plant-head';
         FinanceApprovalsState.filters.status = 'ALL';
       }
       if (res.data) applyInstantPurchaseBillUpsert_(res.data, false);
-      showToast(res.message || 'Moved to Pending Finance Approval queue.', 'success');
-      reloadActivePurchaseUi(res.message || 'Moved to Pending Finance Approval queue.', 'success');
+      showToast(res.message || 'Submitted to Plant Head Approval.', 'success');
+      reloadActivePurchaseUi(res.message || 'Submitted to Plant Head Approval.', 'success');
     })
     .withFailureHandler(function(err) { showToast('Error: ' + err.message, 'error'); })
-    .api_completePurchaseBillDocumentReview(billId, 'Document & OCR verification completed', AppState.sessionToken);
+    .api_completePurchaseBillDocumentReview(billId, 'Purchase verification completed', AppState.sessionToken);
 }
 
 function openFinanceDecisionModal(entityType, entityId, decision) {
   var dec = String(decision || '').toUpperCase();
   var needsMandatoryNote = (dec === 'REJECT' || dec === 'CANCEL' || dec === 'RETURN' || dec === 'HOLD' || dec === 'REJECTED' || dec === 'RETURNED FOR CORRECTION');
-  var isApproveOrReject = (dec === 'APPROVE' || dec === 'FINANCE_FORWARD' || dec === 'PLANT_HEAD_APPROVE' || dec === 'DIRECTOR_APPROVE' || dec === 'REJECT' || dec === 'CANCEL' || dec === 'APPROVED' || dec === 'REJECTED');
+  var isApproveOrReject = (dec === 'APPROVE' || dec === 'PURCHASE_SUBMIT' || dec === 'PLANT_HEAD_APPROVE' || dec === 'FINANCE_APPROVE' || dec === 'REJECT' || dec === 'CANCEL' || dec === 'APPROVED' || dec === 'REJECTED');
   var labelMap = {
-    'FINANCE_FORWARD': 'Verify & Forward to Plant Head (Purchase Bill)',
-    'PLANT_HEAD_APPROVE': 'Plant Head Approve & Forward to Directors (Purchase Bill)',
-    'DIRECTOR_APPROVE': 'Directors Final Authorization & Clearance (Purchase Bill)',
-    'APPROVE': 'Confirm Approval & Clearance (Purchase Bill)',
+    'PURCHASE_SUBMIT': 'Purchase Verify & Submit to Plant Head (Purchase Bill)',
+    'PLANT_HEAD_APPROVE': 'Plant Head Approve & Forward to Finance (Purchase Bill)',
+    'FINANCE_APPROVE': 'Final Finance Approval & Bill Clearance (Purchase Bill)',
+    'APPROVE': 'Confirm Stage Approval (Purchase Bill)',
     'REJECT': 'Confirm Bill Rejection',
     'CANCEL': 'Confirm Bill Cancellation',
     'RETURN': 'Return Purchase Bill for Correction',
     'HOLD': 'Place Purchase Bill On Hold',
-    'RESUME': 'Resume Bill to Queue',
+    'RESUME': 'Resubmit Bill for Review',
     'APPROVED': 'Confirm Purchase Request Approval',
     'REJECTED': 'Confirm Purchase Request Rejection',
     'RETURNED FOR CORRECTION': 'Return Purchase Request for Correction'
@@ -15122,9 +15131,9 @@ function openFinanceDecisionModal(entityType, entityId, decision) {
   html += '<div id="fa-dec-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px;margin-bottom:10px;color:#991b1b;font-size:12px;"></div>';
   html += '<div class="bom-readonly-box">Record: <code>' + escapeHtml(entityType + ' ' + entityId) + '</code> · Action: <strong>' + escapeHtml(decision) + '</strong>' + (isApproveOrReject ? '<br><span style="font-size:11.5px;color:var(--slate);">Please review carefully and confirm below. This action updates status and writes an immutable audit log entry.</span>' : '') + '</div>';
   html += '<form ' + ktplDataEventAttrs('submit', 'submit-finance-decision', entityType, entityId, decision) + '>';
-  html += '  <div class="form-group"><label>' + (needsMandatoryNote ? 'Mandatory Reason / Note *' : 'Approval / Queue Note (Optional)') + '</label><textarea id="fa-dec-note" class="form-control" rows="3"' + (needsMandatoryNote ? ' required' : '') + ' placeholder="' + (needsMandatoryNote ? 'Enter clear Finance reason or correction instructions' : 'Optional audit note') + '"></textarea></div>';
+  html += '  <div class="form-group"><label>' + (needsMandatoryNote ? 'Mandatory Reason / Note *' : 'Remarks / Audit Note (Optional)') + '</label><textarea id="fa-dec-note" class="form-control" rows="3"' + (needsMandatoryNote ? ' required' : '') + ' placeholder="' + (needsMandatoryNote ? 'Enter clear reason or correction instructions' : 'Optional stage approval remarks') + '"></textarea></div>';
   if (isApproveOrReject) {
-    html += '<div style="margin-top:8px;"><label style="font-size:12px;font-weight:600;color:var(--navy);"><input id="fa-dec-confirm" type="checkbox" required> I confirm this Finance ' + escapeHtml(decision.toLowerCase()) + ' decision and understand it will be audited.</label></div>';
+    html += '<div style="margin-top:8px;"><label style="font-size:12px;font-weight:600;color:var(--navy);"><input id="fa-dec-confirm" type="checkbox" required> I confirm this ' + escapeHtml(decision.toLowerCase()) + ' action and understand it will be audited.</label></div>';
   }
   html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">';
   html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Cancel</button>';
@@ -15268,7 +15277,7 @@ function openRecordBillPaymentModal(billId) {
   html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">Record Payment — ' + escapeHtml(b.billNumber) + '</h3>';
   html += '  <button ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   html += '</div>';
-  html += '<div class="bom-readonly-box">Approval Status: <strong>' + escapeHtml(b.approvalStatus || 'Approved / Cleared') + '</strong> · Current Payment Status: <strong>' + escapeHtml(b.paymentStatus || 'Unpaid') + '</strong> · Remaining Balance: <strong>' + formatInr(b.balanceDue) + '</strong></div>';
+  html += '<div class="bom-readonly-box">Approval Status: <strong>' + escapeHtml(b.approvalStatus || 'CLEARED') + '</strong> · Current Payment Status: <strong>' + escapeHtml(b.paymentStatus || 'Unpaid') + '</strong> · Remaining Balance: <strong>' + formatInr(b.balanceDue) + '</strong></div>';
   html += '<form ' + ktplDataEventAttrs('submit', 'submit-bill-payment', b.billId) + '>';
   html += '  <div class="admin-form-grid" style="grid-template-columns:1fr 1fr;gap:10px;">';
   html += '    <div class="form-group"><label>Payment Date *</label><input id="pbp-date" type="date" class="form-control" required value="' + todayStr + '"></div>';
@@ -17162,26 +17171,26 @@ function getFinancePrNextActionLabel(pr) {
 
 function getFinanceBillNextActionLabel(b) {
   if (!b) return '—';
-  var appSt = b.approvalStatus || 'Pending Finance Approval';
-  if (appSt === 'Draft') return 'Submit for Document Review / Finance';
-  if (appSt === 'Document Review') {
-    if (b.reviewStatus === 'PO_VARIANCE_REVIEW' && !b.varianceApproved) return 'Approve PO Variance + Complete Doc Review';
-    return 'Complete OCR/Doc Review → Finance Queue';
+  var appSt = b.approvalStatus || 'PURCHASE_REVIEW';
+  if (appSt === 'Draft') return 'Submit to Purchase Dept Review';
+  if (appSt === 'PURCHASE_REVIEW' || appSt === 'Document Review') {
+    if (b.approvalBlocker && b.approvalBlocker.blocked) return 'Resolve Checks Before Plant Head Submission';
+    return 'Purchase Review & Submit → Plant Head';
   }
-  if (appSt === 'Pending Finance Approval') {
-    if (b.approvalBlocker && b.approvalBlocker.blocked) return 'Clear Blockers Before Forwarding';
-    return 'Finance Verify & Forward → Plant Head';
+  if (appSt === 'PLANT_HEAD_REVIEW' || appSt === 'Pending Plant Head Approval') {
+    return 'Plant Head Approve → Forward to Finance';
   }
-  if (appSt === 'Pending Plant Head Approval') {
-    return 'Plant Head Approve → Forward to Directors';
+  if (appSt === 'FINANCE_FINAL_REVIEW' || appSt === 'Pending Finance Approval' || appSt === 'Pending Directors Approval') {
+    return 'Final Finance Review → Approve / Clear or Reject';
   }
-  if (appSt === 'Pending Directors Approval') {
-    return 'Directors Authorize & Clear Bill';
+  if (appSt === 'RETURNED_FOR_CORRECTION' || appSt === 'Returned for Correction') {
+    return b.returnedToStage === 'PLANT_HEAD_REVIEW'
+      ? 'Returned to Plant Head — Resubmit'
+      : 'Edit / Fix & Resubmit to Purchase Review';
   }
-  if (appSt === 'Returned for Correction') return 'Edit / Fix & Resume to Queue';
-  if (appSt === 'On Hold') return 'Resolve Hold & Resume or Reject';
-  if (appSt === 'Approved / Cleared') {
-    return (b.balanceDue > 0) ? 'Record Payment (Unpaid / Partial)' : 'Fully Settled';
+  if (appSt === 'On Hold') return 'Resolve Hold & Resubmit or Reject';
+  if (appSt === 'CLEARED' || appSt === 'Approved / Cleared') {
+    return (b.balanceDue > 0) ? 'Cleared · Record Payment (Unpaid / Partial)' : 'Cleared · Fully Paid';
   }
   return 'Closed';
 }
@@ -17259,37 +17268,37 @@ function renderFinanceApprovalsWorkspaceView(data) {
   });
   var prAwaitingCount = prQueue.length;
 
-  var billDocReviewQueue = liveBills.filter(function(b) {
-    return (b.approvalStatus || '') === 'Document Review';
-  });
-  var billApprovalQueue = liveBills.filter(function(b) {
-    return (b.approvalStatus || 'Pending Finance Approval') === 'Pending Finance Approval';
+  var billPurchaseQueue = liveBills.filter(function(b) {
+    var st = b.approvalStatus || 'PURCHASE_REVIEW';
+    return st === 'PURCHASE_REVIEW' || st === 'Document Review';
   });
   var billPlantHeadQueue = liveBills.filter(function(b) {
-    return (b.approvalStatus || '') === 'Pending Plant Head Approval';
+    var st = b.approvalStatus || '';
+    return st === 'PLANT_HEAD_REVIEW' || st === 'Pending Plant Head Approval';
   });
-  var billDirectorQueue = liveBills.filter(function(b) {
-    return (b.approvalStatus || '') === 'Pending Directors Approval';
+  var billFinanceFinalQueue = liveBills.filter(function(b) {
+    var st = b.approvalStatus || '';
+    return st === 'FINANCE_FINAL_REVIEW' || st === 'Pending Finance Approval' || st === 'Pending Directors Approval';
   });
-  var readyBillsCount = billApprovalQueue.length;
-  var docReviewCount = billDocReviewQueue.length;
+  var purchaseBillsCount = billPurchaseQueue.length;
   var plantHeadBillsCount = billPlantHeadQueue.length;
-  var directorBillsCount = billDirectorQueue.length;
+  var financeFinalBillsCount = billFinanceFinalQueue.length;
 
   var pbPerms = data.permissions || {};
-  var canVerifyFin = Boolean(pbPerms.canVerifyFinanceBills !== undefined ? pbPerms.canVerifyFinanceBills : canUserAccessFinanceBom());
+  var canPurchaseReview = Boolean(pbPerms.canPurchaseReviewBills !== undefined ? pbPerms.canPurchaseReviewBills : (AppState && AppState.user && (AppState.user.isAdmin === true || AppState.user.isPurchaseDesk === true || AppState.user.division === 'SUPPLY_CHAIN')));
   var canApprovePh = Boolean(pbPerms.canApprovePlantHeadBills !== undefined ? pbPerms.canApprovePlantHeadBills : (AppState && AppState.user && (AppState.user.role === 'COO' || AppState.user.isAdmin === true)));
-  var canApproveDir = Boolean(pbPerms.canApproveDirectorBills !== undefined ? pbPerms.canApproveDirectorBills : (AppState && AppState.user && (AppState.user.role === 'BOARD' || AppState.user.role === 'CEO' || AppState.user.isAdmin === true)));
+  var canApproveFinFinal = Boolean(pbPerms.canApproveFinanceFinalBills !== undefined ? pbPerms.canApproveFinanceFinalBills : (AppState && AppState.user && (AppState.user.isAdmin === true || AppState.user.division === 'FINANCE')));
+  var canVerifyFin = Boolean(pbPerms.canVerifyFinanceBills !== undefined ? pbPerms.canVerifyFinanceBills : canUserAccessFinanceBom());
   var canRecordPay = Boolean(pbPerms.canRecordBillPayments !== undefined ? pbPerms.canRecordBillPayments : canUserAccessFinanceBom());
 
   var approvedBillsQueue = liveBills.filter(function(b) {
-    return (b.approvalStatus || '') === 'Approved / Cleared';
+    return b.approvalStatus === 'CLEARED' || b.approvalStatus === 'Approved / Cleared';
   });
 
   var exceptionItems = [];
   liveBills.forEach(function(b) {
     var appSt = b.approvalStatus || '';
-    if (['Rejected', 'Returned for Correction', 'On Hold', 'Reversed'].indexOf(appSt) !== -1) {
+    if (['REJECTED', 'Rejected', 'RETURNED_FOR_CORRECTION', 'Returned for Correction', 'On Hold', 'Reversed', 'Cancelled'].indexOf(appSt) !== -1) {
       exceptionItems.push(Object.assign({}, b, {
         _entityType: 'BILL',
         _entityId: b.billId,
@@ -17353,23 +17362,20 @@ function renderFinanceApprovalsWorkspaceView(data) {
         _searchHay: [r.prId, r.department, r.requesterEmail, r.requesterName, r.itemTitle, r.specification, r.reason, r.linkedPoRef, r.mouldNo, r.status].join(' ')
       });
     });
-  } else if (qKey === 'bill-doc-review') {
-    statusOptions = ['Document Review'];
-    activeRawItems = billDocReviewQueue.map(function(b) { return mapBillQueueItem_(b, 'Document Review'); });
-  } else if (qKey === 'bill-approval') {
-    statusOptions = ['Pending Finance Approval'];
-    activeRawItems = billApprovalQueue.map(function(b) { return mapBillQueueItem_(b, 'Pending Finance Approval'); });
+  } else if (qKey === 'bill-purchase-review' || qKey === 'bill-doc-review') {
+    statusOptions = ['PURCHASE_REVIEW'];
+    activeRawItems = billPurchaseQueue.map(function(b) { return mapBillQueueItem_(b, 'PURCHASE_REVIEW'); });
   } else if (qKey === 'bill-plant-head') {
-    statusOptions = ['Pending Plant Head Approval'];
-    activeRawItems = billPlantHeadQueue.map(function(b) { return mapBillQueueItem_(b, 'Pending Plant Head Approval'); });
-  } else if (qKey === 'bill-directors') {
-    statusOptions = ['Pending Directors Approval'];
-    activeRawItems = billDirectorQueue.map(function(b) { return mapBillQueueItem_(b, 'Pending Directors Approval'); });
+    statusOptions = ['PLANT_HEAD_REVIEW'];
+    activeRawItems = billPlantHeadQueue.map(function(b) { return mapBillQueueItem_(b, 'PLANT_HEAD_REVIEW'); });
+  } else if (qKey === 'bill-finance-final' || qKey === 'bill-approval' || qKey === 'bill-directors') {
+    statusOptions = ['FINANCE_FINAL_REVIEW'];
+    activeRawItems = billFinanceFinalQueue.map(function(b) { return mapBillQueueItem_(b, 'FINANCE_FINAL_REVIEW'); });
   } else if (qKey === 'approved-bills') {
-    statusOptions = ['Approved / Cleared', 'Unpaid', 'Partially Paid', 'Paid'];
-    activeRawItems = approvedBillsQueue.map(function(b) { return mapBillQueueItem_(b, 'Approved / Cleared'); });
+    statusOptions = ['CLEARED', 'Unpaid', 'Partially Paid', 'Paid'];
+    activeRawItems = approvedBillsQueue.map(function(b) { return mapBillQueueItem_(b, 'CLEARED'); });
   } else {
-    statusOptions = ['Returned for Correction', 'On Hold', 'Rejected', 'Reversed', 'Cancelled'];
+    statusOptions = ['RETURNED_FOR_CORRECTION', 'On Hold', 'REJECTED', 'Reversed', 'Cancelled'];
     activeRawItems = exceptionItems;
     exceptionItems.forEach(function(it) {
       if (it._party && !seenParty[it._party]) { seenParty[it._party] = true; partyOptions.push(it._party); }
@@ -17379,7 +17385,7 @@ function renderFinanceApprovalsWorkspaceView(data) {
   var filteredItems = applyFinanceApprovalFiltersToItems(activeRawItems, f);
 
   var faActionsHtml = '';
-  if (canVerifyFin || (AppState && AppState.user && AppState.user.isAdmin)) {
+  if (canVerifyFin || canPurchaseReview || (AppState && AppState.user && AppState.user.isAdmin)) {
     faActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pb-form', '') + '>+ Record Purchase Bill</button>';
   }
   faActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('nav-purchase-orders') + '>Open Purchase Orders →</button>';
@@ -17388,8 +17394,8 @@ function renderFinanceApprovalsWorkspaceView(data) {
   var html = renderCompactExpandHeaderHtml({
     cardId: 'fa-header-card',
     headingTag: 'h1',
-    title: 'Approval Queues (Purchase → Finance → Plant Head → Directors)',
-    descHtml: 'Sequential verification &amp; sign-off workflow from Purchase submission through Finance Verification, Plant Head Approval, and Directors Authorization.',
+    title: 'Purchase Bill Approval Queues (Purchase Dept → Plant Head → Final Finance → Cleared)',
+    descHtml: 'Purchase Bills follow Purchase Department Review → Plant Head Approval → Final Finance Approval → Cleared (separate from PR approvals and payment settlement).',
     actionsHtml: faActionsHtml
   });
   html += '<div id="finance-approvals-refresh-slot">' + renderAutoRefreshNoticeHtml('finance-approvals', 'loadFinanceApprovalsView') + '</div>';
@@ -17403,12 +17409,11 @@ function renderFinanceApprovalsWorkspaceView(data) {
   // Clickable Multi-Stage Queue KPI Strip (heading + current count only)
   var faQueueCards = [
     { key: 'pr-review', label: 'PRs Awaiting Finance Review', count: prAwaitingCount, accent: 'var(--primary)', ring: 'rgba(12,97,34,0.28)', valColor: 'var(--primary)' },
-    { key: 'bill-doc-review', label: 'Bills Awaiting Document Review', count: docReviewCount, accent: 'var(--secondary-accent)', ring: 'rgba(243,139,33,0.32)', valColor: 'var(--secondary)' },
-    { key: 'bill-approval', label: '1. Bills Pending Finance', count: readyBillsCount, accent: 'var(--primary-container)', ring: 'rgba(45,122,56,0.28)', valColor: 'var(--primary-container)' },
-    { key: 'bill-plant-head', label: '2. Bills Pending Plant Head', count: plantHeadBillsCount, accent: '#0ea5e9', ring: 'rgba(14,165,233,0.28)', valColor: '#0284c7' },
-    { key: 'bill-directors', label: '3. Bills Pending Directors', count: directorBillsCount, accent: '#6366f1', ring: 'rgba(99,102,241,0.28)', valColor: '#4f46e5' },
-    { key: 'approved-bills', label: 'Approved / Cleared Bills', count: approvedBillsQueue.length, accent: 'var(--success)', ring: 'rgba(30,94,40,0.28)', valColor: 'var(--success)' },
-    { key: 'exceptions', label: 'Rejected / Returned / Hold', count: exceptionItems.length, accent: 'var(--crimson)', ring: 'rgba(186,26,26,0.28)', valColor: 'var(--crimson)' }
+    { key: 'bill-purchase-review', label: '1. Purchase Dept Review', count: purchaseBillsCount, accent: 'var(--secondary-accent)', ring: 'rgba(243,139,33,0.32)', valColor: 'var(--secondary)' },
+    { key: 'bill-plant-head', label: '2. Plant Head Approval', count: plantHeadBillsCount, accent: '#0ea5e9', ring: 'rgba(14,165,233,0.28)', valColor: '#0284c7' },
+    { key: 'bill-finance-final', label: '3. Final Finance Approval', count: financeFinalBillsCount, accent: 'var(--primary-container)', ring: 'rgba(45,122,56,0.28)', valColor: 'var(--primary-container)' },
+    { key: 'approved-bills', label: 'Cleared Bills', count: approvedBillsQueue.length, accent: 'var(--success)', ring: 'rgba(30,94,40,0.28)', valColor: 'var(--success)' },
+    { key: 'exceptions', label: 'Returned / Rejected / Hold', count: exceptionItems.length, accent: 'var(--crimson)', ring: 'rgba(186,26,26,0.28)', valColor: 'var(--crimson)' }
   ];
   html += '<div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(175px, 1fr));gap:12px;margin-bottom:16px;">';
   for (var fc = 0; fc < faQueueCards.length; fc++) {
@@ -17473,10 +17478,16 @@ function renderFinanceApprovalsWorkspaceView(data) {
       html += '</tr>';
     });
     html += '</tbody></table></div>';
-  } else if (qKey === 'bill-doc-review') {
-    html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>Bill ID / No.</th><th>Department / Supplier</th><th>PO / PR / Mold Ref</th><th>Bill / Due Date</th><th style="text-align:right;">Total / Tax</th><th>Doc &amp; Payment Status</th><th>Next Action</th><th style="text-align:right;">Document Review Actions</th></tr></thead><tbody>';
+  } else if (qKey === 'bill-purchase-review' || qKey === 'bill-doc-review' || qKey === 'bill-plant-head' || qKey === 'bill-finance-final' || qKey === 'bill-approval' || qKey === 'bill-directors') {
+    var isPhQueue = (qKey === 'bill-plant-head');
+    var isFinQueue = (qKey === 'bill-finance-final' || qKey === 'bill-approval' || qKey === 'bill-directors');
+    var qStageAction = isPhQueue ? 'PLANT_HEAD_APPROVE' : (isFinQueue ? 'FINANCE_APPROVE' : 'PURCHASE_SUBMIT');
+    var qStageBtnLbl = isPhQueue ? 'Approve → Finance' : (isFinQueue ? 'Final Approve &amp; Clear ✓' : 'Submit to Plant Head →');
+    var qCanApproveStage = isPhQueue ? canApprovePh : (isFinQueue ? canApproveFinFinal : canPurchaseReview);
+    var qReturnLbl = isPhQueue ? 'Return to Purchase' : 'Return';
+    html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>Bill ID / No.</th><th>Department / Supplier</th><th>PO / PR / Mold Ref</th><th>Bill / Due Date</th><th style="text-align:right;">Total / Tax</th><th>Approval &amp; Payment Status</th><th>Next Action</th><th style="text-align:right;">Review / Decide</th></tr></thead><tbody>';
     filteredItems.forEach(function(b) {
-      var appSt = b.approvalStatus || 'Document Review';
+      var appSt = b.approvalStatus || 'PURCHASE_REVIEW';
       var paySt = b.paymentStatus || 'Unpaid';
       var blocker = b.approvalBlocker || { blocked: false };
       html += '<tr>';
@@ -17488,38 +17499,11 @@ function renderFinanceApprovalsWorkspaceView(data) {
       html += '  <td><span class="bom-status-pill ' + getPurchaseApprovalPillClass(appSt) + '">' + escapeHtml(appSt) + '</span><br><span class="bom-status-pill ' + getPurchaseBillStatusPillClass(b) + '" style="margin-top:3px;">Pay: ' + escapeHtml(paySt) + '</span></td>';
       html += '  <td style="font-size:11.5px;color:var(--slate);">' + escapeHtml(blocker.blocked && blocker.message ? blocker.message : getFinanceBillNextActionLabel(b)) + '</td>';
       html += '  <td style="text-align:right;white-space:nowrap;">';
-      if (canVerifyFin) {
-        html += '    <button type="button" class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" ' + ktplDataActionAttrs('complete-bill-doc-review', b.billId) + '>Complete Document Review → Approval Queue</button> ';
-      }
-      html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" ' + ktplDataActionAttrs('open-pb-detail', b.billId, '0') + '>Review</button>';
-      html += '  </td>';
-      html += '</tr>';
-    });
-    html += '</tbody></table></div>';
-  } else if (qKey === 'bill-approval' || qKey === 'bill-plant-head' || qKey === 'bill-directors') {
-    var qStageAction = qKey === 'bill-plant-head' ? 'PLANT_HEAD_APPROVE' : (qKey === 'bill-directors' ? 'DIRECTOR_APPROVE' : 'FINANCE_FORWARD');
-    var qStageBtnLbl = qKey === 'bill-plant-head' ? 'Approve → Directors' : (qKey === 'bill-directors' ? 'Authorize &amp; Clear ✓' : 'Verify &amp; Forward → Plant Head');
-    var qCanApproveStage = qKey === 'bill-plant-head' ? canApprovePh : (qKey === 'bill-directors' ? canApproveDir : canVerifyFin);
-    html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>Bill ID / No.</th><th>Department / Supplier</th><th>PO / PR / Mold Ref</th><th>Bill / Due Date</th><th style="text-align:right;">Total / Bal</th><th>Approval &amp; Payment Status</th><th>Next Action</th><th style="text-align:right;">Review / Decide</th></tr></thead><tbody>';
-    filteredItems.forEach(function(b) {
-      var appSt = b.approvalStatus || 'Pending Finance Approval';
-      var paySt = b.paymentStatus || 'Unpaid';
-      var blocker = b.approvalBlocker || { blocked: false };
-      html += '<tr>';
-      html += '  <td><strong>' + escapeHtml(b.billNumber) + '</strong><br><code style="font-size:10.5px;">' + escapeHtml(b.billId) + '</code></td>';
-      html += '  <td><strong>' + escapeHtml(b.department) + '</strong><br><span style="font-size:11.5px;">' + escapeHtml(b.supplierName) + '</span></td>';
-      html += '  <td style="font-size:11px;">' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code>') : ('Non-PO: ' + escapeHtml(b.nonPoReason || b.category))) + (b.mouldNo ? ('<br>Mold: <code>' + escapeHtml(b.mouldNo) + '</code>') : '') + (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '') + (b.reviewStatus === 'PO_VARIANCE_REVIEW' && !b.varianceApproved ? '<br><span style="color:#b91c1c;font-weight:700;">Variance Blocked</span>' : '') + '</td>';
-      html += '  <td style="font-size:11px;">Bill: ' + escapeHtml(b.billDate || '—') + '<br>Due: ' + escapeHtml(b.creditDueDate || b.dueDate || '—') + '</td>';
-      html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + formatInr(b.totalAmount) + '<br><span style="font-size:11px;color:var(--slate);">Tax: ' + formatInr(b.taxAmount || 0) + '</span></td>';
-      html += '  <td><span class="bom-status-pill ' + getPurchaseApprovalPillClass(appSt) + '">' + escapeHtml(appSt) + '</span><br><span class="bom-status-pill ' + getPurchaseBillStatusPillClass(b) + '" style="margin-top:3px;">Pay: ' + escapeHtml(paySt) + '</span></td>';
-      html += '  <td style="font-size:11.5px;color:var(--slate);">' + escapeHtml(getFinanceBillNextActionLabel(b)) + '</td>';
-      html += '  <td style="text-align:right;white-space:nowrap;">';
       if (qCanApproveStage) {
         if (!blocker.blocked) {
           html += '    <button type="button" class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, qStageAction) + '>' + qStageBtnLbl + '</button> ';
         }
-        html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'RETURN') + '>Return</button> ';
-        html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'HOLD') + '>Hold</button> ';
+        html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'RETURN') + '>' + qReturnLbl + '</button> ';
         html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;color:#b91c1c;" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', b.billId, 'REJECT') + '>Reject</button> ';
       }
       html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" ' + ktplDataActionAttrs('open-pb-detail', b.billId, '0') + '>Review</button>';
@@ -17530,13 +17514,14 @@ function renderFinanceApprovalsWorkspaceView(data) {
   } else if (qKey === 'approved-bills') {
     html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>Bill ID / No.</th><th>Department / Supplier</th><th>PO / PR / Mold Ref</th><th>Cleared By &amp; Date</th><th style="text-align:right;">Total / Bal Due</th><th>Payment Status</th><th>Next Action</th><th style="text-align:right;">Payment / Review</th></tr></thead><tbody>';
     filteredItems.forEach(function(b) {
-      var appDate = b.approvedAt ? String(b.approvedAt).split('T')[0] : '—';
+      var appDate = (b.financeFinalApprovedAt || b.approvedAt) ? String(b.financeFinalApprovedAt || b.approvedAt).split('T')[0] : '—';
+      var clearedActor = b.financeFinalApprovedBy || b.approvedBy || 'Finance';
       var paySt = b.paymentStatus || 'Unpaid';
       html += '<tr>';
       html += '  <td><strong>' + escapeHtml(b.billNumber) + '</strong><br><code style="font-size:10.5px;">' + escapeHtml(b.billId) + '</code></td>';
       html += '  <td><strong>' + escapeHtml(b.department) + '</strong><br>' + escapeHtml(b.supplierName) + '</td>';
       html += '  <td style="font-size:11px;">' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code>') : 'Non-PO') + (b.mouldNo ? ('<br>Mold: <code>' + escapeHtml(b.mouldNo) + '</code>') : '') + (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '') + '</td>';
-      html += '  <td style="font-size:11.5px;"><span class="bom-status-pill bom-pill-verified">Approved / Cleared</span><br><span style="font-size:11px;color:#166534;">by ' + escapeHtml(b.approvedBy || 'Directors / Finance') + ' on ' + escapeHtml(appDate) + '</span></td>';
+      html += '  <td style="font-size:11.5px;"><span class="bom-status-pill bom-pill-verified">CLEARED</span><br><span style="font-size:11px;color:#166534;">by ' + escapeHtml(clearedActor) + ' on ' + escapeHtml(appDate) + '</span></td>';
       html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + formatInr(b.totalAmount) + '<br><span style="font-size:11px;color:' + (b.balanceDue > 0 ? '#b91c1c' : 'var(--success)') + ';">Bal: ' + formatInr(b.balanceDue) + '</span></td>';
       html += '  <td><span class="bom-status-pill ' + getPurchaseBillStatusPillClass(b) + '">' + escapeHtml(paySt) + '</span></td>';
       html += '  <td style="font-size:11.5px;color:var(--slate);">' + escapeHtml(getFinanceBillNextActionLabel(b)) + '</td>';
@@ -17563,8 +17548,8 @@ function renderFinanceApprovalsWorkspaceView(data) {
       html += '  <td style="font-size:11.5px;max-width:260px;">' + escapeHtml(it._reason) + '</td>';
       html += '  <td style="font-size:11.5px;color:var(--slate);">' + escapeHtml(isBill ? getFinanceBillNextActionLabel(it) : getFinancePrNextActionLabel(it)) + '</td>';
       html += '  <td style="text-align:right;white-space:nowrap;">';
-      if (isBill && (it._queueStatus === 'On Hold' || it._queueStatus === 'Returned for Correction')) {
-        html += '    <button type="button" class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', it._entityId, 'RESUME') + '>Resume</button> ';
+      if (isBill && (it._queueStatus === 'On Hold' || it._queueStatus === 'RETURNED_FOR_CORRECTION' || it._queueStatus === 'Returned for Correction')) {
+        html += '    <button type="button" class="button button-primary button-sm" style="padding:4px 8px;font-size:11px;" ' + ktplDataActionAttrs('open-finance-decision', 'BILL', it._entityId, 'RESUME') + '>Resubmit</button> ';
       }
       if (isBill) {
         html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 9px;font-size:11px;" ' + ktplDataActionAttrs('open-pb-detail', it._entityId, '0') + '>Review</button>';
@@ -18159,8 +18144,8 @@ function savePdfBillFromImportUi() {
           PurchaseBillsState.activeTab = 'bills';
           ensureSavedBillVisibleInTable_(cand);
         }
-        showToast('Saved PDF bill into Document Review (requires verification before approval).', 'success');
-        reloadActivePurchaseUi('Saved PDF bill into Document Review.', 'success');
+        showToast('Saved PDF bill into Purchase Dept Review (requires verification before Plant Head / Finance).', 'success');
+        reloadActivePurchaseUi('Saved PDF bill into Purchase Dept Review.', 'success');
       } else {
         var firstMsg = (d.results && d.results[0] && d.results[0].message) || 'Bill could not be imported (duplicate or validation error).';
         if (errEl) { errEl.textContent = firstMsg; errEl.style.display = 'block'; }

@@ -1201,9 +1201,9 @@ function runFullIntegrationTestSuiteForHarness() {
     billId: 'BILL-TST-CLR', totalAmount: 20000, paidAmount: 0, approvalStatus: 'Approved / Cleared', recordState: 'LOCKED_APPROVED'
   });
   record('Bill Separation & Guards: Open OCR/PO variance blocked from approval and Cleared bills stay Unpaid until paid',
-    (blockedOcrBill.approvalStatus === 'Document Review' && ocrCheck.blocked === true && ocrCheck.code === 'OCR_REVIEW_BLOCKED') &&
+    (blockedOcrBill.approvalStatus === 'PURCHASE_REVIEW' && ocrCheck.blocked === true && ocrCheck.code === 'OCR_REVIEW_BLOCKED') &&
     (varCheck.blocked === true && varCheck.code === 'PO_VARIANCE_BLOCKED') &&
-    (clearedSep.approvalStatus === 'Approved / Cleared' && clearedSep.paymentStatus === 'Unpaid'),
+    (clearedSep.approvalStatus === 'CLEARED' && clearedSep.paymentStatus === 'Unpaid'),
     'OCR=' + ocrCheck.code + ', Var=' + varCheck.code + ', ClearedPay=' + clearedSep.paymentStatus);
 
   // 60. Demo Fixture Isolation Guard (Cannot Be Approved or Transitioned)
@@ -1226,25 +1226,28 @@ function runFullIntegrationTestSuiteForHarness() {
     (!nonFinMig.ok && nonFinMig.error.code === 'FORBIDDEN'),
     'Hold=' + nonFinDecide.error.code + ', DocRev=' + nonFinDocRev.error.code + ', Var=' + nonFinVar.error.code + ', Mig=' + nonFinMig.error.code);
 
-  // 62. UI-Created Document Review Bill Advancement vs Open OCR Field Blocker
+  // 62. UI-Created Purchase Review Bill Advancement vs Open OCR Field Blocker
+  var purchUser62 = { authenticated: true, email: 'purch.62@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
   var uiSavedDocBill = savePurchaseBillForUser(finUser, {
     billMode: 'NON_PO', category: 'CONSUMABLES', department: 'PRODUCTION', supplierName: 'Delta Fasteners',
     billNumber: 'DF-DOC-100', billDate: '2026-12-02', nonPoReason: 'Urgent fastener batch', baseAmount: 4200,
-    approvalStatus: 'Document Review', reviewStatus: 'OCR_REVIEW_REQUIRED', uncertainFields: []
+    approvalStatus: 'PURCHASE_REVIEW', reviewStatus: 'OCR_REVIEW_REQUIRED', uncertainFields: []
   });
-  var blockedDirectDocApprove = approveOrRejectPurchaseBillForUser(finUser, uiSavedDocBill.data.billId, 'APPROVE', 'Skip doc review');
-  var completedUiDocRev = completePurchaseBillDocumentReviewForUser(finUser, uiSavedDocBill.data.billId, 'Verified scan in detail modal');
+  var blockedDirectDocApprove = approveOrRejectPurchaseBillForUser(finUser, uiSavedDocBill.data.billId, 'APPROVE', 'Skip Purchase & Plant Head');
+  var finCannotDoPurchaseRev = completePurchaseBillDocumentReviewForUser(finUser, uiSavedDocBill.data.billId, 'Finance cannot run Stage 1');
+  var completedUiDocRev = completePurchaseBillDocumentReviewForUser(purchUser62, uiSavedDocBill.data.billId, 'Verified scan in Purchase review');
   var stillBlockedOcrBill = savePurchaseBillForUser(finUser, {
     billMode: 'NON_PO', category: 'CONSUMABLES', department: 'PRODUCTION', supplierName: 'Delta Fasteners',
     billNumber: 'DF-DOC-101', billDate: '2026-12-02', nonPoReason: 'Urgent fastener batch', baseAmount: 4300,
-    approvalStatus: 'Document Review', reviewStatus: 'OCR_REVIEW_REQUIRED',
+    approvalStatus: 'PURCHASE_REVIEW', reviewStatus: 'OCR_REVIEW_REQUIRED',
     uncertainFields: [{ fieldKey: 'billDate', fieldLabel: 'Bill Date', extractedValue: '2026-12-02', reviewed: false }]
   });
-  var blockedDocAdv = completePurchaseBillDocumentReviewForUser(finUser, stillBlockedOcrBill.data.billId, 'Attempt skip');
-  record('Document Review Queue Transition: UI Document Review bill advances to Pending Finance Approval while unreviewed OCR field remains blocked',
-    Boolean(uiSavedDocBill.ok && uiSavedDocBill.data.approvalStatus === 'Document Review' &&
+  var blockedDocAdv = completePurchaseBillDocumentReviewForUser(purchUser62, stillBlockedOcrBill.data.billId, 'Attempt skip');
+  record('Purchase Stage 1 Review Queue Transition: Purchase Review bill advances to PLANT_HEAD_REVIEW while unreviewed OCR field and unauthorized Finance Stage 1 remain blocked',
+    Boolean(uiSavedDocBill.ok && uiSavedDocBill.data.approvalStatus === 'PURCHASE_REVIEW' &&
       blockedDirectDocApprove && !blockedDirectDocApprove.ok && blockedDirectDocApprove.error.code === 'INVALID_TRANSITION' &&
-      completedUiDocRev && completedUiDocRev.ok && completedUiDocRev.data.approvalStatus === 'Pending Finance Approval' &&
+      finCannotDoPurchaseRev && !finCannotDoPurchaseRev.ok && finCannotDoPurchaseRev.error.code === 'FORBIDDEN' &&
+      completedUiDocRev && completedUiDocRev.ok && completedUiDocRev.data.approvalStatus === 'PLANT_HEAD_REVIEW' &&
       completedUiDocRev.data.reviewStatus === 'REVIEWED_CORRECTED' && completedUiDocRev.data.paymentStatus === 'Unpaid' &&
       blockedDocAdv && !blockedDocAdv.ok && blockedDocAdv.error.code === 'OCR_REVIEW_BLOCKED'),
     'AdvStatus=' + (completedUiDocRev.data && completedUiDocRev.data.approvalStatus) + ', OpenOcrErr=' + (blockedDocAdv.error && blockedDocAdv.error.code));
@@ -3179,8 +3182,10 @@ function runPhase2BRbacTests(isolatedControl) {
       department: 'SUPPLY_CHAIN', itemTitle: 'Carbide Endmills', quantity: 5,
       estimatedUnitPrice: 2000, reason: 'Stock replenishment', neededByDate: '2099-12-20'
     });
-    // Approve & pay PROD bill by finUserB (separate approver) so payment + bank refs + audit trail exist
-    var approveProdRes = approveOrRejectPurchaseBillForUser(finUserB, prodBillRes.data.billId, 'APPROVE', 'Verified by Finance B');
+    // Approve PROD bill sequentially (Purchase Review -> Plant Head -> Final Finance Clearance) & pay by finUserB
+    var submitProdRes = approveOrRejectPurchaseBillForUser(purchDeskA, prodBillRes.data.billId, 'PURCHASE_SUBMIT', 'Purchase checked PROD bill');
+    var phProdRes = approveOrRejectPurchaseBillForUser(cooNonAdmin, prodBillRes.data.billId, 'PLANT_HEAD_APPROVE', 'Plant Head approved PROD bill');
+    var approveProdRes = approveOrRejectPurchaseBillForUser(finUserB, prodBillRes.data.billId, 'FINANCE_APPROVE', 'Verified by Finance B');
     var payProdRes = recordPurchaseBillPaymentForUser(finUserB, {
       billId: prodBillRes.data.billId, paymentDate: '2026-12-06',
       amount: 10000, paymentMethod: 'CREDIT_TRANSFER', paymentReference: 'BANK-UTR-777'
@@ -3195,7 +3200,7 @@ function runPhase2BRbacTests(isolatedControl) {
     var finCsvText = (finCsv && finCsv.ok && finCsv.data && finCsv.data.csvContent) || '';
 
     var deskRedactedOk = Boolean(
-      scBillRes.ok && prodBillRes.ok && prodPrRes.ok && scPrARes.ok && approveProdRes.ok && payProdRes.ok &&
+      scBillRes.ok && prodBillRes.ok && prodPrRes.ok && scPrARes.ok && submitProdRes.ok && phProdRes.ok && approveProdRes.ok && payProdRes.ok &&
       deskWs && deskWs.ok &&
       deskWs.data.permissions.departmentScope === 'SUPPLY_CHAIN' &&
       deskWs.data.bills.length === 1 && deskBill0.billNumber === 'SC-BILL-2B-1' &&
@@ -3287,13 +3292,22 @@ function runPhase2BRbacTests(isolatedControl) {
       nonPoReason: 'Self test', baseAmount: 4000
     });
     var finSelfBillApproveErr = approveOrRejectPurchaseBillForUser(finUserA, finSelfBill.data.billId, 'APPROVE', 'Self approve attempt');
+    if (finSelfBillApproveErr && finSelfBillApproveErr.error && finSelfBillApproveErr.error.code === 'INVALID_TRANSITION') {
+      approveOrRejectPurchaseBillForUser(purchDeskA, finSelfBill.data.billId, 'PURCHASE_SUBMIT', 'Stage 1');
+      approveOrRejectPurchaseBillForUser(cooNonAdmin, finSelfBill.data.billId, 'PLANT_HEAD_APPROVE', 'Stage 2');
+      finSelfBillApproveErr = approveOrRejectPurchaseBillForUser(finUserA, finSelfBill.data.billId, 'FINANCE_APPROVE', 'Self approve attempt');
+    }
 
     var adminSelfBill = savePurchaseBillForUser(adminUser, {
       billMode: 'NON_PO', category: 'CONSUMABLES', department: 'FINANCE',
       supplierName: 'Admin Vendor', billNumber: 'ADM-SELF-1', billDate: '2026-12-06',
       nonPoReason: 'Admin bill', baseAmount: 7000
     });
-    var adminSelfBillApproveErr = approveOrRejectPurchaseBillForUser(adminUser, adminSelfBill.data.billId, 'APPROVE', 'Admin self approve');
+    var adminSelfBillApproveErr = (function() {
+      approveOrRejectPurchaseBillForUser(purchDeskA, adminSelfBill.data.billId, 'PURCHASE_SUBMIT', 'Stage 1');
+      approveOrRejectPurchaseBillForUser(cooNonAdmin, adminSelfBill.data.billId, 'PLANT_HEAD_APPROVE', 'Stage 2');
+      return approveOrRejectPurchaseBillForUser(adminUser, adminSelfBill.data.billId, 'FINANCE_APPROVE', 'Admin self approve');
+    })();
 
     var adminSelfVarianceErr = resolvePurchaseBillVarianceForUser(adminUser, {
       billId: adminSelfBill.data.billId, varianceReason: 'Admin self variance approve'
@@ -3313,7 +3327,7 @@ function runPhase2BRbacTests(isolatedControl) {
       prId: adminSelfPr.data.prId, targetStatus: 'Approved'
     });
 
-    // Creator vs requester linkage: finUserB requested PR; finUserA creates bill linked to that PR; finUserB cannot approve bill linked to own PR
+    // Creator vs requester linkage: finUserB requested PR; finUserA creates bill linked to that PR; finUserB cannot approve bill linked to own PR even at Final Finance stage
     var reqByFinB = savePurchaseRequestForUser(finUserB, {
       department: 'FINANCE', itemTitle: 'Req by FinB', quantity: 1,
       estimatedUnitPrice: 3000, reason: 'Segregation test', neededByDate: '2099-12-20', submitNow: true
@@ -3326,8 +3340,10 @@ function runPhase2BRbacTests(isolatedControl) {
       prId: reqByFinB.data.prId, supplierName: 'Req Vendor', billNumber: 'PR-LINK-SELF-1',
       billDate: '2026-12-06', nonPoReason: 'Linked to PR', baseAmount: 3000
     });
-    var requesterSelfBillApproveErr = approveOrRejectPurchaseBillForUser(finUserB, billFromFinBPr.data.billId, 'APPROVE', 'PR requester trying to approve bill');
-    var independentAdminApproveOk = approveOrRejectPurchaseBillForUser(adminUser, billFromFinBPr.data.billId, 'APPROVE', 'Independent Admin approval');
+    var purSubFinBPr = billFromFinBPr.ok ? approveOrRejectPurchaseBillForUser(purchDeskA, billFromFinBPr.data.billId, 'PURCHASE_SUBMIT', 'Stage 1 Purchase ok') : { ok: false };
+    var phAppFinBPr = purSubFinBPr.ok ? approveOrRejectPurchaseBillForUser(cooNonAdmin, billFromFinBPr.data.billId, 'PLANT_HEAD_APPROVE', 'Stage 2 Plant Head ok') : { ok: false };
+    var requesterSelfBillApproveErr = approveOrRejectPurchaseBillForUser(finUserB, billFromFinBPr.data.billId, 'FINANCE_APPROVE', 'PR requester trying to approve bill');
+    var independentAdminApproveOk = approveOrRejectPurchaseBillForUser(adminUser, billFromFinBPr.data.billId, 'FINANCE_APPROVE', 'Independent Admin approval');
 
     var antiSelfOk = Boolean(
       finSelfBill.ok && finSelfBillApproveErr && !finSelfBillApproveErr.ok && finSelfBillApproveErr.error.code === 'SELF_APPROVAL_FORBIDDEN' &&
@@ -3335,9 +3351,9 @@ function runPhase2BRbacTests(isolatedControl) {
       adminSelfVarianceErr && !adminSelfVarianceErr.ok && adminSelfVarianceErr.error.code === 'SELF_APPROVAL_FORBIDDEN' &&
       selfVarianceCreateErr && !selfVarianceCreateErr.ok && selfVarianceCreateErr.error.code === 'SELF_APPROVAL_FORBIDDEN' &&
       adminSelfPr.ok && adminSelfPrApproveErr && !adminSelfPrApproveErr.ok && adminSelfPrApproveErr.error.code === 'SELF_APPROVAL_FORBIDDEN' &&
-      reqByFinB.ok && finAApproveReqByB.ok && billFromFinBPr.ok &&
+      reqByFinB.ok && finAApproveReqByB.ok && billFromFinBPr.ok && purSubFinBPr.ok && phAppFinBPr.ok &&
       requesterSelfBillApproveErr && !requesterSelfBillApproveErr.ok && requesterSelfBillApproveErr.error.code === 'SELF_APPROVAL_FORBIDDEN' &&
-      independentAdminApproveOk && independentAdminApproveOk.ok
+      independentAdminApproveOk && independentAdminApproveOk.ok && independentAdminApproveOk.data.approvalStatus === 'CLEARED'
     );
     record('4. Anti-self-approval blocks creators and requesters on bills, variances, and PRs across all roles including Admin',
       antiSelfOk,
@@ -7080,7 +7096,7 @@ function runPhase3Module4BillIntegrationTests(options) {
       baseAmount: 25000
     });
     var missingBasisFinBlock = missingBasisRes.ok
-      ? approveOrRejectPurchaseBillForUser(finUser, missingBasisRes.data.billId, 'FINANCE_VERIFY', 'Should block missing due-date basis')
+      ? approveOrRejectPurchaseBillForUser(purchUser, missingBasisRes.data.billId, 'PURCHASE_SUBMIT', 'Should block missing due-date basis')
       : { ok: true };
     var nonPoNegCdErr = savePurchaseBillForUser(finUser, {
       billMode: 'NON_PO',
@@ -7119,7 +7135,7 @@ function runPhase3Module4BillIntegrationTests(options) {
         missingBasisRes && missingBasisRes.ok &&
         missingBasisRes.data.dueDate === '' &&
         missingBasisRes.data.dueDateBasisMissing === true &&
-        missingBasisRes.data.approvalStatus === 'Document Review' &&
+        missingBasisRes.data.approvalStatus === 'PURCHASE_REVIEW' &&
         missingBasisFinBlock && !missingBasisFinBlock.ok &&
         nonPoNegCdErr && !nonPoNegCdErr.ok && nonPoNegCdErr.error.code === 'INVALID_INPUT' &&
         nonPoExplicitCdRes && nonPoExplicitCdRes.ok &&
@@ -7133,6 +7149,140 @@ function runPhase3Module4BillIntegrationTests(options) {
         ', NonPoCd=' + (nonPoExplicitCdRes && nonPoExplicitCdRes.data && nonPoExplicitCdRes.data.creditDays) +
         ', NoBasisStatus=' + (missingBasisRes && missingBasisRes.data && missingBasisRes.data.approvalStatus) +
         ', FinBlock=' + (missingBasisFinBlock && missingBasisFinBlock.error && missingBasisFinBlock.error.code));
+
+    // 8. Purchase Bill strict 3-stage workflow: PURCHASE_REVIEW -> PLANT_HEAD_REVIEW -> FINANCE_FINAL_REVIEW -> CLEARED (returns, rejections, RBAC, audit, payment separation)
+    var cooAllDivUser = { authenticated: true, email: 'coo.all.m4@karthigeya.com', role: 'COO', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
+    var boardM4User = { authenticated: true, email: 'board.m4@karthigeya.com', role: 'BOARD', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
+    var nonPurProdHead = { authenticated: true, email: 'prodhead.m4@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isPurchaseDesk: false, isAdmin: false };
+
+    var wfBillRes = savePurchaseBillForUser(finUser, {
+      billMode: 'NON_PO',
+      category: 'COMPONENT_SERVICE',
+      department: 'PRODUCTION',
+      supplierName: 'Local Grinder Co',
+      billNumber: 'INV-WF8-100',
+      billDate: '2026-12-16',
+      financeDate: '2026-12-16',
+      nonPoReason: 'Tooling fixture repair',
+      creditDays: 30,
+      baseAmount: 10000,
+      taxAmount: 1800
+    });
+    var wfId = wfBillRes && wfBillRes.ok ? wfBillRes.data.billId : '';
+
+    // Cross-stage blocks at PURCHASE_REVIEW
+    var finSkipStage1 = approveOrRejectPurchaseBillForUser(secondFinUser, wfId, 'PURCHASE_SUBMIT', 'Finance cannot act as Purchase');
+    var finPrematureClear = approveOrRejectPurchaseBillForUser(secondFinUser, wfId, 'FINANCE_APPROVE', 'Cannot skip to Finance clear');
+    var cooPrematurePh = approveOrRejectPurchaseBillForUser(cooAllDivUser, wfId, 'PLANT_HEAD_APPROVE', 'Cannot skip Stage 1');
+    var nonPurReturnErr = approveOrRejectPurchaseBillForUser(nonPurProdHead, wfId, 'RETURN', 'Unauthorized return');
+
+    // Stage 1: Purchase Return -> Resubmit -> Purchase Submit to Plant Head
+    var purRetNoReason = approveOrRejectPurchaseBillForUser(purchUser, wfId, 'RETURN', '');
+    var purRetOk = approveOrRejectPurchaseBillForUser(purchUser, wfId, 'RETURN', 'Attach grinding report before Plant Head');
+    var skipAfterPurRet = approveOrRejectPurchaseBillForUser(purchUser, wfId, 'PURCHASE_SUBMIT', 'Cannot bypass returned creator resubmit');
+    var resumeAfterPurRet = approveOrRejectPurchaseBillForUser(finUser, wfId, 'RESUME', 'Grinding report attached');
+    var purSubmitOk = approveOrRejectPurchaseBillForUser(purchUser, wfId, 'PURCHASE_SUBMIT', 'Purchase checked bill, GSTIN, PO/PR & docs');
+
+    // Unauthorized checks at PLANT_HEAD_REVIEW
+    var purCannotPh = approveOrRejectPurchaseBillForUser(purchUser, wfId, 'PLANT_HEAD_APPROVE', 'Purchase cannot Plant Head approve');
+    var finCannotPh = approveOrRejectPurchaseBillForUser(secondFinUser, wfId, 'PLANT_HEAD_APPROVE', 'Finance cannot Plant Head approve');
+    var boardCannotPh = approveOrRejectPurchaseBillForUser(boardM4User, wfId, 'PLANT_HEAD_APPROVE', 'Board cannot Plant Head approve');
+    var silentEditBlockedInPh = savePurchaseBillForUser(finUser, {
+      billId: wfId, billMode: 'NON_PO', category: 'COMPONENT_SERVICE', department: 'PRODUCTION',
+      supplierName: 'Local Grinder Co', billNumber: 'INV-WF8-100', billDate: '2026-12-16',
+      financeDate: '2026-12-16', nonPoReason: 'Sneaky edit', creditDays: 30, baseAmount: 99999
+    });
+
+    // Stage 2: Plant Head Return to Purchase -> Purchase sees returned bill -> Resubmit -> Plant Head Approve
+    var phRetToPurchase = approveOrRejectPurchaseBillForUser(cooAllDivUser, wfId, 'RETURN', 'Re-check tooling weight by Purchase');
+    var cooBlockedWhenRet = approveOrRejectPurchaseBillForUser(cooAllDivUser, wfId, 'PLANT_HEAD_APPROVE', 'Cannot approve while returned');
+    var deskSeesRetWs = getPurchaseBillsWorkspaceData(purchUser);
+    var deskHasRetBill = (deskSeesRetWs && deskSeesRetWs.ok && deskSeesRetWs.data.bills || []).some(function(b) {
+      return b.billId === wfId && b.approvalStatus === 'RETURNED_FOR_CORRECTION' && b.returnedToStage === 'PURCHASE_REVIEW';
+    });
+    var purResubmitToPh = approveOrRejectPurchaseBillForUser(purchUser, wfId, 'PURCHASE_SUBMIT', 'Weight confirmed and re-submitted');
+    var phApproveOk = approveOrRejectPurchaseBillForUser(cooAllDivUser, wfId, 'PLANT_HEAD_APPROVE', 'Plant Head approved goods receipt');
+
+    // Unauthorized checks at FINANCE_FINAL_REVIEW (including COO with all divisions!)
+    var purCannotFin = approveOrRejectPurchaseBillForUser(purchUser, wfId, 'FINANCE_APPROVE', 'Purchase cannot Final Finance approve');
+    var cooCannotFin = approveOrRejectPurchaseBillForUser(cooAllDivUser, wfId, 'FINANCE_APPROVE', 'Plant Head COO cannot Final Finance approve');
+    var boardCannotFin = approveOrRejectPurchaseBillForUser(boardM4User, wfId, 'FINANCE_APPROVE', 'Non-admin Board cannot Final Finance approve');
+
+    // Stage 3: Final Finance Approval -> CLEARED (payment status still Unpaid until paid!)
+    var finFinalClearOk = approveOrRejectPurchaseBillForUser(secondFinUser, wfId, 'FINANCE_APPROVE', 'Final Finance reviewed & approved');
+    var partialPayCleared = finFinalClearOk && finFinalClearOk.ok
+      ? recordPurchaseBillPaymentForUser(secondFinUser, { billId: wfId, paymentDate: '2026-12-17', amount: 5000, paymentMethod: 'NEFT_RTGS', paymentReference: 'NEFT-WF8-1' })
+      : { ok: false };
+
+    // Rejection with mandatory reason check at Final Finance stage
+    var rejBillRes = savePurchaseBillForUser(finUser, {
+      billMode: 'NON_PO', category: 'CONSUMABLES', department: 'PRODUCTION', supplierName: 'Local Grinder Co',
+      billNumber: 'INV-WF8-REJ', billDate: '2026-12-16', financeDate: '2026-12-16',
+      nonPoReason: 'Reject flow check', creditDays: 15, baseAmount: 2000, taxAmount: 0
+    });
+    var rejId = rejBillRes && rejBillRes.ok ? rejBillRes.data.billId : '';
+    approveOrRejectPurchaseBillForUser(purchUser, rejId, 'PURCHASE_SUBMIT', 'Stage 1 ok');
+    approveOrRejectPurchaseBillForUser(cooAllDivUser, rejId, 'PLANT_HEAD_APPROVE', 'Stage 2 ok');
+    var finRejNoReason = approveOrRejectPurchaseBillForUser(secondFinUser, rejId, 'REJECT', '');
+    var finRejOk = approveOrRejectPurchaseBillForUser(secondFinUser, rejId, 'REJECT', 'Duplicate invoice rate mismatch');
+
+    // Complete audit trail verification
+    var wfAuditEvents = loadAllPurchaseAuditLog_().filter(function(ev) { return ev && ev.entityId === wfId; });
+    var auditActions = wfAuditEvents.map(function(ev) { return ev.action; });
+    var hasFullAudit = (
+      auditActions.indexOf('BILL_CREATED') !== -1 &&
+      auditActions.indexOf('BILL_RETURNED') !== -1 &&
+      auditActions.indexOf('BILL_RESUMED_FOR_REVIEW') !== -1 &&
+      auditActions.indexOf('BILL_PURCHASE_SUBMITTED_TO_PLANT_HEAD') !== -1 &&
+      auditActions.indexOf('BILL_RETURNED_TO_PURCHASE') !== -1 &&
+      auditActions.indexOf('BILL_PURCHASE_RESUBMITTED_TO_PLANT_HEAD') !== -1 &&
+      auditActions.indexOf('BILL_PLANT_HEAD_APPROVED_TO_FINANCE') !== -1 &&
+      auditActions.indexOf('BILL_FINANCE_FINAL_APPROVED_CLEARED') !== -1
+    );
+
+    record('8. Purchase Bill 3-stage workflow (PURCHASE_REVIEW -> PLANT_HEAD_REVIEW -> FINANCE_FINAL_REVIEW -> CLEARED), returns, rejections, stage RBAC, payment separation & audit log',
+      Boolean(
+        wfBillRes && wfBillRes.ok && wfBillRes.data.approvalStatus === 'PURCHASE_REVIEW' &&
+        finSkipStage1 && !finSkipStage1.ok && finSkipStage1.error.code === 'FORBIDDEN' &&
+        finPrematureClear && !finPrematureClear.ok && finPrematureClear.error.code === 'INVALID_TRANSITION' &&
+        cooPrematurePh && !cooPrematurePh.ok && cooPrematurePh.error.code === 'INVALID_TRANSITION' &&
+        nonPurReturnErr && !nonPurReturnErr.ok && nonPurReturnErr.error.code === 'FORBIDDEN' &&
+        purRetNoReason && !purRetNoReason.ok && purRetNoReason.error.code === 'REASON_REQUIRED' &&
+        purRetOk && purRetOk.ok && purRetOk.data.approvalStatus === 'RETURNED_FOR_CORRECTION' && purRetOk.data.returnedToStage === 'CREATOR' &&
+        skipAfterPurRet && !skipAfterPurRet.ok && skipAfterPurRet.error.code === 'INVALID_TRANSITION' &&
+        resumeAfterPurRet && resumeAfterPurRet.ok && resumeAfterPurRet.data.approvalStatus === 'PURCHASE_REVIEW' &&
+        purSubmitOk && purSubmitOk.ok && purSubmitOk.data.approvalStatus === 'PLANT_HEAD_REVIEW' && purSubmitOk.data.purchaseReviewedBy === purchUser.email &&
+        purCannotPh && !purCannotPh.ok && purCannotPh.error.code === 'FORBIDDEN' &&
+        finCannotPh && !finCannotPh.ok && finCannotPh.error.code === 'FORBIDDEN' &&
+        boardCannotPh && !boardCannotPh.ok && boardCannotPh.error.code === 'FORBIDDEN' &&
+        silentEditBlockedInPh && !silentEditBlockedInPh.ok && silentEditBlockedInPh.error.code === 'INVALID_STATE' &&
+        phRetToPurchase && phRetToPurchase.ok && phRetToPurchase.data.approvalStatus === 'RETURNED_FOR_CORRECTION' && phRetToPurchase.data.returnedToStage === 'PURCHASE_REVIEW' &&
+        cooBlockedWhenRet && !cooBlockedWhenRet.ok && cooBlockedWhenRet.error.code === 'INVALID_TRANSITION' &&
+        deskHasRetBill &&
+        purResubmitToPh && purResubmitToPh.ok && purResubmitToPh.data.approvalStatus === 'PLANT_HEAD_REVIEW' &&
+        phApproveOk && phApproveOk.ok && phApproveOk.data.approvalStatus === 'FINANCE_FINAL_REVIEW' && phApproveOk.data.plantHeadApprovedBy === cooAllDivUser.email &&
+        purCannotFin && !purCannotFin.ok && purCannotFin.error.code === 'FORBIDDEN' &&
+        cooCannotFin && !cooCannotFin.ok && cooCannotFin.error.code === 'FORBIDDEN' &&
+        boardCannotFin && !boardCannotFin.ok && boardCannotFin.error.code === 'FORBIDDEN' &&
+        finFinalClearOk && finFinalClearOk.ok &&
+        finFinalClearOk.data.approvalStatus === 'CLEARED' &&
+        finFinalClearOk.data.paymentStatus === 'Unpaid' &&
+        finFinalClearOk.data.financeFinalApprovedBy === secondFinUser.email &&
+        finFinalClearOk.data.financeFinalApprovedAt &&
+        finFinalClearOk.data.financeFinalAction === 'FINANCE_APPROVE' &&
+        finFinalClearOk.data.financeFinalNote === 'Final Finance reviewed & approved' &&
+        partialPayCleared && partialPayCleared.ok &&
+        partialPayCleared.data.bill.approvalStatus === 'CLEARED' &&
+        partialPayCleared.data.bill.paymentStatus === 'Partially Paid' &&
+        finRejNoReason && !finRejNoReason.ok && finRejNoReason.error.code === 'REASON_REQUIRED' &&
+        finRejOk && finRejOk.ok && finRejOk.data.approvalStatus === 'REJECTED' && finRejOk.data.financeFinalAction === 'REJECT' &&
+        hasFullAudit
+      ),
+      'ClearedStatus=' + (finFinalClearOk && finFinalClearOk.data && finFinalClearOk.data.approvalStatus) +
+        ', PayPostClear=' + (finFinalClearOk && finFinalClearOk.data && finFinalClearOk.data.paymentStatus) +
+        ', PayPostPart=' + (partialPayCleared && partialPayCleared.data && partialPayCleared.data.bill && partialPayCleared.data.bill.paymentStatus) +
+        ', CooFinErr=' + (cooCannotFin && cooCannotFin.error && cooCannotFin.error.code) +
+        ', AuditCount=' + auditActions.length);
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];
