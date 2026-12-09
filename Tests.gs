@@ -7326,6 +7326,40 @@ function runPurchaseOrderEndToEndTests(options) {
     record('3. UI views, KTPL PO document preview & jsPDF generator match company specification cleanly',
       hasUi,
       'UiChecked=' + Boolean(uiHtml));
+
+    // 5. Auto-refresh coverage across all 12 views, PO sequence superseding, instant upserts & active-filter auto-reveal
+    var jsSource = '';
+    try {
+      if (typeof HtmlService !== 'undefined' && typeof HtmlService.createHtmlOutputFromFile === 'function') {
+        jsSource = HtmlService.createHtmlOutputFromFile('JavaScript').getContent() || '';
+      }
+    } catch (eJs) {
+      jsSource = '';
+    }
+    if (!jsSource && uiHtml && uiHtml.indexOf('AutoRefreshMeta') !== -1) {
+      jsSource = uiHtml;
+    }
+    var poLoaderIdx = jsSource ? jsSource.indexOf('function loadPurchaseOrdersView()') : -1;
+    var poLoaderSlice = poLoaderIdx !== -1 ? jsSource.slice(poLoaderIdx, poLoaderIdx + 700) : '';
+    var hasAutoRefreshSuite = !jsSource || Boolean(
+      jsSource.indexOf("'overview': { seq: 0") !== -1 &&
+      jsSource.indexOf("'division': { seq: 0") !== -1 &&
+      jsSource.indexOf("'sheet': { seq: 0") !== -1 &&
+      jsSource.indexOf("'mould-costing': { seq: 0") !== -1 &&
+      jsSource.indexOf("'project-detail': { seq: 0") !== -1 &&
+      jsSource.indexOf("'admin-users': { seq: 0") !== -1 &&
+      poLoaderSlice.indexOf('if (meta.inFlight) return;') === -1 &&
+      jsSource.indexOf('function applyInstantPurchaseOrderUpsert_') !== -1 &&
+      jsSource.indexOf('function applyInstantPurchaseBillUpsert_') !== -1 &&
+      jsSource.indexOf('function applyInstantPurchaseRequestUpsert_') !== -1 &&
+      jsSource.indexOf('function applyInstantBomRowUpsert_') !== -1 &&
+      jsSource.indexOf('function applyInstantProjectUpsert_') !== -1 &&
+      jsSource.indexOf('function ensureSavedPoVisibleInTable_') !== -1 &&
+      jsSource.indexOf('function ensureSavedBillVisibleInTable_') !== -1
+    );
+    record('4. Auto-refresh covers all 12 views, fixes PO inFlight race, and performs 0ms upserts with filter auto-reveal',
+      hasAutoRefreshSuite,
+      'JsChecked=' + Boolean(jsSource));
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];

@@ -91,6 +91,12 @@ var AppState = {
 
 var AUTO_REFRESH_COOLDOWN_MS = 2500;
 var AutoRefreshMeta = {
+  'overview': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
+  'division': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
+  'sheet': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
+  'mould-costing': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
+  'project-detail': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
+  'admin-users': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
   'bom-costing': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
   'purchase-orders': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
   'purchase-bills': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
@@ -107,14 +113,28 @@ function resetAutoRefreshMeta() {
 
 function isAnyModalOpen() {
   var modal = document.getElementById('mould-cost-modal');
-  return Boolean(modal && modal.style && modal.style.display && modal.style.display !== 'none');
+  if (modal && modal.style && modal.style.display && modal.style.display !== 'none') return true;
+  var smsModal = document.getElementById('sms-preview-modal');
+  if (smsModal && smsModal.style && smsModal.style.display && smsModal.style.display !== 'none') return true;
+  var prMenu = document.getElementById('pr-overflow-menu');
+  if (prMenu && prMenu.classList && prMenu.classList.contains('is-open')) return true;
+  var pccMenu = document.getElementById('pcc-overflow-menu');
+  if (pccMenu && pccMenu.classList && pccMenu.classList.contains('is-open')) return true;
+  return false;
 }
 
 function captureActiveViewInputFocus(container) {
   if (!container || !document.activeElement || !container.contains(document.activeElement)) return null;
   var el = document.activeElement;
   if (!el.id) return null;
-  var snap = { id: el.id, selStart: null, selEnd: null };
+  var tag = String(el.tagName || '').toUpperCase();
+  var snap = {
+    id: el.id,
+    selStart: null,
+    selEnd: null,
+    hasTextVal: (tag === 'INPUT' || tag === 'TEXTAREA') && el.type !== 'checkbox' && el.type !== 'radio' && el.type !== 'file',
+    textVal: el.value
+  };
   try {
     if (typeof el.selectionStart === 'number') {
       snap.selStart = el.selectionStart;
@@ -128,6 +148,9 @@ function restoreActiveViewInputFocus(snap) {
   if (!snap || !snap.id) return;
   var el = document.getElementById(snap.id);
   if (el && typeof el.focus === 'function') {
+    if (snap.hasTextVal && typeof snap.textVal === 'string' && el.value !== snap.textVal) {
+      el.value = snap.textVal;
+    }
     el.focus();
     if (snap.selStart !== null && typeof el.setSelectionRange === 'function') {
       try { el.setSelectionRange(snap.selStart, snap.selEnd); } catch (e) {}
@@ -174,7 +197,23 @@ function triggerAutoRefreshForCurrentView() {
   if (!meta || meta.inFlight) return;
   if (meta.lastSuccessAt && (Date.now() - meta.lastSuccessAt) < AUTO_REFRESH_COOLDOWN_MS) return;
 
-  if (viewKey === 'bom-costing' && typeof loadBomCostingView === 'function') {
+  if (viewKey === 'overview' && typeof loadOverview === 'function') {
+    loadOverview();
+  } else if (viewKey === 'division' && AppState.currentDivisionKey && typeof loadDivisionViewData === 'function') {
+    loadDivisionViewData(AppState.currentDivisionKey);
+  } else if (viewKey === 'sheet' && AppState.currentSheetName && typeof loadSheetTable === 'function') {
+    var sheetWrap = document.getElementById('sheet-view-content');
+    if (sheetWrap && document.activeElement && sheetWrap.contains(document.activeElement) && /^(INPUT|SELECT|TEXTAREA)$/i.test(document.activeElement.tagName || '')) {
+      return;
+    }
+    loadSheetTable(AppState.currentSheetName);
+  } else if (viewKey === 'mould-costing' && typeof loadMouldCostDashboard === 'function') {
+    loadMouldCostDashboard();
+  } else if (viewKey === 'project-detail' && AppState.currentProjectId && typeof loadProjectDetailPage === 'function') {
+    loadProjectDetailPage(AppState.currentProjectId);
+  } else if (viewKey === 'admin-users' && typeof loadAdminUserAssignments === 'function') {
+    loadAdminUserAssignments();
+  } else if (viewKey === 'bom-costing' && typeof loadBomCostingView === 'function') {
     loadBomCostingView();
   } else if (viewKey === 'purchase-orders' && typeof loadPurchaseOrdersView === 'function') {
     loadPurchaseOrdersView();
@@ -208,6 +247,442 @@ function initAutoRefreshListeners() {
         triggerAutoRefreshForCurrentView();
       }
     }, AUTO_REFRESH_POLL_MS);
+  }
+}
+
+// ─── Instant Optimistic / Returned-Record Table Upsert Helpers ───────────────
+function shallowMergeRecord_(baseObj, patchObj) {
+  var out = {};
+  if (baseObj && typeof baseObj === 'object') {
+    Object.keys(baseObj).forEach(function(k) { out[k] = baseObj[k]; });
+  }
+  if (patchObj && typeof patchObj === 'object') {
+    Object.keys(patchObj).forEach(function(k) {
+      if (patchObj[k] !== undefined) out[k] = patchObj[k];
+    });
+  }
+  return out;
+}
+
+function applyInstantProjectUpsert_(savedProj) {
+  if (!savedProj || !savedProj.projectId) return;
+  if (typeof ProjectCostState === 'undefined') return;
+  if (ProjectCostState.data && Array.isArray(ProjectCostState.data.projects)) {
+    var list = Array.isArray(ProjectCostState.allProjects) && ProjectCostState.allProjects.length
+      ? ProjectCostState.allProjects.slice()
+      : ProjectCostState.data.projects.slice();
+    var foundIdx = -1;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].projectId === savedProj.projectId) { foundIdx = i; break; }
+    }
+    var merged = foundIdx !== -1 ? shallowMergeRecord_(list[foundIdx], savedProj) : savedProj;
+    if (foundIdx !== -1) list[foundIdx] = merged;
+    else list.unshift(merged);
+    ProjectCostState.allProjects = list;
+    ProjectCostState.data.projects = list;
+    if (ProjectCostState.data.summary) {
+      ProjectCostState.data.summary.totalProjects = list.length;
+    }
+    if (typeof ensureSavedProjectVisibleInTable_ === 'function') {
+      ensureSavedProjectVisibleInTable_(merged);
+    }
+    if (AppState.currentView === 'mould-costing' && typeof renderRealProjectsDashboard === 'function') {
+      renderRealProjectsDashboard(ProjectCostState.data);
+    }
+  } else if (typeof ensureSavedProjectVisibleInTable_ === 'function') {
+    ensureSavedProjectVisibleInTable_(savedProj);
+  }
+  if (AppState.currentView === 'project-detail' && ProjectCostState.detailData && ProjectCostState.detailData.projectId === savedProj.projectId) {
+    ProjectCostState.detailData = shallowMergeRecord_(ProjectCostState.detailData, savedProj);
+    if (typeof renderProjectDetailPage === 'function') renderProjectDetailPage(ProjectCostState.detailData);
+  }
+}
+
+function applyInstantProjectDelete_(projectId) {
+  if (!projectId || typeof ProjectCostState === 'undefined' || !ProjectCostState.data) return;
+  var keepFn = function(p) { return p && p.projectId !== projectId; };
+  if (Array.isArray(ProjectCostState.allProjects)) {
+    ProjectCostState.allProjects = ProjectCostState.allProjects.filter(keepFn);
+  }
+  if (Array.isArray(ProjectCostState.data.projects)) {
+    ProjectCostState.data.projects = ProjectCostState.data.projects.filter(keepFn);
+    if (ProjectCostState.data.summary) {
+      ProjectCostState.data.summary.totalProjects = ProjectCostState.data.projects.length;
+    }
+  }
+  if (AppState.currentView === 'mould-costing' && typeof renderRealProjectsDashboard === 'function') {
+    renderRealProjectsDashboard(ProjectCostState.data);
+  }
+}
+
+function applyInstantBomRowUpsert_(savedRow) {
+  if (!savedRow || !savedRow.stableKey || typeof BomCostState === 'undefined' || !BomCostState.data || !Array.isArray(BomCostState.data.rows)) return;
+  var rows = BomCostState.data.rows;
+  var idx = -1;
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i] && rows[i].stableKey === savedRow.stableKey) { idx = i; break; }
+  }
+  var merged = idx !== -1 ? shallowMergeRecord_(rows[idx], savedRow) : savedRow;
+  if (idx !== -1) {
+    rows[idx] = merged;
+  } else {
+    rows.push(merged);
+    if (BomCostState.data.summary && typeof BomCostState.data.summary.totalBomItems === 'number') {
+      BomCostState.data.summary.totalBomItems += 1;
+    }
+  }
+  BomCostState.rowByKey[merged.stableKey] = merged;
+  if (typeof ensureSavedBomItemVisibleInTable_ === 'function') {
+    ensureSavedBomItemVisibleInTable_(merged);
+  }
+  if (AppState.currentView === 'bom-costing' && typeof renderBomCostingView === 'function') {
+    renderBomCostingView(BomCostState.data);
+  }
+}
+
+function applyInstantPurchaseBillUpsert_(savedBill, isSaveOrCreate) {
+  if (!savedBill || !savedBill.billId || typeof PurchaseBillsState === 'undefined') return;
+  if (!PurchaseBillsState.data || !Array.isArray(PurchaseBillsState.data.bills)) {
+    if (isSaveOrCreate && AppState.currentView === 'purchase-bills') {
+      PurchaseBillsState.activeTab = 'bills';
+      if (typeof ensureSavedBillVisibleInTable_ === 'function') ensureSavedBillVisibleInTable_(savedBill);
+    }
+    return;
+  }
+  var bills = PurchaseBillsState.data.bills;
+  var idx = -1;
+  for (var i = 0; i < bills.length; i++) {
+    if (bills[i] && bills[i].billId === savedBill.billId) { idx = i; break; }
+  }
+  var merged = idx !== -1 ? shallowMergeRecord_(bills[idx], savedBill) : savedBill;
+  if (idx !== -1) bills[idx] = merged;
+  else bills.unshift(merged);
+  PurchaseBillsState.billById[merged.billId] = merged;
+  if (isSaveOrCreate && AppState.currentView === 'purchase-bills') {
+    PurchaseBillsState.activeTab = 'bills';
+    if (typeof ensureSavedBillVisibleInTable_ === 'function') {
+      ensureSavedBillVisibleInTable_(merged);
+    }
+  }
+  if (AppState.currentView === 'purchase-bills' && typeof renderPurchaseBillsWorkspaceView === 'function') {
+    renderPurchaseBillsWorkspaceView(PurchaseBillsState.data);
+  } else if (AppState.currentView === 'finance-approvals' && typeof renderFinanceApprovalsWorkspaceView === 'function') {
+    renderFinanceApprovalsWorkspaceView(PurchaseBillsState.data);
+  }
+}
+
+function applyInstantPurchaseRequestUpsert_(savedPr, isSaveOrCreate) {
+  if (!savedPr || !savedPr.prId) return;
+  var mergedDept = savedPr;
+  if (typeof DeptPrState !== 'undefined' && DeptPrState.data && Array.isArray(DeptPrState.data.requests)) {
+    var dList = DeptPrState.data.requests;
+    var dIdx = -1;
+    for (var i = 0; i < dList.length; i++) {
+      if (dList[i] && dList[i].prId === savedPr.prId) { dIdx = i; break; }
+    }
+    mergedDept = dIdx !== -1 ? shallowMergeRecord_(dList[dIdx], savedPr) : savedPr;
+    if (dIdx !== -1) dList[dIdx] = mergedDept;
+    else dList.unshift(mergedDept);
+    DeptPrState.prById[mergedDept.prId] = mergedDept;
+  }
+  var mergedPb = savedPr;
+  if (typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.data && Array.isArray(PurchaseBillsState.data.requests)) {
+    var pList = PurchaseBillsState.data.requests;
+    var pIdx = -1;
+    for (var j = 0; j < pList.length; j++) {
+      if (pList[j] && pList[j].prId === savedPr.prId) { pIdx = j; break; }
+    }
+    mergedPb = pIdx !== -1 ? shallowMergeRecord_(pList[pIdx], savedPr) : savedPr;
+    if (pIdx !== -1) pList[pIdx] = mergedPb;
+    else pList.unshift(mergedPb);
+    PurchaseBillsState.prById[mergedPb.prId] = mergedPb;
+  }
+  if (isSaveOrCreate && typeof ensureSavedPrVisibleInTable_ === 'function') {
+    ensureSavedPrVisibleInTable_(AppState.currentView === 'dept-pr' ? mergedDept : mergedPb);
+  }
+  if (AppState.currentView === 'dept-pr' && DeptPrState.data && typeof renderDeptPrView === 'function') {
+    renderDeptPrView(DeptPrState.data);
+  } else if (AppState.currentView === 'purchase-bills' && PurchaseBillsState.data && typeof renderPurchaseBillsWorkspaceView === 'function') {
+    renderPurchaseBillsWorkspaceView(PurchaseBillsState.data);
+  } else if (AppState.currentView === 'finance-approvals' && PurchaseBillsState.data && typeof renderFinanceApprovalsWorkspaceView === 'function') {
+    renderFinanceApprovalsWorkspaceView(PurchaseBillsState.data);
+  }
+}
+
+function applyInstantPurchaseRequestDelete_(prId) {
+  if (!prId) return;
+  if (typeof DeptPrState !== 'undefined' && DeptPrState.data && Array.isArray(DeptPrState.data.requests)) {
+    DeptPrState.data.requests = DeptPrState.data.requests.filter(function(r) { return r && r.prId !== prId; });
+    delete DeptPrState.prById[prId];
+  }
+  if (typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.data && Array.isArray(PurchaseBillsState.data.requests)) {
+    PurchaseBillsState.data.requests = PurchaseBillsState.data.requests.filter(function(r) { return r && r.prId !== prId; });
+    delete PurchaseBillsState.prById[prId];
+  }
+  if (AppState.currentView === 'dept-pr' && DeptPrState.data && typeof renderDeptPrView === 'function') {
+    renderDeptPrView(DeptPrState.data);
+  } else if (AppState.currentView === 'purchase-bills' && PurchaseBillsState.data && typeof renderPurchaseBillsWorkspaceView === 'function') {
+    renderPurchaseBillsWorkspaceView(PurchaseBillsState.data);
+  }
+}
+
+function applyInstantPurchaseOrderUpsert_(savedPo, isSaveOrCreate) {
+  if (!savedPo || !savedPo.poId || typeof PurchaseOrdersState === 'undefined') return;
+  if (!PurchaseOrdersState.data || !Array.isArray(PurchaseOrdersState.data.orders)) {
+    if (isSaveOrCreate && typeof ensureSavedPoVisibleInTable_ === 'function') ensureSavedPoVisibleInTable_(savedPo);
+    return;
+  }
+  var orders = PurchaseOrdersState.data.orders;
+  var idx = -1;
+  for (var i = 0; i < orders.length; i++) {
+    if (orders[i] && orders[i].poId === savedPo.poId) { idx = i; break; }
+  }
+  var merged = idx !== -1 ? shallowMergeRecord_(orders[idx], savedPo) : savedPo;
+  if (idx !== -1) orders[idx] = merged;
+  else orders.unshift(merged);
+  PurchaseOrdersState.poById[merged.poId] = merged;
+  if (isSaveOrCreate && typeof ensureSavedPoVisibleInTable_ === 'function') {
+    ensureSavedPoVisibleInTable_(merged);
+  }
+  if (AppState.currentView === 'purchase-orders' && typeof renderPurchaseOrdersWorkspace === 'function') {
+    renderPurchaseOrdersWorkspace();
+  }
+}
+
+function applyInstantSupplierProfileUpsert_(savedSup) {
+  if (!savedSup || !savedSup.supplierName || typeof PurchaseOrdersState === 'undefined' || !PurchaseOrdersState.data) return;
+  PurchaseOrdersState.data.catalogs = PurchaseOrdersState.data.catalogs || {};
+  var sups = Array.isArray(PurchaseOrdersState.data.catalogs.suppliers) ? PurchaseOrdersState.data.catalogs.suppliers : [];
+  var norm = String(savedSup.supplierName).trim().toLowerCase();
+  var idx = -1;
+  for (var i = 0; i < sups.length; i++) {
+    if (sups[i] && ((savedSup.supplierId && sups[i].supplierId === savedSup.supplierId) || String(sups[i].supplierName || '').trim().toLowerCase() === norm)) {
+      idx = i;
+      break;
+    }
+  }
+  var merged = idx !== -1 ? shallowMergeRecord_(sups[idx], savedSup) : savedSup;
+  if (idx !== -1) sups[idx] = merged;
+  else sups.unshift(merged);
+  PurchaseOrdersState.data.catalogs.suppliers = sups;
+  if (typeof ensureSavedSupplierVisibleInTable_ === 'function') {
+    ensureSavedSupplierVisibleInTable_(merged);
+  }
+  if (AppState.currentView === 'purchase-orders' && !PurchaseOrdersState.openModalOnLoad && typeof renderPurchaseOrdersWorkspace === 'function') {
+    renderPurchaseOrdersWorkspace();
+  }
+}
+
+function applyInstantAdminAssignmentUpsert_(payload) {
+  if (!payload || !payload.email || !Array.isArray(AppState.adminAssignmentsData)) return;
+  var cleanEmail = String(payload.email).toLowerCase().trim();
+  var list = AppState.adminAssignmentsData.slice();
+  var idx = -1;
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && !list[i].isPlaceholder && String(list[i].email || '').toLowerCase().trim() === cleanEmail) {
+      idx = i;
+      break;
+    }
+  }
+  var nextItem = shallowMergeRecord_(idx !== -1 ? list[idx] : {}, {
+    email: cleanEmail,
+    divisionKey: payload.divisionKey || '',
+    divisionLabel: payload.divisionKey || 'All Authorized Divisions',
+    role: payload.roleKey || 'DEPARTMENT_HEAD',
+    roleLabel: payload.roleKey || 'DEPARTMENT_HEAD',
+    status: payload.status || 'ACTIVE',
+    isPlaceholder: false
+  });
+  if (idx !== -1) list[idx] = nextItem;
+  else list.unshift(nextItem);
+  AppState.adminAssignmentsData = list;
+  if (AppState.currentView === 'admin-users' && typeof renderAdminUserAssignments === 'function') {
+    renderAdminUserAssignments({ ok: true, data: list });
+  }
+}
+
+function applyInstantAdminAssignmentDelete_(email) {
+  if (!email || !Array.isArray(AppState.adminAssignmentsData)) return;
+  var cleanEmail = String(email).toLowerCase().trim();
+  var list = AppState.adminAssignmentsData.filter(function(u) {
+    return !u || u.isPlaceholder || String(u.email || '').toLowerCase().trim() !== cleanEmail;
+  });
+  AppState.adminAssignmentsData = list;
+  if (AppState.currentView === 'admin-users' && typeof renderAdminUserAssignments === 'function') {
+    renderAdminUserAssignments({ ok: true, data: list });
+  }
+}
+
+// ─── Active-Filter Auto-Reveal Helpers (Ensure Newly Saved Rows Are Visible) ─
+function ensureSavedSalesTrackerRowsVisibleInTable_(rows) {
+  if (!Array.isArray(rows) || rows.length === 0 || typeof SalesTrackerState === 'undefined' || typeof applySalesTrackerFilters !== 'function') return;
+  var f = SalesTrackerState.filters || {};
+  var hasFilter = Boolean((f.customerName && f.customerName !== 'ALL') || (f.toolNumber && String(f.toolNumber).trim()) || (f.currentStatus && f.currentStatus !== 'ALL') || (f.financialYear && f.financialYear !== 'ALL') || (f.month && f.month !== 'ALL'));
+  if (!hasFilter) return;
+  if (applySalesTrackerFilters(rows, f).length === 0) {
+    SalesTrackerState.filters = { customerName: 'ALL', toolNumber: '', currentStatus: 'ALL', financialYear: 'ALL', month: 'ALL' };
+    var label = rows.length === 1 ? (rows[0].mouldNumber || rows[0].toolNumber || rows[0].projectName || 'your saved project') : ('your ' + rows.length + ' imported rows');
+    if (typeof showToast === 'function') {
+      showToast('Cleared active Sales Tracker filters so ' + label + ' is visible immediately.', 'info');
+    }
+  }
+}
+
+function ensureSavedProjectVisibleInTable_(proj) {
+  if (!proj || typeof ProjectCostState === 'undefined' || typeof hasActivePccFilters !== 'function' || typeof getFilteredPccProjectsList !== 'function') return;
+  if (!hasActivePccFilters()) return;
+  if (getFilteredPccProjectsList([proj]).length === 0) {
+    ProjectCostState.search = '';
+    ProjectCostState.status = 'ALL';
+    ProjectCostState.mouldNumber = '';
+    ProjectCostState.projectName = '';
+    ProjectCostState.customer = '';
+    if (typeof showToast === 'function') {
+      showToast('Cleared active Project filters so ' + (proj.projectId || proj.projectName || 'your saved project') + ' is visible immediately.', 'info');
+    }
+  }
+}
+
+function hasActiveBomClientFilters_() {
+  if (typeof BomCostState === 'undefined' || !BomCostState.filters) return false;
+  var f = BomCostState.filters;
+  return Boolean(
+    (f.search && String(f.search).trim()) ||
+    (f.job && f.job !== 'ALL') ||
+    (f.section && f.section !== 'ALL') ||
+    (f.page && f.page !== 'ALL') ||
+    (f.material && f.material !== 'ALL') ||
+    (f.costingStatus && f.costingStatus !== 'ALL') ||
+    (f.approvalStatus && f.approvalStatus !== 'ALL')
+  );
+}
+
+function ensureSavedBomItemVisibleInTable_(row) {
+  if (!row) return;
+  ensureSavedBomRowsVisibleInTable_([row]);
+}
+
+function ensureSavedBomRowsVisibleInTable_(rows) {
+  if (!Array.isArray(rows) || rows.length === 0 || !hasActiveBomClientFilters_() || typeof applyBomClientFilters !== 'function') return;
+  if (applyBomClientFilters(rows, BomCostState.filters).length === 0) {
+    BomCostState.filters = {
+      search: '',
+      job: 'ALL',
+      section: 'ALL',
+      page: 'ALL',
+      material: 'ALL',
+      costingStatus: 'ALL',
+      approvalStatus: 'ALL',
+      includeHeadings: BomCostState.filters ? BomCostState.filters.includeHeadings !== false : true
+    };
+    var label = rows.length === 1 ? (rows[0].itemNo || rows[0].description || rows[0].stableKey || 'your saved BOM item') : ('your ' + rows.length + ' imported BOM rows');
+    if (typeof showToast === 'function') {
+      showToast('Cleared active BOM filters so ' + label + ' is visible immediately.', 'info');
+    }
+  }
+}
+
+function hasActivePurchaseBillFilters_() {
+  if (typeof PurchaseBillsState === 'undefined' || !PurchaseBillsState.billFilters) return false;
+  var f = PurchaseBillsState.billFilters;
+  return Boolean(
+    (f.search && String(f.search).trim()) ||
+    (f.customer && f.customer !== 'ALL') ||
+    (f.department && f.department !== 'ALL') ||
+    (f.supplier && f.supplier !== 'ALL') ||
+    (f.gstNumber && String(f.gstNumber).trim()) ||
+    (f.certFilter && f.certFilter !== 'ALL') ||
+    (f.poPrStatus && f.poPrStatus !== 'ALL') ||
+    (f.mouldNo && String(f.mouldNo).trim()) ||
+    (f.billMode && f.billMode !== 'ALL') ||
+    (f.category && f.category !== 'ALL') ||
+    f.dateFrom || f.dateTo ||
+    (f.minAmount !== '' && f.minAmount !== null && f.minAmount !== undefined) ||
+    (f.maxAmount !== '' && f.maxAmount !== null && f.maxAmount !== undefined) ||
+    (f.paymentStatus && f.paymentStatus !== 'ALL') ||
+    (f.supplierBillStatus && f.supplierBillStatus !== 'ALL') ||
+    (f.creditTerms && f.creditTerms !== 'ALL') ||
+    (f.reviewStatus && f.reviewStatus !== 'ALL') ||
+    (f.dueWindow && f.dueWindow !== 'ALL')
+  );
+}
+
+function clearPurchaseBillFiltersValuesOnly_() {
+  if (typeof PurchaseBillsState === 'undefined') return;
+  PurchaseBillsState.billFilters = {
+    search: '', customer: 'ALL', department: 'ALL', supplier: 'ALL', gstNumber: '', certFilter: 'ALL',
+    poPrStatus: 'ALL', mouldNo: '', billMode: 'ALL', category: 'ALL', dateField: 'ANY', dateFrom: '', dateTo: '',
+    minAmount: '', maxAmount: '', paymentStatus: 'ALL', supplierBillStatus: 'ALL', creditTerms: 'ALL',
+    reviewStatus: 'ALL', dueWindow: 'ALL'
+  };
+}
+
+function ensureSavedBillVisibleInTable_(bill) {
+  if (!bill || !hasActivePurchaseBillFilters_() || typeof applyPurchaseBillsFilters !== 'function') return;
+  if (applyPurchaseBillsFilters([bill], PurchaseBillsState.billFilters).length === 0) {
+    clearPurchaseBillFiltersValuesOnly_();
+    if (typeof showToast === 'function') {
+      showToast('Cleared active Purchase Bill filters so ' + (bill.billNumber || bill.billId || 'your saved bill') + ' is visible immediately.', 'info');
+    }
+  }
+}
+
+function ensureSavedPrVisibleInTable_(pr) {
+  if (!pr || typeof applyPurchasePrFilters !== 'function') return;
+  if (AppState.currentView === 'dept-pr' && typeof DeptPrState !== 'undefined') {
+    var df = DeptPrState.filters || {};
+    var hasDf = Boolean((df.search && String(df.search).trim()) || (df.status && df.status !== 'ALL') || (df.category && df.category !== 'ALL'));
+    if (hasDf && applyPurchasePrFilters([pr], df).length === 0) {
+      DeptPrState.filters = { search: '', status: 'ALL', category: 'ALL' };
+      if (typeof showToast === 'function') {
+        showToast('Cleared active Purchase Request filters so ' + (pr.prId || 'your saved request') + ' is visible immediately.', 'info');
+      }
+    }
+  } else if (AppState.currentView === 'purchase-bills' && typeof PurchaseBillsState !== 'undefined') {
+    PurchaseBillsState.activeTab = 'prs';
+    var pf = PurchaseBillsState.prFilters || {};
+    var hasPf = Boolean((pf.search && String(pf.search).trim()) || (pf.department && pf.department !== 'ALL') || (pf.status && pf.status !== 'ALL') || (pf.category && pf.category !== 'ALL'));
+    if (hasPf && applyPurchasePrFilters([pr], pf).length === 0) {
+      PurchaseBillsState.prFilters = { search: '', department: 'ALL', status: 'ALL', category: 'ALL' };
+      if (typeof showToast === 'function') {
+        showToast('Cleared active PR filters so ' + (pr.prId || 'your saved request') + ' is visible immediately.', 'info');
+      }
+    }
+  }
+}
+
+function ensureSavedPoVisibleInTable_(po) {
+  if (!po || typeof PurchaseOrdersState === 'undefined' || typeof getFilteredPurchaseOrdersList_ !== 'function') return;
+  var f = PurchaseOrdersState.filters || {};
+  var hasFilter = Boolean(f.poNumber || f.supplierName || f.supplierGstin || f.mouldNo || f.dateFrom || f.dateTo || (f.department && f.department !== 'ALL') || (f.status && f.status !== 'ALL'));
+  if (!hasFilter) return;
+  if (getFilteredPurchaseOrdersList_([po], f).length === 0) {
+    PurchaseOrdersState.filters = {
+      poNumber: '',
+      supplierName: '',
+      supplierGstin: '',
+      department: 'ALL',
+      mouldNo: '',
+      dateFrom: '',
+      dateTo: '',
+      status: 'ALL'
+    };
+    if (typeof showToast === 'function') {
+      showToast('Cleared active Purchase Order filters so ' + (po.poNumber || po.poId) + ' is visible immediately.', 'info');
+    }
+  }
+}
+
+function ensureSavedSupplierVisibleInTable_(sup) {
+  if (!sup || typeof PurchaseOrdersState === 'undefined') return;
+  var q = String(PurchaseOrdersState.supplierFilter || '').trim().toLowerCase();
+  if (!q) return;
+  var hay = [sup.supplierName, sup.legalName, sup.supplierGstin, sup.gstNumber, sup.registeredAddress, sup.contactPerson].join(' ').toLowerCase();
+  if (hay.indexOf(q) === -1) {
+    PurchaseOrdersState.supplierFilter = '';
+    if (typeof showToast === 'function') {
+      showToast('Cleared Supplier filter so ' + (sup.supplierName || 'your saved supplier') + ' is visible immediately.', 'info');
+    }
   }
 }
 
@@ -2219,20 +2694,41 @@ function navigateToOverview() {
 
 function loadOverview() {
   var grid = document.getElementById('divisions-grid');
-  grid.innerHTML = '<div class="view-loading-box" style="grid-column:1/-1;"><div class="view-loading-spinner"></div><span>Loading authorized plant divisions…</span></div>';
+  if (!grid) return;
+  var meta = AutoRefreshMeta['overview'];
+  meta.seq += 1;
+  var reqSeq = meta.seq;
+  meta.inFlight = true;
+  meta.lastError = '';
+
+  if (!AppState.overviewData) {
+    grid.innerHTML = '<div class="view-loading-box" style="grid-column:1/-1;"><div class="view-loading-spinner"></div><span>Loading authorized plant divisions…</span></div>';
+  }
 
   google.script.run
     .withSuccessHandler(function(response) {
-      if (!response.ok) {
-        showToast('Error loading overview: ' + response.error.message, 'error');
+      if (reqSeq !== meta.seq) return;
+      meta.inFlight = false;
+      if (!response || !response.ok) {
+        meta.lastError = (response && response.error) ? response.error.message : 'Unable to load overview.';
+        showToast('Error loading overview: ' + meta.lastError, 'error');
         return;
       }
+      meta.lastError = '';
+      meta.lastSuccessAt = Date.now();
       AppState.overviewData = response.data;
-      renderOverview(response.data);
+      if (AppState.currentView === 'overview') {
+        renderOverview(response.data);
+      }
     })
     .withFailureHandler(function(err) {
-      showToast('Backend error: ' + err.message, 'error');
-      grid.innerHTML = '<div style="padding:40px;text-align:center;color:var(--crimson);grid-column:1/-1;">Failed to load overview data: ' + escapeHtml(err.message) + '</div>';
+      if (reqSeq !== meta.seq) return;
+      meta.inFlight = false;
+      meta.lastError = (err && err.message) ? err.message : 'Connection error';
+      showToast('Backend error: ' + meta.lastError, 'error');
+      if (!AppState.overviewData) {
+        grid.innerHTML = '<div style="padding:40px;text-align:center;color:var(--crimson);grid-column:1/-1;">Failed to load overview data: ' + escapeHtml(meta.lastError) + '</div>';
+      }
     })
     .api_getOverviewDashboard(AppState.sessionToken);
 }
@@ -2788,21 +3284,55 @@ function navigateToDivision(divisionKey) {
   document.getElementById('view-division').style.display = 'block';
   window.scrollTo({ top: 0, behavior: 'smooth' });
 
+  loadDivisionViewData(divisionKey);
+}
+
+function loadDivisionViewData(divisionKey) {
+  divisionKey = divisionKey || AppState.currentDivisionKey;
+  if (!divisionKey) return;
   var container = document.getElementById('division-view-content');
-  container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading ' + escapeHtml(divisionKey) + ' division metrics &amp; sheets…</span></div>';
+  if (!container) return;
+
+  var meta = AutoRefreshMeta['division'];
+  meta.seq += 1;
+  var reqSeq = meta.seq;
+  meta.inFlight = true;
+  meta.lastError = '';
+
+  var isSameLoadedDivision = Boolean(AppState.loadedDivisionKey === divisionKey && AppState.loadedDivisionData);
+  if (!isSameLoadedDivision) {
+    container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading ' + escapeHtml(divisionKey) + ' division metrics &amp; sheets…</span></div>';
+  }
 
   google.script.run
     .withSuccessHandler(function(response) {
-      if (!response.ok) {
-        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2" style="width:36px;height:36px;"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg></div><div class="empty-state-title">Access Restricted</div><div class="empty-state-desc">' + escapeHtml(response.error.message) + '</div>' + (canUserAccessOverview() ? '<button class="button button-secondary" ' + ktplDataActionAttrs('nav-overview') + '>← Return to Overview</button>' : '') + '</div>';
-        showToast('Error: ' + response.error.message, 'error');
+      if (reqSeq !== meta.seq) return;
+      meta.inFlight = false;
+      if (!response || !response.ok) {
+        var msg = (response && response.error) ? response.error.message : 'Unable to load division.';
+        meta.lastError = msg;
+        if (!isSameLoadedDivision) {
+          container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2" style="width:36px;height:36px;"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg></div><div class="empty-state-title">Access Restricted</div><div class="empty-state-desc">' + escapeHtml(msg) + '</div>' + (canUserAccessOverview() ? '<button class="button button-secondary" ' + ktplDataActionAttrs('nav-overview') + '>← Return to Overview</button>' : '') + '</div>';
+        }
+        showToast('Error: ' + msg, 'error');
         return;
       }
-      renderDivisionLandingView(response.data);
+      meta.lastError = '';
+      meta.lastSuccessAt = Date.now();
+      AppState.loadedDivisionKey = divisionKey;
+      AppState.loadedDivisionData = response.data;
+      if (AppState.currentView === 'division' && AppState.currentDivisionKey === divisionKey) {
+        renderDivisionLandingView(response.data);
+      }
     })
     .withFailureHandler(function(err) {
-      container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" style="width:36px;height:36px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 1 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div><div class="empty-state-title">Connection Failure</div><div class="empty-state-desc">' + escapeHtml(err.message) + '</div><button type="button" class="button button-secondary" ' + ktplDataActionAttrs('nav-division', divisionKey) + '>Retry</button></div>';
-      showToast('Error: ' + err.message, 'error');
+      if (reqSeq !== meta.seq) return;
+      meta.inFlight = false;
+      meta.lastError = (err && err.message) ? err.message : 'Connection error';
+      if (!isSameLoadedDivision) {
+        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" style="width:36px;height:36px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 1 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div><div class="empty-state-title">Connection Failure</div><div class="empty-state-desc">' + escapeHtml(meta.lastError) + '</div><button type="button" class="button button-secondary" ' + ktplDataActionAttrs('nav-division', divisionKey) + '>Retry</button></div>';
+      }
+      showToast('Error: ' + meta.lastError, 'error');
     })
     .api_getDivisionFullView(divisionKey, AppState.sessionToken);
 }
@@ -2942,13 +3472,37 @@ function renderDivisionLandingView(data) {
     html += '</div>';
   }
 
+  var focusSnap = captureActiveViewInputFocus(container);
+  var prevSheetSearchEl = document.getElementById('division-sheet-search');
+  var prevSheetSearchVal = prevSheetSearchEl ? prevSheetSearchEl.value : '';
+  var prevAlertsEl = document.getElementById('finance-alerts-container');
+  var prevAlertsHtml = (prevAlertsEl && AppState.loadedAlertsDivisionKey === data.divisionKey) ? prevAlertsEl.innerHTML : '';
+
   container.innerHTML = html;
 
+  if (prevSheetSearchVal) {
+    var nextSheetSearchEl = document.getElementById('division-sheet-search');
+    if (nextSheetSearchEl) {
+      nextSheetSearchEl.value = prevSheetSearchVal;
+      if (typeof filterDivisionSheets === 'function') filterDivisionSheets();
+    }
+  }
+  if (prevAlertsHtml) {
+    var nextAlertsEl = document.getElementById('finance-alerts-container');
+    if (nextAlertsEl) nextAlertsEl.innerHTML = prevAlertsHtml;
+  }
+
   if (data.divisionKey === 'SALES' && typeof loadSalesProjectTracker === 'function') {
+    if (SalesTrackerState && SalesTrackerState.data && typeof renderSalesProjectTracker === 'function') {
+      renderSalesProjectTracker(SalesTrackerState.data);
+    }
     loadSalesProjectTracker();
   }
 
+  restoreActiveViewInputFocus(focusSnap);
+
   // Load In-App Budget Alerts for this division
+  AppState.loadedAlertsDivisionKey = data.divisionKey;
   loadFinanceUtilizationAlerts(data.divisionKey, cleanDivLabel);
 }
 
@@ -3194,7 +3748,9 @@ function loadSalesProjectTracker() {
     .withSuccessHandler(function(res) {
       if (!res || !res.ok || !res.data) {
         var msg = (res && res.error) ? res.error.message : 'Unable to load Sales Project Tracker.';
-        container.innerHTML = '<div style="padding:14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">' + escapeHtml(msg) + '</div>';
+        if (!SalesTrackerState.data) {
+          container.innerHTML = '<div style="padding:14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">' + escapeHtml(msg) + '</div>';
+        }
         return;
       }
       SalesTrackerState.data = res.data;
@@ -3204,10 +3760,15 @@ function loadSalesProjectTracker() {
       SalesTrackerState.rows.forEach(function(r) {
         if (r && r.trackerId) SalesTrackerState.rowById[r.trackerId] = r;
       });
+      var targetWrap = document.getElementById('sales-project-tracker-container');
+      var focusSnap = captureActiveViewInputFocus(targetWrap);
       renderSalesProjectTracker(res.data);
+      restoreActiveViewInputFocus(focusSnap);
     })
     .withFailureHandler(function(err) {
-      container.innerHTML = '<div style="padding:14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">Failed to load Sales Project Tracker: ' + escapeHtml(err && err.message ? err.message : 'Connection error') + '</div>';
+      if (!SalesTrackerState.data) {
+        container.innerHTML = '<div style="padding:14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">Failed to load Sales Project Tracker: ' + escapeHtml(err && err.message ? err.message : 'Connection error') + '</div>';
+      }
     })
     .api_getSalesProjectTracker(AppState.sessionToken);
 }
@@ -3271,6 +3832,7 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
     html += '    <button type="button" class="button button-primary button-sm" id="btn-download-ecn" ' + ktplDataActionAttrs(dlAction) + '>Download Excel / CSV / PDF</button>';
     html += '  </div>';
     html += '</div>';
+    html += '<div id="ecn-refresh-slot">' + renderAutoRefreshNoticeHtml('ecn', 'loadEcnView') + '</div>';
   }
 
   html += '<div class="table-card" id="' + (isEcn ? 'ecn-tracker-card' : 'sales-project-tracker-card') + '">';
@@ -3439,8 +4001,11 @@ function loadEcnView() {
   meta.inFlight = true;
   meta.lastError = '';
 
-  if (!EcnTrackerState.data) {
+  var hasRendered = Boolean(EcnTrackerState.data && container.querySelector('#ecn-refresh-slot'));
+  if (!hasRendered && !EcnTrackerState.data) {
     container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading ECN register from Sales Project Tracker…</span></div>';
+  } else {
+    updateAutoRefreshBarInDom('ecn-refresh-slot', 'ecn', 'loadEcnView');
   }
 
   google.script.run
@@ -3450,25 +4015,37 @@ function loadEcnView() {
       if (!res || !res.ok || !res.data) {
         var msg = (res && res.error) ? res.error.message : 'Unable to load ECN register.';
         AutoRefreshMeta.ecn.lastError = msg;
-        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Access Restricted</div><div class="empty-state-desc">' + escapeHtml(msg) + '</div></div>';
+        if (!hasRendered && !EcnTrackerState.data) {
+          container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Access Restricted</div><div class="empty-state-desc">' + escapeHtml(msg) + '</div></div>';
+        } else {
+          updateAutoRefreshBarInDom('ecn-refresh-slot', 'ecn', 'loadEcnView');
+        }
         return;
       }
+      AutoRefreshMeta.ecn.lastError = '';
       AutoRefreshMeta.ecn.lastSuccessAt = Date.now();
       EcnTrackerState.data = res.data;
       SalesTrackerState.data = res.data;
-      EcnTrackerState.data = res.data;
       SalesTrackerState.rows = Array.isArray(res.data.rows) ? res.data.rows : [];
       SalesTrackerState.rowById = {};
       SalesTrackerState.rows.forEach(function(r) {
         if (r && r.trackerId) SalesTrackerState.rowById[r.trackerId] = r;
       });
-      renderEcnView(res.data);
+      if (AppState.currentView === 'ecn') {
+        var focusSnap = captureActiveViewInputFocus(container);
+        renderEcnView(res.data);
+        restoreActiveViewInputFocus(focusSnap);
+      }
     })
     .withFailureHandler(function(err) {
       if (reqSeq !== AutoRefreshMeta.ecn.seq) return;
       AutoRefreshMeta.ecn.inFlight = false;
       AutoRefreshMeta.ecn.lastError = (err && err.message) ? err.message : 'Connection error';
-      container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Connection Failure</div><div class="empty-state-desc">' + escapeHtml(AutoRefreshMeta.ecn.lastError) + '</div><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('load-ecn-view') + '>Retry</button></div>';
+      if (!hasRendered && !EcnTrackerState.data) {
+        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Connection Failure</div><div class="empty-state-desc">' + escapeHtml(AutoRefreshMeta.ecn.lastError) + '</div><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('load-ecn-view') + '>Retry</button></div>';
+      } else {
+        updateAutoRefreshBarInDom('ecn-refresh-slot', 'ecn', 'loadEcnView');
+      }
     })
     .api_getSalesProjectTracker(AppState.sessionToken);
 }
@@ -3968,10 +4545,18 @@ function submitSalesProjectTrackerForm() {
         if (errEl) { errEl.textContent = msg; errEl.style.display = 'block'; }
         return;
       }
+      var prevIds = {};
+      Object.keys(SalesTrackerState.rowById || {}).forEach(function(k) { prevIds[k] = true; });
       SalesTrackerState.rows = Array.isArray(res.data.rows) ? res.data.rows : SalesTrackerState.rows;
       SalesTrackerState.rowById = {};
+      var touchedRows = [];
       SalesTrackerState.rows.forEach(function(r) {
-        if (r && r.trackerId) SalesTrackerState.rowById[r.trackerId] = r;
+        if (r && r.trackerId) {
+          SalesTrackerState.rowById[r.trackerId] = r;
+          if ((payload.trackerId && r.trackerId === payload.trackerId) || (!payload.trackerId && !prevIds[r.trackerId])) {
+            touchedRows.push(r);
+          }
+        }
       });
       if (SalesTrackerState.data) {
         SalesTrackerState.data.rows = SalesTrackerState.rows;
@@ -3981,8 +4566,11 @@ function submitSalesProjectTrackerForm() {
       } else {
         EcnTrackerState.data = res.data;
       }
+      if (typeof ensureSavedSalesTrackerRowsVisibleInTable_ === 'function' && touchedRows.length > 0) {
+        ensureSavedSalesTrackerRowsVisibleInTable_(touchedRows);
+      }
       closeMouldModal();
-      renderSalesProjectTracker(SalesTrackerState.data);
+      refreshSalesTrackerConnectedViews_();
       showToast(res.message || 'Saved Sales Project Tracker row.', 'success');
     })
     .withFailureHandler(function(err) {
@@ -4397,10 +4985,18 @@ function confirmSalesTrackerImportUi() {
         }
         return;
       }
+      var prevImportIds = {};
+      Object.keys(SalesTrackerState.rowById || {}).forEach(function(k) { prevImportIds[k] = true; });
+      var updatedIdSet = {};
+      payloadRows.forEach(function(pr) { if (pr && pr.include && pr.matchingTrackerId) updatedIdSet[pr.matchingTrackerId] = true; });
       SalesTrackerState.rows = Array.isArray(res.data.rows) ? res.data.rows : SalesTrackerState.rows;
       SalesTrackerState.rowById = {};
+      var importedRows = [];
       SalesTrackerState.rows.forEach(function(r) {
-        if (r && r.trackerId) SalesTrackerState.rowById[r.trackerId] = r;
+        if (r && r.trackerId) {
+          SalesTrackerState.rowById[r.trackerId] = r;
+          if (!prevImportIds[r.trackerId] || updatedIdSet[r.trackerId]) importedRows.push(r);
+        }
       });
       if (SalesTrackerState.data) {
         SalesTrackerState.data.rows = SalesTrackerState.rows;
@@ -4410,8 +5006,11 @@ function confirmSalesTrackerImportUi() {
       } else {
         EcnTrackerState.data = res.data;
       }
+      if (typeof ensureSavedSalesTrackerRowsVisibleInTable_ === 'function' && importedRows.length > 0) {
+        ensureSavedSalesTrackerRowsVisibleInTable_(importedRows);
+      }
       closeMouldModal();
-      renderSalesProjectTracker(SalesTrackerState.data);
+      refreshSalesTrackerConnectedViews_();
       showToast(res.message || 'Imported Sales Project Tracker rows.', 'success');
     })
     .withFailureHandler(function(err) {
@@ -6535,22 +7134,59 @@ function navigateToSheet(sheetName) {
 }
 
 function loadSheetTable(sheetName) {
+  sheetName = sheetName || AppState.currentSheetName;
+  if (!sheetName) return;
   var container = document.getElementById('sheet-view-content');
-  container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Querying records for <strong>' + escapeHtml(sheetName) + '</strong> from Google Sheets…</span></div>';
+  if (!container) return;
+
+  var meta = AutoRefreshMeta['sheet'];
+  meta.seq += 1;
+  var reqSeq = meta.seq;
+  meta.inFlight = true;
+  meta.lastError = '';
+
+  var hasRendered = Boolean(AppState.currentSheetData && AppState.loadedSheetName === sheetName && container.querySelector('#sheet-refresh-slot'));
+  if (!hasRendered) {
+    container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Querying records for <strong>' + escapeHtml(sheetName) + '</strong> from Google Sheets…</span></div>';
+  } else {
+    updateAutoRefreshBarInDom('sheet-refresh-slot', 'sheet', 'loadSheetTable');
+  }
 
   google.script.run
     .withSuccessHandler(function(response) {
-      if (!response.ok) {
-        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2" style="width:36px;height:36px;"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg></div><div class="empty-state-title">Query Failed</div><div class="empty-state-desc">' + escapeHtml(response.error.message) + '</div><button class="button button-secondary" ' + ktplDataActionAttrs('nav-division', AppState.currentDivisionKey) + '>← Back to Division</button></div>';
-        showToast('Error: ' + response.error.message, 'error');
+      if (reqSeq !== meta.seq) return;
+      meta.inFlight = false;
+      if (!response || !response.ok) {
+        var msg = (response && response.error) ? response.error.message : 'Query failed.';
+        meta.lastError = msg;
+        if (!hasRendered) {
+          container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2" style="width:36px;height:36px;"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg></div><div class="empty-state-title">Query Failed</div><div class="empty-state-desc">' + escapeHtml(msg) + '</div><button class="button button-secondary" ' + ktplDataActionAttrs('nav-division', AppState.currentDivisionKey) + '>← Back to Division</button></div>';
+        } else {
+          updateAutoRefreshBarInDom('sheet-refresh-slot', 'sheet', 'loadSheetTable');
+        }
+        showToast('Error: ' + msg, 'error');
         return;
       }
+      meta.lastError = '';
+      meta.lastSuccessAt = Date.now();
+      AppState.loadedSheetName = sheetName;
       AppState.currentSheetData = response.data;
-      renderSheetTable(sheetName, response.data);
+      if (AppState.currentView === 'sheet' && AppState.currentSheetName === sheetName) {
+        var focusSnap = captureActiveViewInputFocus(container);
+        renderSheetTable(sheetName, response.data);
+        restoreActiveViewInputFocus(focusSnap);
+      }
     })
     .withFailureHandler(function(err) {
-      container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" style="width:36px;height:36px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 1 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div><div class="empty-state-title">Execution Error</div><div class="empty-state-desc">' + escapeHtml(err.message) + '</div><button class="button button-secondary" ' + ktplDataActionAttrs('load-sheet-table', sheetName) + '>Retry</button></div>';
-      showToast('Failed to load table: ' + err.message, 'error');
+      if (reqSeq !== meta.seq) return;
+      meta.inFlight = false;
+      meta.lastError = (err && err.message) ? err.message : 'Connection error';
+      if (!hasRendered) {
+        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" style="width:36px;height:36px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 1 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div><div class="empty-state-title">Execution Error</div><div class="empty-state-desc">' + escapeHtml(meta.lastError) + '</div><button class="button button-secondary" ' + ktplDataActionAttrs('load-sheet-table', sheetName) + '>Retry</button></div>';
+      } else {
+        updateAutoRefreshBarInDom('sheet-refresh-slot', 'sheet', 'loadSheetTable');
+      }
+      showToast('Failed to load table: ' + meta.lastError, 'error');
     })
     .api_getSheetData(sheetName, AppState.tableParams, AppState.sessionToken);
 }
@@ -6586,6 +7222,7 @@ function renderSheetTable(sheetName, data) {
   }
   html += '  </div>';
   html += '</div>';
+  html += '<div id="sheet-refresh-slot">' + renderAutoRefreshNoticeHtml('sheet', 'loadSheetTable') + '</div>';
 
   // Table Card Container
   html += '<div class="table-card">';
@@ -7160,7 +7797,7 @@ function refreshCurrentView() {
   if (AppState.currentView === 'overview') {
     loadOverview();
   } else if (AppState.currentView === 'division') {
-    navigateToDivision(AppState.currentDivisionKey);
+    loadDivisionViewData(AppState.currentDivisionKey);
   } else if (AppState.currentView === 'sheet') {
     loadSheetTable(AppState.currentSheetName);
   } else if (AppState.currentView === 'mould-costing') {
@@ -7216,17 +7853,38 @@ function navigateToAdminUsersView() {
 
 function loadAdminUserAssignments() {
   var tbody = document.getElementById('admin-assignments-table-body');
-  if (tbody) {
+  var meta = AutoRefreshMeta['admin-users'];
+  meta.seq += 1;
+  var reqSeq = meta.seq;
+  meta.inFlight = true;
+  meta.lastError = '';
+
+  var hasCachedRows = Boolean(Array.isArray(AppState.adminAssignmentsData) && AppState.adminAssignmentsData.length > 0);
+  if (tbody && !hasCachedRows) {
     tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:36px;color:var(--slate);"><div class="view-loading-spinner" style="margin:0 auto 12px;"></div>Loading user assignments from server…</td></tr>';
   }
 
   google.script.run
-    .withSuccessHandler(renderAdminUserAssignments)
-    .withFailureHandler(function(err) {
-      if (tbody) {
-        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:36px;color:var(--crimson);">Failed to load assignments: ' + escapeHtml(err.message) + '</td></tr>';
+    .withSuccessHandler(function(response) {
+      if (reqSeq !== meta.seq) return;
+      meta.inFlight = false;
+      if (!response || !response.ok) {
+        meta.lastError = (response && response.error) ? response.error.message : 'Failed to retrieve assignments.';
+        if (!hasCachedRows) renderAdminUserAssignments(response);
+        return;
       }
-      showToast('Admin error: ' + err.message, 'error');
+      meta.lastError = '';
+      meta.lastSuccessAt = Date.now();
+      renderAdminUserAssignments(response);
+    })
+    .withFailureHandler(function(err) {
+      if (reqSeq !== meta.seq) return;
+      meta.inFlight = false;
+      meta.lastError = (err && err.message) ? err.message : 'Connection error';
+      if (tbody && !hasCachedRows) {
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:36px;color:var(--crimson);">Failed to load assignments: ' + escapeHtml(meta.lastError) + '</td></tr>';
+      }
+      showToast('Admin error: ' + meta.lastError, 'error');
     })
     .api_getUserAssignments(AppState.sessionToken);
 }
@@ -7243,6 +7901,7 @@ function renderAdminUserAssignments(response) {
   }
 
   var list = response.data || [];
+  AppState.adminAssignmentsData = list.slice();
   if (countBadge) {
     countBadge.textContent = list.length + ' Registered Entries';
   }
@@ -7369,6 +8028,7 @@ function submitAdminUserAssignment() {
       }
       showToast('Assignment saved for ' + email, 'info');
       resetAdminUserForm();
+      applyInstantAdminAssignmentUpsert_(payload);
       loadAdminUserAssignments();
     })
     .withFailureHandler(function(err) {
@@ -7393,6 +8053,7 @@ function deleteAdminUser(email) {
         return;
       }
       showToast('Assignment removed for ' + email, 'info');
+      applyInstantAdminAssignmentDelete_(email);
       loadAdminUserAssignments();
     })
     .withFailureHandler(function(err) {
@@ -7505,22 +8166,53 @@ function loadMouldCostDashboard() {
   var container = document.getElementById('mould-costing-content');
   if (!container) return;
 
-  container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading active projects &amp; PO budget guardrails…</span></div>';
+  var meta = AutoRefreshMeta['mould-costing'];
+  meta.seq += 1;
+  var reqSeq = meta.seq;
+  meta.inFlight = true;
+  meta.lastError = '';
+
+  var hasRendered = Boolean(ProjectCostState.data && container.querySelector('#mould-costing-refresh-slot'));
+  if (!hasRendered && !ProjectCostState.data) {
+    container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading active projects &amp; PO budget guardrails…</span></div>';
+  } else {
+    updateAutoRefreshBarInDom('mould-costing-refresh-slot', 'mould-costing', 'loadMouldCostDashboard');
+  }
   google.script.run
     .withSuccessHandler(function(response) {
+      if (reqSeq !== meta.seq) return;
+      meta.inFlight = false;
       if (!response || !response.ok) {
         var msg = (response && response.error) ? response.error.message : 'Unable to load projects.';
-        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Access or Load Error</div><div class="empty-state-desc">' + escapeHtml(msg) + '</div><button class="button button-secondary" ' + ktplDataActionAttrs('nav-overview') + '>← Return to Overview</button></div>';
+        meta.lastError = msg;
+        if (!hasRendered && !ProjectCostState.data) {
+          container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Access or Load Error</div><div class="empty-state-desc">' + escapeHtml(msg) + '</div><button class="button button-secondary" ' + ktplDataActionAttrs('nav-overview') + '>← Return to Overview</button></div>';
+        } else {
+          updateAutoRefreshBarInDom('mould-costing-refresh-slot', 'mould-costing', 'loadMouldCostDashboard');
+        }
         return;
       }
+      meta.lastError = '';
+      meta.lastSuccessAt = Date.now();
       ProjectCostState.data = response.data;
       ProjectCostState.allProjects = Array.isArray(response.data && response.data.projects)
         ? response.data.projects.slice()
         : [];
-      renderRealProjectsDashboard(response.data);
+      if (AppState.currentView === 'mould-costing') {
+        var focusSnap = captureActiveViewInputFocus(container);
+        renderRealProjectsDashboard(response.data);
+        restoreActiveViewInputFocus(focusSnap);
+      }
     })
     .withFailureHandler(function(err) {
-      container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Connection Failure</div><div class="empty-state-desc">' + escapeHtml(err.message) + '</div><button class="button button-secondary" ' + ktplDataActionAttrs('load-mould-dashboard') + '>Retry</button></div>';
+      if (reqSeq !== meta.seq) return;
+      meta.inFlight = false;
+      meta.lastError = (err && err.message) ? err.message : 'Connection error';
+      if (!hasRendered && !ProjectCostState.data) {
+        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Connection Failure</div><div class="empty-state-desc">' + escapeHtml(meta.lastError) + '</div><button class="button button-secondary" ' + ktplDataActionAttrs('load-mould-dashboard') + '>Retry</button></div>';
+      } else {
+        updateAutoRefreshBarInDom('mould-costing-refresh-slot', 'mould-costing', 'loadMouldCostDashboard');
+      }
     })
     .api_getProjectsDashboard(AppState.sessionToken, {});
 }
@@ -7570,6 +8262,7 @@ function renderRealProjectsDashboard(data) {
     descHtml: 'Budgets are extracted directly from Purchase Orders (no double manual entry). Click any project to open its dedicated page. Dashboard alerts trigger at <strong>20%–94%</strong> and enforce a hard stop at <strong>95%</strong>.',
     actionsHtml: pccActionsHtml
   });
+  html += '<div id="mould-costing-refresh-slot">' + renderAutoRefreshNoticeHtml('mould-costing', 'loadMouldCostDashboard') + '</div>';
 
   // Top Active Dashboard Alerts Banner (No emails; Dashboard Alerts Only)
   if (alerts.length > 0 || (summary.hardStoppedCount || 0) > 0) {
@@ -7830,22 +8523,56 @@ function navigateToProjectDetail(projectId) {
 }
 
 function loadProjectDetailPage(projectId) {
+  projectId = projectId || AppState.currentProjectId;
+  if (!projectId) return;
   var container = document.getElementById('project-detail-content');
   if (!container) return;
-  container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading Project ' + escapeHtml(projectId) + ' budget &amp; ledger…</span></div>';
+
+  var meta = AutoRefreshMeta['project-detail'];
+  meta.seq += 1;
+  var reqSeq = meta.seq;
+  meta.inFlight = true;
+  meta.lastError = '';
+
+  var hasRendered = Boolean(ProjectCostState.detailData && ProjectCostState.detailData.projectId === projectId && container.querySelector('#project-detail-refresh-slot'));
+  if (!hasRendered) {
+    container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading Project ' + escapeHtml(projectId) + ' budget &amp; ledger…</span></div>';
+  } else {
+    updateAutoRefreshBarInDom('project-detail-refresh-slot', 'project-detail', 'loadProjectDetailPage');
+  }
 
   google.script.run
     .withSuccessHandler(function(res) {
+      if (reqSeq !== meta.seq) return;
+      meta.inFlight = false;
       if (!res || !res.ok) {
         var msg = (res && res.error) ? res.error.message : 'Unable to load project details.';
-        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Project Unavailable</div><div class="empty-state-desc">' + escapeHtml(msg) + '</div><button class="button button-secondary" ' + ktplDataActionAttrs('nav-mould-costing') + '>← Back to All Projects</button></div>';
+        meta.lastError = msg;
+        if (!hasRendered) {
+          container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Project Unavailable</div><div class="empty-state-desc">' + escapeHtml(msg) + '</div><button class="button button-secondary" ' + ktplDataActionAttrs('nav-mould-costing') + '>← Back to All Projects</button></div>';
+        } else {
+          updateAutoRefreshBarInDom('project-detail-refresh-slot', 'project-detail', 'loadProjectDetailPage');
+        }
         return;
       }
+      meta.lastError = '';
+      meta.lastSuccessAt = Date.now();
       ProjectCostState.detailData = res.data;
-      renderProjectDetailPage(res.data);
+      if (AppState.currentView === 'project-detail' && AppState.currentProjectId === projectId) {
+        var focusSnap = captureActiveViewInputFocus(container);
+        renderProjectDetailPage(res.data);
+        restoreActiveViewInputFocus(focusSnap);
+      }
     })
     .withFailureHandler(function(err) {
-      container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Error</div><div class="empty-state-desc">' + escapeHtml(err.message) + '</div><button class="button button-secondary" ' + ktplDataActionAttrs('nav-mould-costing') + '>← Back to All Projects</button></div>';
+      if (reqSeq !== meta.seq) return;
+      meta.inFlight = false;
+      meta.lastError = (err && err.message) ? err.message : 'Connection error';
+      if (!hasRendered) {
+        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Error</div><div class="empty-state-desc">' + escapeHtml(meta.lastError) + '</div><button class="button button-secondary" ' + ktplDataActionAttrs('nav-mould-costing') + '>← Back to All Projects</button></div>';
+      } else {
+        updateAutoRefreshBarInDom('project-detail-refresh-slot', 'project-detail', 'loadProjectDetailPage');
+      }
     })
     .api_getProjectDetail(projectId, AppState.sessionToken);
 }
@@ -7872,6 +8599,7 @@ function renderProjectDetailPage(p) {
   var html = '';
 
   // Top Header + Back Navigation
+  html += '<div id="project-detail-refresh-slot">' + renderAutoRefreshNoticeHtml('project-detail', 'loadProjectDetailPage') + '</div>';
   html += '<div class="view-header" style="margin-bottom:18px;">';
   html += '  <div>';
   html += '    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">';
@@ -8170,6 +8898,7 @@ function submitCreateProject() {
         return;
       }
       closeMouldModal();
+      if (res.data) applyInstantProjectUpsert_(res.data);
       showToast(res.message || 'Project created successfully.', 'success');
       loadMouldCostDashboard();
     })
@@ -8724,6 +9453,7 @@ function confirmProjectImport() {
           setProjectUploadStatus('Import failed on ' + escapeHtml(p.projectId) + ': ' + escapeHtml((res && res.error && res.error.message) || 'Unknown error'), 'error');
           return;
         }
+        if (res.data) applyInstantProjectUpsert_(res.data);
         nextSave();
       })
       .withFailureHandler(function(err) {
@@ -8855,6 +9585,7 @@ function submitCreateEditProject() {
         return;
       }
       closeMouldModal();
+      if (res.data) applyInstantProjectUpsert_(res.data);
       showToast(res.message || 'Project saved.', 'success');
       if (AppState.currentView === 'project-detail' && res.data && res.data.projectId) {
         loadProjectDetailPage(res.data.projectId);
@@ -9539,6 +10270,7 @@ function submitExtractProjectFromPo() {
         return;
       }
       closeMouldModal();
+      if (res.data) applyInstantProjectUpsert_(res.data);
       showToast(res.message || 'Project extracted from PO.', 'success');
       if (AppState.currentView === 'overview') loadOverview();
       else loadMouldCostDashboard();
@@ -9685,6 +10417,7 @@ function submitDeleteProject(projectId) {
         return;
       }
       closeMouldModal();
+      applyInstantProjectDelete_(projectId);
       showToast(res.message || 'Project deleted.', 'success');
       if (AppState.currentView === 'project-detail') {
         navigateToMouldCostingView();
@@ -10345,6 +11078,8 @@ function confirmBomUploadImportUi() {
         return;
       }
       closeMouldModal();
+      var importedBomMapped = rowsToSubmit.filter(function(r) { return r && r.include && r.mappedRecord; }).map(function(r) { return r.mappedRecord; });
+      if (importedBomMapped.length > 0) ensureSavedBomRowsVisibleInTable_(importedBomMapped);
       showToast(res.message || 'BOM rows imported cleanly.', 'success');
       if (typeof PurchaseOrdersState !== 'undefined') PurchaseOrdersState.data = null;
       loadBomCostingView();
@@ -10851,6 +11586,7 @@ function submitBomTechnicalEdit(stableKey) {
         return;
       }
       closeMouldModal();
+      if (res.data) applyInstantBomRowUpsert_(res.data);
       showToast(res.message || 'Saved technical BOM item.', 'success');
       loadBomCostingView();
     })
@@ -10971,6 +11707,7 @@ function submitBomItemCostingEdit(stableKey) {
         return;
       }
       closeMouldModal();
+      if (res.data) applyInstantBomRowUpsert_(res.data);
       showToast(res.message || 'Saved BOM item costing.', 'success');
       loadBomCostingView();
     })
@@ -13399,6 +14136,7 @@ function submitPurchaseBillForm(billId) {
         return;
       }
       closeMouldModal();
+      if (res.data) applyInstantPurchaseBillUpsert_(res.data, true);
       showToast(res.message || 'Purchase Bill saved.', 'success');
       reloadActivePurchaseUi(res.message || 'Purchase Bill saved.', 'success');
     })
@@ -13658,6 +14396,7 @@ function submitResolveBillVariance(billId) {
         return;
       }
       closeMouldModal();
+      if (res.data) applyInstantPurchaseBillUpsert_(res.data, false);
       showToast(res.message || 'Variance approved.', 'success');
       reloadActivePurchaseUi(res.message || 'Variance approved.', 'success');
     })
@@ -13679,6 +14418,7 @@ function completeBillDocumentReviewUi(billId) {
         FinanceApprovalsState.activeQueue = 'bill-approval';
         FinanceApprovalsState.filters.status = 'ALL';
       }
+      if (res.data) applyInstantPurchaseBillUpsert_(res.data, false);
       showToast(res.message || 'Moved to Pending Finance Approval queue.', 'success');
       reloadActivePurchaseUi(res.message || 'Moved to Pending Finance Approval queue.', 'success');
     })
@@ -13759,6 +14499,7 @@ function submitFinanceDecisionModal(entityType, entityId, decision) {
           return;
         }
         closeMouldModal();
+        if (res.data) applyInstantPurchaseBillUpsert_(res.data, false);
         showToast(res.message || 'Bill updated.', 'success');
         reloadActivePurchaseUi(res.message || 'Bill updated.', 'success');
       })
@@ -13781,6 +14522,7 @@ function submitFinanceDecisionModal(entityType, entityId, decision) {
           return;
         }
         closeMouldModal();
+        if (res.data) applyInstantPurchaseRequestUpsert_(res.data, false);
         showToast(res.message || 'Purchase Request updated.', 'success');
         reloadActivePurchaseUi(res.message || 'Purchase Request updated.', 'success');
       })
@@ -13883,6 +14625,7 @@ function submitBillPaymentForm(billId) {
         return;
       }
       closeMouldModal();
+      if (res.data) applyInstantPurchaseBillUpsert_(res.data, false);
       showToast(res.message || 'Payment recorded.', 'success');
       reloadActivePurchaseUi(res.message || 'Payment recorded.', 'success');
     })
@@ -13910,6 +14653,7 @@ function openReverseBillModal(billId) {
         return;
       }
       closeMouldModal();
+      if (res.data) applyInstantPurchaseBillUpsert_(res.data, false);
       showToast(res.message || 'Bill reversed.', 'success');
       reloadActivePurchaseUi(res.message || 'Bill reversed.', 'success');
     })
@@ -14181,6 +14925,7 @@ function submitDeletePurchaseRequest(prId) {
         return;
       }
       closeMouldModal();
+      applyInstantPurchaseRequestDelete_(prId);
       showToast(res.message || 'Draft Purchase Request deleted.', 'success');
       reloadAfterDeptPrMutation();
     })
@@ -14291,6 +15036,7 @@ function submitDeptPrQuickSubmit(prId) {
         showToast((res && res.error) ? res.error.message : 'Submit failed.', 'error');
         return;
       }
+      if (res.data) applyInstantPurchaseRequestUpsert_(res.data, false);
       showToast(res.message || 'PR submitted.', 'success');
       reloadAfterDeptPrMutation();
     })
@@ -15023,6 +15769,7 @@ function submitPurchaseRequestForm(fromDeptFlag, submitNow) {
         return;
       }
       closeMouldModal();
+      if (res.data) applyInstantPurchaseRequestUpsert_(res.data, true);
       showToast(res.message || 'Purchase Request saved.', 'success');
       if (fromDeptFlag === '1') reloadAfterDeptPrMutation();
       else reloadActivePurchaseUi(res.message || 'Purchase Request saved.', 'success');
@@ -15571,6 +16318,7 @@ function executePrTransitionUi(prId, targetStatus) {
     .withSuccessHandler(function(res) {
       if (!res || !res.ok) { showToast((res && res.error) ? res.error.message : 'PR transition failed.', 'error'); return; }
       closeMouldModal();
+      if (res.data) applyInstantPurchaseRequestUpsert_(res.data, false);
       showToast(res.message || 'PR updated.', 'success');
       reloadActivePurchaseUi(res.message || 'PR updated.', 'success');
     })
@@ -15584,6 +16332,7 @@ function executePrOrderUi(prId) {
     .withSuccessHandler(function(res) {
       if (!res || !res.ok) { showToast((res && res.error) ? res.error.message : 'Failed to mark Ordered.', 'error'); return; }
       closeMouldModal();
+      if (res.data) applyInstantPurchaseRequestUpsert_(res.data, false);
       showToast(res.message || 'PR Ordered & PO linked.', 'success');
       reloadActivePurchaseUi(res.message || 'PR Ordered & PO linked.', 'success');
     })
@@ -15603,6 +16352,7 @@ function executePrLinkBillUi(prId) {
     .withSuccessHandler(function(res) {
       if (!res || !res.ok) { showToast((res && res.error) ? res.error.message : 'Failed to link bill.', 'error'); return; }
       closeMouldModal();
+      if (res.data) applyInstantPurchaseRequestUpsert_(res.data, false);
       showToast(res.message || 'Bill linked to PR.', 'success');
       reloadActivePurchaseUi(res.message || 'Bill linked to PR.', 'success');
     })
@@ -16592,6 +17342,13 @@ function confirmPurchaseBillImportUi() {
       }
       showToast(res.message || 'Import complete.', 'success');
       if (d.importedCount > 0) {
+        if (AppState.currentView === 'purchase-bills' && hasActivePurchaseBillFilters_()) {
+          var importedBillCandidates = rowsPayload.filter(function(r) { return r && r.include && r.data; }).map(function(r) { return r.data; });
+          if (importedBillCandidates.length > 0 && applyPurchaseBillsFilters(importedBillCandidates, PurchaseBillsState.billFilters).length === 0) {
+            clearPurchaseBillFiltersValuesOnly_();
+            showToast('Cleared active Purchase Bill filters so imported bills are visible immediately.', 'info');
+          }
+        }
         reloadActivePurchaseUi(res.message, 'success');
       }
     })
@@ -16732,6 +17489,10 @@ function savePdfBillFromImportUi() {
       var d = res.data;
       if (d.importedCount > 0) {
         closeMouldModal();
+        if (AppState.currentView === 'purchase-bills') {
+          PurchaseBillsState.activeTab = 'bills';
+          ensureSavedBillVisibleInTable_(cand);
+        }
         showToast('Saved PDF bill into Document Review (requires verification before approval).', 'success');
         reloadActivePurchaseUi('Saved PDF bill into Document Review.', 'success');
       } else {
@@ -16965,23 +17726,28 @@ function loadPurchaseOrdersView() {
     return;
   }
   var meta = AutoRefreshMeta['purchase-orders'];
-  if (meta.inFlight) return;
-  meta.inFlight = true;
   meta.seq += 1;
   var reqSeq = meta.seq;
-  if (!PurchaseOrdersState.data) {
+  meta.inFlight = true;
+  meta.lastError = '';
+  var hasRendered = Boolean(PurchaseOrdersState.data && container.querySelector('#purchase-orders-refresh-slot'));
+  if (!hasRendered && !PurchaseOrdersState.data) {
     container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading Purchase Orders, BOM catalog &amp; suppliers…</span></div>';
   } else {
     updateAutoRefreshBarInDom('purchase-orders-refresh-slot', 'purchase-orders', 'loadPurchaseOrdersView');
   }
   google.script.run
     .withSuccessHandler(function(res) {
-      meta.inFlight = false;
       if (reqSeq !== meta.seq) return;
+      meta.inFlight = false;
       if (!res || !res.ok || !res.data) {
         meta.lastError = (res && res.error) ? res.error.message : 'Unable to load Purchase Orders.';
-        updateAutoRefreshBarInDom('purchase-orders-refresh-slot', 'purchase-orders', 'loadPurchaseOrdersView');
-        showToast(meta.lastError, 'error');
+        if (!hasRendered && !PurchaseOrdersState.data) {
+          container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Unable to Load Purchase Orders</div><div class="empty-state-desc">' + escapeHtml(meta.lastError) + '</div><button type="button" class="button button-secondary" ' + ktplDataActionAttrs('retry-refresh', 'loadPurchaseOrdersView') + '>Retry</button></div>';
+        } else {
+          updateAutoRefreshBarInDom('purchase-orders-refresh-slot', 'purchase-orders', 'loadPurchaseOrdersView');
+          showToast(meta.lastError, 'error');
+        }
         return;
       }
       meta.lastError = '';
@@ -16993,17 +17759,26 @@ function loadPurchaseOrdersView() {
       if (!PurchaseOrdersState.draft) {
         PurchaseOrdersState.draft = createFreshPoDraft(null);
       }
-      if (AppState.currentView === 'purchase-orders') renderPurchaseOrdersWorkspace();
+      if (AppState.currentView === 'purchase-orders') {
+        var focusSnap = captureActiveViewInputFocus(container);
+        renderPurchaseOrdersWorkspace();
+        restoreActiveViewInputFocus(focusSnap);
+      }
       if (PurchaseOrdersState.openModalOnLoad) {
         PurchaseOrdersState.openModalOnLoad = false;
         openPoFormModal({ preserveDraft: true, isDirty: true });
       }
     })
     .withFailureHandler(function(err) {
+      if (reqSeq !== meta.seq) return;
       meta.inFlight = false;
       meta.lastError = (err && err.message) ? err.message : 'Error loading Purchase Orders.';
-      updateAutoRefreshBarInDom('purchase-orders-refresh-slot', 'purchase-orders', 'loadPurchaseOrdersView');
-      showToast(meta.lastError, 'error');
+      if (!hasRendered && !PurchaseOrdersState.data) {
+        container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Backend Error</div><div class="empty-state-desc">' + escapeHtml(meta.lastError) + '</div><button type="button" class="button button-secondary" ' + ktplDataActionAttrs('retry-refresh', 'loadPurchaseOrdersView') + '>Retry</button></div>';
+      } else {
+        updateAutoRefreshBarInDom('purchase-orders-refresh-slot', 'purchase-orders', 'loadPurchaseOrdersView');
+        showToast(meta.lastError, 'error');
+      }
     })
     .api_getPurchaseOrdersWorkspace(AppState.sessionToken);
 }
@@ -18457,6 +19232,7 @@ function submitPoDraftUi(submitNow) {
       PurchaseOrdersState.draft = createFreshPoDraft(null);
       PurchaseOrdersState.activeTab = 'dashboard';
       closeMouldModal();
+      if (res.data) applyInstantPurchaseOrderUpsert_(res.data, true);
       showToast(res.message || 'Purchase Order saved.', 'success');
       loadPurchaseOrdersView();
     })
@@ -19137,6 +19913,7 @@ function executeCompletePoCreditDaysUi(poId) {
         return;
       }
       closeMouldModal();
+      if (res.data) applyInstantPurchaseOrderUpsert_(res.data, false);
       showToast(res.message || 'PO Credit Days saved.', 'success');
       loadPurchaseOrdersView();
     })
@@ -19162,6 +19939,7 @@ function executePoTransitionUi(poId, targetStatus) {
         return;
       }
       closeMouldModal();
+      if (res.data) applyInstantPurchaseOrderUpsert_(res.data, false);
       showToast(res.message || 'Purchase Order updated.', 'success');
       loadPurchaseOrdersView();
     })
@@ -19260,6 +20038,7 @@ function submitSupplierProfileFormUi() {
         openPoFormModal({ preserveDraft: true, isDirty: true });
       } else {
         closeMouldModal();
+        if (res.data) applyInstantSupplierProfileUpsert_(res.data);
       }
       loadPurchaseOrdersView();
     })
@@ -19882,11 +20661,18 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'confirm-pb-import': confirmPurchaseBillImportUi(); break;
       case 'retry-refresh': {
         var retryMap = {
+          loadOverview: typeof loadOverview === 'function' ? loadOverview : null,
+          loadDivisionViewData: typeof loadDivisionViewData === 'function' ? loadDivisionViewData : null,
+          loadSheetTable: typeof loadSheetTable === 'function' ? loadSheetTable : null,
+          loadMouldCostDashboard: typeof loadMouldCostDashboard === 'function' ? loadMouldCostDashboard : null,
+          loadProjectDetailPage: typeof loadProjectDetailPage === 'function' ? loadProjectDetailPage : null,
+          loadAdminUserAssignments: typeof loadAdminUserAssignments === 'function' ? loadAdminUserAssignments : null,
           loadBomCostingView: typeof loadBomCostingView === 'function' ? loadBomCostingView : null,
           loadPurchaseOrdersView: typeof loadPurchaseOrdersView === 'function' ? loadPurchaseOrdersView : null,
           loadPurchaseBillsView: typeof loadPurchaseBillsView === 'function' ? loadPurchaseBillsView : null,
           loadFinanceApprovalsView: typeof loadFinanceApprovalsView === 'function' ? loadFinanceApprovalsView : null,
-          loadDeptPrView: typeof loadDeptPrView === 'function' ? loadDeptPrView : null
+          loadDeptPrView: typeof loadDeptPrView === 'function' ? loadDeptPrView : null,
+          loadEcnView: typeof loadEcnView === 'function' ? loadEcnView : null
         };
         if (retryMap[a0]) retryMap[a0]();
         break;
