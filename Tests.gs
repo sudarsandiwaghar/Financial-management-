@@ -7355,9 +7355,13 @@ function runPurchaseOrderEndToEndTests(options) {
       jsSource.indexOf('function applyInstantBomRowUpsert_') !== -1 &&
       jsSource.indexOf('function applyInstantProjectUpsert_') !== -1 &&
       jsSource.indexOf('function ensureSavedPoVisibleInTable_') !== -1 &&
-      jsSource.indexOf('function ensureSavedBillVisibleInTable_') !== -1
+      jsSource.indexOf('function ensureSavedBillVisibleInTable_') !== -1 &&
+      jsSource.indexOf('Workbook Source &amp; Field Mapping Notes') === -1 &&
+      jsSource.indexOf('Displaying authoritative') === -1 &&
+      jsSource.indexOf('function paginateBomFilteredRows_') !== -1 &&
+      jsSource.indexOf('pageSize: 25') !== -1
     );
-    record('4. Auto-refresh covers all 12 views, fixes PO inFlight race, and performs 0ms upserts with filter auto-reveal',
+    record('4. Auto-refresh, BOM cleanup, and 25-row BOM pagination are cleanly wired',
       hasAutoRefreshSuite,
       'JsChecked=' + Boolean(jsSource));
   } finally {

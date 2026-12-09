@@ -335,6 +335,9 @@ function applyInstantBomRowUpsert_(savedRow) {
   if (typeof ensureSavedBomItemVisibleInTable_ === 'function') {
     ensureSavedBomItemVisibleInTable_(merged);
   }
+  if (typeof jumpBomPageToStableKey_ === 'function') {
+    jumpBomPageToStableKey_(merged.stableKey);
+  }
   if (AppState.currentView === 'bom-costing' && typeof renderBomCostingView === 'function') {
     renderBomCostingView(BomCostState.data);
   }
@@ -10450,6 +10453,10 @@ var BomCostState = {
     includeHeadings: true
   },
   selectedPoKeys: {},
+  pagination: {
+    currentPage: 1,
+    pageSize: 25
+  },
   uploadState: {
     fileName: '',
     fileKind: '',
@@ -11131,6 +11138,10 @@ function renderBomCostingView(data) {
   var f = BomCostState.filters;
   var filteredRows = applyBomClientFilters(data.rows || [], f);
   var filteredItemCount = filteredRows.filter(function(r) { return r.rowType !== 'SECTION_HEADING'; }).length;
+  var pg = BomCostState.pagination || (BomCostState.pagination = { currentPage: 1, pageSize: 25 });
+  var paged = paginateBomFilteredRows_(filteredRows, pg.currentPage, pg.pageSize);
+  pg.currentPage = paged.page;
+  var pageRows = paged.rows;
 
   var html = '';
 
@@ -11185,20 +11196,13 @@ function renderBomCostingView(data) {
   html += '    </div>';
   html += '    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">' + revChips + '</div>';
   html += '  </div>';
-  if (Array.isArray(meta.unmappedNotes) && meta.unmappedNotes.length > 0) {
-    html += '  <details style="margin-top:8px;font-size:11.5px;color:var(--slate);"><summary style="cursor:pointer;font-weight:600;color:var(--navy);">Workbook Source &amp; Field Mapping Notes (' + meta.unmappedNotes.length + ')</summary><ul style="margin:6px 0 0 18px;padding:0;">' + meta.unmappedNotes.map(function(n) { return '<li style="margin-bottom:3px;">' + escapeHtml(n) + '</li>'; }).join('') + '</ul></details>';
-  }
   html += '</div>';
 
   // Explicit Backup-First Sheet Migration Banner (Finance-only)
   if (perms.canMigrate3283 && mig.requiresExplicitMigration) {
     html += '<div class="bom-review-banner" style="padding:12px 16px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">';
-    html += '  <div style="font-size:12px;color:#92400e;flex:1;min-width:260px;">';
-    html += '    <strong>Worksheet Sync Pending (Read-Only Protection Active):</strong> Displaying authoritative <code>3283_D5-SHELL_BOM_23MAR26.xlsx</code> structure above without overwriting your live Google Sheet. ';
-    html += '    Connected sheet <code>' + escapeHtml(mig.targetSheetName || 'BOM Items') + '</code> currently holds <strong>' + escapeHtml(String(mig.existingSheetItemCount || 0)) + '</strong> row(s)';
-    if ((mig.existingLegacyOrStaleCount || 0) > 0) html += ' (' + escapeHtml(String(mig.existingLegacyOrStaleCount)) + ' legacy/OCR row(s))';
-    if ((mig.designBomFallbackCount || 0) > 0) html += ' and <code>Design_BOM_Items</code> holds ' + escapeHtml(String(mig.designBomFallbackCount)) + ' legacy row(s)';
-    html += '. Click to archive existing sheet rows into a timestamped backup tab and apply the 3283 BOM before saving Finance costing edits.';
+    html += '  <div style="font-size:12.5px;color:#92400e;flex:1;min-width:220px;">';
+    html += '    <strong>Worksheet Sync Pending (Read-Only Protection Active)</strong>';
     html += '  </div>';
     html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('bom-migrate-3283') + '>Backup Existing Sheet &amp; Apply 3283 BOM</button>';
     html += '</div>';
@@ -11248,7 +11252,7 @@ function renderBomCostingView(data) {
   html += '      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">';
   html += '        <label style="font-size:12px;color:var(--slate);display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="bom-filter-headings"' + (f.includeHeadings ? ' checked' : '') + ' ' + ktplDataEventAttrs('change', 'bom-filter') + '> Show Workbook Sections</label>';
   html += '        <button class="button button-secondary button-sm" ' + ktplDataActionAttrs('reset-bom-filters') + '>Reset Filters</button>';
-  html += '        <span style="font-size:12px;color:var(--slate);">Showing <strong>' + filteredItemCount + '</strong> of <strong>' + (sum.totalBomItems || 0) + '</strong> items</span>';
+  html += '        <span style="font-size:12px;color:var(--slate);">Showing <strong>' + (paged.totalItems > 0 ? (paged.startItem + '–' + paged.endItem) : '0') + '</strong> of <strong>' + filteredItemCount + '</strong> items' + (filteredItemCount !== (sum.totalBomItems || 0) ? (' (filtered from ' + (sum.totalBomItems || 0) + ')') : '') + ' · Page <strong>' + paged.page + '</strong> of <strong>' + paged.totalPages + '</strong></span>';
   html += '      </div>';
   html += '    </div>';
 
@@ -11321,8 +11325,8 @@ function renderBomCostingView(data) {
     html += '      </thead><tbody>';
 
     var selMap = BomCostState.selectedPoKeys || {};
-    for (var i = 0; i < filteredRows.length; i++) {
-      var row = filteredRows[i];
+    for (var i = 0; i < pageRows.length; i++) {
+      var row = pageRows[i];
       if (row.rowType === 'SECTION_HEADING') {
         var blkMetaParts = [];
         if (row.sourcePage) blkMetaParts.push(row.sourcePage);
@@ -11416,10 +11420,164 @@ function renderBomCostingView(data) {
     }
     html += '      </tbody></table>';
     html += '  </div>';
+    html += renderBomPaginationBarHtml_(paged);
   }
   html += '</div>';
 
   container.innerHTML = html;
+}
+
+function paginateBomFilteredRows_(filteredRows, requestedPage, requestedPageSize) {
+  filteredRows = Array.isArray(filteredRows) ? filteredRows : [];
+  var pageSize = Math.max(1, parseInt(requestedPageSize, 10) || 25);
+  var itemRows = [];
+  var pendingHeading = null;
+  for (var i = 0; i < filteredRows.length; i++) {
+    var r = filteredRows[i];
+    if (!r) continue;
+    if (r.rowType === 'SECTION_HEADING') {
+      pendingHeading = r;
+    } else {
+      itemRows.push({ item: r, heading: pendingHeading });
+      pendingHeading = null;
+    }
+  }
+  var totalItems = itemRows.length;
+  var totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  var page = Math.min(totalPages, Math.max(1, parseInt(requestedPage, 10) || 1));
+  if (totalItems === 0) {
+    return {
+      rows: filteredRows.slice(0, pageSize),
+      page: 1,
+      pageSize: pageSize,
+      totalItems: 0,
+      totalPages: 1,
+      startItem: 0,
+      endItem: 0
+    };
+  }
+  var startIdx = (page - 1) * pageSize;
+  var endIdx = Math.min(totalItems, startIdx + pageSize);
+  var outRows = [];
+  var lastHeadingKey = null;
+  // Find the nearest section heading before startIdx so the first item on Page 2+ keeps its section banner
+  var activeHeading = null;
+  for (var h = startIdx; h >= 0; h--) {
+    if (itemRows[h].heading) {
+      activeHeading = itemRows[h].heading;
+      break;
+    }
+  }
+  for (var k = startIdx; k < endIdx; k++) {
+    var entry = itemRows[k];
+    var hToEmit = entry.heading || (k === startIdx ? activeHeading : null);
+    if (hToEmit) {
+      var hk = String(hToEmit.stableKey || hToEmit.bomSection || hToEmit.description || '');
+      if (hk !== lastHeadingKey) {
+        outRows.push(hToEmit);
+        lastHeadingKey = hk;
+      }
+    }
+    outRows.push(entry.item);
+  }
+  return {
+    rows: outRows,
+    page: page,
+    pageSize: pageSize,
+    totalItems: totalItems,
+    totalPages: totalPages,
+    startItem: startIdx + 1,
+    endItem: endIdx
+  };
+}
+
+function getBomPageForStableKey_(filteredRows, stableKey, pageSize) {
+  if (!stableKey || !Array.isArray(filteredRows)) return 1;
+  var size = Math.max(1, parseInt(pageSize, 10) || 25);
+  var itemIdx = 0;
+  for (var i = 0; i < filteredRows.length; i++) {
+    var r = filteredRows[i];
+    if (!r || r.rowType === 'SECTION_HEADING') continue;
+    if (r.stableKey === stableKey) {
+      return Math.floor(itemIdx / size) + 1;
+    }
+    itemIdx += 1;
+  }
+  return 1;
+}
+
+function jumpBomPageToStableKey_(stableKey) {
+  if (!stableKey || typeof BomCostState === 'undefined' || !BomCostState.data) return;
+  var filteredRows = applyBomClientFilters(BomCostState.data.rows || [], BomCostState.filters);
+  var pg = BomCostState.pagination || (BomCostState.pagination = { currentPage: 1, pageSize: 25 });
+  pg.currentPage = getBomPageForStableKey_(filteredRows, stableKey, pg.pageSize);
+}
+
+function renderBomPaginationBarHtml_(paged) {
+  if (!paged || paged.totalItems === 0) return '';
+  var cur = paged.page;
+  var total = paged.totalPages;
+  var pagesToShow = [];
+  if (total <= 7) {
+    for (var p = 1; p <= total; p++) pagesToShow.push(p);
+  } else {
+    pagesToShow.push(1);
+    if (cur > 3) pagesToShow.push('...');
+    var winStart = Math.max(2, cur - 1);
+    var winEnd = Math.min(total - 1, cur + 1);
+    for (var wp = winStart; wp <= winEnd; wp++) pagesToShow.push(wp);
+    if (cur < total - 2) pagesToShow.push('...');
+    pagesToShow.push(total);
+  }
+
+  var h = '<div class="table-pagination" id="bom-pagination-bar" style="flex-wrap:wrap;gap:10px;">';
+  h += '  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">';
+  h += '    <span>Page <strong>' + cur + '</strong> of <strong>' + total + '</strong> (' + paged.startItem + '–' + paged.endItem + ' of ' + paged.totalItems + ' items)</span>';
+  h += '    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--slate);">Rows / page';
+  h += '      <select id="bom-page-size-select" class="form-control" style="width:auto;padding:3px 8px;font-size:12px;height:28px;" ' + ktplDataEventAttrs('change', 'bom-page-size') + '>';
+  [25, 50, 100].forEach(function(sz) {
+    h += '        <option value="' + sz + '"' + (paged.pageSize === sz ? ' selected' : '') + '>' + sz + '</option>';
+  });
+  h += '      </select>';
+  h += '    </label>';
+  h += '  </div>';
+  h += '  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">';
+  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-change-page', cur - 1) + (cur <= 1 ? ' disabled' : '') + '>← Previous</button>';
+  pagesToShow.forEach(function(item) {
+    if (item === '...') {
+      h += '    <span style="padding:0 4px;color:var(--slate);">…</span>';
+    } else {
+      var cls = item === cur ? 'button button-primary button-sm' : 'button button-secondary button-sm';
+      h += '    <button type="button" class="' + cls + '" style="min-width:32px;padding:4px 8px;" ' + ktplDataActionAttrs('bom-change-page', item) + (item === cur ? ' aria-current="page"' : '') + '>' + item + '</button>';
+    }
+  });
+  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-change-page', cur + 1) + (cur >= total ? ' disabled' : '') + '>Next →</button>';
+  h += '  </div>';
+  h += '</div>';
+  return h;
+}
+
+function changeBomPage(nextPage) {
+  var pg = BomCostState.pagination || (BomCostState.pagination = { currentPage: 1, pageSize: 25 });
+  var target = parseInt(nextPage, 10);
+  if (!isFinite(target) || target < 1) target = 1;
+  pg.currentPage = target;
+  if (BomCostState.data) {
+    renderBomCostingView(BomCostState.data);
+    var tbl = document.querySelector('#bom-costing-content .table-card');
+    if (tbl && typeof tbl.scrollIntoView === 'function') {
+      tbl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+}
+
+function onBomPageSizeChange(newSize) {
+  var pg = BomCostState.pagination || (BomCostState.pagination = { currentPage: 1, pageSize: 25 });
+  var sz = parseInt(newSize, 10);
+  if (!isFinite(sz) || sz < 1) sz = 25;
+  pg.pageSize = sz;
+  pg.currentPage = 1;
+  if (BomCostState.data) renderBomCostingView(BomCostState.data);
 }
 
 function renderBomFilterSelectHtml(id, label, values, selected) {
@@ -11444,6 +11602,7 @@ function onBomFilterChanged() {
   BomCostState.filters.costingStatus = g('bom-filter-costing') || 'ALL';
   BomCostState.filters.approvalStatus = g('bom-filter-approval') || 'ALL';
   BomCostState.filters.includeHeadings = Boolean(hCb && hCb.checked);
+  if (BomCostState.pagination) BomCostState.pagination.currentPage = 1;
   if (BomCostState.data) {
     var focusEl = document.activeElement && document.activeElement.id === 'bom-search-input';
     renderBomCostingView(BomCostState.data);
@@ -11459,6 +11618,7 @@ function resetBomFilters() {
     search: '', job: 'ALL', section: 'ALL', page: 'ALL', material: 'ALL',
     costingStatus: 'ALL', approvalStatus: 'ALL', includeHeadings: true
   };
+  if (BomCostState.pagination) BomCostState.pagination.currentPage = 1;
   if (BomCostState.data) renderBomCostingView(BomCostState.data);
 }
 
@@ -20554,6 +20714,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'bom-send-selected-to-po': sendSelectedBomItemsToPoDraft(''); break;
       case 'bom-send-single-to-po': sendSelectedBomItemsToPoDraft(a0); break;
       case 'bom-confirm-import': confirmBomUploadImportUi(); break;
+      case 'bom-change-page': changeBomPage(Number(a0)); break;
       case 'load-po-view': loadPurchaseOrdersView(); break;
       case 'po-set-tab': PurchaseOrdersState.activeTab = a0 || 'dashboard'; renderPurchaseOrdersWorkspace(); break;
       case 'po-new-draft': openPoFormModal({ preserveDraft: false }); break;
@@ -20790,6 +20951,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'date-filter': handleDateChange(a0); break;
       case 'ov-fin-month': setOverviewFinancialMonth(el.value); break;
       case 'bom-cost-preview': updateBomEditModalCostPreview(a0); break;
+      case 'bom-page-size': onBomPageSizeChange(el.value); break;
       case 'spt-filter': onSalesTrackerFilterChange('sales'); break;
       case 'ecn-filter': onSalesTrackerFilterChange('ecn'); break;
       case 'spt-calc-date': onSalesTrackerDateChange(); break;
