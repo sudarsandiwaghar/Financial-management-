@@ -249,8 +249,11 @@ function resolveUnifiedSupplierList_(scpsSuppliers, catalogNames) {
 }
 
 function saveSupplierProfileForUser(userProfile, payload) {
-  var authErr = enforcePurchaseBillsDeskAccess_(userProfile);
+  var authErr = enforceAuth(userProfile);
   if (authErr) return authErr;
+  if (!isPurchaseOrdersEditorRole_(userProfile)) {
+    return errorResponse('FORBIDDEN', 'Only Purchase Department, Finance Department, or Super Admins can edit Supplier Master profiles.');
+  }
 
   payload = payload || {};
   var supplierName = purchaseTrim_(payload.supplierName);
@@ -1152,26 +1155,46 @@ function getAuthorizedDirectorEmails_() {
   }
 }
 
+function isPurchaseOrdersEditorRole_(userProfile) {
+  if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
+    return false;
+  }
+  if (userProfile.isAdmin === true) return true;
+  if (userProfile.isPurchaseDesk === true) return true;
+  if (userProfile.division === 'SUPPLY_CHAIN' || userProfile.division === 'FINANCE') return true;
+  if (userProfile.role !== 'BOARD' && userProfile.role !== 'CEO' && userProfile.role !== 'COO' &&
+      typeof canAccessDivision === 'function' &&
+      (canAccessDivision(userProfile, 'FINANCE') || canAccessDivision(userProfile, 'SUPPLY_CHAIN'))) {
+    return true;
+  }
+  return false;
+}
+
 function getPoRoleCapabilities_(userProfile) {
   var authenticated = Boolean(userProfile && userProfile.authenticated);
   var role = userProfile && userProfile.role;
   var emailLower = purchaseTrim_(userProfile && userProfile.email).toLowerCase();
   var isAdmin = Boolean(userProfile && userProfile.isAdmin === true);
   var isFinance = Boolean(authenticated && (canAccessPurchaseFinance_(userProfile)));
-  var isPurchaseDesk = Boolean(authenticated && userProfile.isPurchaseDesk === true);
+  var isPurchaseDesk = Boolean(authenticated && (userProfile.isPurchaseDesk === true || userProfile.division === 'SUPPLY_CHAIN'));
   var isPlantHead = Boolean(authenticated && (role === 'COO' || isAdmin));
   var hasDirectorRole = Boolean(authenticated && (role === 'BOARD' || role === 'CEO'));
   var explicitDirectors = getAuthorizedDirectorEmails_();
   var isDirector = hasDirectorRole && (explicitDirectors.length === 0 || (emailLower && explicitDirectors.indexOf(emailLower) !== -1));
+  var canEditPo = Boolean(authenticated && isPurchaseOrdersEditorRole_(userProfile));
   return {
-    canCreatePo: Boolean(authenticated && (isPurchaseDesk || isFinance || isDirector || isAdmin)),
-    canEditPo: Boolean(authenticated && (isPurchaseDesk || isFinance || isDirector || isAdmin)),
+    isAdmin: isAdmin,
+    isPurchase: isPurchaseDesk,
+    canCreatePo: canEditPo,
+    canEditPo: canEditPo,
+    canAmendPo: canEditPo,
+    canCancelPo: canEditPo,
+    canCompleteCreditDays: canEditPo,
+    canEditSuppliers: canEditPo,
     canVerifyFinance: isFinance,
     canApprovePlantHead: isPlantHead,
     canApproveDirector: isDirector,
-    canCancelPo: Boolean(authenticated && (isPurchaseDesk || isFinance || isDirector || isAdmin)),
-    canCancelIssuedPo: Boolean(authenticated && (isFinance || isPlantHead || isDirector || isAdmin)),
-    canAmendPo: Boolean(authenticated && (isPurchaseDesk || isFinance || isDirector || isAdmin))
+    canCancelIssuedPo: Boolean(authenticated && (isFinance || isPlantHead || isDirector || isAdmin))
   };
 }
 
@@ -1266,8 +1289,8 @@ function savePurchaseOrderForUser(userProfile, payload) {
   if (authErr) return authErr;
 
   var caps = getPoRoleCapabilities_(userProfile);
-  if (!caps.canCreatePo) {
-    return errorResponse('FORBIDDEN', 'Only Purchase Desk, Finance, or Executive accounts can create or edit Purchase Orders.');
+  if (!caps.canCreatePo || !caps.canEditPo) {
+    return errorResponse('FORBIDDEN', 'Only Purchase Department, Finance Department, or Super Admins can create or edit Purchase Orders.');
   }
 
   payload = payload || {};
@@ -1283,7 +1306,7 @@ function amendPurchaseOrderForUser(userProfile, payload) {
 
   var caps = getPoRoleCapabilities_(userProfile);
   if (!caps.canAmendPo) {
-    return errorResponse('FORBIDDEN', 'Only authorized Purchase Desk, Finance, or Executive accounts can initiate a PO amendment.');
+    return errorResponse('FORBIDDEN', 'Only Purchase Department, Finance Department, or Super Admins can initiate a PO amendment.');
   }
 
   payload = payload || {};
@@ -3196,8 +3219,8 @@ function completeMissingPoCreditDaysForUser(userProfile, payload) {
   if (authErr) return authErr;
 
   var caps = getPoRoleCapabilities_(userProfile);
-  if (!caps.canCreatePo && !caps.canVerifyFinance && !caps.canApprovePlantHead && !caps.canApproveDirector && !caps.isAdmin) {
-    return errorResponse('FORBIDDEN', 'Only Purchase Desk, Finance, or Executive approvers can complete missing PO Credit Days.');
+  if (!caps.canCompleteCreditDays) {
+    return errorResponse('FORBIDDEN', 'Only Purchase Department, Finance Department, or Super Admins can complete missing PO Credit Days.');
   }
 
   payload = payload || {};

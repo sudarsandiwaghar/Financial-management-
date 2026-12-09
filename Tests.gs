@@ -6602,6 +6602,45 @@ function runPhase3Module3PoWorkflowTests(options) {
         ', NegErr=' + (negCdErr && negCdErr.error && negCdErr.error.code) +
         ', ZeroCd=' + (zeroCdOk && zeroCdOk.data && zeroCdOk.data.creditDays) +
         ', CompletedCd=' + (completedPoData && completedPoData.creditDays));
+
+    // 14. Restrict PO & Supplier edit/create/amend permissions strictly to Purchase Department, Finance Department & Super Admins
+    var superAdminUser = { authenticated: true, email: 'super.m3@karthigeya.com', role: 'CEO', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: true };
+    var ceoNonAdminUser = { authenticated: true, email: 'ceo.nonadmin.m3@karthigeya.com', role: 'CEO', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
+    var prodNonPurchUser = { authenticated: true, email: 'prod.head.m3@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isAdmin: false, isPurchaseDesk: false };
+
+    var capsPurch = getPoRoleCapabilities_(purchUser);
+    var capsFin = getPoRoleCapabilities_(finUser);
+    var capsAdmin = getPoRoleCapabilities_(superAdminUser);
+    var capsBoard = getPoRoleCapabilities_(boardUser);
+    var capsCeoNonAdm = getPoRoleCapabilities_(ceoNonAdminUser);
+    var capsCoo = getPoRoleCapabilities_(cooUser);
+
+    var boardSavePoDeny = savePurchaseOrderForUser(boardUser, { supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'Test', poQty: 1, unitPrice: 100 }] });
+    var ceoNonAdmSaveDeny = savePurchaseOrderForUser(ceoNonAdminUser, { supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'Test', poQty: 1, unitPrice: 100 }] });
+    var cooSavePoDeny = savePurchaseOrderForUser(cooUser, { supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'Test', poQty: 1, unitPrice: 100 }] });
+    var boardAmendDeny = amendPurchaseOrderForUser(boardUser, { poId: 'PO-LEGACY-NOCD', amendmentReason: 'Unauthorized amend', supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'T', poQty: 1, unitPrice: 100 }] });
+    var boardSupDeny = saveSupplierProfileForUser(boardUser, { supplierName: 'Board Test Sup', creditDays: 30 });
+    var cooSupDeny = saveSupplierProfileForUser(cooUser, { supplierName: 'Coo Test Sup', creditDays: 30 });
+    var prodPoDeny = savePurchaseOrderForUser(prodNonPurchUser, { supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'Test', poQty: 1, unitPrice: 100 }] });
+    var finPoSaveOk = savePurchaseOrderForUser(finUser, { buyerDepartment: 'FINANCE', supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'Finance Draft Item', poQty: 1, unitPrice: 500 }] });
+    var adminPoSaveOk = savePurchaseOrderForUser(superAdminUser, { buyerDepartment: 'PRODUCTION', supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'SuperAdmin Draft Item', poQty: 1, unitPrice: 500 }] });
+
+    record('14. PO & Supplier create/edit/amend capabilities restricted strictly to Purchase Dept, Finance Dept & Super Admins (BOARD/COO approval-only)',
+      Boolean(capsPurch.canEditPo && capsPurch.canCreatePo && capsPurch.canAmendPo &&
+        capsFin.canEditPo && capsFin.canCreatePo && capsFin.canAmendPo &&
+        capsAdmin.canEditPo && capsAdmin.canCreatePo && capsAdmin.canAmendPo &&
+        !capsBoard.canEditPo && !capsBoard.canCreatePo && !capsBoard.canAmendPo && capsBoard.canApproveDirector &&
+        !capsCeoNonAdm.canEditPo && !capsCeoNonAdm.canCreatePo && !capsCeoNonAdm.canAmendPo &&
+        !capsCoo.canEditPo && !capsCoo.canCreatePo && !capsCoo.canAmendPo && capsCoo.canApprovePlantHead &&
+        boardSavePoDeny && !boardSavePoDeny.ok && boardSavePoDeny.error.code === 'FORBIDDEN' &&
+        ceoNonAdmSaveDeny && !ceoNonAdmSaveDeny.ok && ceoNonAdmSaveDeny.error.code === 'FORBIDDEN' &&
+        cooSavePoDeny && !cooSavePoDeny.ok && cooSavePoDeny.error.code === 'FORBIDDEN' &&
+        boardAmendDeny && !boardAmendDeny.ok && boardAmendDeny.error.code === 'FORBIDDEN' &&
+        boardSupDeny && !boardSupDeny.ok && boardSupDeny.error.code === 'FORBIDDEN' &&
+        cooSupDeny && !cooSupDeny.ok && cooSupDeny.error.code === 'FORBIDDEN' &&
+        prodPoDeny && !prodPoDeny.ok && prodPoDeny.error.code === 'FORBIDDEN' &&
+        finPoSaveOk && finPoSaveOk.ok && adminPoSaveOk && adminPoSaveOk.ok),
+      'BoardEdit=' + capsBoard.canEditPo + ', CooEdit=' + capsCoo.canEditPo + ', FinOk=' + (finPoSaveOk && finPoSaveOk.ok) + ', AdminOk=' + (adminPoSaveOk && adminPoSaveOk.ok));
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];

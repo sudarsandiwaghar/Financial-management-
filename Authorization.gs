@@ -528,7 +528,7 @@ function getBomWorkflowCapabilities(userProfile) {
     canEditFinanceRate: Boolean(auth && !isDesign && !isPurch && isRate),
     canExportPricingData: Boolean(auth && !isDesign && !isPurch && (isFin || isRate || isCosting)),
     canImportPricingData: Boolean(auth && !isDesign && !isPurch && (isFin || isRate || isCosting)),
-    canCreatePo: Boolean(auth && !isDesign && canAccessPurchaseOrders(userProfile)),
+    canCreatePo: Boolean(auth && !isDesign && (typeof isPurchaseOrdersEditorRole_ === 'function' ? isPurchaseOrdersEditorRole_(userProfile) : (userProfile.isAdmin === true || userProfile.isPurchaseDesk === true || userProfile.division === 'SUPPLY_CHAIN' || userProfile.division === 'FINANCE'))),
     canMigrate3283: Boolean(auth && isFin)
   };
 }
