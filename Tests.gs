@@ -7190,10 +7190,18 @@ function runPurchaseOrderEndToEndTests(options) {
     PROP_KEYS.PURCHASE_SYNC_RECOVERY_QUEUE,
     PROP_KEYS.PURCHASE_BILLS_STORE,
     PROP_KEYS.PURCHASE_REQUESTS_STORE,
-    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE,
+    PROP_KEYS.PROJECTS_MASTER_STORE,
+    PROP_KEYS.PROJECT_COST_ENTRIES_STORE,
+    PROP_KEYS.PROJECT_ALERT_HISTORY,
+    PROP_KEYS.PROJECT_IN_APP_ALERTS,
+    PROP_KEYS.DELETED_PROJECT_IDS_STORE,
+    PROP_KEYS.SALES_PROJECT_TRACKER_STORE,
+    PROP_KEYS.SALES_TRACKER_META_STORE,
+    PROP_KEYS.SALES_TRACKER_SHEET_PRIMARY
   ];
   var backup = {};
-  backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+  backupKeys.forEach(function(k) { if (k) backup[k] = props.getProperty(k); });
 
   try {
     props.deleteProperty(PROP_KEYS.SUPPLIER_PROFILES_STORE);
@@ -7203,6 +7211,12 @@ function runPurchaseOrderEndToEndTests(options) {
     props.deleteProperty(PROP_KEYS.PURCHASE_SYNC_RECOVERY_QUEUE);
     props.deleteProperty(PROP_KEYS.PURCHASE_BILLS_STORE);
     props.deleteProperty(PROP_KEYS.PURCHASE_REQUESTS_STORE);
+    if (PROP_KEYS.PROJECTS_MASTER_STORE) props.deleteProperty(PROP_KEYS.PROJECTS_MASTER_STORE);
+    if (PROP_KEYS.PROJECT_COST_ENTRIES_STORE) props.deleteProperty(PROP_KEYS.PROJECT_COST_ENTRIES_STORE);
+    if (PROP_KEYS.DELETED_PROJECT_IDS_STORE) props.deleteProperty(PROP_KEYS.DELETED_PROJECT_IDS_STORE);
+    if (PROP_KEYS.SALES_PROJECT_TRACKER_STORE) props.deleteProperty(PROP_KEYS.SALES_PROJECT_TRACKER_STORE);
+    if (PROP_KEYS.SALES_TRACKER_META_STORE) props.deleteProperty(PROP_KEYS.SALES_TRACKER_META_STORE);
+    if (PROP_KEYS.SALES_TRACKER_SHEET_PRIMARY) props.deleteProperty(PROP_KEYS.SALES_TRACKER_SHEET_PRIMARY);
 
     var rndUser = { authenticated: true, email: 'design.e2e@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'RND', accessibleDivisions: ['RND'], isAdmin: false };
     var purchUser = { authenticated: true, email: 'purch.e2e@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
@@ -7359,11 +7373,102 @@ function runPurchaseOrderEndToEndTests(options) {
       jsSource.indexOf('Workbook Source &amp; Field Mapping Notes') === -1 &&
       jsSource.indexOf('Displaying authoritative') === -1 &&
       jsSource.indexOf('function paginateBomFilteredRows_') !== -1 &&
-      jsSource.indexOf('pageSize: 25') !== -1
+      jsSource.indexOf('pageSize: 25') !== -1 &&
+      jsSource.indexOf('function applyCreateProjectSalesMoldMatch_') !== -1 &&
+      jsSource.indexOf('function getCreateProjectPoSuggestions_') !== -1 &&
+      jsSource.indexOf('proj-create-bd-banner') !== -1 &&
+      jsSource.indexOf('proj-create-po-suggestions') !== -1
     );
-    record('4. Auto-refresh, BOM cleanup, and 25-row BOM pagination are cleanly wired',
+    record('4. Auto-refresh, BOM cleanup, 25-row BOM pagination, and BD Mold autofill UI are cleanly wired',
       hasAutoRefreshSuite,
       'JsChecked=' + Boolean(jsSource));
+
+    // 6. Business Development Mold Number -> Project Cost Control Option A integration & BD Mould Cost lock
+    var salesUser = { authenticated: true, email: 'sales.e2e@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SALES', accessibleDivisions: ['SALES'], isAdmin: false };
+    var bdCreate = saveSalesProjectTrackerRowForUser(salesUser, {
+      customerName: 'Acme Auto',
+      mouldNumber: '3356',
+      toolNumber: '3356',
+      projectName: 'Panel Mold',
+      quantity: 1,
+      mouldCost: 2500000,
+      mouldStatus: 'TRAIL',
+      receivedCost: 0,
+      pendingCost: 2500000,
+      advancePct: '40%',
+      trialPct: '30%',
+      beforeDispatchPct: '20%',
+      sopPct: '10%',
+      projectDate: '2026-12-09',
+      advancePaymentProgress: 'Not Paid',
+      currentStatus: 'Active'
+    });
+    var bdRow = bdCreate && bdCreate.ok && bdCreate.data ? bdCreate.data.row : null;
+    var dashBefore = getProjectsDashboardData(finUser, {});
+    var catalogBefore = dashBefore && dashBefore.ok && dashBefore.data && Array.isArray(dashBefore.data.salesMolds) ? dashBefore.data.salesMolds : [];
+    var smBefore = catalogBefore.filter(function(item) { return item.mouldNumber === '3356'; })[0] || null;
+    var existingPrjId = smBefore ? smBefore.existingProjectId : '';
+
+    var pccAttachRes = saveProjectForUser(finUser, {
+      linkedTrackerId: bdRow ? bdRow.trackerId : '',
+      autoLinkExistingMouldProject: true,
+      lockBudgetToSalesMould: true,
+      projectName: 'Panel Mold Revised',
+      customer: 'Acme Auto India',
+      mouldNumber: '3356',
+      fullBudget: 9999999,
+      sourcePoRef: 'PO-2026-3356',
+      requirePoNumber: true,
+      status: 'Active'
+    });
+    var dashAfter = getProjectsDashboardData(finUser, {});
+    var matchingPrjs = (dashAfter && dashAfter.ok && dashAfter.data && Array.isArray(dashAfter.data.projects))
+      ? dashAfter.data.projects.filter(function(p) { return p.mouldNumber === '3356'; })
+      : [];
+    var smAfter = (dashAfter && dashAfter.ok && dashAfter.data && Array.isArray(dashAfter.data.salesMolds))
+      ? dashAfter.data.salesMolds.filter(function(item) { return item.mouldNumber === '3356'; })[0]
+      : null;
+
+    var bdSyncPreservesNames = saveSalesProjectTrackerRowForUser(salesUser, {
+      trackerId: bdRow ? bdRow.trackerId : '',
+      customerName: 'Acme Auto',
+      mouldNumber: '3356',
+      toolNumber: '3356',
+      projectName: 'Panel Mold',
+      quantity: 1,
+      mouldCost: 2500000,
+      mouldStatus: 'TRAIL',
+      receivedCost: 0,
+      pendingCost: 2500000,
+      advancePct: '40%',
+      trialPct: '30%',
+      beforeDispatchPct: '20%',
+      sopPct: '10%',
+      projectDate: '2026-12-09',
+      advancePaymentProgress: 'Not Paid',
+      currentStatus: 'Active'
+    });
+    var dashAfterBdSave = getProjectsDashboardData(finUser, {});
+    var prjAfterBdSave = (dashAfterBdSave && dashAfterBdSave.ok && dashAfterBdSave.data && Array.isArray(dashAfterBdSave.data.projects))
+      ? dashAfterBdSave.data.projects.filter(function(p) { return p.mouldNumber === '3356'; })[0]
+      : null;
+
+    record('5. BD Mold integration autofills catalog, attaches PO via Option A without duplicates, and locks Full Amount to BD Mould Cost',
+      Boolean(bdCreate && bdCreate.ok && smBefore && existingPrjId && !smBefore.hasExistingPo &&
+        Array.isArray(dashBefore.data.poSuggestions) &&
+        pccAttachRes && pccAttachRes.ok &&
+        pccAttachRes.data.projectId === existingPrjId &&
+        pccAttachRes.data.fullAmount === 2500000 &&
+        pccAttachRes.data.projectName === 'Panel Mold Revised' &&
+        pccAttachRes.data.customer === 'Acme Auto India' &&
+        pccAttachRes.data.sourcePoRef === 'PO-2026-3356' &&
+        matchingPrjs.length === 1 &&
+        smAfter && smAfter.hasExistingPo && smAfter.existingSourcePoRef === 'PO-2026-3356' &&
+        bdSyncPreservesNames && bdSyncPreservesNames.ok &&
+        prjAfterBdSave && prjAfterBdSave.projectName === 'Panel Mold Revised'),
+      'ExistingId=' + existingPrjId + ', SavedId=' + (pccAttachRes && pccAttachRes.data && pccAttachRes.data.projectId) +
+      ', LockedAmt=' + (pccAttachRes && pccAttachRes.data && pccAttachRes.data.fullAmount) +
+      ', Count3356=' + matchingPrjs.length);
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];

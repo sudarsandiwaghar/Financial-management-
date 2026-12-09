@@ -283,6 +283,25 @@ function applyInstantProjectUpsert_(savedProj) {
     if (ProjectCostState.data.summary) {
       ProjectCostState.data.summary.totalProjects = list.length;
     }
+    if (Array.isArray(ProjectCostState.data.salesMolds)) {
+      var smNorm = typeof normalizeCreateProjMouldKey_ === 'function' ? normalizeCreateProjMouldKey_(merged.mouldNumber) : '';
+      for (var smi = 0; smi < ProjectCostState.data.salesMolds.length; smi++) {
+        var smItem = ProjectCostState.data.salesMolds[smi];
+        if (!smItem) continue;
+        var matchById = Boolean(merged.linkedTrackerId && smItem.trackerId === merged.linkedTrackerId);
+        var matchByMould = Boolean(smNorm && typeof normalizeCreateProjMouldKey_ === 'function' &&
+          (normalizeCreateProjMouldKey_(smItem.mouldNumber) === smNorm || normalizeCreateProjMouldKey_(smItem.toolNumber) === smNorm));
+        if (matchById || matchByMould) {
+          smItem.linkedProjectId = merged.projectId;
+          smItem.existingProjectId = merged.projectId;
+          smItem.existingProjectName = merged.projectName || smItem.existingProjectName || '';
+          smItem.existingCustomer = merged.customer || smItem.existingCustomer || '';
+          smItem.existingSourcePoRef = merged.sourcePoRef || '';
+          smItem.existingStatus = merged.status || 'Active';
+          smItem.hasExistingPo = Boolean(merged.sourcePoRef && String(merged.sourcePoRef).trim());
+        }
+      }
+    }
     if (typeof ensureSavedProjectVisibleInTable_ === 'function') {
       ensureSavedProjectVisibleInTable_(merged);
     }
@@ -8792,23 +8811,486 @@ function renderProjectDetailPage(p) {
 
 // ─── Real Project Modals (Create/Edit Project, Upload File, Add PO, Add Actual) ───
 
+var CreateProjMouldPickerState = {
+  open: false,
+  activeIndex: -1,
+  filtered: [],
+  lockedToSalesCost: false,
+  matchedTrackerId: '',
+  existingProjectId: ''
+};
+
+function normalizeCreateProjMouldKey_(val) {
+  return String(val || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function getCreateProjectSalesMoldsCatalog_() {
+  var dashMolds = (ProjectCostState.data && Array.isArray(ProjectCostState.data.salesMolds))
+    ? ProjectCostState.data.salesMolds
+    : null;
+  var allProjects = Array.isArray(ProjectCostState.allProjects)
+    ? ProjectCostState.allProjects
+    : ((ProjectCostState.data && Array.isArray(ProjectCostState.data.projects)) ? ProjectCostState.data.projects : []);
+
+  if (dashMolds && dashMolds.length) return dashMolds;
+
+  var sptRows = (typeof SalesTrackerState !== 'undefined' && SalesTrackerState.data && Array.isArray(SalesTrackerState.data.rows))
+    ? SalesTrackerState.data.rows
+    : [];
+  if (!sptRows.length) return [];
+
+  var projById = {};
+  var projByMould = {};
+  for (var i = 0; i < allProjects.length; i++) {
+    var pr = allProjects[i];
+    if (!pr || !pr.projectId) continue;
+    projById[String(pr.projectId).trim()] = pr;
+    var mk = normalizeCreateProjMouldKey_(pr.mouldNumber);
+    if (mk) {
+      if (!projByMould[mk]) projByMould[mk] = [];
+      projByMould[mk].push(pr);
+    }
+  }
+
+  return sptRows.map(function(sr) {
+    var mouldNo = String((sr && (sr.mouldNumber || sr.toolNumber)) || '').trim();
+    if (!mouldNo) return null;
+    var matchedProj = (sr.linkedProjectId && projById[String(sr.linkedProjectId).trim()]) || null;
+    if (!matchedProj) {
+      var cand = projByMould[normalizeCreateProjMouldKey_(mouldNo)] || [];
+      for (var c = 0; c < cand.length; c++) {
+        if (!String(cand[c].sourcePoRef || '').trim()) { matchedProj = cand[c]; break; }
+      }
+      if (!matchedProj && cand.length > 0) matchedProj = cand[0];
+    }
+    return {
+      trackerId: sr.trackerId || '',
+      mouldNumber: mouldNo,
+      toolNumber: sr.toolNumber || mouldNo,
+      customerName: sr.customerName || '',
+      projectName: sr.projectName || '',
+      mouldCost: Number(sr.mouldCost) || 0,
+      currentStatus: sr.currentStatus || 'Active',
+      mouldStatus: sr.mouldStatus || '',
+      trialStatus: sr.trialStatus || 'Pending',
+      eligibleStage: sr.eligibleStage || sr.operationalMilestone || '',
+      milestoneNote: sr.milestoneNote || '',
+      linkedProjectId: matchedProj ? matchedProj.projectId : (sr.linkedProjectId || ''),
+      existingProjectId: matchedProj ? matchedProj.projectId : '',
+      existingProjectName: matchedProj ? (matchedProj.projectName || '') : '',
+      existingCustomer: matchedProj ? (matchedProj.customer || '') : '',
+      existingSourcePoRef: matchedProj ? (matchedProj.sourcePoRef || '') : '',
+      existingStatus: matchedProj ? (matchedProj.status || 'Active') : '',
+      existingNotes: matchedProj ? (matchedProj.notes || '') : '',
+      hasExistingPo: Boolean(matchedProj && String(matchedProj.sourcePoRef || '').trim())
+    };
+  }).filter(Boolean);
+}
+
+function getCreateProjectPoSuggestions_(bdMatch) {
+  var allPoSugs = (ProjectCostState.data && Array.isArray(ProjectCostState.data.poSuggestions))
+    ? ProjectCostState.data.poSuggestions
+    : [];
+  if (!allPoSugs.length) return [];
+
+  var mKey = bdMatch ? normalizeCreateProjMouldKey_(bdMatch.mouldNumber || bdMatch.toolNumber) : '';
+  var custQ = bdMatch ? String(bdMatch.customerName || '').trim().toLowerCase() : '';
+  var projQ = bdMatch ? String(bdMatch.projectName || '').trim().toLowerCase() : '';
+
+  var scored = allPoSugs.map(function(po) {
+    var score = 0;
+    var pMouldKey = normalizeCreateProjMouldKey_(po.mouldNumber);
+    var pCust = String(po.customer || '').trim().toLowerCase();
+    var pName = String(po.projectName || '').trim().toLowerCase();
+    var pRef = String(po.poRef || '').trim().toLowerCase();
+
+    if (mKey && pMouldKey && pMouldKey === mKey) score += 100;
+    else if (mKey && (pName.indexOf(mKey) !== -1 || pRef.indexOf(mKey) !== -1)) score += 60;
+    if (custQ && pCust && (pCust.indexOf(custQ) !== -1 || custQ.indexOf(pCust) !== -1)) score += 40;
+    if (projQ && pName && (pName.indexOf(projQ) !== -1 || projQ.indexOf(pName) !== -1)) score += 30;
+    if (!po.alreadyLinked) score += 10;
+
+    return { po: po, score: score };
+  });
+
+  scored.sort(function(a, b) {
+    if (b.score !== a.score) return b.score - a.score;
+    return String(a.po.poRef || '').localeCompare(String(b.po.poRef || ''));
+  });
+
+  if (bdMatch) {
+    var strong = scored.filter(function(x) { return x.score >= 30; }).map(function(x) { return x.po; });
+    if (strong.length > 0) return strong.slice(0, 6);
+  }
+  return scored.filter(function(x) { return !x.po.alreadyLinked; }).slice(0, 5).map(function(x) { return x.po; });
+}
+
+function renderCreateProjectPoSuggestionsHtml_(bdMatch) {
+  var box = document.getElementById('proj-create-po-suggestions');
+  var dl = document.getElementById('proj-create-po-datalist');
+  var allPoSugs = (ProjectCostState.data && Array.isArray(ProjectCostState.data.poSuggestions))
+    ? ProjectCostState.data.poSuggestions
+    : [];
+  if (dl) {
+    dl.innerHTML = allPoSugs.map(function(po) {
+      var label = String(po.customer || '') + ' — ' + formatInr(po.fullBudget) + (po.alreadyLinked ? (' [Linked: ' + po.alreadyLinkedProjectId + ']') : '');
+      return '<option value="' + escapeHtml(po.poRef) + '">' + escapeHtml(label) + '</option>';
+    }).join('');
+  }
+  if (!box) return;
+
+  var suggestions = getCreateProjectPoSuggestions_(bdMatch);
+  if (!suggestions.length) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+
+  var html = '<div style="font-size:11px;font-weight:700;color:var(--slate);margin-bottom:5px;">Suggested PO Numbers' + (bdMatch ? (' for ' + escapeHtml(bdMatch.customerName || ('Mold ' + bdMatch.mouldNumber))) : '') + ' (click to fill):</div>';
+  html += '<div style="display:flex;flex-wrap:wrap;gap:6px;">';
+  for (var i = 0; i < suggestions.length; i++) {
+    var s = suggestions[i];
+    var titleText = (s.sourceSheet || '') + ' · ' + (s.customer || '') + ' · ' + formatInr(s.fullBudget) + (s.alreadyLinked ? (' (Already on ' + s.alreadyLinkedProjectId + ')') : '');
+    html += '<button type="button" class="button button-secondary button-sm" style="padding:3px 9px;font-size:11.5px;min-height:26px;" title="' + escapeHtml(titleText) + '" ' + ktplDataActionAttrs('pick-create-proj-po', s.poRef) + '>';
+    html += '<code>' + escapeHtml(s.poRef) + '</code>';
+    if (s.fullBudget > 0) html += ' <span style="color:var(--slate);">(' + formatInr(s.fullBudget) + ')</span>';
+    if (s.alreadyLinked) html += ' <span style="color:#b45309;font-size:10.5px;">[' + escapeHtml(s.alreadyLinkedProjectId) + ']</span>';
+    html += '</button>';
+  }
+  html += '</div>';
+  box.innerHTML = html;
+  box.style.display = 'block';
+}
+
+function pickCreateProjectPoSuggestion(poRef) {
+  var poEl = document.getElementById('proj-create-po');
+  if (!poEl) return;
+  poEl.value = String(poRef || '').trim();
+  var errEl = document.getElementById('err-proj-create-po');
+  if (errEl) errEl.style.display = 'none';
+  poEl.focus();
+}
+
+function findMatchingSalesMoldForCreateProj_(rawMouldVal) {
+  var key = normalizeCreateProjMouldKey_(rawMouldVal);
+  if (!key) return null;
+  var list = getCreateProjectSalesMoldsCatalog_();
+  for (var i = 0; i < list.length; i++) {
+    var sm = list[i];
+    if (!sm) continue;
+    if (normalizeCreateProjMouldKey_(sm.mouldNumber) === key ||
+        normalizeCreateProjMouldKey_(sm.toolNumber) === key) {
+      return sm;
+    }
+  }
+  return null;
+}
+
+function setCreateProjectAmountLockUi_(isLocked, bdRow) {
+  var amtEl = document.getElementById('proj-create-amount');
+  var lockBadge = document.getElementById('proj-create-amt-lock-badge');
+  if (!amtEl) return;
+  CreateProjMouldPickerState.lockedToSalesCost = Boolean(isLocked);
+  amtEl.readOnly = Boolean(isLocked);
+  if (isLocked) {
+    amtEl.style.background = 'var(--surface-muted)';
+    amtEl.style.fontWeight = '700';
+    amtEl.title = 'Locked to Business Development Mould Cost';
+    if (lockBadge) {
+      lockBadge.textContent = '(Locked to BD Mould Cost)';
+      lockBadge.style.display = 'inline';
+    }
+  } else {
+    amtEl.style.background = '';
+    amtEl.style.fontWeight = '';
+    amtEl.title = '';
+    if (lockBadge) {
+      lockBadge.textContent = '';
+      lockBadge.style.display = 'none';
+    }
+  }
+}
+
+function applyCreateProjectSalesMoldMatch_(sm) {
+  var idEl = document.getElementById('proj-create-id');
+  var trackerEl = document.getElementById('proj-create-tracker-id');
+  var nameEl = document.getElementById('proj-create-name');
+  var custEl = document.getElementById('proj-create-customer');
+  var amtEl = document.getElementById('proj-create-amount');
+  var poEl = document.getElementById('proj-create-po');
+  var statusEl = document.getElementById('proj-create-status');
+  var ecnEl = document.getElementById('proj-create-ecn');
+  var bannerEl = document.getElementById('proj-create-bd-banner');
+  var submitBtn = document.getElementById('btn-create-project');
+
+  if (!sm) {
+    CreateProjMouldPickerState.matchedTrackerId = '';
+    CreateProjMouldPickerState.existingProjectId = '';
+    if (idEl) idEl.value = '';
+    if (trackerEl) trackerEl.value = '';
+    setCreateProjectAmountLockUi_(false, null);
+    if (bannerEl) { bannerEl.style.display = 'none'; bannerEl.innerHTML = ''; }
+    if (submitBtn) submitBtn.textContent = 'Save Project';
+    renderCreateProjectPoSuggestionsHtml_(null);
+    previewCreateProjectCalc();
+    return;
+  }
+
+  CreateProjMouldPickerState.matchedTrackerId = sm.trackerId || '';
+  CreateProjMouldPickerState.existingProjectId = sm.existingProjectId || '';
+  if (idEl) idEl.value = sm.existingProjectId || '';
+  if (trackerEl) trackerEl.value = sm.trackerId || '';
+
+  if (nameEl) {
+    nameEl.value = sm.existingProjectName || sm.projectName || ('Mold ' + sm.mouldNumber);
+    var nErr = document.getElementById('err-proj-create-name');
+    if (nErr) nErr.style.display = 'none';
+  }
+  if (custEl) {
+    custEl.value = sm.existingCustomer || sm.customerName || '';
+    var cErr = document.getElementById('err-proj-create-customer');
+    if (cErr) cErr.style.display = 'none';
+  }
+
+  var bdCost = Number(sm.mouldCost);
+  if (amtEl) {
+    if (isFinite(bdCost) && bdCost > 0) {
+      amtEl.value = String(bdCost);
+      setCreateProjectAmountLockUi_(true, sm);
+      var aErr = document.getElementById('err-proj-create-amount');
+      if (aErr) aErr.style.display = 'none';
+    } else {
+      setCreateProjectAmountLockUi_(false, sm);
+    }
+  }
+
+  if (statusEl) {
+    var st = (sm.existingStatus || sm.currentStatus || 'Active');
+    statusEl.value = (st === 'Closed') ? 'Closed' : 'Active';
+  }
+
+  if (poEl && sm.existingSourcePoRef) {
+    poEl.value = sm.existingSourcePoRef;
+    var pErr = document.getElementById('err-proj-create-po');
+    if (pErr) pErr.style.display = 'none';
+  }
+
+  if (ecnEl && !ecnEl.value && sm.existingNotes && sm.existingNotes.indexOf('Initial budget auto-created from Sales Project Tracker') !== 0) {
+    ecnEl.value = sm.existingNotes;
+  }
+
+  if (bannerEl) {
+    if (sm.existingProjectId && !sm.hasExistingPo) {
+      bannerEl.style.background = '#ecfdf5';
+      bannerEl.style.borderColor = '#a7f3d0';
+      bannerEl.style.color = '#065f46';
+      bannerEl.innerHTML = '<strong>BD Mold ' + escapeHtml(sm.mouldNumber) + ' (' + escapeHtml(sm.trackerId) + ') matched:</strong> Existing BD-synced project <code>' + escapeHtml(sm.existingProjectId) + '</code> found without a PO. Saving will <strong>attach this PO and update ' + escapeHtml(sm.existingProjectId) + '</strong> (no duplicate created).';
+      if (submitBtn) submitBtn.textContent = 'Attach PO & Update ' + sm.existingProjectId;
+    } else if (sm.existingProjectId && sm.hasExistingPo) {
+      bannerEl.style.background = '#eff6ff';
+      bannerEl.style.borderColor = '#bfdbfe';
+      bannerEl.style.color = '#1e3a8a';
+      bannerEl.innerHTML = '<strong>BD Mold ' + escapeHtml(sm.mouldNumber) + ' (' + escapeHtml(sm.trackerId) + ') already linked:</strong> Project <code>' + escapeHtml(sm.existingProjectId) + '</code> (PO: <code>' + escapeHtml(sm.existingSourcePoRef) + '</code>). Saving will <strong>update ' + escapeHtml(sm.existingProjectId) + '</strong>.';
+      if (submitBtn) submitBtn.textContent = 'Update Existing ' + sm.existingProjectId;
+    } else {
+      bannerEl.style.background = '#f0fdf4';
+      bannerEl.style.borderColor = '#bbf7d0';
+      bannerEl.style.color = '#166534';
+      bannerEl.innerHTML = '<strong>BD Mold ' + escapeHtml(sm.mouldNumber) + ' (' + escapeHtml(sm.trackerId) + ') autofilled:</strong> Project Name, Customer &amp; Status loaded from Business Development.' + ((isFinite(bdCost) && bdCost > 0) ? ' Full Project Amount is locked to BD Mould Cost.' : '');
+      if (submitBtn) submitBtn.textContent = 'Save Project';
+    }
+    bannerEl.style.display = 'block';
+  }
+
+  renderCreateProjectPoSuggestionsHtml_(sm);
+  previewCreateProjectCalc();
+}
+
+function renderCreateProjMouldDropdown_(queryStr) {
+  var dd = document.getElementById('create-proj-mould-dropdown');
+  if (!dd) return;
+  var list = getCreateProjectSalesMoldsCatalog_();
+  var q = String(queryStr || '').trim().toLowerCase();
+  var filtered = [];
+  for (var i = 0; i < list.length; i++) {
+    var item = list[i];
+    if (!item) continue;
+    if (q) {
+      var hay = (String(item.mouldNumber || '') + ' ' + String(item.customerName || '') + ' ' + String(item.projectName || '') + ' ' + String(item.existingProjectId || '')).toLowerCase();
+      if (hay.indexOf(q) === -1) continue;
+    }
+    filtered.push(item);
+    if (filtered.length >= 40) break;
+  }
+  CreateProjMouldPickerState.filtered = filtered;
+  CreateProjMouldPickerState.activeIndex = -1;
+
+  if (!filtered.length) {
+    dd.innerHTML = '<div class="pcc-proj-empty">No Business Development molds match "' + escapeHtml(queryStr || '') + '". You can still enter a new Mould Number manually.</div>';
+    return;
+  }
+
+  var curValKey = normalizeCreateProjMouldKey_((document.getElementById('proj-create-mould') || {}).value || '');
+  var html = '';
+  for (var j = 0; j < filtered.length; j++) {
+    var sm = filtered[j];
+    var isSel = curValKey && normalizeCreateProjMouldKey_(sm.mouldNumber) === curValKey;
+    var badgeText = sm.existingProjectId
+      ? (sm.hasExistingPo ? ('Linked: ' + sm.existingProjectId) : ('Attach PO -> ' + sm.existingProjectId))
+      : 'BD New';
+    var badgeColor = sm.existingProjectId ? (sm.hasExistingPo ? '#1d4ed8' : '#0f766e') : '#15803d';
+    html += '<button type="button" role="option" class="pcc-proj-option' + (isSel ? ' is-selected' : '') + '" data-cp-mould-idx="' + j + '" ' + ktplDataActionAttrs('select-create-proj-mould', String(j)) + '>';
+    html += '  <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong>' + escapeHtml(sm.mouldNumber) + '</strong> — ' + escapeHtml(sm.customerName || '—') + (sm.projectName ? (' · ' + escapeHtml(sm.projectName)) : '') + '</span>';
+    html += '  <span class="pcc-proj-opt-id" style="color:' + badgeColor + ';font-weight:700;">' + escapeHtml(badgeText) + (Number(sm.mouldCost) > 0 ? (' · ' + formatInr(sm.mouldCost)) : '') + '</span>';
+    html += '</button>';
+  }
+  dd.innerHTML = html;
+}
+
+function openCreateProjMouldDropdown(showAll) {
+  var dd = document.getElementById('create-proj-mould-dropdown');
+  var inp = document.getElementById('proj-create-mould');
+  if (!dd || !inp) return;
+  CreateProjMouldPickerState.open = true;
+  renderCreateProjMouldDropdown_(showAll ? '' : inp.value);
+  dd.style.display = 'block';
+  inp.setAttribute('aria-expanded', 'true');
+}
+
+function closeCreateProjMouldDropdown() {
+  var dd = document.getElementById('create-proj-mould-dropdown');
+  var inp = document.getElementById('proj-create-mould');
+  CreateProjMouldPickerState.open = false;
+  CreateProjMouldPickerState.activeIndex = -1;
+  if (dd) dd.style.display = 'none';
+  if (inp) inp.setAttribute('aria-expanded', 'false');
+}
+
+function toggleCreateProjMouldDropdown(ev) {
+  if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+  if (CreateProjMouldPickerState.open) {
+    closeCreateProjMouldDropdown();
+  } else {
+    openCreateProjMouldDropdown(true);
+    var inp = document.getElementById('proj-create-mould');
+    if (inp) inp.focus();
+  }
+}
+
+function selectCreateProjMouldOption(idx) {
+  var sm = CreateProjMouldPickerState.filtered[idx];
+  var inp = document.getElementById('proj-create-mould');
+  var clearBtn = document.getElementById('create-proj-mould-clear');
+  if (!sm || !inp) return;
+  inp.value = sm.mouldNumber;
+  if (clearBtn) clearBtn.style.display = 'inline-flex';
+  var mErr = document.getElementById('err-proj-create-mould');
+  if (mErr) mErr.style.display = 'none';
+  closeCreateProjMouldDropdown();
+  applyCreateProjectSalesMoldMatch_(sm);
+}
+
+function onCreateProjMouldInput() {
+  var inp = document.getElementById('proj-create-mould');
+  var clearBtn = document.getElementById('create-proj-mould-clear');
+  if (!inp) return;
+  var val = String(inp.value || '');
+  if (clearBtn) clearBtn.style.display = val.trim() ? 'inline-flex' : 'none';
+  var mErr = document.getElementById('err-proj-create-mould');
+  if (val.trim() && mErr) mErr.style.display = 'none';
+
+  openCreateProjMouldDropdown(false);
+  var exact = findMatchingSalesMoldForCreateProj_(val);
+  if (exact) {
+    applyCreateProjectSalesMoldMatch_(exact);
+  } else if (CreateProjMouldPickerState.matchedTrackerId || CreateProjMouldPickerState.existingProjectId || CreateProjMouldPickerState.lockedToSalesCost) {
+    applyCreateProjectSalesMoldMatch_(null);
+  }
+}
+
+function clearCreateProjectMouldInput(ev) {
+  if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+  var inp = document.getElementById('proj-create-mould');
+  var clearBtn = document.getElementById('create-proj-mould-clear');
+  if (inp) inp.value = '';
+  if (clearBtn) clearBtn.style.display = 'none';
+  applyCreateProjectSalesMoldMatch_(null);
+  openCreateProjMouldDropdown(true);
+  if (inp) inp.focus();
+}
+
+function handleCreateProjMouldKeydown(ev) {
+  if (!ev) return;
+  var opts = CreateProjMouldPickerState.filtered || [];
+  if (ev.key === 'ArrowDown') {
+    ev.preventDefault();
+    if (!CreateProjMouldPickerState.open) openCreateProjMouldDropdown(false);
+    if (!opts.length) return;
+    CreateProjMouldPickerState.activeIndex = (CreateProjMouldPickerState.activeIndex + 1) % opts.length;
+    var ddDown = document.getElementById('create-proj-mould-dropdown');
+    if (ddDown) {
+      var btns = ddDown.querySelectorAll('.pcc-proj-option');
+      for (var i = 0; i < btns.length; i++) btns[i].classList.toggle('is-active', i === CreateProjMouldPickerState.activeIndex);
+    }
+  } else if (ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    if (!opts.length) return;
+    CreateProjMouldPickerState.activeIndex = CreateProjMouldPickerState.activeIndex <= 0 ? (opts.length - 1) : (CreateProjMouldPickerState.activeIndex - 1);
+    var ddUp = document.getElementById('create-proj-mould-dropdown');
+    if (ddUp) {
+      var btnsUp = ddUp.querySelectorAll('.pcc-proj-option');
+      for (var j = 0; j < btnsUp.length; j++) btnsUp[j].classList.toggle('is-active', j === CreateProjMouldPickerState.activeIndex);
+    }
+  } else if (ev.key === 'Enter' && CreateProjMouldPickerState.open && CreateProjMouldPickerState.activeIndex >= 0 && opts[CreateProjMouldPickerState.activeIndex]) {
+    ev.preventDefault();
+    selectCreateProjMouldOption(CreateProjMouldPickerState.activeIndex);
+  } else if (ev.key === 'Escape' && CreateProjMouldPickerState.open) {
+    ev.stopPropagation();
+    closeCreateProjMouldDropdown();
+  }
+}
+
 function openCreateProjectModal() {
+  CreateProjMouldPickerState = {
+    open: false,
+    activeIndex: -1,
+    filtered: [],
+    lockedToSalesCost: false,
+    matchedTrackerId: '',
+    existingProjectId: ''
+  };
+  var salesMoldsCount = getCreateProjectSalesMoldsCatalog_().length;
   var html = '';
   html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:16px;">';
   html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">Create New Project</h3>';
   html += '  <button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   html += '</div>';
-  html += '<p style="font-size:12.5px;color:var(--slate);background:var(--surface-subtle);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:14px;">A unique Project ID will be generated automatically when saved. Operational Budget (40%) and 95% Hard Stop Cap are calculated automatically.</p>';
+  html += '<p style="font-size:12.5px;color:var(--slate);background:var(--surface-subtle);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:14px;">Select or type a <strong>Business Development Mould Number</strong> to autofill Project Name, Customer, Status &amp; Mould Cost automatically.' + (salesMoldsCount > 0 ? (' (' + salesMoldsCount + ' BD mold' + (salesMoldsCount === 1 ? '' : 's') + ' available)') : '') + '</p>';
+  html += '<div id="proj-create-bd-banner" style="display:none;border:1px solid;border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:12.5px;"></div>';
   html += '<div id="proj-create-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
   html += '<form novalidate ' + ktplDataEventAttrs('submit', 'submit-create-project') + '>';
+  html += '  <input type="hidden" id="proj-create-id" value="">';
+  html += '  <input type="hidden" id="proj-create-tracker-id" value="">';
   html += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:12px;">';
+  html += '    <div class="form-group" style="grid-column:1/-1;">';
+  html += '      <label for="proj-create-mould">Mould Number * <span style="font-weight:400;color:var(--slate);font-size:11.5px;">(Search BD Mold No., Customer, or Project)</span></label>';
+  html += '      <div class="pcc-proj-picker" id="create-proj-mould-picker" style="width:100%;">';
+  html += '        <div class="pcc-proj-input-wrap" style="padding:7px 10px;">';
+  html += '          <input id="proj-create-mould" type="text" autocomplete="off" placeholder="e.g. 3356 or search BD mold…" style="font-size:13px;" ' + ktplDataEventAttrs('focus', 'open-create-proj-mould-dropdown') + ' ' + ktplDataEventAttrs('input', 'create-proj-mould-input') + ' ' + ktplDataEventAttrs('keydown', 'create-proj-mould-keydown') + ' aria-autocomplete="list" aria-controls="create-proj-mould-dropdown" aria-expanded="false" required>';
+  html += '          <button type="button" id="create-proj-mould-clear" class="pcc-proj-clear-btn" aria-label="Clear Mould Number" title="Clear Mould Number" style="display:none;" ' + ktplDataActionAttrs('clear-create-proj-mould') + '>✕</button>';
+  html += '          <button type="button" class="pcc-proj-toggle-btn" tabindex="-1" aria-label="Show Business Development molds" ' + ktplDataActionAttrs('toggle-create-proj-mould-dropdown') + '>▾</button>';
+  html += '        </div>';
+  html += '        <div id="create-proj-mould-dropdown" class="pcc-proj-dropdown" role="listbox" style="display:none;width:100%;max-width:100%;"></div>';
+  html += '      </div>';
+  html += '      <div id="err-proj-create-mould" class="field-error" style="display:none;color:#b91c1c;font-size:11.5px;margin-top:4px;"></div>';
+  html += '    </div>';
   html += '    <div class="form-group"><label>Project Name *</label><input id="proj-create-name" class="form-control" placeholder="e.g. Control Panel Assembly" required><div id="err-proj-create-name" class="field-error" style="display:none;color:#b91c1c;font-size:11.5px;margin-top:4px;"></div></div>';
   html += '    <div class="form-group"><label>Customer Name *</label><input id="proj-create-customer" class="form-control" placeholder="e.g. CI0001 or Acme Corp" required><div id="err-proj-create-customer" class="field-error" style="display:none;color:#b91c1c;font-size:11.5px;margin-top:4px;"></div></div>';
-  html += '    <div class="form-group"><label>Mould Number *</label><input id="proj-create-mould" class="form-control" placeholder="e.g. MLD-101" required><div id="err-proj-create-mould" class="field-error" style="display:none;color:#b91c1c;font-size:11.5px;margin-top:4px;"></div></div>';
-  html += '    <div class="form-group"><label>Full Project Amount (₹) *</label><input id="proj-create-amount" type="number" step="0.01" min="0.01" class="form-control" placeholder="e.g. 2500000" ' + ktplDataEventAttrs('input', 'preview-create-proj') + ' required><div id="err-proj-create-amount" class="field-error" style="display:none;color:#b91c1c;font-size:11.5px;margin-top:4px;"></div></div>';
-  html += '    <div class="form-group"><label>PO Number *</label><input id="proj-create-po" class="form-control" placeholder="e.g. PO-2026-001" required><div id="err-proj-create-po" class="field-error" style="display:none;color:#b91c1c;font-size:11.5px;margin-top:4px;"></div></div>';
+  html += '    <div class="form-group"><label>Full Project Amount (₹) * <span id="proj-create-amt-lock-badge" style="display:none;font-size:10.5px;color:#0f766e;font-weight:700;"></span></label><input id="proj-create-amount" type="number" step="0.01" min="0.01" class="form-control" placeholder="e.g. 2500000" ' + ktplDataEventAttrs('input', 'preview-create-proj') + ' required><div id="err-proj-create-amount" class="field-error" style="display:none;color:#b91c1c;font-size:11.5px;margin-top:4px;"></div></div>';
+  html += '    <div class="form-group"><label>PO Number *</label><input id="proj-create-po" list="proj-create-po-datalist" class="form-control" placeholder="e.g. PO-2026-001" required><datalist id="proj-create-po-datalist"></datalist><div id="err-proj-create-po" class="field-error" style="display:none;color:#b91c1c;font-size:11.5px;margin-top:4px;"></div></div>';
   html += '    <div class="form-group"><label>Project Status</label><select id="proj-create-status" class="form-control"><option value="Active" selected>Active</option><option value="Closed">Closed</option></select></div>';
-  html += '    <div class="form-group" style="grid-column:1/-1;"><label>ECN / Revision Details (Optional)</label><input id="proj-create-ecn" class="form-control" placeholder="e.g. ECN-01 or Rev A notes"></div>';
+  html += '    <div class="form-group"><label>ECN / Revision Details (Optional)</label><input id="proj-create-ecn" class="form-control" placeholder="e.g. ECN-01 or Rev A notes"></div>';
+  html += '    <div id="proj-create-po-suggestions" style="display:none;grid-column:1/-1;background:var(--surface-subtle);border:1px dashed var(--line);border-radius:8px;padding:8px 10px;"></div>';
   html += '  </div>';
   html += '  <div id="proj-create-preview" style="margin-top:12px;padding:10px 12px;background:var(--surface-low);border:1px solid var(--primary-border);border-radius:8px;font-size:12.5px;color:var(--navy);"></div>';
   html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">';
@@ -8817,7 +9299,17 @@ function openCreateProjectModal() {
   html += '  </div>';
   html += '</form>';
 
-  openMouldModalShell(html, '680px');
+  openMouldModalShell(html, '700px');
+  if (!window._createProjMouldDocClickBound) {
+    window._createProjMouldDocClickBound = true;
+    document.addEventListener('click', function(ev) {
+      var picker = document.getElementById('create-proj-mould-picker');
+      if (picker && !picker.contains(ev.target)) {
+        closeCreateProjMouldDropdown();
+      }
+    });
+  }
+  renderCreateProjectPoSuggestionsHtml_(null);
   previewCreateProjectCalc();
 }
 
@@ -8838,6 +9330,8 @@ function submitCreateProject() {
   var errBox = document.getElementById('proj-create-err');
   if (errBox) errBox.style.display = 'none';
 
+  var idEl = document.getElementById('proj-create-id');
+  var trackerEl = document.getElementById('proj-create-tracker-id');
   var nameEl = document.getElementById('proj-create-name');
   var custEl = document.getElementById('proj-create-customer');
   var mouldEl = document.getElementById('proj-create-mould');
@@ -8880,6 +9374,10 @@ function submitCreateProject() {
   if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
 
   var payload = {
+    projectId: idEl ? String(idEl.value || '').trim() : '',
+    linkedTrackerId: trackerEl ? String(trackerEl.value || '').trim() : '',
+    autoLinkExistingMouldProject: true,
+    lockBudgetToSalesMould: Boolean(CreateProjMouldPickerState.lockedToSalesCost),
     projectName: String(nameEl.value).trim(),
     customer: String(custEl.value).trim(),
     mouldNumber: String(mouldEl.value).trim(),
@@ -8893,7 +9391,7 @@ function submitCreateProject() {
 
   google.script.run
     .withSuccessHandler(function(res) {
-      if (btn) { btn.disabled = false; btn.textContent = 'Save Project'; }
+      if (btn) { btn.disabled = false; btn.textContent = payload.projectId ? ('Attach PO & Update ' + payload.projectId) : 'Save Project'; }
       if (!res || !res.ok) {
         var msg = (res && res.error) ? res.error.message : 'Failed to create project.';
         if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; }
@@ -8902,11 +9400,19 @@ function submitCreateProject() {
       }
       closeMouldModal();
       if (res.data) applyInstantProjectUpsert_(res.data);
+      if (typeof SalesTrackerState !== 'undefined' && SalesTrackerState.data && Array.isArray(SalesTrackerState.data.rows) && res.data && res.data.projectId) {
+        for (var si = 0; si < SalesTrackerState.data.rows.length; si++) {
+          var sRow = SalesTrackerState.data.rows[si];
+          if (sRow && ((payload.linkedTrackerId && sRow.trackerId === payload.linkedTrackerId) || normalizeCreateProjMouldKey_(sRow.mouldNumber || sRow.toolNumber) === normalizeCreateProjMouldKey_(payload.mouldNumber))) {
+            sRow.linkedProjectId = res.data.projectId;
+          }
+        }
+      }
       showToast(res.message || 'Project created successfully.', 'success');
       loadMouldCostDashboard();
     })
     .withFailureHandler(function(err) {
-      if (btn) { btn.disabled = false; btn.textContent = 'Save Project'; }
+      if (btn) { btn.disabled = false; btn.textContent = payload.projectId ? ('Attach PO & Update ' + payload.projectId) : 'Save Project'; }
       if (errBox) { errBox.textContent = 'Error: ' + err.message; errBox.style.display = 'block'; }
     })
     .api_saveProject(payload, AppState.sessionToken);
@@ -20787,6 +21293,10 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'scroll-proj-alerts': { var aEl = document.getElementById('project-dashboard-alerts-section'); if (aEl) aEl.scrollIntoView({ behavior: 'smooth' }); break; }
       case 'open-upload-projects': openUploadProjectsModal(); break;
       case 'open-create-project': openCreateProjectModal(); break;
+      case 'clear-create-proj-mould': clearCreateProjectMouldInput(ev); break;
+      case 'toggle-create-proj-mould-dropdown': toggleCreateProjMouldDropdown(ev); break;
+      case 'select-create-proj-mould': selectCreateProjMouldOption(Number(a0)); break;
+      case 'pick-create-proj-po': pickCreateProjectPoSuggestion(a0); break;
       case 'clear-pcc-project-name': clearPccProjectNameFilter(ev); break;
       case 'toggle-pcc-project-dropdown': togglePccProjectNameDropdown(ev); break;
       case 'reset-proj-filters': resetProjectCostFilters(); break;
@@ -21026,6 +21536,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'proj-search-input': handleProjectSearchInput(el); break;
       case 'proj-field-filter': handleProjectFieldFilterInput(a0, el); break;
       case 'pcc-proj-name-input': onPccProjectNameInput(); break;
+      case 'create-proj-mould-input': onCreateProjMouldInput(); break;
       case 'preview-create-proj': previewCreateProjectCalc(); break;
       case 'preview-op-budget': previewOperationalBudgetCalc(); break;
       case 'pbf-supplier': onPurchaseBillFormSupplierInput(); break;
@@ -21102,6 +21613,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       if (kdAct === 'compact-expand-keydown') handleCompactExpandKeydown(ev, kdEl);
       else if (kdAct === 'division-focus-keydown') handleDivisionFocusKeydown(ev, kdEl);
       else if (kdAct === 'pcc-proj-keydown') handlePccProjectNameKeydown(ev);
+      else if (kdAct === 'create-proj-mould-keydown') handleCreateProjMouldKeydown(ev);
       else if (kdAct === 'pbf-po-keydown') handlePbPoKeydown(ev);
       else if (kdAct === 'block-non-int-qty') blockNonIntegerQtyKey(ev);
       return;
@@ -21120,6 +21632,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
     if (!el) return;
     var act = el.dataset.ktplFocus;
     if (act === 'open-pcc-proj-dropdown') openPccProjectNameDropdown(false);
+    else if (act === 'open-create-proj-mould-dropdown') openCreateProjMouldDropdown(false);
     else if (act === 'open-pb-po-dropdown') openPbPoDropdown(false);
     else if (act === 'open-pr-item-dropdown') openPrItemDropdown(Number(el.dataset.arg0));
   }, true);

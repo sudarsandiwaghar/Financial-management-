@@ -846,6 +846,162 @@ function sanitizeProjectDetailForUser(p, canSeeFull, alertHistory, projectAlerts
   return detail;
 }
 
+function normalizeProjectMouldKey_(val) {
+  return String(val || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function findMatchingSalesTrackerRowForProject_(trackerId, mouldNumber) {
+  if (typeof loadSalesProjectTrackerRowsReadOnly_ !== 'function') return null;
+  var loaded = loadSalesProjectTrackerRowsReadOnly_();
+  var sptRows = (loaded && Array.isArray(loaded.rows)) ? loaded.rows : [];
+  if (!sptRows.length) return null;
+
+  var tid = String(trackerId || '').trim();
+  if (tid) {
+    for (var i = 0; i < sptRows.length; i++) {
+      if (sptRows[i] && String(sptRows[i].trackerId || '').trim() === tid) {
+        return sptRows[i];
+      }
+    }
+  }
+
+  var mNorm = normalizeProjectMouldKey_(mouldNumber);
+  if (mNorm) {
+    for (var j = 0; j < sptRows.length; j++) {
+      var sr = sptRows[j];
+      if (!sr) continue;
+      if (normalizeProjectMouldKey_(sr.mouldNumber || sr.toolNumber) === mNorm ||
+          normalizeProjectMouldKey_(sr.toolNumber) === mNorm) {
+        return sr;
+      }
+    }
+  }
+  return null;
+}
+
+function linkSalesTrackerRowToProjectId_(trackerId, mouldNumber, projectId) {
+  if (!projectId || typeof loadSalesProjectTrackerRowsReadOnly_ !== 'function' || typeof persistSalesTrackerRows_ !== 'function') {
+    return false;
+  }
+  try {
+    var loaded = loadSalesProjectTrackerRowsReadOnly_();
+    var rows = (loaded && Array.isArray(loaded.rows)) ? loaded.rows.slice() : [];
+    if (!rows.length) return false;
+
+    var tid = String(trackerId || '').trim();
+    var mNorm = normalizeProjectMouldKey_(mouldNumber);
+    var targetIdx = -1;
+
+    if (tid) {
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i] && String(rows[i].trackerId || '').trim() === tid) {
+          targetIdx = i;
+          break;
+        }
+      }
+    }
+    if (targetIdx === -1 && mNorm) {
+      for (var j = 0; j < rows.length; j++) {
+        if (!rows[j]) continue;
+        if (normalizeProjectMouldKey_(rows[j].mouldNumber || rows[j].toolNumber) === mNorm ||
+            normalizeProjectMouldKey_(rows[j].toolNumber) === mNorm) {
+          targetIdx = j;
+          break;
+        }
+      }
+    }
+    if (targetIdx === -1) return false;
+    if (String(rows[targetIdx].linkedProjectId || '').trim() === String(projectId)) return true;
+
+    rows[targetIdx] = JSON.parse(JSON.stringify(rows[targetIdx]));
+    rows[targetIdx].linkedProjectId = String(projectId);
+    var res = persistSalesTrackerRows_(rows);
+    return Boolean(res && res.ok);
+  } catch (eLink) {
+    Logger.log('ProjectCosting: linkSalesTrackerRowToProjectId_ skipped: ' + eLink.message);
+    return false;
+  }
+}
+
+function buildSalesMoldsCatalogForProjects_(allProjects, userProfile, canSeeFull) {
+  if (typeof loadSalesProjectTrackerRowsReadOnly_ !== 'function') return [];
+  var caps = (typeof getSalesAndProjectRoleCapabilities === 'function')
+    ? getSalesAndProjectRoleCapabilities(userProfile)
+    : null;
+  if (!caps || !caps.canViewSalesTracker) return [];
+
+  var loaded = loadSalesProjectTrackerRowsReadOnly_();
+  var sptRows = (loaded && Array.isArray(loaded.rows)) ? loaded.rows : [];
+  if (!sptRows.length) return [];
+
+  var projById = {};
+  var projByMould = {};
+  (allProjects || []).forEach(function(p) {
+    if (!p || !p.projectId) return;
+    projById[String(p.projectId).trim()] = p;
+    var mk = normalizeProjectMouldKey_(p.mouldNumber);
+    if (mk) {
+      if (!projByMould[mk]) projByMould[mk] = [];
+      projByMould[mk].push(p);
+    }
+  });
+
+  var out = [];
+  for (var i = 0; i < sptRows.length; i++) {
+    var sr = sptRows[i];
+    if (!sr) continue;
+    var safeSr = (typeof sanitizeSalesTrackerRowForCapabilities_ === 'function')
+      ? sanitizeSalesTrackerRowForCapabilities_(sr, caps)
+      : sr;
+    var mouldNo = String(safeSr.mouldNumber || safeSr.toolNumber || '').trim();
+    if (!mouldNo) continue;
+
+    var matchedProj = (safeSr.linkedProjectId && projById[String(safeSr.linkedProjectId).trim()]) || null;
+    if (!matchedProj) {
+      var candList = projByMould[normalizeProjectMouldKey_(mouldNo)] || [];
+      for (var c = 0; c < candList.length; c++) {
+        if (!String(candList[c].sourcePoRef || '').trim()) {
+          matchedProj = candList[c];
+          break;
+        }
+      }
+      if (!matchedProj && candList.length > 0) matchedProj = candList[0];
+    }
+
+    var canAmt = Boolean(canSeeFull || (caps && caps.canViewFinancialAmounts !== false));
+    var mouldCostVal = canAmt ? (Math.round((Number(safeSr.mouldCost) || 0) * 100) / 100) : null;
+    out.push({
+      trackerId: String(safeSr.trackerId || '').trim(),
+      mouldNumber: mouldNo,
+      toolNumber: String(safeSr.toolNumber || mouldNo).trim(),
+      customerName: String(safeSr.customerName || '').trim(),
+      projectName: String(safeSr.projectName || '').trim(),
+      mouldCost: mouldCostVal,
+      currentStatus: String(safeSr.currentStatus || 'Active').trim() || 'Active',
+      mouldStatus: String(safeSr.mouldStatus || '').trim(),
+      trialStatus: String(safeSr.trialStatus || 'Pending').trim(),
+      eligibleStage: String(safeSr.eligibleStage || safeSr.operationalMilestone || '').trim(),
+      milestoneNote: String(safeSr.milestoneNote || '').trim(),
+      linkedProjectId: matchedProj ? matchedProj.projectId : String(safeSr.linkedProjectId || '').trim(),
+      existingProjectId: matchedProj ? matchedProj.projectId : '',
+      existingProjectName: matchedProj ? (matchedProj.projectName || '') : '',
+      existingCustomer: matchedProj ? (matchedProj.customer || '') : '',
+      existingSourcePoRef: matchedProj ? (matchedProj.sourcePoRef || '') : '',
+      existingStatus: matchedProj ? (matchedProj.status || 'Active') : '',
+      existingNotes: matchedProj ? (matchedProj.notes || '') : '',
+      hasExistingPo: Boolean(matchedProj && String(matchedProj.sourcePoRef || '').trim())
+    });
+  }
+
+  out.sort(function(a, b) {
+    var aRank = !a.existingProjectId ? 0 : (!a.hasExistingPo ? 1 : 2);
+    var bRank = !b.existingProjectId ? 0 : (!b.hasExistingPo ? 1 : 2);
+    if (aRank !== bRank) return aRank - bRank;
+    return String(a.mouldNumber || '').localeCompare(String(b.mouldNumber || ''), undefined, { numeric: true });
+  });
+  return out;
+}
+
 function attachSalesTrackerSummariesToProjects_(items, userProfile) {
   if (!items || !items.length) return;
   if (typeof loadSalesProjectTrackerRowsReadOnly_ !== 'function') return;
@@ -867,7 +1023,7 @@ function attachSalesTrackerSummariesToProjects_(items, userProfile) {
       ? sanitizeSalesTrackerRowForCapabilities_(sr, caps)
       : sr;
     if (safeSr.trackerId) byId[String(safeSr.trackerId).trim()] = safeSr;
-    var tk = String(safeSr.toolNumber || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    var tk = normalizeProjectMouldKey_(safeSr.mouldNumber || safeSr.toolNumber);
     if (tk && !byTool[tk]) byTool[tk] = safeSr;
   }
 
@@ -876,7 +1032,7 @@ function attachSalesTrackerSummariesToProjects_(items, userProfile) {
     if (!p) continue;
     var match = (p.linkedTrackerId && byId[String(p.linkedTrackerId).trim()]) || null;
     if (!match && p.mouldNumber) {
-      var mk = String(p.mouldNumber).trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      var mk = normalizeProjectMouldKey_(p.mouldNumber);
       if (mk && byTool[mk]) match = byTool[mk];
     }
     if (match) {
@@ -1206,13 +1362,37 @@ function getProjectsDashboardData(userProfile, filters) {
   }
 
   attachSalesTrackerSummariesToProjects_(sanitizedProjects, userProfile);
+  var salesMoldsCatalog = buildSalesMoldsCatalogForProjects_(allProjects, userProfile, canSeeFull);
+  var poSuggestions = [];
+  if (canSeeFull) {
+    try {
+      poSuggestions = buildPoSourceCatalog_().map(function(src) {
+        return {
+          poRef: src.poRef,
+          sourceSheet: src.sourceSheet,
+          customer: src.customer,
+          projectName: src.projectName,
+          mouldNumber: src.mouldNumber || '',
+          fullBudget: src.fullBudget,
+          poDate: src.poDate || '',
+          alreadyLinked: Boolean(src.alreadyLinked),
+          alreadyLinkedProjectId: src.alreadyLinkedProjectId || ''
+        };
+      });
+    } catch (ePoSug) {
+      Logger.log('ProjectCosting: PO suggestions lookup skipped: ' + ePoSug.message);
+      poSuggestions = [];
+    }
+  }
 
   return {
     ok: true,
     data: {
       summary: summary,
       projects: sanitizedProjects,
-      alerts: sanitizedAlerts
+      alerts: sanitizedAlerts,
+      salesMolds: salesMoldsCatalog,
+      poSuggestions: poSuggestions
     }
   };
 }
@@ -1296,6 +1476,17 @@ function saveProjectForUser(userProfile, payload, options) {
   if (status !== 'Closed') status = 'Active';
   var notes = String(payload.notes || '').trim();
 
+  var requestedProjectId = String(payload.projectId || '').trim();
+  var requestedTrackerId = String(payload.linkedTrackerId || '').trim();
+  var mouldNumberInput = String(payload.mouldNumber || '').trim();
+  var matchedSalesRow = findMatchingSalesTrackerRowForProject_(requestedTrackerId, mouldNumberInput);
+  if (matchedSalesRow && payload.lockBudgetToSalesMould === true) {
+    var bdMouldCost = parseMouldNum(matchedSalesRow.mouldCost);
+    if (isFinite(bdMouldCost) && bdMouldCost > 0) {
+      fullBudget = Math.round(bdMouldCost * 100) / 100;
+    }
+  }
+
   if (!projectName) return errorResponse('INVALID_INPUT', 'Project name is required.');
   if (!isFinite(fullBudget) || fullBudget <= 0) return errorResponse('INVALID_INPUT', 'Full project budget must be greater than zero.');
   var sourcePoRefInput = String(payload.sourcePoRef || '').trim();
@@ -1306,7 +1497,7 @@ function saveProjectForUser(userProfile, payload, options) {
     var projTxtErr = validateFreeTextFields_([
       [projectName, 'Project name', 200, false],
       [customer, 'Customer name', 200, false],
-      [payload.mouldNumber, 'Mould number', 60, false],
+      [mouldNumberInput, 'Mould number', 60, false],
       [sourcePoRefInput, 'Source PO reference', 200, false],
       [notes, 'Project notes', 1000, true]
     ]);
@@ -1314,7 +1505,6 @@ function saveProjectForUser(userProfile, payload, options) {
   }
 
   options = options || {};
-  var requestedProjectId = String(payload.projectId || '').trim();
   var expectedUpdatedAt = payload.expectedUpdatedAt ? String(payload.expectedUpdatedAt).trim() : '';
 
   return withProjectCostingLock_(function() {
@@ -1322,18 +1512,56 @@ function saveProjectForUser(userProfile, payload, options) {
     var projectId = requestedProjectId;
     var existingRec = null;
 
-    if (!projectId) {
-      if (sourcePoRefInput && !options.allowDuplicatePoRef) {
-        for (var d = 0; d < existing.length; d++) {
-          if (hasProjectSourcePoRefMatch_(existing[d].sourcePoRef, sourcePoRefInput)) {
-            return errorResponse(
-              'DUPLICATE_PROJECT',
-              'Project "' + existing[d].projectId + '" already exists for PO "' + sourcePoRefInput + '".'
-            );
+    // Option A: When auto-linking to an existing project for this BD mold, resolve existing projectId first
+    if (!projectId && payload.autoLinkExistingMouldProject === true) {
+      var targetTrackerId = matchedSalesRow ? String(matchedSalesRow.trackerId || '').trim() : requestedTrackerId;
+      var targetMouldNorm = normalizeProjectMouldKey_(mouldNumberInput || (matchedSalesRow && (matchedSalesRow.mouldNumber || matchedSalesRow.toolNumber)));
+      var matchedCandidate = null;
+      if (matchedSalesRow && matchedSalesRow.linkedProjectId) {
+        for (var ml = 0; ml < existing.length; ml++) {
+          if (String(existing[ml].projectId) === String(matchedSalesRow.linkedProjectId)) {
+            matchedCandidate = existing[ml];
+            break;
           }
         }
       }
+      if (!matchedCandidate && targetTrackerId) {
+        for (var tl = 0; tl < existing.length; tl++) {
+          if (String(existing[tl].linkedTrackerId || '').trim() === targetTrackerId) {
+            matchedCandidate = existing[tl];
+            break;
+          }
+        }
+      }
+      if (!matchedCandidate && targetMouldNorm) {
+        for (var k = 0; k < existing.length; k++) {
+          if (normalizeProjectMouldKey_(existing[k].mouldNumber) === targetMouldNorm) {
+            if (!String(existing[k].sourcePoRef || '').trim()) {
+              matchedCandidate = existing[k];
+              break;
+            }
+            if (!matchedCandidate) matchedCandidate = existing[k];
+          }
+        }
+      }
+      if (matchedCandidate) {
+        projectId = matchedCandidate.projectId;
+      }
+    }
 
+    if (sourcePoRefInput && !options.allowDuplicatePoRef) {
+      for (var d = 0; d < existing.length; d++) {
+        if (projectId && String(existing[d].projectId) === projectId) continue;
+        if (hasProjectSourcePoRefMatch_(existing[d].sourcePoRef, sourcePoRefInput)) {
+          return errorResponse(
+            'DUPLICATE_PROJECT',
+            'Project "' + existing[d].projectId + '" already exists for PO "' + sourcePoRefInput + '".'
+          );
+        }
+      }
+    }
+
+    if (!projectId) {
       var maxNum = 0;
       for (var i = 0; i < existing.length; i++) {
         var m = /^PRJ-(\d+)$/i.exec(existing[i].projectId);
@@ -1358,15 +1586,23 @@ function saveProjectForUser(userProfile, payload, options) {
     }
 
     var nowIso = new Date().toISOString();
+    var resolvedMouldNo = mouldNumberInput ||
+      (matchedSalesRow ? String(matchedSalesRow.mouldNumber || matchedSalesRow.toolNumber || '').trim() : '') ||
+      (existingRec ? (existingRec.mouldNumber || '') : '');
+    var resolvedTrackerId = requestedTrackerId ||
+      (matchedSalesRow ? String(matchedSalesRow.trackerId || '').trim() : '') ||
+      (existingRec ? (existingRec.linkedTrackerId || '') : '');
+
     var projObj = {
       projectId: projectId,
       projectName: projectName,
       customer: customer,
-      mouldNumber: payload.mouldNumber ? String(payload.mouldNumber).trim() : (existingRec ? (existingRec.mouldNumber || '') : ''),
+      mouldNumber: resolvedMouldNo,
+      linkedTrackerId: resolvedTrackerId,
       fullBudget: fullBudget,
       status: status,
       notes: notes,
-      sourcePoRef: payload.sourcePoRef ? String(payload.sourcePoRef).trim() : (existingRec ? (existingRec.sourcePoRef || '') : ''),
+      sourcePoRef: sourcePoRefInput || (existingRec ? (existingRec.sourcePoRef || '') : ''),
       sourceSheet: payload.sourceSheet ? String(payload.sourceSheet).trim() : (existingRec ? (existingRec.sourceSheet || '') : ''),
       createdBy: existingRec ? existingRec.createdBy : userProfile.email,
       createdAt: existingRec ? existingRec.createdAt : nowIso,
@@ -1384,14 +1620,21 @@ function saveProjectForUser(userProfile, payload, options) {
       saveDeletedProjectIdsStore(delIds.filter(function(id) { return id !== projectId; }));
     }
 
+    if (resolvedTrackerId || resolvedMouldNo) {
+      linkSalesTrackerRowToProjectId_(resolvedTrackerId, resolvedMouldNo, projectId);
+    }
+
     var allEntries = loadAllRawProjectEntries();
     var computed = computeInternalProjectRecord(projObj, allEntries);
     var alertRes = processNewlyCrossedProjectThresholds(computed, 'BUDGET_UPDATE', userProfile.email, options);
     var history = getProjectAlertHistory();
+    var summaryOut = sanitizeProjectSummaryForUser(computed, true, history);
+    attachSalesTrackerSummariesToProjects_([summaryOut], userProfile);
 
     return {
       ok: true,
-      data: sanitizeProjectSummaryForUser(computed, true, history),
+      data: summaryOut,
+      linkedExistingProject: Boolean(existingRec),
       newlyCrossedThresholds: alertRes.newlyCrossed,
       message: (existingRec ? 'Updated' : 'Created') + ' project ' + projectId + ' (' + projectName + ').'
     };
@@ -1642,6 +1885,7 @@ function buildPoSourceCatalog_() {
             suggestedProjectId: String(rowObj.Project_ID || '').trim(),
             projectName: String(rowObj.Project_Name || rowObj.Product || ('Project ' + poRef)).trim(),
             customer: String(rowObj.Customer || rowObj.Customer_ID || 'Unassigned').trim(),
+            mouldNumber: String(rowObj.Mould_Number || rowObj.Mould_No || rowObj.Tool_Number || '').trim(),
             fullBudget: Math.round(amt * 100) / 100,
             poDate: formatMouldDate(rowObj.PO_Date || rowObj.Order_Date),
             status: String(rowObj.Status || rowObj.Order_Status || 'Active').trim(),
@@ -1914,17 +2158,22 @@ function syncSalesTrackerMoldsToProjectCosting_(salesRows, actorEmail) {
 
       if (matched) {
         linkedProjectMap[sRow.trackerId] = matched.projectId;
-        var isSalesOriginated = (String(matched.sourceSheet || '') === 'SMCR_6_Sales Project Tracker' || !String(matched.sourcePoRef || '').trim());
+        var hasAttachedPo = Boolean(String(matched.sourcePoRef || '').trim());
+        var isSalesOriginated = (String(matched.sourceSheet || '') === 'SMCR_6_Sales Project Tracker' || !hasAttachedPo);
+        var nextProjName = hasAttachedPo ? (matched.projectName || projName) : projName;
+        var nextCustName = hasAttachedPo ? (matched.customer || custName) : custName;
         if (isSalesOriginated &&
             (Math.abs(parseMouldNum(matched.fullBudget) - fullBudget) > 0.01 ||
-             String(matched.customer || '') !== custName ||
-             String(matched.projectName || '') !== projName ||
-             String(matched.status || 'Active') !== nextStatus)) {
+             String(matched.customer || '') !== nextCustName ||
+             String(matched.projectName || '') !== nextProjName ||
+             String(matched.status || 'Active') !== nextStatus ||
+             !matched.linkedTrackerId)) {
           var updObj = {
             projectId: matched.projectId,
-            projectName: projName,
-            customer: custName,
+            projectName: nextProjName,
+            customer: nextCustName,
             mouldNumber: mouldNo,
+            linkedTrackerId: matched.linkedTrackerId || sRow.trackerId,
             fullBudget: fullBudget,
             status: nextStatus,
             notes: matched.notes || ('Initial budget auto-created from Sales Project Tracker (' + sRow.trackerId + ') without PO'),
@@ -1956,6 +2205,7 @@ function syncSalesTrackerMoldsToProjectCosting_(salesRows, actorEmail) {
         projectName: projName,
         customer: custName,
         mouldNumber: mouldNo,
+        linkedTrackerId: sRow.trackerId,
         fullBudget: fullBudget,
         status: nextStatus,
         notes: 'Initial budget auto-created from Sales Project Tracker (' + sRow.trackerId + ') without PO',
