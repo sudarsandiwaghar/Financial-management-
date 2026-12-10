@@ -1667,6 +1667,8 @@ function extractBomItemsFromSheetSafe_(sheet, items, seenKeys, stats) {
   var idxPage = col('Source Page');
   var idxRev = col('Revision / Date');
   var idxOcrText = col('Original OCR Text');
+  var idxUnitRate = col('Finance Unit Rate');
+  if (idxUnitRate === -1) idxUnitRate = col('Unit Rate');
   var idxExtCost = col('Extended Cost');
   var idxAppStatus = col('Approval Status');
   var idxOcrStatus = col('OCR Review Status');
@@ -1685,7 +1687,11 @@ function extractBomItemsFromSheetSafe_(sheet, items, seenKeys, stats) {
     if (projVal === 'OCR_HEADER_UNVERIFIED' || partVal === 'OCR_PART_UNVERIFIED') continue;
     seenKeys[key] = true;
     var desc = idxDesc >= 0 ? purchaseTrim_(row[idxDesc]) : '';
+    var unitRate = idxUnitRate >= 0 ? parseMouldNum(row[idxUnitRate]) : 0;
     var extCost = idxExtCost >= 0 ? parseMouldNum(row[idxExtCost]) : 0;
+    if (!(extCost > 0) && unitRate > 0 && qtyNum > 0) {
+      extCost = unitRate * qtyNum;
+    }
     var appStatus = idxAppStatus >= 0 ? purchaseTrim_(row[idxAppStatus]) : '';
     var ocrStatus = idxOcrStatus >= 0 ? purchaseTrim_(row[idxOcrStatus]) : '';
     if (appStatus === 'Approved' && extCost > 0) stats.approvedEst += extCost;
@@ -1722,6 +1728,7 @@ function extractBomItemsFromSheetSafe_(sheet, items, seenKeys, stats) {
       uploadedBy: idxUploadedBy >= 0 ? purchaseTrim_(row[idxUploadedBy]) : '',
       ocrStatus: ocrStatus,
       isValidatedForPo: isValidatedForPo,
+      unitRate: unitRate > 0 ? purchaseRound2_(unitRate) : 0,
       extendedCost: purchaseRound2_(extCost),
       approvalStatus: appStatus
     });
@@ -2302,6 +2309,26 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         bi.poRemainingQty = Math.max(0, purchaseRound2_((Number(bi.quantity) || 0) - (bi.poAllocatedQty || 0)));
         bi.linkedPoNumbers = alloc ? alloc.poNumbers.slice() : [];
       });
+      var poPriceByBomKey = {};
+      (poOrdersForBom || []).forEach(function(po) {
+        if (!po || po.status === 'REJECTED' || po.status === 'CANCELLED') return;
+        (po.lines || []).forEach(function(ln) {
+          var bk = purchaseTrim_(ln && ln.bomStableKey);
+          if (bk && Number(ln.unitPrice) > 0) {
+            poPriceByBomKey[bk] = purchaseRound2_(Number(ln.unitPrice));
+          }
+        });
+      });
+      (bomInfo.items || []).forEach(function(bi) {
+        if (!bi || !bi.stableKey) return;
+        if (poPriceByBomKey[bi.stableKey] > 0) {
+          bi.poLatestUnitPrice = poPriceByBomKey[bi.stableKey];
+          if (!(Number(bi.unitRate) > 0)) bi.unitRate = bi.poLatestUnitPrice;
+          if (!(Number(bi.extendedCost) > 0) && Number(bi.quantity) > 0) {
+            bi.extendedCost = purchaseRound2_(bi.poLatestUnitPrice * Number(bi.quantity));
+          }
+        }
+      });
     } catch (eBomAlloc) {}
   }
 
@@ -2339,7 +2366,7 @@ function validateExplicitRecordLinks_(payload, catalogs, opts) {
     }
   }
   if (mouldNo && !opts.allowCustomMouldNo) {
-    var mouldTokens = mouldNo.split(',').map(function(s) { return purchaseTrim_(s); }).filter(Boolean);
+    var mouldTokens = mouldNo.split(/[,/]+/).map(function(s) { return purchaseTrim_(s); }).filter(Boolean);
     var mouldNormSet = {};
     catalogs.moulds.forEach(function(m) {
       if (m && m.mouldNo) mouldNormSet[String(m.mouldNo).trim().toLowerCase()] = true;
@@ -2976,6 +3003,7 @@ function getPurchaseBillsWorkspaceData(userProfile, syncOpts) {
                 section: bi.section || '',
                 itemNo: bi.itemNo || '',
                 description: bi.description || '',
+                finishedSize: bi.finishedSize || '',
                 quantity: bi.quantity || 0,
                 uom: bi.uom || "No's",
                 material: bi.material || '',
@@ -2998,6 +3026,204 @@ function getPurchaseBillsWorkspaceData(userProfile, syncOpts) {
       financialGovernanceNote: govNote
     }
   };
+}
+
+function getPurchaseBillAutoFillAmountsForUser(userProfile, payload) {
+  var authErr = enforcePurchaseBillsDeskAccess_(userProfile);
+  if (authErr) return authErr;
+
+  var isFinanceApprover = canAccessPurchaseFinance_(userProfile);
+  var isPlantHead = canApprovePurchaseBillPlantHead_(userProfile);
+  var isDirector = canApprovePurchaseBillDirector_(userProfile);
+  var isStageReviewer = isFinanceApprover || isPlantHead || isDirector;
+  var deskDept = isStageReviewer ? '' : getPurchaseDeskDepartmentScope_(userProfile);
+  if (!isStageReviewer && !deskDept) {
+    return errorResponse('FORBIDDEN', 'Purchase Desk account requires an assigned department scope.');
+  }
+
+  payload = payload || {};
+  var rawBills = loadAllPurchaseBills_();
+  var rawPrs = loadAllPurchaseRequests_();
+  var catalogs = loadPurchaseReferenceCatalogs_(rawBills, rawPrs);
+
+  var reqSource = purchaseTrim_(payload.source).toUpperCase();
+  var reqPoId = purchaseTrim_(payload.poId);
+  var reqPoRef = purchaseTrim_(payload.poRef);
+  var reqPrId = purchaseTrim_(payload.prId);
+  var reqEditBillId = purchaseTrim_(payload.billId);
+  var reqMouldNo = purchaseTrim_(payload.mouldNo);
+  var reqBomKey = purchaseTrim_(payload.bomStableKey);
+
+  if (reqSource === 'BOM' || (!reqPoId && !reqPoRef && !reqPrId && (payload.mouldNo !== undefined || reqBomKey))) {
+    var reqMouldTokens = reqMouldNo.split(/[,/]+/).map(function(s) { return s.trim().toLowerCase(); }).filter(Boolean);
+    var reqMouldSet = {};
+    reqMouldTokens.forEach(function(t) { reqMouldSet[t] = true; });
+    var allBom = Array.isArray(catalogs.bomItems) ? catalogs.bomItems : [];
+    var matchedBom = allBom.filter(function(bi) {
+      if (!bi) return false;
+      if (reqBomKey && bi.stableKey === reqBomKey) return true;
+      if (reqMouldTokens.length > 0) {
+        var bm = purchaseTrim_(bi.mouldNo || bi.jobNumber).toLowerCase();
+        return Boolean(bm && reqMouldSet[bm]);
+      }
+      return true;
+    });
+    var mappedBom = matchedBom.slice(0, 250).map(function(bi) {
+      var q = Number(bi.quantity) || 0;
+      var ext = Number(bi.extendedCost) || 0;
+      var ur = Number(bi.unitRate) || 0;
+      if (!(ur > 0) && ext > 0 && q > 0) ur = purchaseRound2_(ext / q);
+      if (!(ur > 0) && Number(bi.poLatestUnitPrice) > 0) ur = purchaseRound2_(Number(bi.poLatestUnitPrice));
+      if (!(ext > 0) && ur > 0 && q > 0) ext = purchaseRound2_(ur * q);
+      return {
+        stableKey: bi.stableKey,
+        projectName: bi.projectName || '',
+        partNumber: bi.partNumber || '',
+        jobNumber: bi.jobNumber || '',
+        mouldNo: bi.mouldNo || bi.jobNumber || '',
+        section: bi.section || '',
+        itemNo: bi.itemNo || '',
+        description: bi.description || '',
+        finishedSize: bi.finishedSize || '',
+        material: bi.material || '',
+        uom: bi.uom || "No's",
+        quantity: q,
+        poAllocatedQty: Number(bi.poAllocatedQty) || 0,
+        poRemainingQty: bi.poRemainingQty !== undefined ? Number(bi.poRemainingQty) : q,
+        linkedPoNumbers: Array.isArray(bi.linkedPoNumbers) ? bi.linkedPoNumbers : [],
+        unitRate: ur,
+        extendedCost: ext,
+        poLatestUnitPrice: Number(bi.poLatestUnitPrice) || 0,
+        approvalStatus: bi.approvalStatus || ''
+      };
+    });
+    return {
+      ok: true,
+      data: {
+        source: 'BOM',
+        mouldNo: reqMouldNo,
+        items: mappedBom
+      }
+    };
+  }
+
+  if (reqPoId || reqPoRef) {
+    var po = (reqPoId && catalogs.poById && catalogs.poById[reqPoId]) || null;
+    if (!po && reqPoRef) {
+      var poNorm = normalizePurchaseMatchKey_(reqPoRef);
+      po = (catalogs.poMap && catalogs.poMap[poNorm]) || null;
+    }
+    if (!po) {
+      return errorResponse('PO_NOT_FOUND', 'Purchase Order was not found.');
+    }
+
+    var activeBillsExclEdit = rawBills.filter(function(b) {
+      return b && b.billId !== reqEditBillId && isBillActiveForTotals_(b) &&
+        ((po.poId && b.poId === po.poId) || normalizePurchaseMatchKey_(b.poRef) === normalizePurchaseMatchKey_(po.poRef));
+    });
+
+    var isBaseCompare = po.sourceType === 'KTPL_PO' || po.sourceType === 'SCPS_3' || po.sourceType === 'PR_PO';
+    var billedToDate = reqEditBillId
+      ? purchaseRound2_(activeBillsExclEdit.reduce(function(acc, b) {
+          return acc + (isBaseCompare ? (Number(b.baseAmount) || 0) : (Number(b.totalAmount) || 0));
+        }, 0))
+      : purchaseRound2_(Number(po.billedToDate) || 0);
+    var poApprovedAmount = purchaseRound2_(Number(po.poAmount) || 0);
+    var remainingPoBalance = purchaseRound2_(Math.max(0, poApprovedAmount - billedToDate));
+
+    var lineStats = {};
+    if (reqEditBillId && po.sourceType === 'KTPL_PO' && typeof getPoLineBilledStatsMap_ === 'function') {
+      lineStats = getPoLineBilledStatsMap_(po, activeBillsExclEdit);
+    }
+
+    var outLines = (Array.isArray(po.lines) ? po.lines : []).map(function(l) {
+      var poQty = Number(l.poQty) || 0;
+      var unitPrice = purchaseRound2_(Number(l.unitPrice) || 0);
+      var lineAmount = purchaseRound2_(Number(l.lineAmount) || (poQty * unitPrice));
+      var st = reqEditBillId && lineStats[l.poLineId] ? lineStats[l.poLineId] : null;
+      var lBilledQty = st ? Number(st.billedQty) || 0 : (Number(l.billedQty) || 0);
+      var lBilledAmt = st ? Number(st.billedAmount) || 0 : (Number(l.billedAmount) || 0);
+      var lRemQty = Math.max(0, purchaseRound2_(poQty - lBilledQty));
+      var lRemAmt = Math.max(0, purchaseRound2_(lineAmount - lBilledAmt));
+      return {
+        poLineId: l.poLineId || '',
+        mouldNo: l.mouldNo || '',
+        bomStableKey: l.bomStableKey || '',
+        description: l.description || '',
+        uom: l.uom || '',
+        poQty: poQty,
+        unitPrice: unitPrice,
+        lineAmount: lineAmount,
+        billedQty: lBilledQty,
+        remainingQty: lRemQty,
+        billedAmount: lBilledAmt,
+        remainingAmount: lRemAmt
+      };
+    });
+
+    var lineRemSum = purchaseRound2_(outLines.reduce(function(acc, l) {
+      return acc + (l.remainingQty > 0 && l.unitPrice > 0 ? purchaseRound2_(l.remainingQty * l.unitPrice) : 0);
+    }, 0));
+    var suggestedBaseAmount = remainingPoBalance > 0
+      ? remainingPoBalance
+      : (lineRemSum > 0 ? lineRemSum : (billedToDate > 0 ? 0 : poApprovedAmount));
+
+    return {
+      ok: true,
+      data: {
+        source: 'PO',
+        poId: po.poId || '',
+        poRef: po.poRef || '',
+        mouldNo: po.mouldNo || '',
+        projectId: po.projectId || '',
+        projectName: po.projectName || '',
+        customerName: po.customerName || '',
+        updatedAt: po.updatedAt || '',
+        currency: po.currency || 'INR',
+        poApprovedAmount: poApprovedAmount,
+        billedToDate: billedToDate,
+        remainingPoBalance: remainingPoBalance,
+        suggestedBaseAmount: suggestedBaseAmount,
+        lines: outLines
+      }
+    };
+  }
+
+  if (reqPrId) {
+    var matchedPr = null;
+    for (var pri = 0; pri < rawPrs.length; pri++) {
+      if (rawPrs[pri] && rawPrs[pri].prId === reqPrId) {
+        matchedPr = rawPrs[pri];
+        break;
+      }
+    }
+    if (!matchedPr) {
+      return errorResponse('NOT_FOUND', 'Purchase Request "' + reqPrId + '" was not found.');
+    }
+    if (!isStageReviewer && matchedPr.department !== deskDept) {
+      return errorResponse('FORBIDDEN', 'Purchase Desk users can only auto-fill PRs for their own department.');
+    }
+    var prSug = Number(matchedPr.estimatedTotal) || 0;
+    if (!(prSug > 0) && Array.isArray(matchedPr.items)) {
+      prSug = matchedPr.items.reduce(function(acc, it) {
+        return acc + ((Number(it && it.quantity) || 0) * (Number(it && it.estimatedUnitPrice) || 0));
+      }, 0);
+    }
+    if (!(prSug > 0)) {
+      prSug = (Number(matchedPr.quantity) || 0) * (Number(matchedPr.estimatedUnitPrice) || 0);
+    }
+    return {
+      ok: true,
+      data: {
+        source: 'PR',
+        prId: matchedPr.prId,
+        currency: matchedPr.currency || 'INR',
+        suggestedBaseAmount: purchaseRound2_(Math.max(0, prSug))
+      }
+    };
+  }
+
+  return errorResponse('INVALID_INPUT', 'Provide poId, poRef, prId, or mouldNo/BOM key to auto-fill amounts.');
 }
 
 function sanitizePrForDepartmentUser_(pr, auditLog) {

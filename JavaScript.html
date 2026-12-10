@@ -13961,10 +13961,14 @@ function openPurchaseBillFormModal(billId, prefill) {
   }
   var defMouldNo = existing ? existing.mouldNo : (pre.mouldNo || '');
   var defBomKey = existing ? existing.bomStableKey : (pre.bomStableKey || '');
-  if (!defMouldNo && defBomKey && Array.isArray(cats.bomItems)) {
+  var defBomItemMatch = null;
+  if (defBomKey && Array.isArray(cats.bomItems)) {
     for (var bmk = 0; bmk < cats.bomItems.length; bmk++) {
       if (cats.bomItems[bmk] && cats.bomItems[bmk].stableKey === defBomKey) {
-        defMouldNo = String(cats.bomItems[bmk].mouldNo || cats.bomItems[bmk].jobNumber || '').trim();
+        defBomItemMatch = cats.bomItems[bmk];
+        if (!defMouldNo) {
+          defMouldNo = String(cats.bomItems[bmk].mouldNo || cats.bomItems[bmk].jobNumber || '').trim();
+        }
         break;
       }
     }
@@ -13989,6 +13993,11 @@ function openPurchaseBillFormModal(billId, prefill) {
     : (pre.dueDate || '');
 
   var defBase = existing ? existing.baseAmount : (pre.baseAmount || '');
+  var defAutoBaseSource = '';
+  if (!existing && !(Number(defBase) > 0) && defBomItemMatch && Number(defBomItemMatch.extendedCost) > 0) {
+    defBase = Math.round(Number(defBomItemMatch.extendedCost) * 100) / 100;
+    defAutoBaseSource = 'From BOM item ' + (defBomItemMatch.itemNo || defBomKey);
+  }
   var defTax = existing ? existing.taxAmount : (pre.taxAmount !== undefined ? pre.taxAmount : 0);
   var defCur = existing ? existing.currency : (pre.currency || policy.defaultCurrency || 'INR');
   var defPaidAmt = existing ? (Number(existing.paidAmount) || 0) : 0;
@@ -14012,6 +14021,7 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '</div>';
   html += '<div id="pb-form-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
   html += '<form id="pb-create-edit-form" ' + ktplDataEventAttrs('submit', 'submit-pb-form', billId || '') + '>';
+  html += '  <input id="pbf-edit-billid" type="hidden" value="' + escapeHtml(billId || '') + '">';
   html += '  <input id="pbf-paid-readonly" type="hidden" value="' + defPaidAmt + '">';
   html += '  <input id="pbf-updated-at" type="hidden" value="' + escapeHtml(existing ? (existing.updatedAt || '') : '') + '">';
   html += '  <input id="pbf-poid" type="hidden" value="' + escapeHtml(defPoId) + '">';
@@ -14131,6 +14141,7 @@ function openPurchaseBillFormModal(billId, prefill) {
   var canApproveVarianceUi = Boolean(existing && (pbPerms.canVerifyFinanceBills || pbPerms.canApprovePlantHeadBills || pbPerms.canApproveDirectorBills));
   html += '        <div style="margin-top:10px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;"><label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-size:11.5px;' + (canApproveVarianceUi ? '' : 'color:var(--slate);cursor:not-allowed;') + '" title="' + escapeHtml(canApproveVarianceUi ? 'Approve over-PO variance with reason' : 'Only Finance or Executive approvers can approve over-PO variances after bill submission') + '"><input id="pbf-var-ok" type="checkbox"' + (existing && existing.varianceApproved ? ' checked' : '') + (canApproveVarianceUi ? '' : ' disabled') + '> <span>Approve over-PO variance' + (canApproveVarianceUi ? '' : ' <span style="font-size:10.5px;">(Finance/Exec only, post-submit)</span>') + '</span></label><input id="pbf-var-reason" class="form-control" style="flex:1;min-width:240px;" value="' + escapeHtml(existing ? existing.varianceReason : '') + '" placeholder="' + (canApproveVarianceUi ? 'Variance reason (required if exceeding PO)' : 'Optional note if exceeding PO (Finance/Exec approves after submit)') + '"></div>';
   html += '        <div id="pbf-po-meta-banner" style="margin-top:8px;"></div>';
+  html += '        <div id="pbf-po-lines-box" style="margin-top:8px;"></div>';
   html += '      </div>';
   html += '      <div id="pbf-nonpo-section" style="display:none;">';
   html += '        <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:8px;">';
@@ -14152,6 +14163,7 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '        <div class="form-group" style="margin-bottom:0;"><label for="pbf-prjname">Mould / Project Name</label><input id="pbf-prjname" class="form-control" value="' + escapeHtml(defProjName) + '" placeholder="Auto-filled from Mould No. or PO" readonly style="background:var(--surface-muted);color:var(--navy);"></div>';
   html += '      </div>';
   html += '      <div id="pbf-mould-link-hint" style="font-size:11px;color:var(--slate);margin-top:5px;"></div>';
+  html += '      <div id="pbf-bom-items-box" style="margin-top:8px;"></div>';
   html += '    </div>';
 
   // 10. Bill Dates (Purchase Date & Finance Date + Due Date)
@@ -14173,6 +14185,7 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '        <div><label style="display:block;font-size:10.5px;color:var(--slate);">Curr</label><select id="pbf-cur" class="form-control" ' + ktplDataEventAttrs('change', 'pbf-preview') + '>' + ['INR','USD','EUR','GBP','JPY','CHF'].map(function(cu) { return '<option value="' + cu + '"' + (defCur === cu ? ' selected' : '') + '>' + cu + '</option>'; }).join('') + '</select></div>';
   html += '      </div>';
   html += '      <div id="pbf-total-preview" style="font-size:11px;color:var(--navy);font-weight:700;margin-top:5px;">Total: ₹0 · Bal Due: ₹0</div>';
+  html += '      <div id="pbf-amount-source-note" style="font-size:10.5px;color:var(--slate);margin-top:2px;"></div>';
   html += '    </div>';
 
   // 12. Approval / Payment
@@ -14219,17 +14232,45 @@ function openPurchaseBillFormModal(billId, prefill) {
 
   openMouldModalShell(html, '940px');
   if (existing) {
+    var baseInitEl = document.getElementById('pbf-base');
+    if (baseInitEl && Number(baseInitEl.value) > 0) baseInitEl._manualBaseEdited = true;
     var taxInitEl = document.getElementById('pbf-tax');
     if (taxInitEl) taxInitEl._manualTax = true;
     var credTermInitEl = document.getElementById('pbf-creditterm');
     if (credTermInitEl && String(credTermInitEl.value || '').trim()) credTermInitEl._manualCreditTerm = true;
+  } else if (defAutoBaseSource) {
+    var bomBaseInitEl = document.getElementById('pbf-base');
+    if (bomBaseInitEl) {
+      bomBaseInitEl._autoSourceType = 'BOM';
+      bomBaseInitEl._autoSourceLabel = defAutoBaseSource;
+    }
   }
   initPbPoPicker();
+  initPbBomPicker_(defBomKey, defMouldNo);
   togglePurchaseBillModeFields();
   var initPoMatch = findExactPbPoEntry_(defPoId || defPoRef);
   refreshPbPoSelectionPanel_(initPoMatch);
+  renderPbPoLineItemsBox_(initPoMatch, existing && Array.isArray(existing.lines) ? existing.lines : null);
+  if (!existing && !(Number(defBase) > 0)) {
+    if (initPoMatch) {
+      syncPbPoLinesAndAmountsSilent_(initPoMatch);
+    } else if (defPrId) {
+      syncPrLinkSelect(defPrId);
+    }
+  } else if (existing && initPoMatch && initPoMatch.isAmountRedactedForDesk && !initPoMatch._autoFillPoAmt) {
+    requestPbAutoFillAmountsFromServer_({
+      poId: initPoMatch.poId || '',
+      poRef: initPoMatch.poRef || '',
+      prId: initPoMatch.prId || '',
+      billId: billId || ''
+    }, initPoMatch, { skipBaseFill: true, existingBillLines: existing && Array.isArray(existing.lines) ? existing.lines : null });
+  }
   if (typeof updatePbMouldLinkHint_ === 'function') {
     updatePbMouldLinkHint_();
+  }
+  renderPbBomItemsBox_();
+  if (defMouldNo || defBomKey) {
+    requestPbBomItemsFromServer_(defMouldNo, defBomKey);
   }
   updatePurchaseBillFormPreviews();
 }
@@ -14495,9 +14536,12 @@ function refreshPbPoSelectionPanel_(item) {
   var mh = '<div style="padding:10px 12px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;font-size:11.5px;">';
   mh += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">';
   mh += '  <div><strong style="color:var(--navy);">Linked PO: <code>' + escapeHtml(item.poRef) + '</code></strong> <span class="bom-status-pill ' + (typeof getPoStatusBadgeClass === 'function' ? getPoStatusBadgeClass(item.status) : 'bom-pill-verified') + '" style="font-size:10px;">' + escapeHtml(item.status || 'ISSUED') + '</span> · <span>' + escapeHtml(item.supplierName || item.supplier || '') + '</span>' + (item.supplierGstin ? (' (<code>' + escapeHtml(item.supplierGstin) + '</code>)') : '') + '</div>';
-  if (!item.isAmountRedactedForDesk) {
-    var remVal = item.remainingPoBalance !== undefined ? item.remainingPoBalance : item.poAmount;
-    mh += '  <div style="font-weight:700;color:var(--navy);">PO Amt: ' + formatInr(item.poAmount || 0) + ' · Remaining: ' + formatInr(remVal || 0) + '</div>';
+  if (!item.isAmountRedactedForDesk || Number(item._autoFillPoAmt) > 0) {
+    var effBannerPoAmt = (item._autoFillPoAmt !== undefined && Number(item._autoFillPoAmt) > 0) ? Number(item._autoFillPoAmt) : (Number(item.poAmount) || 0);
+    var remVal = (item._autoFillRemPo !== undefined && item._autoFillRemPo !== null)
+      ? Number(item._autoFillRemPo)
+      : (item.remainingPoBalance !== undefined ? Number(item.remainingPoBalance) : effBannerPoAmt);
+    mh += '  <div style="font-weight:700;color:var(--navy);">PO Amt: ' + formatPbAmountByCur_(effBannerPoAmt, item.currency || 'INR') + ' · Remaining: ' + formatPbAmountByCur_(remVal || 0, item.currency || 'INR') + '</div>';
   }
   mh += '</div>';
   mh += '<div style="color:var(--slate);display:flex;gap:12px;flex-wrap:wrap;">';
@@ -14525,9 +14569,23 @@ function tryApplyPbPoExactMatch_(closeOnMatch) {
   }
   var poIdEl = document.getElementById('pbf-poid');
   var poUpdEl = document.getElementById('pbf-poupdatedat');
+  var poAmtEl = document.getElementById('pbf-poamt');
+  var baseEl = document.getElementById('pbf-base');
   if (poIdEl) poIdEl.value = '';
   if (poUpdEl) poUpdEl.value = '';
+  if (poAmtEl) poAmtEl.value = '';
+  if (baseEl && baseEl._autoSourceType === 'PO') {
+    baseEl.value = '';
+    baseEl._autoSourceType = '';
+    baseEl._autoSourceLabel = '';
+    baseEl._autoPoAmt = null;
+    baseEl._autoPoRem = null;
+    baseEl._autoLinesBase = null;
+    var prFallbackVal = (document.getElementById('pbf-prid') || {}).value || '';
+    if (prFallbackVal) syncPrLinkSelect(prFallbackVal);
+  }
   refreshPbPoSelectionPanel_(null);
+  renderPbPoLineItemsBox_(null);
   updatePurchaseBillFormPreviews();
   return false;
 }
@@ -14538,24 +14596,380 @@ function onPbPoSearchInput() {
   tryApplyPbPoExactMatch_(false);
 }
 
+function getPbPoEffectiveLines_(item) {
+  if (!item) return [];
+  if (Array.isArray(item._autoFillLines) && item._autoFillLines.length > 0) return item._autoFillLines;
+  return Array.isArray(item.lines) ? item.lines : [];
+}
+
 function renderPbPoLineItemsBoxByRef(poRef, existingBillLines) {
+  var item = findExactPbPoEntry_(poRef);
+  renderPbPoLineItemsBox_(item, existingBillLines);
+}
+
+function renderPbPoLineItemsBox_(item, existingBillLines) {
   var box = document.getElementById('pbf-po-lines-box');
-  if (box) box.innerHTML = '';
+  if (!box) return;
+  var modeEl = document.getElementById('pbf-mode');
+  if (modeEl && modeEl.value !== 'PO_BACKED') {
+    box.innerHTML = '';
+    return;
+  }
+  if (!item) {
+    box.innerHTML = '';
+    return;
+  }
+  if (item.isAmountRedactedForDesk && !Array.isArray(item._autoFillLines)) {
+    box.innerHTML = '<div style="padding:8px 10px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;font-size:11.5px;color:var(--slate);">Loading PO line items &amp; &#8377; rates…</div>';
+    return;
+  }
+  var lines = getPbPoEffectiveLines_(item);
+  if (lines.length === 0) {
+    box.innerHTML = '';
+    return;
+  }
+
+  var existingByLineId = {};
+  if (Array.isArray(existingBillLines)) {
+    existingBillLines.forEach(function(el) {
+      if (el && el.poLineId) existingByLineId[el.poLineId] = el;
+    });
+  }
+  var hasExistingLines = Array.isArray(existingBillLines) && existingBillLines.length > 0;
+  var cur = item.currency || 'INR';
+
+  var h = '<div style="border:1px solid var(--line);border-radius:8px;background:#fff;overflow:hidden;">';
+  h += '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 10px;background:#f8fafc;border-bottom:1px solid var(--line);">';
+  h += '    <strong style="font-size:11.5px;color:var(--navy);">PO Line-Item Selection (' + lines.length + ')</strong>';
+  h += '    <div style="display:flex;gap:6px;">';
+  h += '      <button type="button" class="button button-secondary button-sm" style="padding:2px 8px;font-size:10.5px;" ' + ktplDataActionAttrs('pbf-polines-all') + '>Select All Remaining</button>';
+  h += '      <button type="button" class="button button-secondary button-sm" style="padding:2px 8px;font-size:10.5px;" ' + ktplDataActionAttrs('pbf-polines-clear') + '>Clear</button>';
+  h += '    </div>';
+  h += '  </div>';
+  h += '  <div class="util-table-wrap" style="max-height:190px;overflow:auto;">';
+  h += '    <table class="util-table" style="font-size:11.5px;margin:0;"><thead><tr>';
+  h += '      <th style="width:32px;text-align:center;">Pick</th>';
+  h += '      <th>PO Line Item</th>';
+  h += '      <th style="text-align:right;">PO / Rem</th>';
+  h += '      <th style="width:92px;text-align:right;">Bill Qty</th>';
+  h += '      <th style="text-align:right;">Rate</th>';
+  h += '      <th style="text-align:right;">Line Amt</th>';
+  h += '    </tr></thead><tbody>';
+
+  for (var i = 0; i < lines.length; i++) {
+    var l = lines[i] || {};
+    var remQty = Number(l.remainingQty !== undefined ? l.remainingQty : l.poQty) || 0;
+    var poQty = Number(l.poQty) || 0;
+    var rate = Number(l.unitPrice) || 0;
+    var matchedEx = l.poLineId ? existingByLineId[l.poLineId] : null;
+    var isChecked = hasExistingLines ? Boolean(matchedEx) : (remQty > 0);
+    var defQty = matchedEx ? (Number(matchedEx.billedQty) || 0) : (remQty > 0 ? remQty : 0);
+    var lineAmt = isChecked ? Math.round(defQty * rate * 100) / 100 : 0;
+
+    h += '<tr>';
+    h += '  <td style="text-align:center;"><input type="checkbox" class="pbf-poline-chk" data-line-idx="' + i + '"' + (isChecked ? ' checked' : '') + ' ' + ktplDataEventAttrs('change', 'pbf-poline-calc') + '></td>';
+    h += '  <td><div style="font-weight:600;color:var(--navy);">' + escapeHtml(l.description || 'PO Item') + '</div>';
+    var subMeta = [];
+    if (l.mouldNo) subMeta.push('Mould ' + l.mouldNo);
+    if (l.bomStableKey) subMeta.push('BOM ' + l.bomStableKey);
+    if (subMeta.length) h += '<div style="font-size:10px;color:var(--slate);">' + escapeHtml(subMeta.join(' · ')) + '</div>';
+    h += '  </td>';
+    h += '  <td style="text-align:right;white-space:nowrap;">' + escapeHtml(String(poQty)) + ' / <strong>' + escapeHtml(String(remQty)) + '</strong> ' + escapeHtml(l.uom || '') + '</td>';
+    h += '  <td style="text-align:right;"><input type="number" step="0.01" min="0" class="form-control pbf-poline-qty" data-line-idx="' + i + '" value="' + escapeHtml(String(defQty)) + '" style="padding:3px 6px;font-size:11.5px;text-align:right;width:82px;margin-left:auto;" ' + ktplDataEventAttrs('input', 'pbf-poline-calc') + ' ' + ktplDataEventAttrs('change', 'pbf-poline-calc') + '></td>';
+    h += '  <td style="text-align:right;white-space:nowrap;">' + escapeHtml(formatPbAmountByCur_(rate, cur)) + '</td>';
+    h += '  <td id="pbf-poline-amt-' + i + '" style="text-align:right;font-weight:700;white-space:nowrap;">' + escapeHtml(formatPbAmountByCur_(lineAmt, cur)) + '</td>';
+    h += '</tr>';
+  }
+  h += '    </tbody></table>';
+  h += '  </div>';
+  h += '  <div id="pbf-polines-summary" style="padding:6px 10px;background:#f0fdf4;border-top:1px solid var(--line);font-size:11.5px;color:var(--navy);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;"></div>';
+  h += '</div>';
+  box.innerHTML = h;
+  updatePbPoLinesSummaryOnly_(item);
+}
+
+function updatePbPoLinesSummaryOnly_(item) {
+  var sumEl = document.getElementById('pbf-polines-summary');
+  if (!sumEl || !item) return;
+  var lines = getPbPoEffectiveLines_(item);
+  var chks = document.querySelectorAll('#pbf-po-lines-box .pbf-poline-chk');
+  var qtyEls = document.querySelectorAll('#pbf-po-lines-box .pbf-poline-qty');
+  var cur = item.currency || 'INR';
+  var cnt = 0;
+  var total = 0;
+  for (var i = 0; i < chks.length; i++) {
+    var idx = Number(chks[i].dataset.lineIdx);
+    var l = lines[idx];
+    if (!l) continue;
+    var q = Number(qtyEls[i] ? qtyEls[i].value : 0) || 0;
+    var rate = Number(l.unitPrice) || 0;
+    var amt = chks[i].checked && q > 0 ? Math.round(q * rate * 100) / 100 : 0;
+    if (chks[i].checked && q > 0) {
+      cnt++;
+      total = Math.round((total + amt) * 100) / 100;
+    }
+    var amtCell = document.getElementById('pbf-poline-amt-' + idx);
+    if (amtCell) amtCell.textContent = formatPbAmountByCur_(amt, cur);
+  }
+  sumEl.innerHTML = '<span>Selected PO Lines: <strong>' + cnt + ' / ' + lines.length + '</strong></span><span>Lines Base Total: <strong>' + escapeHtml(formatPbAmountByCur_(total, cur)) + '</strong></span>';
+}
+
+function setPbPoLinesAll_(selectAll) {
+  var item = findExactPbPoEntry_((document.getElementById('pbf-poid') || {}).value || (document.getElementById('pbf-poref') || {}).value);
+  if (!item) return;
+  var lines = getPbPoEffectiveLines_(item);
+  var chks = document.querySelectorAll('#pbf-po-lines-box .pbf-poline-chk');
+  var qtyEls = document.querySelectorAll('#pbf-po-lines-box .pbf-poline-qty');
+  for (var i = 0; i < chks.length; i++) {
+    var idx = Number(chks[i].dataset.lineIdx);
+    var l = lines[idx] || {};
+    var remQty = Number(l.remainingQty !== undefined ? l.remainingQty : l.poQty) || 0;
+    if (selectAll) {
+      chks[i].checked = remQty > 0;
+      if (qtyEls[i] && remQty > 0) qtyEls[i].value = String(remQty);
+    } else {
+      chks[i].checked = false;
+    }
+  }
+  recalcPbPoLinesAndBase();
 }
 
 function recalcPbPoLinesAndBase() {
+  var item = findExactPbPoEntry_((document.getElementById('pbf-poid') || {}).value || (document.getElementById('pbf-poref') || {}).value);
+  var linesHidden = document.getElementById('pbf-lines-json');
+  var baseEl = document.getElementById('pbf-base');
+  if (!item) {
+    if (linesHidden) linesHidden.value = '[]';
+    updatePurchaseBillFormPreviews();
+    return;
+  }
+  var lines = getPbPoEffectiveLines_(item);
+  var chks = document.querySelectorAll('#pbf-po-lines-box .pbf-poline-chk');
+  var qtyEls = document.querySelectorAll('#pbf-po-lines-box .pbf-poline-qty');
+  var selectedLines = [];
+  var selectedLineObjs = [];
+  var totalBase = 0;
+
+  for (var i = 0; i < chks.length; i++) {
+    var idx = Number(chks[i].dataset.lineIdx);
+    var l = lines[idx];
+    if (!l) continue;
+    var q = Number(qtyEls[i] ? qtyEls[i].value : 0) || 0;
+    var rate = Number(l.unitPrice) || 0;
+    if (chks[i].checked && q > 0) {
+      var lineAmt = Math.round(q * rate * 100) / 100;
+      totalBase = Math.round((totalBase + lineAmt) * 100) / 100;
+      selectedLineObjs.push(l);
+      selectedLines.push({
+        poLineId: l.poLineId || '',
+        mouldNo: l.mouldNo || '',
+        description: l.description || '',
+        uom: l.uom || "No's",
+        billedQty: q,
+        billedUnitPrice: rate,
+        billedAmount: lineAmt
+      });
+    }
+  }
+
+  syncPbMouldFieldsFromSelectedLines_(item, selectedLineObjs);
+  updatePbPoLinesSummaryOnly_(item);
+  if (linesHidden) linesHidden.value = JSON.stringify(selectedLines);
+  if (baseEl) {
+    baseEl._autoLinesBase = totalBase > 0 ? totalBase : null;
+  }
+
+  var fullPoAmt = (item._autoFillPoAmt !== undefined && Number(item._autoFillPoAmt) > 0) ? Number(item._autoFillPoAmt) : (Number(item.poAmount) || 0);
+  var remBal = (item._autoFillRemPo !== undefined && item._autoFillRemPo !== null)
+    ? Number(item._autoFillRemPo)
+    : ((item.remainingPoBalance !== undefined && isFinite(Number(item.remainingPoBalance))) ? Number(item.remainingPoBalance) : fullPoAmt);
+
+  if (totalBase > 0) {
+    applyPbAutoFillBaseValue_(totalBase, {
+      respectManual: false,
+      sourceType: 'PO',
+      sourceLabel: 'Auto-filled from ' + selectedLines.length + ' PO line(s) (' + item.poRef + ')',
+      poAmount: fullPoAmt,
+      poRemaining: remBal,
+      poRef: item.poRef || '',
+      currency: item.currency || 'INR'
+    });
+  } else if (baseEl && baseEl._autoSourceType === 'PO') {
+    baseEl.value = '';
+    baseEl._autoSourceType = '';
+    baseEl._autoSourceLabel = '';
+    updatePurchaseBillFormPreviews();
+  } else {
+    updatePurchaseBillFormPreviews();
+  }
+}
+
+function formatPbAmountByCur_(val, cur) {
+  var num = Number(val) || 0;
+  var code = String(cur || 'INR').trim().toUpperCase();
+  if (code === 'INR' || !code) return formatInr(num);
+  if (code === 'USD') return '$' + num.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  if (code === 'EUR') return '€' + num.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  if (code === 'GBP') return '£' + num.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  if (code === 'JPY') return '¥' + Math.round(num).toLocaleString('en-US');
+  return code + ' ' + num.toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
+function applyPbAutoFillBaseValue_(baseAmount, opts) {
+  opts = opts || {};
+  var baseEl = document.getElementById('pbf-base');
+  if (!baseEl) return;
+  var num = Math.round((Number(baseAmount) || 0) * 100) / 100;
+  if (!(num > 0)) return;
+  if (opts.respectManual && baseEl._manualBaseEdited && Number(baseEl.value) > 0) return;
+  baseEl.value = String(num);
+  baseEl._manualBaseEdited = false;
+  baseEl._autoSourceType = opts.sourceType || '';
+  baseEl._autoSourceLabel = opts.sourceLabel || '';
+  if (opts.poAmount !== undefined) baseEl._autoPoAmt = Number(opts.poAmount);
+  if (opts.poRemaining !== undefined) baseEl._autoPoRem = Number(opts.poRemaining);
+  if (opts.poRef !== undefined) baseEl._autoPoRef = String(opts.poRef || '');
+  if (opts.currency) {
+    var curEl = document.getElementById('pbf-cur');
+    if (curEl && curEl.options) {
+      for (var ci = 0; ci < curEl.options.length; ci++) {
+        if (curEl.options[ci].value === opts.currency) {
+          curEl.value = opts.currency;
+          break;
+        }
+      }
+    }
+  }
   updatePurchaseBillFormPreviews();
+}
+
+function requestPbAutoFillAmountsFromServer_(reqPayload, poItem, opts) {
+  opts = opts || {};
+  if (typeof google === 'undefined' || !google.script || !google.script.run) return;
+  var tok = typeof getSessionToken === 'function' ? getSessionToken() : '';
+  var reqPoId = String((reqPayload && reqPayload.poId) || '');
+  var reqPoRef = String((reqPayload && reqPayload.poRef) || '').trim().toLowerCase();
+  var reqPrId = String((reqPayload && reqPayload.prId) || '');
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok || !res.data) return;
+      var d = res.data;
+      if (d.source === 'PO') {
+        var curPoId = String((document.getElementById('pbf-poid') || {}).value || '');
+        var curPoRef = String((document.getElementById('pbf-poref') || {}).value || '').trim().toLowerCase();
+        if (reqPoId && curPoId && curPoId !== reqPoId) return;
+        if (!curPoId && reqPoRef && curPoRef !== reqPoRef) return;
+        if (poItem) {
+          poItem._autoFillPoAmt = d.poApprovedAmount;
+          poItem._autoFillRemPo = d.remainingPoBalance;
+          poItem._autoFillBilledToDate = d.billedToDate;
+          poItem._autoFillSuggestedBase = d.suggestedBaseAmount;
+          if (Array.isArray(d.lines)) poItem._autoFillLines = d.lines;
+          if (d.updatedAt) poItem.updatedAt = d.updatedAt;
+        }
+        var poAmtEl = document.getElementById('pbf-poamt');
+        if (poAmtEl && d.poApprovedAmount !== undefined) {
+          poAmtEl.value = String(d.poApprovedAmount);
+        }
+        var poUpdEl = document.getElementById('pbf-poupdatedat');
+        if (poUpdEl && d.updatedAt) poUpdEl.value = d.updatedAt;
+        var baseEl = document.getElementById('pbf-base');
+        if (baseEl) {
+          baseEl._autoPoAmt = Number(d.poApprovedAmount);
+          baseEl._autoPoRem = Number(d.remainingPoBalance);
+          baseEl._autoPoRef = d.poRef || (poItem && poItem.poRef) || '';
+        }
+        if (poItem) {
+          renderPbPoLineItemsBox_(poItem, opts.existingBillLines || null);
+        }
+        var hasLinesRendered = Boolean(poItem && getPbPoEffectiveLines_(poItem).length > 0 && document.querySelectorAll('#pbf-po-lines-box .pbf-poline-chk').length > 0);
+        if (!opts.skipBaseFill && hasLinesRendered) {
+          recalcPbPoLinesAndBase();
+          if (!(Number((document.getElementById('pbf-base') || {}).value) > 0) && Number(d.suggestedBaseAmount) > 0) {
+            var isPartialFallback = Number(d.billedToDate) > 0 && Number(d.remainingPoBalance) < Number(d.poApprovedAmount);
+            applyPbAutoFillBaseValue_(d.suggestedBaseAmount, {
+              respectManual: true,
+              sourceType: 'PO',
+              sourceLabel: 'Auto-filled from PO ' + (d.poRef || '') + (isPartialFallback ? ' (Remaining balance)' : ' (Whole PO)'),
+              poAmount: d.poApprovedAmount,
+              poRemaining: d.remainingPoBalance,
+              poRef: d.poRef || '',
+              currency: d.currency || 'INR'
+            });
+          }
+        } else if (!opts.skipBaseFill && Number(d.suggestedBaseAmount) > 0) {
+          var isPartial = Number(d.billedToDate) > 0 && Number(d.remainingPoBalance) < Number(d.poApprovedAmount);
+          applyPbAutoFillBaseValue_(d.suggestedBaseAmount, {
+            respectManual: true,
+            sourceType: 'PO',
+            sourceLabel: 'Auto-filled from PO ' + (d.poRef || '') + (isPartial ? ' (Remaining balance)' : ' (Whole PO)'),
+            poAmount: d.poApprovedAmount,
+            poRemaining: d.remainingPoBalance,
+            poRef: d.poRef || '',
+            currency: d.currency || 'INR'
+          });
+        } else {
+          updatePurchaseBillFormPreviews();
+        }
+        if (poItem) refreshPbPoSelectionPanel_(poItem);
+      } else if (d.source === 'PR' && Number(d.suggestedBaseAmount) > 0 && !opts.skipBaseFill) {
+        var curPrId = String((document.getElementById('pbf-prid') || {}).value || '');
+        if (reqPrId && curPrId !== reqPrId) return;
+        applyPbAutoFillBaseValue_(d.suggestedBaseAmount, {
+          respectManual: true,
+          sourceType: 'PR',
+          sourceLabel: 'Auto-filled from PR ' + (d.prId || '') + ' estimate',
+          currency: d.currency || 'INR'
+        });
+      } else if (d.source === 'BOM' && Array.isArray(d.items)) {
+        for (var bi = 0; bi < d.items.length; bi++) {
+          var bItem = d.items[bi];
+          if (bItem && bItem.stableKey) {
+            PbBomPickerState.serverItemsByKey[bItem.stableKey] = bItem;
+          }
+        }
+        var normM = String(d.mouldNo || '').split(',')[0].trim().toLowerCase();
+        PbBomPickerState.loadedMoulds[normM] = true;
+        updatePbMouldLinkHint_();
+        renderPbBomItemsBox_();
+        if (PbBomPickerState.selectedKeys && Object.keys(PbBomPickerState.selectedKeys).length > 0) {
+          updatePbBomSummaryAndBase_(false);
+        }
+      }
+    })
+    .withFailureHandler(function() {})
+    .api_getPurchaseBillAutoFillAmounts(reqPayload || {}, tok);
 }
 
 function syncPbPoLinesAndAmountsSilent_(item) {
   var linesHidden = document.getElementById('pbf-lines-json');
   var baseEl = document.getElementById('pbf-base');
-  var taxEl = document.getElementById('pbf-tax');
   if (linesHidden) linesHidden.value = '[]';
   if (baseEl) baseEl._autoLinesBase = null;
-  if (!item || item.isAmountRedactedForDesk) return;
+  if (!item) return;
 
-  var totalBase = 0;
+  if (item.isAmountRedactedForDesk && !(Number(item._autoFillPoAmt) > 0)) {
+    var editBillId = String((document.getElementById('pbf-edit-billid') || {}).value || '');
+    renderPbPoLineItemsBox_(item);
+    requestPbAutoFillAmountsFromServer_({
+      poId: item.poId || '',
+      poRef: item.poRef || '',
+      prId: item.prId || '',
+      billId: editBillId
+    }, item, { skipBaseFill: false });
+    return;
+  }
+
+  renderPbPoLineItemsBox_(item);
+  var effLines = getPbPoEffectiveLines_(item);
+  if (effLines.length > 0 && document.querySelectorAll('#pbf-po-lines-box .pbf-poline-chk').length > 0) {
+    recalcPbPoLinesAndBase();
+    if (Number((document.getElementById('pbf-base') || {}).value) > 0) {
+      return;
+    }
+  }
+
+  var lineRemSum = 0;
   var selectedLines = [];
   if (Array.isArray(item.lines) && item.lines.length > 0) {
     for (var i = 0; i < item.lines.length; i++) {
@@ -14565,7 +14979,7 @@ function syncPbPoLinesAndAmountsSilent_(item) {
       var rate = Number(l.unitPrice) || 0;
       if (remQty > 0 && rate > 0) {
         var lineAmt = Math.round(remQty * rate * 100) / 100;
-        totalBase = Math.round((totalBase + lineAmt) * 100) / 100;
+        lineRemSum = Math.round((lineRemSum + lineAmt) * 100) / 100;
         selectedLines.push({
           poLineId: l.poLineId || '',
           billedQty: remQty,
@@ -14574,34 +14988,39 @@ function syncPbPoLinesAndAmountsSilent_(item) {
         });
       }
     }
-    if (linesHidden && selectedLines.length > 0) {
-      linesHidden.value = JSON.stringify(selectedLines);
-    }
   }
 
-  if (totalBase <= 0) {
-    var remBal = (item.remainingPoBalance !== undefined && isFinite(Number(item.remainingPoBalance))) ? Number(item.remainingPoBalance) : null;
-    var billedAmt = Number(item.billedToDate) || 0;
-    var fullPoAmt = Number(item.poAmount) || 0;
-    totalBase = (remBal !== null && remBal > 0)
-      ? remBal
-      : ((remBal === null || !(billedAmt > 0)) && fullPoAmt > 0 ? fullPoAmt : 0);
+  var fullPoAmt = (item._autoFillPoAmt !== undefined && Number(item._autoFillPoAmt) > 0) ? Number(item._autoFillPoAmt) : (Number(item.poAmount) || 0);
+  var billedAmt = (item._autoFillBilledToDate !== undefined) ? (Number(item._autoFillBilledToDate) || 0) : (Number(item.billedToDate) || 0);
+  var remBal = (item._autoFillRemPo !== undefined && item._autoFillRemPo !== null)
+    ? Number(item._autoFillRemPo)
+    : ((item.remainingPoBalance !== undefined && isFinite(Number(item.remainingPoBalance))) ? Number(item.remainingPoBalance) : null);
+
+  // Simple whole-PO billable base (remaining PO balance when partially billed, else full approved PO amount)
+  var totalBase = (remBal !== null && remBal > 0)
+    ? remBal
+    : ((remBal === null || !(billedAmt > 0)) && fullPoAmt > 0 ? fullPoAmt : 0);
+  if (totalBase <= 0 && lineRemSum > 0) totalBase = lineRemSum;
+
+  if (linesHidden && selectedLines.length > 0 && Math.abs(totalBase - lineRemSum) <= 0.01) {
+    linesHidden.value = JSON.stringify(selectedLines);
+    if (baseEl) baseEl._autoLinesBase = totalBase;
   }
 
   if (baseEl && totalBase > 0) {
-    totalBase = Math.round(totalBase * 100) / 100;
-    baseEl.value = String(totalBase);
-    if (selectedLines.length > 0) baseEl._autoLinesBase = totalBase;
-    if (taxEl && !taxEl._manualTax) {
-      taxEl.value = String(computeDefaultPbGst18_(totalBase));
-    }
+    var isPartialPo = billedAmt > 0 && remBal !== null && remBal < fullPoAmt;
+    applyPbAutoFillBaseValue_(totalBase, {
+      respectManual: false,
+      sourceType: 'PO',
+      sourceLabel: 'Auto-filled from PO ' + item.poRef + (isPartialPo ? ' (Remaining balance)' : ' (Whole PO)'),
+      poAmount: fullPoAmt,
+      poRemaining: remBal !== null ? remBal : fullPoAmt,
+      poRef: item.poRef || '',
+      currency: item.currency || 'INR'
+    });
+  } else if (item.prId) {
+    syncPrLinkSelect(item.prId);
   }
-}
-
-function computeDefaultPbGst18_(baseAmount) {
-  var b = Number(baseAmount) || 0;
-  if (!isFinite(b) || b <= 0) return 0;
-  return Math.round(b * 0.18 * 100) / 100;
 }
 
 function formatDefaultPbCreditTerms_(creditDays) {
@@ -14611,15 +15030,16 @@ function formatDefaultPbCreditTerms_(creditDays) {
 
 function onPurchaseBillBaseInput() {
   var baseEl = document.getElementById('pbf-base');
-  var taxEl = document.getElementById('pbf-tax');
   var linesHidden = document.getElementById('pbf-lines-json');
-  if (baseEl && linesHidden && baseEl._autoLinesBase !== null && baseEl._autoLinesBase !== undefined) {
-    if (Math.abs((Number(baseEl.value) || 0) - Number(baseEl._autoLinesBase)) > 0.01) {
-      linesHidden.value = '[]';
+  if (baseEl) {
+    if (linesHidden && baseEl._autoLinesBase !== null && baseEl._autoLinesBase !== undefined) {
+      if (Math.abs((Number(baseEl.value) || 0) - Number(baseEl._autoLinesBase)) > 0.01) {
+        linesHidden.value = '[]';
+      }
     }
-  }
-  if (baseEl && taxEl && !taxEl._manualTax) {
-    taxEl.value = String(computeDefaultPbGst18_(baseEl.value));
+    baseEl._manualBaseEdited = true;
+    baseEl._autoSourceType = '';
+    baseEl._autoSourceLabel = String(baseEl.value || '').trim() ? 'Entered manually' : '';
   }
   updatePurchaseBillFormPreviews();
 }
@@ -14720,6 +15140,7 @@ function applyPbPoSelection_(item, shouldClose) {
     }
   }
   if (mouldEl) {
+    mouldEl._manualMouldEdited = false;
     if (item.mouldNo) {
       mouldEl.value = item.mouldNo;
       mouldEl._autoFromPo = item.mouldNo;
@@ -14764,11 +15185,19 @@ function applyPbPoSelection_(item, shouldClose) {
       : (item.paymentTerms || formatDefaultPbCreditTerms_(credDaysEl ? credDaysEl.value : 0));
   }
   if (poAmtEl) {
-    poAmtEl.value = (!item.isAmountRedactedForDesk && item.poAmount !== undefined) ? String(item.poAmount) : '';
+    var resolvedPoAmtVal = (item._autoFillPoAmt !== undefined && Number(item._autoFillPoAmt) > 0)
+      ? item._autoFillPoAmt
+      : ((!item.isAmountRedactedForDesk && item.poAmount !== undefined) ? item.poAmount : '');
+    poAmtEl.value = resolvedPoAmtVal !== '' ? String(resolvedPoAmtVal) : '';
   }
+  if (baseEl) baseEl._manualBaseEdited = false;
   syncPbPoLinesAndAmountsSilent_(item);
   refreshPbPoSelectionPanel_(item);
   updatePbMouldLinkHint_();
+  renderPbBomItemsBox_();
+  if (mouldEl && String(mouldEl.value || '').trim()) {
+    requestPbBomItemsFromServer_(mouldEl.value, '');
+  }
   updatePurchaseBillFormPreviews();
   if (shouldClose !== false) closePbPoDropdown();
 }
@@ -14822,52 +15251,466 @@ function handlePbPoKeydown(ev) {
   }
 }
 
+function parsePbMouldTokens_(rawMouldNo) {
+  var parts = String(rawMouldNo || '').split(/[,/]+/);
+  var seen = {};
+  var out = [];
+  for (var i = 0; i < parts.length; i++) {
+    var t = String(parts[i] || '').trim();
+    if (!t) continue;
+    var k = t.toLowerCase();
+    if (!seen[k]) {
+      seen[k] = true;
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+function syncPbMouldFieldsFromSelectedLines_(item, selectedLineObjs) {
+  var mouldEl = document.getElementById('pbf-mouldno');
+  var projIdEl = document.getElementById('pbf-prjid');
+  var projNameEl = document.getElementById('pbf-prjname');
+  var custEl = document.getElementById('pbf-customer');
+  if (!mouldEl) return;
+  if (mouldEl._manualMouldEdited && String(mouldEl.value || '').trim()) return;
+
+  var lineMoulds = [];
+  var seenM = {};
+  (Array.isArray(selectedLineObjs) ? selectedLineObjs : []).forEach(function(l) {
+    parsePbMouldTokens_(l && l.mouldNo).forEach(function(tok) {
+      var lk = tok.toLowerCase();
+      if (!seenM[lk]) {
+        seenM[lk] = true;
+        lineMoulds.push(tok);
+      }
+    });
+  });
+
+  var nextMould = lineMoulds.length > 0 ? lineMoulds.join('/') : String((item && item.mouldNo) || '').trim();
+  mouldEl.value = nextMould;
+  mouldEl._autoFromPo = nextMould;
+
+  var match = findPbMoldMatch_(nextMould);
+  if (match) {
+    if (projIdEl) projIdEl.value = match.projectId || (item && item.projectId) || '';
+    if (projNameEl) projNameEl.value = match.projectName || (item && item.projectName) || '';
+    if (custEl && !String(custEl.value || '').trim()) custEl.value = match.customerName || (item && item.customerName) || '';
+  } else if (item) {
+    if (projIdEl) projIdEl.value = item.projectId || '';
+    if (projNameEl) projNameEl.value = item.projectName || '';
+  }
+  updatePbMouldLinkHint_();
+  renderPbBomItemsBox_();
+  if (nextMould) requestPbBomItemsFromServer_(nextMould, '');
+}
+
 function findPbMoldMatch_(rawMouldNo) {
-  var typed = String(rawMouldNo || '').split(',')[0].trim().toLowerCase();
-  if (!typed) return null;
+  var tokens = parsePbMouldTokens_(rawMouldNo);
+  if (tokens.length === 0) return null;
   var cats = (PurchaseBillsState.data && PurchaseBillsState.data.catalogs) || {};
   var salesMolds = Array.isArray(cats.salesMolds) ? cats.salesMolds : [];
-  for (var si = 0; si < salesMolds.length; si++) {
-    var sm = salesMolds[si];
-    if (sm && String(sm.mouldNo || sm.toolNumber || '').trim().toLowerCase() === typed) {
-      return {
-        mouldNo: sm.mouldNo || sm.toolNumber,
-        projectId: sm.projectId || '',
-        projectName: sm.projectName || '',
-        customerName: sm.customerName || '',
-        operationalBudget: sm.operationalBudget,
-        remainingOperationalBudget: sm.remainingOperationalBudget,
-        isSalesMold: true
-      };
-    }
-  }
   var projects = Array.isArray(cats.projects) ? cats.projects : [];
-  for (var pi = 0; pi < projects.length; pi++) {
-    var pr = projects[pi];
-    if (pr && String(pr.mouldNumber || '').trim().toLowerCase() === typed) {
-      return {
-        mouldNo: pr.mouldNumber,
-        projectId: pr.projectId || '',
-        projectName: pr.projectName || '',
-        customerName: pr.customer || '',
-        isSalesMold: false
-      };
-    }
-  }
   var moulds = Array.isArray(cats.moulds) ? cats.moulds : [];
-  for (var mi = 0; mi < moulds.length; mi++) {
-    var m = moulds[mi];
-    if (m && String(m.mouldNo || '').trim().toLowerCase() === typed) {
-      return {
-        mouldNo: m.mouldNo,
-        projectId: m.projectId || '',
-        projectName: m.mouldName || '',
-        customerName: m.customer || '',
-        isSalesMold: m.source === 'SALES_TRACKER'
-      };
+
+  var findSingle = function(typed) {
+    for (var si = 0; si < salesMolds.length; si++) {
+      var sm = salesMolds[si];
+      if (sm && String(sm.mouldNo || sm.toolNumber || '').trim().toLowerCase() === typed) {
+        return {
+          mouldNo: sm.mouldNo || sm.toolNumber,
+          projectId: sm.projectId || '',
+          projectName: sm.projectName || '',
+          customerName: sm.customerName || '',
+          operationalBudget: sm.operationalBudget,
+          remainingOperationalBudget: sm.remainingOperationalBudget,
+          isSalesMold: true
+        };
+      }
+    }
+    for (var pi = 0; pi < projects.length; pi++) {
+      var pr = projects[pi];
+      if (pr && String(pr.mouldNumber || '').trim().toLowerCase() === typed) {
+        return {
+          mouldNo: pr.mouldNumber,
+          projectId: pr.projectId || '',
+          projectName: pr.projectName || '',
+          customerName: pr.customer || '',
+          isSalesMold: false
+        };
+      }
+    }
+    for (var mi = 0; mi < moulds.length; mi++) {
+      var m = moulds[mi];
+      if (m && String(m.mouldNo || '').trim().toLowerCase() === typed) {
+        return {
+          mouldNo: m.mouldNo,
+          projectId: m.projectId || '',
+          projectName: m.mouldName || '',
+          customerName: m.customer || '',
+          isSalesMold: m.source === 'SALES_TRACKER'
+        };
+      }
+    }
+    return null;
+  };
+
+  var matches = [];
+  for (var ti = 0; ti < tokens.length; ti++) {
+    var hit = findSingle(tokens[ti].toLowerCase());
+    if (hit) matches.push(hit);
+  }
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0];
+
+  var pNames = [];
+  var cNames = [];
+  var mNos = [];
+  matches.forEach(function(mt) {
+    if (mt.mouldNo && mNos.indexOf(mt.mouldNo) === -1) mNos.push(mt.mouldNo);
+    if (mt.projectName && pNames.indexOf(mt.projectName) === -1) pNames.push(mt.projectName);
+    if (mt.customerName && cNames.indexOf(mt.customerName) === -1) cNames.push(mt.customerName);
+  });
+  return {
+    mouldNo: mNos.join('/'),
+    projectId: matches[0].projectId || '',
+    projectName: pNames.join(' / '),
+    customerName: cNames[0] || '',
+    operationalBudget: matches[0].operationalBudget,
+    remainingOperationalBudget: matches[0].remainingOperationalBudget,
+    isSalesMold: matches.some(function(mt) { return mt.isSalesMold; })
+  };
+}
+
+var PbBomPickerState = {
+  open: false,
+  search: '',
+  selectedKeys: {},
+  qtyByKey: {},
+  serverItemsByKey: {},
+  loadedMoulds: {}
+};
+
+function initPbBomPicker_(defBomKey, defMouldNo) {
+  PbBomPickerState.search = '';
+  PbBomPickerState.selectedKeys = {};
+  PbBomPickerState.qtyByKey = {};
+  if (defBomKey) {
+    PbBomPickerState.selectedKeys[defBomKey] = true;
+    PbBomPickerState.open = true;
+  } else {
+    PbBomPickerState.open = false;
+  }
+}
+
+function getPbBomItemMerged_(bi) {
+  if (!bi) return null;
+  var srv = (bi.stableKey && PbBomPickerState.serverItemsByKey[bi.stableKey]) ? PbBomPickerState.serverItemsByKey[bi.stableKey] : null;
+  var merged = srv ? Object.assign({}, bi, srv) : Object.assign({}, bi);
+  var q = Number(merged.quantity) || 0;
+  var ext = Number(merged.extendedCost) || 0;
+  var ur = Number(merged.unitRate) || 0;
+  if (!(ur > 0) && ext > 0 && q > 0) ur = Math.round((ext / q) * 100) / 100;
+  if (!(ur > 0) && Number(merged.poLatestUnitPrice) > 0) ur = Math.round(Number(merged.poLatestUnitPrice) * 100) / 100;
+  if (!(ext > 0) && ur > 0 && q > 0) ext = Math.round(ur * q * 100) / 100;
+  merged._effUnitRate = ur;
+  merged._effExtendedCost = ext;
+  return merged;
+}
+
+function requestPbBomItemsFromServer_(mouldNo, bomStableKey) {
+  var tokens = parsePbMouldTokens_(mouldNo);
+  var normM = tokens.map(function(t) { return t.toLowerCase(); }).join('/');
+  if (PbBomPickerState.loadedMoulds[normM] && !bomStableKey) return;
+  requestPbAutoFillAmountsFromServer_({
+    source: 'BOM',
+    mouldNo: tokens.join('/'),
+    bomStableKey: String(bomStableKey || '').trim()
+  }, null, {});
+}
+
+function getPbMouldBomEstimate_(mouldNo) {
+  var tokens = parsePbMouldTokens_(mouldNo).map(function(t) { return t.toLowerCase(); });
+  if (tokens.length === 0 || !PurchaseBillsState.data || !PurchaseBillsState.data.catalogs) return null;
+  var tokenSet = {};
+  tokens.forEach(function(t) { tokenSet[t] = true; });
+  var bomItems = Array.isArray(PurchaseBillsState.data.catalogs.bomItems) ? PurchaseBillsState.data.catalogs.bomItems : [];
+  var sum = 0;
+  var pricedCount = 0;
+  var totalCount = 0;
+  for (var i = 0; i < bomItems.length; i++) {
+    var rawBi = bomItems[i];
+    if (!rawBi) continue;
+    var biMould = String(rawBi.mouldNo || rawBi.jobNumber || '').trim().toLowerCase();
+    if (!biMould || !tokenSet[biMould]) continue;
+    totalCount++;
+    var bi = getPbBomItemMerged_(rawBi);
+    var ext = Number(bi._effExtendedCost) || 0;
+    if (ext > 0) {
+      sum += ext;
+      pricedCount++;
     }
   }
-  return null;
+  if (totalCount === 0) return null;
+  return {
+    totalCount: totalCount,
+    pricedCount: pricedCount,
+    totalCost: Math.round(sum * 100) / 100
+  };
+}
+
+function getPbBomEffectiveItems_(mouldFilter, searchText) {
+  var cats = (PurchaseBillsState.data && PurchaseBillsState.data.catalogs) || {};
+  var raw = Array.isArray(cats.bomItems) ? cats.bomItems : [];
+  var seen = {};
+  var all = [];
+  for (var i = 0; i < raw.length; i++) {
+    var m = getPbBomItemMerged_(raw[i]);
+    if (m && m.stableKey && !seen[m.stableKey]) {
+      seen[m.stableKey] = true;
+      all.push(m);
+    }
+  }
+  Object.keys(PbBomPickerState.serverItemsByKey).forEach(function(k) {
+    if (!seen[k]) {
+      var mSrv = getPbBomItemMerged_(PbBomPickerState.serverItemsByKey[k]);
+      if (mSrv) { seen[k] = true; all.push(mSrv); }
+    }
+  });
+
+  var mouldTokens = parsePbMouldTokens_(mouldFilter).map(function(t) { return t.toLowerCase(); });
+  var mouldSet = {};
+  mouldTokens.forEach(function(t) { mouldSet[t] = true; });
+  var q = String(searchText || '').trim().toLowerCase();
+  return all.filter(function(bi) {
+    if (mouldTokens.length > 0) {
+      var bm = String(bi.mouldNo || bi.jobNumber || '').trim().toLowerCase();
+      if (!bm || !mouldSet[bm]) return false;
+    }
+    if (q) {
+      var hay = [bi.itemNo, bi.description, bi.mouldNo, bi.jobNumber, bi.material, bi.section, bi.stableKey].join(' ').toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+}
+
+function renderPbBomItemsBox_() {
+  var box = document.getElementById('pbf-bom-items-box');
+  if (!box) return;
+  var mouldVal = String((document.getElementById('pbf-mouldno') || {}).value || '').trim();
+  var filtered = getPbBomEffectiveItems_(mouldVal, PbBomPickerState.search);
+  var allCount = mouldVal ? getPbBomEffectiveItems_(mouldVal, '').length : ((PurchaseBillsState.data && PurchaseBillsState.data.catalogs && PurchaseBillsState.data.catalogs.bomItems) || []).length;
+  var selCount = Object.keys(PbBomPickerState.selectedKeys).filter(function(k) { return PbBomPickerState.selectedKeys[k]; }).length;
+
+  var h = '<div style="border:1px solid var(--line);border-radius:8px;background:#fff;overflow:hidden;">';
+  h += '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 10px;background:#f8fafc;border-bottom:' + (PbBomPickerState.open ? '1px solid var(--line)' : 'none') + ';">';
+  h += '    <div style="font-size:11.5px;color:var(--navy);"><strong>BOM Item Selection</strong> <span style="color:var(--slate);">(' + allCount + (mouldVal ? (' items for Mould ' + escapeHtml(mouldVal)) : ' total BOM items') + (selCount > 0 ? (', <strong>' + selCount + ' selected</strong>') : '') + ')</span></div>';
+  h += '    <div style="display:flex;gap:6px;">';
+  if (selCount > 0) {
+    h += '      <button type="button" class="button button-secondary button-sm" style="padding:2px 8px;font-size:10.5px;" ' + ktplDataActionAttrs('clear-pb-bom-selection') + '>Clear BOM</button>';
+  }
+  h += '      <button type="button" class="button button-secondary button-sm" style="padding:2px 8px;font-size:10.5px;" ' + ktplDataActionAttrs('toggle-pb-bom-picker') + '>' + (PbBomPickerState.open ? 'Hide BOM Items' : 'Select BOM Items') + '</button>';
+  h += '    </div>';
+  h += '  </div>';
+
+  if (PbBomPickerState.open) {
+    h += '  <div style="padding:7px 10px;border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center;flex-wrap:wrap;">';
+    h += '    <input id="pbf-bom-search" type="text" class="form-control" style="flex:1;min-width:180px;padding:4px 8px;font-size:11.5px;" value="' + escapeHtml(PbBomPickerState.search) + '" placeholder="Filter BOM item by item no., description, material, or stable key..." ' + ktplDataEventAttrs('input', 'pbf-bom-search') + '>';
+    h += '  </div>';
+    if (filtered.length === 0) {
+      h += '  <div style="padding:10px;font-size:11.5px;color:var(--slate);">No matching BOM items found' + (mouldVal ? (' for Mould ' + escapeHtml(mouldVal)) : '') + '.</div>';
+    } else {
+      var shown = filtered.slice(0, 60);
+      h += '  <div class="util-table-wrap" style="max-height:195px;overflow:auto;">';
+      h += '    <table class="util-table" style="font-size:11.5px;margin:0;"><thead><tr>';
+      h += '      <th style="width:32px;text-align:center;">Pick</th>';
+      h += '      <th>BOM Item</th>';
+      h += '      <th>Mould</th>';
+      h += '      <th style="text-align:right;">BOM / Rem</th>';
+      h += '      <th style="width:84px;text-align:right;">Bill Qty</th>';
+      h += '      <th style="text-align:right;">Rate</th>';
+      h += '      <th style="text-align:right;">Amt</th>';
+      h += '    </tr></thead><tbody>';
+      for (var i = 0; i < shown.length; i++) {
+        var bi = shown[i];
+        var key = bi.stableKey;
+        var isChk = Boolean(PbBomPickerState.selectedKeys[key]);
+        var remQ = bi.poRemainingQty !== undefined ? Number(bi.poRemainingQty) : (Number(bi.quantity) || 0);
+        var defQ = PbBomPickerState.qtyByKey[key] !== undefined ? Number(PbBomPickerState.qtyByKey[key]) : (remQ > 0 ? remQ : (Number(bi.quantity) || 1));
+        var rate = Number(bi._effUnitRate) || 0;
+        var rowAmt = isChk && rate > 0 ? Math.round(defQ * rate * 100) / 100 : 0;
+        h += '<tr>';
+        h += '  <td style="text-align:center;"><input type="checkbox" class="pbf-bom-chk" data-bom-key="' + escapeHtml(key) + '"' + (isChk ? ' checked' : '') + ' ' + ktplDataEventAttrs('change', 'pbf-bom-calc', key) + '></td>';
+        h += '  <td><div style="font-weight:600;color:var(--navy);">' + (bi.itemNo ? ('#' + escapeHtml(bi.itemNo) + ' · ') : '') + escapeHtml(bi.description || key) + '</div>';
+        var bMeta = [bi.material, bi.finishedSize].filter(Boolean);
+        if (Array.isArray(bi.linkedPoNumbers) && bi.linkedPoNumbers.length) bMeta.push('PO: ' + bi.linkedPoNumbers.join(', '));
+        if (bMeta.length) h += '<div style="font-size:10px;color:var(--slate);">' + escapeHtml(bMeta.join(' · ')) + '</div>';
+        h += '  </td>';
+        h += '  <td style="white-space:nowrap;">' + escapeHtml(bi.mouldNo || bi.jobNumber || '—') + '</td>';
+        h += '  <td style="text-align:right;white-space:nowrap;">' + escapeHtml(String(bi.quantity || 0)) + ' / <strong>' + escapeHtml(String(remQ)) + '</strong> ' + escapeHtml(bi.uom || '') + '</td>';
+        h += '  <td style="text-align:right;"><input type="number" step="0.01" min="0" class="form-control pbf-bom-qty" data-bom-key="' + escapeHtml(key) + '" value="' + escapeHtml(String(defQ)) + '" style="padding:3px 6px;font-size:11.5px;text-align:right;width:76px;margin-left:auto;" ' + ktplDataEventAttrs('input', 'pbf-bom-calc', key) + '></td>';
+        h += '  <td style="text-align:right;white-space:nowrap;">' + (rate > 0 ? escapeHtml(formatInr(rate)) : '<span style="color:var(--slate);">Uncosted</span>') + '</td>';
+        h += '  <td class="pbf-bom-amt" data-bom-key="' + escapeHtml(key) + '" style="text-align:right;font-weight:700;white-space:nowrap;">' + (rowAmt > 0 ? escapeHtml(formatInr(rowAmt)) : '—') + '</td>';
+        h += '</tr>';
+      }
+      h += '    </tbody></table>';
+      h += '  </div>';
+      if (filtered.length > 60) {
+        h += '  <div style="padding:4px 10px;font-size:10.5px;color:var(--slate);background:#f8fafc;">Showing first 60 of ' + filtered.length + ' BOM items. Use search filter above to narrow down.</div>';
+      }
+    }
+    h += '  <div id="pbf-bom-summary" style="padding:6px 10px;background:#f0fdf4;border-top:1px solid var(--line);font-size:11.5px;color:var(--navy);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;"></div>';
+  }
+  h += '</div>';
+  box.innerHTML = h;
+  if (PbBomPickerState.open) updatePbBomSummaryOnly_();
+}
+
+function updatePbBomSummaryOnly_() {
+  var sumEl = document.getElementById('pbf-bom-summary');
+  if (!sumEl) return;
+  var selectedKeys = Object.keys(PbBomPickerState.selectedKeys).filter(function(k) { return PbBomPickerState.selectedKeys[k]; });
+  var total = 0;
+  var pricedSel = 0;
+  var allItems = getPbBomEffectiveItems_('', '');
+  var byKey = {};
+  allItems.forEach(function(it) { if (it && it.stableKey) byKey[it.stableKey] = it; });
+
+  for (var i = 0; i < selectedKeys.length; i++) {
+    var k = selectedKeys[i];
+    var bi = byKey[k];
+    if (!bi) continue;
+    var remQ = bi.poRemainingQty !== undefined ? Number(bi.poRemainingQty) : (Number(bi.quantity) || 0);
+    var q = PbBomPickerState.qtyByKey[k] !== undefined ? Number(PbBomPickerState.qtyByKey[k]) : (remQ > 0 ? remQ : (Number(bi.quantity) || 1));
+    var rate = Number(bi._effUnitRate) || 0;
+    var amt = (q > 0 && rate > 0) ? Math.round(q * rate * 100) / 100 : 0;
+    if (amt > 0) {
+      total = Math.round((total + amt) * 100) / 100;
+      pricedSel++;
+    }
+    var amtCells = document.querySelectorAll('#pbf-bom-items-box .pbf-bom-amt');
+    for (var ac = 0; ac < amtCells.length; ac++) {
+      if (amtCells[ac].dataset.bomKey === k) {
+        amtCells[ac].textContent = amt > 0 ? formatInr(amt) : '—';
+      }
+    }
+  }
+  var unchkCells = document.querySelectorAll('#pbf-bom-items-box .pbf-bom-amt');
+  for (var uc = 0; uc < unchkCells.length; uc++) {
+    var uKey = unchkCells[uc].dataset.bomKey;
+    if (!PbBomPickerState.selectedKeys[uKey]) unchkCells[uc].textContent = '—';
+  }
+
+  var leftText = 'Selected BOM Items: <strong>' + selectedKeys.length + '</strong>' + (selectedKeys.length > 0 ? (' · BOM Total: <strong>' + escapeHtml(formatInr(total)) + '</strong>' + (pricedSel < selectedKeys.length ? ' (some items uncosted)' : '')) : '');
+  var btnHtml = total > 0 ? ('<button type="button" class="button button-primary button-sm" style="padding:2px 9px;font-size:10.5px;" ' + ktplDataActionAttrs('apply-pb-bom-selection') + '>Use BOM Amount for Base</button>') : '';
+  sumEl.innerHTML = '<span>' + leftText + '</span><span>' + btnHtml + '</span>';
+  return { count: selectedKeys.length, total: total, keys: selectedKeys, byKey: byKey };
+}
+
+function updatePbBomSummaryAndBase_(forceApply) {
+  var info = updatePbBomSummaryOnly_() || { count: 0, total: 0, keys: [], byKey: {} };
+  var bomKeyEl = document.getElementById('pbf-bomkey');
+  if (bomKeyEl) bomKeyEl.value = info.keys[0] || '';
+
+  if (info.keys.length > 0) {
+    var firstBi = info.byKey[info.keys[0]];
+    var mouldEl = document.getElementById('pbf-mouldno');
+    if (firstBi && mouldEl && !String(mouldEl.value || '').trim()) {
+      var autoMould = String(firstBi.mouldNo || firstBi.jobNumber || '').trim();
+      if (autoMould) {
+        mouldEl.value = autoMould;
+        onPbMouldInput();
+      }
+    }
+  }
+
+  var baseEl = document.getElementById('pbf-base');
+  var modeVal = (document.getElementById('pbf-mode') || {}).value || 'PO_BACKED';
+  var linesArr = [];
+  try { linesArr = JSON.parse((document.getElementById('pbf-lines-json') || {}).value || '[]'); } catch (e) {}
+  var hasActivePoLines = modeVal === 'PO_BACKED' && Array.isArray(linesArr) && linesArr.length > 0;
+  var canAutoFillBase = Boolean(forceApply) || (!hasActivePoLines && baseEl && (!baseEl._manualBaseEdited || baseEl._autoSourceType === 'BOM' || !(Number(baseEl.value) > 0)));
+
+  if (canAutoFillBase && info.total > 0) {
+    var mLabel = String((document.getElementById('pbf-mouldno') || {}).value || '').trim();
+    applyPbAutoFillBaseValue_(info.total, {
+      respectManual: false,
+      sourceType: 'BOM',
+      sourceLabel: 'Auto-filled from ' + info.count + ' BOM item(s)' + (mLabel ? (' (Mould ' + mLabel + ')') : ''),
+      currency: 'INR'
+    });
+  } else if (info.count === 0 && baseEl && baseEl._autoSourceType === 'BOM') {
+    baseEl.value = '';
+    baseEl._autoSourceType = '';
+    baseEl._autoSourceLabel = '';
+    updatePurchaseBillFormPreviews();
+  }
+}
+
+function onPbBomCalcInput(bomKey, isCheckbox) {
+  if (!bomKey) return;
+  var chks = document.querySelectorAll('#pbf-bom-items-box .pbf-bom-chk');
+  var qtys = document.querySelectorAll('#pbf-bom-items-box .pbf-bom-qty');
+  for (var i = 0; i < qtys.length; i++) {
+    if (qtys[i].dataset.bomKey === bomKey) {
+      PbBomPickerState.qtyByKey[bomKey] = Number(qtys[i].value) || 0;
+    }
+  }
+  for (var j = 0; j < chks.length; j++) {
+    if (chks[j].dataset.bomKey === bomKey) {
+      if (isCheckbox) {
+        PbBomPickerState.selectedKeys[bomKey] = Boolean(chks[j].checked);
+      } else if (Number(PbBomPickerState.qtyByKey[bomKey]) > 0) {
+        chks[j].checked = true;
+        PbBomPickerState.selectedKeys[bomKey] = true;
+      }
+    }
+  }
+  updatePbBomSummaryAndBase_(false);
+}
+
+function onPbBomSearchInput(val) {
+  PbBomPickerState.search = String(val || '');
+  renderPbBomItemsBox_();
+  var sEl = document.getElementById('pbf-bom-search');
+  if (sEl) {
+    sEl.focus();
+    try { sEl.setSelectionRange(sEl.value.length, sEl.value.length); } catch (e) {}
+  }
+}
+
+function togglePbBomPicker_() {
+  PbBomPickerState.open = !PbBomPickerState.open;
+  renderPbBomItemsBox_();
+  if (PbBomPickerState.open) {
+    var mouldVal = String((document.getElementById('pbf-mouldno') || {}).value || '').trim();
+    requestPbBomItemsFromServer_(mouldVal, '');
+  }
+}
+
+function clearPbBomSelection_() {
+  PbBomPickerState.selectedKeys = {};
+  PbBomPickerState.qtyByKey = {};
+  var bomKeyEl = document.getElementById('pbf-bomkey');
+  if (bomKeyEl) bomKeyEl.value = '';
+  renderPbBomItemsBox_();
+  updatePbBomSummaryAndBase_(false);
+}
+
+function applyPbBomSelectionToBase_() {
+  updatePbBomSummaryAndBase_(true);
+}
+
+function applyPbBomBaseFill(bomTotal, mouldNo) {
+  var amt = Math.round((Number(bomTotal) || 0) * 100) / 100;
+  if (!(amt > 0)) return;
+  applyPbAutoFillBaseValue_(amt, {
+    respectManual: false,
+    sourceType: 'BOM',
+    sourceLabel: 'Auto-filled from Mould ' + String(mouldNo || '') + ' BOM total',
+    currency: 'INR'
+  });
 }
 
 function updatePbMouldLinkHint_() {
@@ -14881,17 +15724,30 @@ function updatePbMouldLinkHint_() {
     return;
   }
   var match = findPbMoldMatch_(val);
+  var bomEst = getPbMouldBomEstimate_(val);
   if (match) {
-    var parts = ['Linked Mold ' + match.mouldNo];
-    if (match.customerName) parts.push('Customer: ' + match.customerName);
-    if (match.projectName) parts.push(match.projectName);
+    var parts = ['Linked Mold ' + escapeHtml(match.mouldNo)];
+    if (match.customerName) parts.push('Customer: ' + escapeHtml(match.customerName));
+    if (match.projectName) parts.push(escapeHtml(match.projectName));
     if (match.isSalesMold && match.operationalBudget > 0) {
-      parts.push('40% Working Budget Rem: ₹' + formatSalesTrackerAmount(match.remainingOperationalBudget || 0));
+      parts.push('40% Working Budget Rem: ' + formatInr(match.remainingOperationalBudget || 0));
     }
-    hintEl.textContent = parts.join(' · ');
+    var htmlOut = parts.join(' · ');
+    if (bomEst && bomEst.totalCost > 0) {
+      htmlOut += ' · BOM Est (' + bomEst.pricedCount + ' items): <strong>' + formatInr(bomEst.totalCost) + '</strong> ' +
+        '<button type="button" class="button button-secondary button-sm" style="padding:1px 7px;font-size:10.5px;margin-left:4px;" ' +
+        ktplDataActionAttrs('apply-pb-bom-base', String(bomEst.totalCost), String(match.mouldNo)) + '>Use BOM Total</button>';
+    }
+    hintEl.innerHTML = htmlOut;
     hintEl.style.color = '#166534';
   } else {
-    hintEl.textContent = 'Custom / external Mold No. "' + val + '" will be validated against recognized mould records.';
+    var custHtml = 'Custom / external Mold No. "' + escapeHtml(val) + '" will be validated against recognized mould records.';
+    if (bomEst && bomEst.totalCost > 0) {
+      custHtml += ' · BOM Est: <strong>' + formatInr(bomEst.totalCost) + '</strong> ' +
+        '<button type="button" class="button button-secondary button-sm" style="padding:1px 7px;font-size:10.5px;margin-left:4px;" ' +
+        ktplDataActionAttrs('apply-pb-bom-base', String(bomEst.totalCost), String(val)) + '>Use BOM Total</button>';
+    }
+    hintEl.innerHTML = custHtml;
     hintEl.style.color = '#b45309';
   }
 }
@@ -14903,6 +15759,7 @@ function onPbMouldInput() {
   var custEl = document.getElementById('pbf-customer');
   if (!mouldEl) return;
   mouldEl._autoFromPo = '';
+  mouldEl._manualMouldEdited = Boolean(String(mouldEl.value || '').trim());
   var match = findPbMoldMatch_(mouldEl.value);
   if (match) {
     if (projIdEl) projIdEl.value = match.projectId || '';
@@ -14913,6 +15770,10 @@ function onPbMouldInput() {
     if (projNameEl) projNameEl.value = '';
   }
   updatePbMouldLinkHint_();
+  renderPbBomItemsBox_();
+  if (String(mouldEl.value || '').trim()) {
+    requestPbBomItemsFromServer_(mouldEl.value, '');
+  }
 }
 
 function onPbProjectIdManualInput() {
@@ -14934,6 +15795,23 @@ function initPbPoPicker() {
   }
 }
 
+function computeWholePrBaseAmount_(pr) {
+  if (!pr) return 0;
+  var estTot = Number(pr.estimatedTotal) || 0;
+  if (estTot > 0) return Math.round(estTot * 100) / 100;
+  if (Array.isArray(pr.items) && pr.items.length > 0) {
+    var itemSum = 0;
+    for (var i = 0; i < pr.items.length; i++) {
+      var it = pr.items[i];
+      if (!it) continue;
+      itemSum += (Number(it.quantity) || 0) * (Number(it.estimatedUnitPrice) || 0);
+    }
+    if (itemSum > 0) return Math.round(itemSum * 100) / 100;
+  }
+  var single = (Number(pr.quantity) || 0) * (Number(pr.estimatedUnitPrice) || 0);
+  return single > 0 ? (Math.round(single * 100) / 100) : 0;
+}
+
 function syncPrLinkSelect(val) {
   var h = document.getElementById('pbf-prid');
   var s1 = document.getElementById('pbf-prid-po');
@@ -14941,8 +15819,20 @@ function syncPrLinkSelect(val) {
   if (h) h.value = val || '';
   if (s1) s1.value = val || '';
   if (s2) s2.value = val || '';
-  if (!val || !PurchaseBillsState.data) return;
+  var baseEl = document.getElementById('pbf-base');
+  if (!val) {
+    if (baseEl && baseEl._autoSourceType === 'PR') {
+      baseEl.value = '';
+      baseEl._autoSourceType = '';
+      baseEl._autoSourceLabel = '';
+      updatePurchaseBillFormPreviews();
+    }
+    return;
+  }
+  if (!PurchaseBillsState.data) return;
   var prs = PurchaseBillsState.data.requests || [];
+  var modeVal = (document.getElementById('pbf-mode') || {}).value || 'PO_BACKED';
+  var hasActivePo = Boolean(modeVal === 'PO_BACKED' && ((document.getElementById('pbf-poid') || {}).value || (document.getElementById('pbf-poamt') || {}).value));
   for (var i = 0; i < prs.length; i++) {
     var pr = prs[i];
     if (pr && pr.prId === val) {
@@ -14963,6 +15853,21 @@ function syncPrLinkSelect(val) {
       if (prjNameEl && pr.projectName && !prjNameEl.value.trim()) prjNameEl.value = pr.projectName;
       if (custEl && pr.customerName && !custEl.value.trim()) custEl.value = pr.customerName;
       updatePbMouldLinkHint_();
+
+      var canFillFromPr = !hasActivePo && baseEl && (!baseEl._manualBaseEdited || baseEl._autoSourceType === 'PR' || !(Number(baseEl.value) > 0));
+      if (canFillFromPr) {
+        var prBase = computeWholePrBaseAmount_(pr);
+        if (prBase > 0) {
+          applyPbAutoFillBaseValue_(prBase, {
+            respectManual: false,
+            sourceType: 'PR',
+            sourceLabel: 'Auto-filled from PR ' + pr.prId + ' estimate',
+            currency: pr.currency || 'INR'
+          });
+        } else {
+          requestPbAutoFillAmountsFromServer_({ prId: pr.prId }, null, { skipBaseFill: false });
+        }
+      }
       break;
     }
   }
@@ -15071,10 +15976,44 @@ function updatePurchaseBillFormPreviews() {
   var base = Number(g('pbf-base') || 0);
   var tax = Number(g('pbf-tax') || 0);
   var paid = Number(g('pbf-paid-readonly') || 0);
-  var tot = Math.round(((isFinite(base) ? base : 0) + (isFinite(tax) ? tax : 0)) * 100) / 100;
+  var cur = g('pbf-cur') || 'INR';
+  var effBase = isFinite(base) && base > 0 ? base : 0;
+  var effTax = isFinite(tax) && tax > 0 ? tax : 0;
+  var tot = Math.round((effBase + effTax) * 100) / 100;
   var bal = Math.max(0, Math.round((tot - paid) * 100) / 100);
   var totPrevEl = document.getElementById('pbf-total-preview');
-  if (totPrevEl) totPrevEl.textContent = 'Total: ' + formatInr(tot) + ' · Bal Due: ' + formatInr(bal);
+  if (totPrevEl) totPrevEl.textContent = 'Total: ' + formatPbAmountByCur_(tot, cur) + ' · Bal Due: ' + formatPbAmountByCur_(bal, cur);
+
+  var srcNoteEl = document.getElementById('pbf-amount-source-note');
+  if (srcNoteEl) {
+    var baseEl = document.getElementById('pbf-base');
+    var modeVal = g('pbf-mode') || 'PO_BACKED';
+    var poItem = modeVal === 'PO_BACKED' ? findExactPbPoEntry_(g('pbf-poid') || g('pbf-poref')) : null;
+    var noteParts = [];
+    var noteColor = 'var(--slate)';
+    if (baseEl && baseEl._autoSourceLabel) {
+      noteParts.push(baseEl._autoSourceLabel);
+    }
+    if (poItem) {
+      var effPoRem = (poItem._autoFillRemPo !== undefined && poItem._autoFillRemPo !== null)
+        ? Number(poItem._autoFillRemPo)
+        : ((!poItem.isAmountRedactedForDesk && poItem.remainingPoBalance !== undefined && poItem.remainingPoBalance !== null)
+            ? Number(poItem.remainingPoBalance)
+            : (baseEl && baseEl._autoPoRem !== undefined && baseEl._autoPoRem !== null ? Number(baseEl._autoPoRem) : null));
+      if (effPoRem !== null && isFinite(effPoRem)) {
+        var compareAmt = (poItem.sourceType === 'KTPL_PO' || poItem.sourceType === 'SCPS_3' || poItem.sourceType === 'PR_PO') ? effBase : tot;
+        var poRemAfter = Math.round((effPoRem - compareAmt) * 100) / 100;
+        if (poRemAfter < -0.01) {
+          noteParts.push('Exceeds PO remaining by ' + formatPbAmountByCur_(Math.abs(poRemAfter), cur));
+          noteColor = '#b45309';
+        } else {
+          noteParts.push('PO Bal after bill: ' + formatPbAmountByCur_(Math.max(0, poRemAfter), cur));
+        }
+      }
+    }
+    srcNoteEl.textContent = noteParts.join(' · ');
+    srcNoteEl.style.color = noteColor;
+  }
 
   var supSt = (tot > 0 && bal <= 0.005) ? 'Closed' : (paid > 0 ? 'Partially Paid' : 'Open');
   var stPrevEl = document.getElementById('pbf-supstatus-preview');
@@ -15090,7 +16029,19 @@ function togglePurchaseBillModeFields() {
   if (!m) return;
   if (poSec) poSec.style.display = m.value === 'PO_BACKED' ? 'block' : 'none';
   if (nonPoSec) nonPoSec.style.display = m.value === 'NON_PO' ? 'block' : 'none';
-  refreshPbPoSelectionPanel_(m.value === 'PO_BACKED' ? findExactPbPoEntry_((document.getElementById('pbf-poid') || {}).value || (document.getElementById('pbf-poref') || {}).value) : null);
+  var matchedPo = m.value === 'PO_BACKED' ? findExactPbPoEntry_((document.getElementById('pbf-poid') || {}).value || (document.getElementById('pbf-poref') || {}).value) : null;
+  var baseEl = document.getElementById('pbf-base');
+  if (m.value === 'NON_PO' && baseEl && baseEl._autoSourceType === 'PO') {
+    baseEl.value = '';
+    baseEl._autoSourceType = '';
+    baseEl._autoSourceLabel = '';
+    var prIdCur = (document.getElementById('pbf-prid') || {}).value || '';
+    if (prIdCur) syncPrLinkSelect(prIdCur);
+  } else if (m.value === 'PO_BACKED' && matchedPo && baseEl && (!baseEl._manualBaseEdited || !(Number(baseEl.value) > 0))) {
+    syncPbPoLinesAndAmountsSilent_(matchedPo);
+  }
+  refreshPbPoSelectionPanel_(matchedPo);
+  renderPbPoLineItemsBox_(matchedPo);
 }
 
 function submitPurchaseBillForm(billId) {
@@ -15334,9 +16285,12 @@ function openPurchaseBillDetailModal(billId, isDemo) {
   }
 
   if (b.lines && b.lines.length > 0) {
-    html += '<div style="margin-bottom:12px;"><strong style="font-size:12px;color:var(--navy);">Bill Line Items (' + b.lines.length + ')</strong><table class="util-table" style="margin-top:6px;"><thead><tr><th>#</th><th>Description</th><th style="text-align:right;">Qty</th><th style="text-align:right;">Rate</th><th style="text-align:right;">Line Total</th><th>OCR</th></tr></thead><tbody>';
-    b.lines.forEach(function(ln) {
-      html += '<tr class="' + (ln.ocrUncertain ? 'bom-row-review' : '') + '"><td>' + escapeHtml(ln.lineNo) + '</td><td>' + escapeHtml(ln.description) + '</td><td style="text-align:right;">' + (ln.qty !== null && ln.qty !== undefined ? escapeHtml(ln.qty + ' ' + (ln.uom || '')) : 'OCR ?') + '</td><td style="text-align:right;">' + (ln.unitRate !== null && ln.unitRate !== undefined ? formatInr(ln.unitRate) : 'OCR ?') + '</td><td style="text-align:right;">' + (ln.lineTotal !== null && ln.lineTotal !== undefined ? formatInr(ln.lineTotal) : '—') + '</td><td>' + (ln.ocrUncertain ? '<span class="bom-status-pill bom-pill-uncosted">OCR REVIEW</span>' : 'OK') + '</td></tr>';
+    html += '<div style="margin-bottom:12px;"><strong style="font-size:12px;color:var(--navy);">Bill Line Items (' + b.lines.length + ')</strong><table class="util-table" style="margin-top:6px;"><thead><tr><th>#</th><th>Description</th><th>Mould No.</th><th style="text-align:right;">Qty</th><th style="text-align:right;">Rate</th><th style="text-align:right;">Line Total</th><th>OCR</th></tr></thead><tbody>';
+    b.lines.forEach(function(ln, lIdx) {
+      var lnQty = ln.qty !== null && ln.qty !== undefined ? ln.qty : ln.billedQty;
+      var lnRate = ln.unitRate !== null && ln.unitRate !== undefined ? ln.unitRate : ln.billedUnitPrice;
+      var lnTot = ln.lineTotal !== null && ln.lineTotal !== undefined ? ln.lineTotal : (ln.billedAmount !== undefined ? ln.billedAmount : ln.taxableAmount);
+      html += '<tr class="' + (ln.ocrUncertain ? 'bom-row-review' : '') + '"><td>' + escapeHtml(ln.lineNo || (lIdx + 1)) + '</td><td>' + escapeHtml(ln.description || '') + '</td><td>' + escapeHtml(ln.mouldNo || '—') + '</td><td style="text-align:right;">' + (lnQty !== null && lnQty !== undefined ? escapeHtml(lnQty + ' ' + (ln.uom || '')) : 'OCR ?') + '</td><td style="text-align:right;">' + (lnRate !== null && lnRate !== undefined ? formatInr(lnRate) : 'OCR ?') + '</td><td style="text-align:right;">' + (lnTot !== null && lnTot !== undefined ? formatInr(lnTot) : '—') + '</td><td>' + (ln.ocrUncertain ? '<span class="bom-status-pill bom-pill-uncosted">OCR REVIEW</span>' : 'OK') + '</td></tr>';
     });
     html += '</tbody></table></div>';
   }
@@ -21785,6 +22739,12 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'reset-pb-filters': resetPurchaseBillFilters(); break;
       case 'reset-pb-demo-reviews': resetPurchaseDemoReviewsUi(); break;
       case 'toggle-pb-po-dropdown': togglePbPoDropdown(ev); break;
+      case 'pbf-polines-all': setPbPoLinesAll_(true); break;
+      case 'pbf-polines-clear': setPbPoLinesAll_(false); break;
+      case 'toggle-pb-bom-picker': togglePbBomPicker_(); break;
+      case 'clear-pb-bom-selection': clearPbBomSelection_(); break;
+      case 'apply-pb-bom-selection': applyPbBomSelectionToBase_(); break;
+      case 'apply-pb-bom-base': applyPbBomBaseFill(Number(a0), a1); break;
       case 'load-dept-pr-view': loadDeptPrView(); break;
       case 'add-pr-item-row': addPrFormItemRow(); break;
       case 'download-pr-pdf-form': downloadPurchaseRequestPdfFromForm(); break;
@@ -21971,6 +22931,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'fa-filter': onFinanceApprovalFilterChange(); break;
       case 'toggle-pb-import-row': toggleImportRowSelection(Number(a0), el.checked); break;
       case 'pbf-poline-calc': recalcPbPoLinesAndBase(); break;
+      case 'pbf-bom-calc': onPbBomCalcInput(a0, true); break;
       case 'po-filter': onPoFilterChanged(); break;
       case 'po-add-bom-item': if (el.value) { addBomItemToPoDraft(el.value); el.value = ''; } break;
       case 'po-bom-material-filter':
@@ -22024,6 +22985,8 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'pr-item-field': onPrItemFieldChange(Number(a0), a1, el.value); break;
       case 'pr-item-qty': onPrItemQtyInput(Number(a0), el); break;
       case 'pbf-poline-calc': recalcPbPoLinesAndBase(); break;
+      case 'pbf-bom-calc': onPbBomCalcInput(a0, false); break;
+      case 'pbf-bom-search': onPbBomSearchInput(el.value); break;
       case 'po-filter': onPoFilterChanged(); break;
       case 'po-draft-field': onPoDraftFieldChanged(a0, el.value); break;
       case 'po-line-field': onPoLineFieldChange(Number(a0), a1, el.value); break;
