@@ -86,29 +86,301 @@ var AppState = {
   oauthConfigured: false,
   oauthConfigInFlight: false,
   oauthMessageListenerBound: false,
-  pendingOAuthTx: null
+  pendingOAuthTx: null,
+  autoRefreshPaused: (function() {
+    try { return typeof sessionStorage !== 'undefined' && sessionStorage && sessionStorage.getItem('ktpl_auto_sync_paused') === '1'; } catch (e) { return false; }
+  })(),
+  lastGlobalSyncAt: 0
 };
 
 var AUTO_REFRESH_COOLDOWN_MS = 2500;
+var AUTO_REFRESH_POLL_MS = 45000;
 var AutoRefreshMeta = {
-  'overview': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
-  'division': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
-  'sheet': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
-  'mould-costing': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
-  'project-detail': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
-  'admin-users': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
-  'bom-costing': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
-  'purchase-orders': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
-  'purchase-bills': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
-  'finance-approvals': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
-  'dept-pr': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' },
-  'ecn': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' }
+  'overview': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
+  'division': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
+  'sheet': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
+  'mould-costing': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
+  'project-detail': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
+  'admin-users': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
+  'bom-costing': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
+  'purchase-orders': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
+  'purchase-bills': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
+  'finance-approvals': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
+  'dept-pr': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
+  'ecn': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' }
 };
+
+var ActiveFormGuard = {
+  dirty: false,
+  entityType: '',
+  entityId: '',
+  initialUpdatedAt: '',
+  conflictError: ''
+};
+
+function resetActiveFormGuard_(entityType, entityId, initialUpdatedAt) {
+  ActiveFormGuard.dirty = false;
+  ActiveFormGuard.entityType = entityType || '';
+  ActiveFormGuard.entityId = entityId || '';
+  ActiveFormGuard.initialUpdatedAt = initialUpdatedAt || '';
+  ActiveFormGuard.conflictError = '';
+}
+
+function formatSyncTimestampShort_(ts) {
+  if (!ts) return '';
+  try {
+    var d = new Date(ts);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  } catch (e) {
+    return '';
+  }
+}
+
+function getRefreshFnNameForView_(viewKey) {
+  var map = {
+    'overview': 'loadOverview',
+    'division': 'loadDivisionViewData',
+    'sheet': 'loadSheetTable',
+    'mould-costing': 'loadMouldCostDashboard',
+    'project-detail': 'loadProjectDetailPage',
+    'admin-users': 'loadAdminUserAssignments',
+    'bom-costing': 'loadBomCostingView',
+    'purchase-orders': 'loadPurchaseOrdersView',
+    'purchase-bills': 'loadPurchaseBillsView',
+    'finance-approvals': 'loadFinanceApprovalsView',
+    'dept-pr': 'loadDeptPrView',
+    'ecn': 'loadEcnView'
+  };
+  return map[viewKey] || 'refreshCurrentView';
+}
+
+function updateGlobalSyncStatusBar() {
+  var pill = document.getElementById('ktpl-sync-status-pill');
+  var txt = document.getElementById('ktpl-sync-status-text');
+  var toggleBtn = document.getElementById('ktpl-auto-sync-toggle');
+  if (toggleBtn) {
+    toggleBtn.textContent = AppState.autoRefreshPaused ? 'Resume Sync' : 'Pause Sync';
+    if (typeof toggleBtn.setAttribute === 'function') {
+      toggleBtn.setAttribute('aria-pressed', AppState.autoRefreshPaused ? 'true' : 'false');
+    }
+    toggleBtn.title = AppState.autoRefreshPaused
+      ? 'Automatic background sync is paused — click to resume (45s)'
+      : 'Click to pause automatic 45s page updates';
+  }
+  if (!pill || !txt) return;
+  var meta = AutoRefreshMeta[AppState.currentView] || null;
+  if (pill.classList && typeof pill.classList.remove === 'function') {
+    pill.classList.remove('is-idle', 'is-syncing', 'is-paused', 'is-error');
+  }
+  var lastAt = (meta && meta.lastSuccessAt) ? meta.lastSuccessAt : AppState.lastGlobalSyncAt;
+  var lastStr = formatSyncTimestampShort_(lastAt);
+  if (meta && meta.inFlight) {
+    if (pill.classList && typeof pill.classList.add === 'function') pill.classList.add('is-syncing');
+    txt.textContent = lastStr ? ('Syncing… (Last ' + lastStr + ')') : 'Syncing…';
+  } else if (meta && meta.lastError) {
+    if (pill.classList && typeof pill.classList.add === 'function') pill.classList.add('is-error');
+    txt.textContent = lastStr ? ('Sync error · Last ' + lastStr) : 'Sync error';
+  } else if (AppState.autoRefreshPaused) {
+    if (pill.classList && typeof pill.classList.add === 'function') pill.classList.add('is-paused');
+    txt.textContent = lastStr ? ('Paused · Last ' + lastStr) : 'Auto-sync paused';
+  } else {
+    if (pill.classList && typeof pill.classList.add === 'function') pill.classList.add('is-idle');
+    txt.textContent = lastStr ? ('Last updated ' + lastStr + ' · Auto 45s') : 'Auto-sync: 45s';
+  }
+}
+
+function toggleAutoRefreshPaused() {
+  AppState.autoRefreshPaused = !AppState.autoRefreshPaused;
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.setItem === 'function') {
+      sessionStorage.setItem('ktpl_auto_sync_paused', AppState.autoRefreshPaused ? '1' : '0');
+    }
+  } catch (e) {}
+  updateGlobalSyncStatusBar();
+  var viewKey = AppState.currentView;
+  var slotMap = {
+    'overview': 'overview-refresh-slot',
+    'division': 'division-refresh-slot',
+    'sheet': 'sheet-refresh-slot',
+    'mould-costing': 'mould-costing-refresh-slot',
+    'project-detail': 'project-detail-refresh-slot',
+    'admin-users': 'admin-users-refresh-slot',
+    'bom-costing': 'bom-costing-refresh-slot',
+    'purchase-orders': 'purchase-orders-refresh-slot',
+    'purchase-bills': 'purchase-bills-refresh-slot',
+    'finance-approvals': 'finance-approvals-refresh-slot',
+    'dept-pr': 'dept-pr-refresh-slot',
+    'ecn': 'ecn-refresh-slot'
+  };
+  if (slotMap[viewKey]) {
+    updateAutoRefreshBarInDom(slotMap[viewKey], viewKey, getRefreshFnNameForView_(viewKey));
+  }
+  showToast(AppState.autoRefreshPaused ? 'Automatic background sync paused' : 'Automatic background sync resumed (every 45s)', 'info');
+  if (!AppState.autoRefreshPaused) {
+    triggerAutoRefreshForCurrentView({ fromResume: true });
+  }
+}
+
+function buildViewSyncOpts_(viewKey, loadOpts) {
+  loadOpts = loadOpts || {};
+  var meta = AutoRefreshMeta[viewKey] || {};
+  if (loadOpts.forceRefresh) {
+    return { forceRefresh: true };
+  }
+  return {
+    forceRefresh: false,
+    syncToken: meta.syncToken || '',
+    catalogToken: meta.catalogToken || '',
+    poToken: meta.poToken || '',
+    sinceUpdatedAt: meta.lastUpdatedIso || ''
+  };
+}
+
+function markViewSyncSuccess_(viewKey, res) {
+  var meta = AutoRefreshMeta[viewKey];
+  if (!meta) return;
+  meta.lastError = '';
+  meta.lastSuccessAt = Date.now();
+  AppState.lastGlobalSyncAt = meta.lastSuccessAt;
+  if (res && res.syncToken !== undefined) meta.syncToken = String(res.syncToken || '');
+  if (res && res.catalogToken !== undefined) meta.catalogToken = String(res.catalogToken || '');
+  if (res && res.poToken !== undefined) meta.poToken = String(res.poToken || '');
+  if (res && res.serverTime) meta.lastUpdatedIso = String(res.serverTime);
+  updateGlobalSyncStatusBar();
+}
 
 function resetAutoRefreshMeta() {
   Object.keys(AutoRefreshMeta).forEach(function(k) {
-    AutoRefreshMeta[k] = { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '' };
+    AutoRefreshMeta[k] = { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' };
   });
+  AppState.lastGlobalSyncAt = 0;
+  resetActiveFormGuard_();
+  updateGlobalSyncStatusBar();
+}
+
+function hasInlineUnsavedWork_() {
+  if (ActiveFormGuard.dirty) return true;
+  if (AppState.currentView === 'admin-users') {
+    var em = document.getElementById('admin-user-email');
+    if (em && String(em.value || '').trim()) return true;
+  }
+  var active = document.activeElement;
+  if (active && /^(INPUT|SELECT|TEXTAREA)$/i.test(active.tagName || '')) {
+    var modal = document.getElementById('mould-cost-modal');
+    if (modal && modal.contains(active)) return true;
+    var viewEl = document.getElementById('view-container');
+    if (viewEl && viewEl.contains(active) && !active.readOnly && active.dataset && !active.dataset.ktplFilterInput) {
+      var idLower = String(active.id || '').toLowerCase();
+      if (idLower.indexOf('search') === -1 && idLower.indexOf('filter') === -1) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function handleConcurrentModificationUi_(errBoxId, res, entityKind, entityId) {
+  var errBox = errBoxId ? document.getElementById(errBoxId) : null;
+  var msg = (res && res.error && res.error.message)
+    ? res.error.message
+    : 'Another user modified this record while you were editing.';
+  ActiveFormGuard.conflictError = msg;
+  var bannerHtml = '<div class="ktpl-conflict-banner" role="alert">' +
+    '<div><strong>Concurrent Edit Conflict:</strong> ' + escapeHtml(msg) + '</div>' +
+    '<div style="font-size:12px;">Choose whether to reload the latest server values (your unsaved changes in this modal will be replaced) or keep editing here first.</div>' +
+    '<div class="ktpl-conflict-actions">' +
+      '<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('conflict-reload-record', entityKind, entityId || '', errBoxId || '') + '>Reload Latest</button>' +
+      '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('conflict-keep-editing', errBoxId || '', entityKind, entityId || '') + '>Keep Editing</button>' +
+    '</div>' +
+  '</div>';
+  if (errBox) {
+    errBox.innerHTML = bannerHtml;
+    errBox.style.display = 'block';
+    errBox.style.background = 'transparent';
+    errBox.style.border = 'none';
+    errBox.style.padding = '0';
+    var cardEl = errBox.closest ? errBox.closest('.ktpl-modal-card') : null;
+    if (cardEl) cardEl.scrollTop = 0;
+    var bodyEl = document.querySelector('#mould-cost-modal .po-modal-body');
+    if (bodyEl) bodyEl.scrollTop = 0;
+  }
+  showToast('Conflict detected: another user updated this record.', 'error');
+}
+
+function conflictReloadLatestRecord(entityKind, entityId) {
+  var kind = String(entityKind || '').toUpperCase();
+  if (kind === 'BILL' && typeof openPurchaseBillFormModal === 'function') {
+    google.script.run.withSuccessHandler(function(res) {
+      if (res && res.ok && res.data && typeof hydratePurchaseWorkspaceState === 'function') {
+        hydratePurchaseWorkspaceState(res.data);
+      }
+      openPurchaseBillFormModal(entityId);
+      showToast('Reloaded latest Purchase Bill from server.', 'info');
+    }).api_getPurchaseBillsWorkspace(AppState.sessionToken, { forceRefresh: true });
+  } else if (kind === 'PR' && typeof openPurchaseRequestFormModal === 'function') {
+    var fromDept = Boolean(PrFormState && PrFormState.fromDeptView);
+    if (fromDept) {
+      google.script.run.withSuccessHandler(function(res) {
+        if (res && res.ok && res.data) {
+          DeptPrState.data = res.data;
+          DeptPrState.prById = {};
+          (res.data.requests || []).forEach(function(r) { if (r && r.prId) DeptPrState.prById[r.prId] = r; });
+        }
+        openPurchaseRequestFormModal(entityId, true);
+        showToast('Reloaded latest Purchase Request from server.', 'info');
+      }).api_getDepartmentPurchaseRequests(null, AppState.sessionToken, { forceRefresh: true });
+    } else {
+      google.script.run.withSuccessHandler(function(res) {
+        if (res && res.ok && res.data && typeof hydratePurchaseWorkspaceState === 'function') {
+          hydratePurchaseWorkspaceState(res.data);
+        }
+        openPurchaseRequestFormModal(entityId, false);
+        showToast('Reloaded latest Purchase Request from server.', 'info');
+      }).api_getPurchaseBillsWorkspace(AppState.sessionToken, { forceRefresh: true });
+    }
+  } else if (kind === 'PO' && typeof openPoFormModal === 'function') {
+    google.script.run.withSuccessHandler(function(res) {
+      if (res && res.ok && res.data) {
+        PurchaseOrdersState.data = res.data;
+        PurchaseOrdersState.poById = {};
+        (res.data.orders || []).forEach(function(po) { PurchaseOrdersState.poById[po.poId] = po; });
+        var latestPo = PurchaseOrdersState.poById[entityId] || null;
+        openPoFormModal({ existingPo: latestPo, amendmentMode: Boolean(PurchaseOrdersState.draft && PurchaseOrdersState.draft.amendmentMode) });
+        showToast('Reloaded latest Purchase Order from server.', 'info');
+      }
+    }).api_getPurchaseOrdersWorkspace(AppState.sessionToken, { forceRefresh: true });
+  } else if (kind === 'PROJECT' && typeof openCreateEditProjectModal === 'function') {
+    google.script.run.withSuccessHandler(function(res) {
+      if (res && res.ok && res.data) {
+        ProjectCostState.data = res.data;
+        ProjectCostState.allProjects = Array.isArray(res.data.projects) ? res.data.projects.slice() : [];
+      }
+      openCreateEditProjectModal(entityId);
+      showToast('Reloaded latest Project from server.', 'info');
+    }).api_getProjectsDashboard(AppState.sessionToken, { forceRefresh: true });
+  } else if (kind === 'SPT' && typeof openSalesProjectTrackerModal === 'function') {
+    google.script.run.withSuccessHandler(function(res) {
+      if (res && res.ok && res.data) {
+        EcnTrackerState.data = res.data;
+        SalesTrackerState.data = res.data;
+        SalesTrackerState.rows = Array.isArray(res.data.rows) ? res.data.rows : [];
+        SalesTrackerState.rowById = {};
+        SalesTrackerState.rows.forEach(function(r) { if (r && r.trackerId) SalesTrackerState.rowById[r.trackerId] = r; });
+      }
+      openSalesProjectTrackerModal(entityId);
+      showToast('Reloaded latest Sales Tracker row from server.', 'info');
+    }).api_getSalesProjectTracker(AppState.sessionToken, { forceRefresh: true });
+  }
+}
+
+function conflictKeepEditing(errBoxId) {
+  var errBox = errBoxId ? document.getElementById(errBoxId) : null;
+  ActiveFormGuard.conflictError = '';
+  if (errBox) {
+    errBox.innerHTML = '<div style="padding:8px 10px;border-radius:8px;background:#fefce8;border:1px solid #fde68a;color:#854d0e;font-size:12px;">Kept your unsaved edits in place. Note: this record was updated elsewhere — review carefully or reload latest before saving.</div>';
+    errBox.style.display = 'block';
+  }
 }
 
 function isAnyModalOpen() {
@@ -161,19 +433,28 @@ function restoreActiveViewInputFocus(snap) {
 function renderAutoRefreshNoticeHtml(viewKey, retryFnName) {
   var meta = AutoRefreshMeta[viewKey];
   if (!meta) return '';
+  var lastStr = formatSyncTimestampShort_(meta.lastSuccessAt);
   if (meta.inFlight) {
-    return '<div class="ktpl-refresh-bar is-loading" role="status"><div class="ktpl-refresh-spinner"></div><span>Refreshing latest records…</span></div>';
+    return '<div class="ktpl-refresh-bar is-loading" role="status"><div class="ktpl-refresh-spinner"></div><span>Syncing latest records…' + (lastStr ? (' (Last updated ' + escapeHtml(lastStr) + ')') : '') + '</span></div>';
   }
   if (meta.lastError) {
-    return '<div class="ktpl-refresh-bar is-error" role="alert"><span><strong>Refresh failed:</strong> ' + escapeHtml(meta.lastError) + ' Showing last loaded records.</span><button type="button" class="button button-secondary button-sm" style="padding:3px 10px;font-size:11.5px;" ' + ktplDataActionAttrs('retry-refresh', retryFnName) + '>Retry</button></div>';
+    return '<div class="ktpl-refresh-bar is-error" role="alert"><span><strong>Sync failed:</strong> ' + escapeHtml(meta.lastError) + ' Keeping current data visible.' + (lastStr ? (' (Last updated ' + escapeHtml(lastStr) + ')') : '') + '</span><button type="button" class="button button-secondary button-sm" style="padding:3px 10px;font-size:11.5px;" ' + ktplDataActionAttrs('retry-refresh', retryFnName) + '>Retry</button></div>';
+  }
+  if (AppState.autoRefreshPaused) {
+    return '<div class="ktpl-refresh-bar is-paused" role="status"><span>Auto-sync paused' + (lastStr ? (' · Last updated ' + escapeHtml(lastStr)) : '') + '</span><button type="button" class="button button-secondary button-sm" style="padding:3px 10px;font-size:11.5px;" ' + ktplDataActionAttrs('toggle-auto-sync') + '>Resume Sync</button></div>';
+  }
+  if (lastStr) {
+    return '<div class="ktpl-refresh-bar is-idle" role="status"><span>Last updated ' + escapeHtml(lastStr) + ' · Auto-sync every 45s</span></div>';
   }
   return '';
 }
 
 function updateAutoRefreshBarInDom(slotId, viewKey, retryFnName) {
   var slot = document.getElementById(slotId);
-  if (!slot) return;
-  slot.innerHTML = renderAutoRefreshNoticeHtml(viewKey, retryFnName);
+  if (slot) {
+    slot.innerHTML = renderAutoRefreshNoticeHtml(viewKey, retryFnName);
+  }
+  updateGlobalSyncStatusBar();
 }
 
 function isValidBomPayload(res) {
@@ -188,63 +469,71 @@ function isValidDeptPrPayload(res) {
   return Boolean(res && res.ok && res.data && Array.isArray(res.data.requests));
 }
 
-function triggerAutoRefreshForCurrentView() {
+function triggerAutoRefreshForCurrentView(triggerOpts) {
+  triggerOpts = triggerOpts || {};
   if (!AppState.user || !AppState.sessionToken) return;
+  if (AppState.autoRefreshPaused) return;
   if (document.visibilityState === 'hidden') return;
-  if (isAnyModalOpen()) return;
+  if (isAnyModalOpen() || hasInlineUnsavedWork_()) return;
   var viewKey = AppState.currentView;
   var meta = AutoRefreshMeta[viewKey];
   if (!meta || meta.inFlight) return;
   if (meta.lastSuccessAt && (Date.now() - meta.lastSuccessAt) < AUTO_REFRESH_COOLDOWN_MS) return;
 
+  var syncCallOpts = { fromTimer: true, forceRefresh: false };
   if (viewKey === 'overview' && typeof loadOverview === 'function') {
-    loadOverview();
+    loadOverview(syncCallOpts);
   } else if (viewKey === 'division' && AppState.currentDivisionKey && typeof loadDivisionViewData === 'function') {
-    loadDivisionViewData(AppState.currentDivisionKey);
+    loadDivisionViewData(AppState.currentDivisionKey, syncCallOpts);
   } else if (viewKey === 'sheet' && AppState.currentSheetName && typeof loadSheetTable === 'function') {
-    var sheetWrap = document.getElementById('sheet-view-content');
-    if (sheetWrap && document.activeElement && sheetWrap.contains(document.activeElement) && /^(INPUT|SELECT|TEXTAREA)$/i.test(document.activeElement.tagName || '')) {
-      return;
-    }
-    loadSheetTable(AppState.currentSheetName);
+    loadSheetTable(AppState.currentSheetName, syncCallOpts);
   } else if (viewKey === 'mould-costing' && typeof loadMouldCostDashboard === 'function') {
-    loadMouldCostDashboard();
+    loadMouldCostDashboard(syncCallOpts);
   } else if (viewKey === 'project-detail' && AppState.currentProjectId && typeof loadProjectDetailPage === 'function') {
-    loadProjectDetailPage(AppState.currentProjectId);
+    loadProjectDetailPage(AppState.currentProjectId, syncCallOpts);
   } else if (viewKey === 'admin-users' && typeof loadAdminUserAssignments === 'function') {
-    loadAdminUserAssignments();
+    loadAdminUserAssignments(syncCallOpts);
   } else if (viewKey === 'bom-costing' && typeof loadBomCostingView === 'function') {
-    loadBomCostingView();
+    loadBomCostingView(syncCallOpts);
   } else if (viewKey === 'purchase-orders' && typeof loadPurchaseOrdersView === 'function') {
-    loadPurchaseOrdersView();
+    loadPurchaseOrdersView(syncCallOpts);
   } else if (viewKey === 'purchase-bills' && typeof loadPurchaseBillsView === 'function') {
-    loadPurchaseBillsView();
+    loadPurchaseBillsView(syncCallOpts);
   } else if (viewKey === 'finance-approvals' && typeof loadFinanceApprovalsView === 'function') {
-    loadFinanceApprovalsView();
+    loadFinanceApprovalsView(syncCallOpts);
   } else if (viewKey === 'dept-pr' && typeof loadDeptPrView === 'function') {
-    loadDeptPrView();
+    loadDeptPrView(syncCallOpts);
   } else if (viewKey === 'ecn' && typeof loadEcnView === 'function') {
-    loadEcnView();
+    loadEcnView(syncCallOpts);
   }
 }
 
-var AUTO_REFRESH_POLL_MS = 30000;
+var AUTO_REFRESH_POLL_MS = 45000;
 var autoRefreshListenersBound = false;
 function initAutoRefreshListeners() {
   if (autoRefreshListenersBound) return;
   autoRefreshListenersBound = true;
+  updateGlobalSyncStatusBar();
+  var modalEl = document.getElementById('mould-cost-modal');
+  if (modalEl && !modalEl._ktplDirtyBound) {
+    modalEl._ktplDirtyBound = true;
+    modalEl.addEventListener('input', function() { ActiveFormGuard.dirty = true; });
+    modalEl.addEventListener('change', function() { ActiveFormGuard.dirty = true; });
+  }
   document.addEventListener('visibilitychange', function() {
-    if (document.visibilityState === 'visible') {
-      triggerAutoRefreshForCurrentView();
+    if (document.visibilityState === 'visible' && !AppState.autoRefreshPaused) {
+      triggerAutoRefreshForCurrentView({ fromFocus: true });
     }
   });
   window.addEventListener('focus', function() {
-    triggerAutoRefreshForCurrentView();
+    if (!AppState.autoRefreshPaused) {
+      triggerAutoRefreshForCurrentView({ fromFocus: true });
+    }
   });
   if (typeof setInterval === 'function') {
     setInterval(function() {
-      if (document.visibilityState !== 'hidden' && !isAnyModalOpen()) {
-        triggerAutoRefreshForCurrentView();
+      if (!AppState.autoRefreshPaused && document.visibilityState !== 'hidden' && !isAnyModalOpen() && !hasInlineUnsavedWork_()) {
+        triggerAutoRefreshForCurrentView({ fromTimer: true });
       }
     }, AUTO_REFRESH_POLL_MS);
   }
@@ -2714,7 +3003,7 @@ function navigateToOverview() {
   loadOverview();
 }
 
-function loadOverview() {
+function loadOverview(loadOpts) {
   var grid = document.getElementById('divisions-grid');
   if (!grid) return;
   var meta = AutoRefreshMeta['overview'];
@@ -2722,10 +3011,12 @@ function loadOverview() {
   var reqSeq = meta.seq;
   meta.inFlight = true;
   meta.lastError = '';
+  updateAutoRefreshBarInDom('overview-refresh-slot', 'overview', 'loadOverview');
 
   if (!AppState.overviewData) {
     grid.innerHTML = '<div class="view-loading-box" style="grid-column:1/-1;"><div class="view-loading-spinner"></div><span>Loading authorized plant divisions…</span></div>';
   }
+  var syncOpts = AppState.overviewData ? buildViewSyncOpts_('overview', loadOpts) : { forceRefresh: Boolean(loadOpts && loadOpts.forceRefresh) };
 
   google.script.run
     .withSuccessHandler(function(response) {
@@ -2733,26 +3024,33 @@ function loadOverview() {
       meta.inFlight = false;
       if (!response || !response.ok) {
         meta.lastError = (response && response.error) ? response.error.message : 'Unable to load overview.';
+        updateAutoRefreshBarInDom('overview-refresh-slot', 'overview', 'loadOverview');
         showToast('Error loading overview: ' + meta.lastError, 'error');
         return;
       }
-      meta.lastError = '';
-      meta.lastSuccessAt = Date.now();
+      if (response.notModified && AppState.overviewData) {
+        markViewSyncSuccess_('overview', response);
+        updateAutoRefreshBarInDom('overview-refresh-slot', 'overview', 'loadOverview');
+        return;
+      }
+      markViewSyncSuccess_('overview', response);
       AppState.overviewData = response.data;
       if (AppState.currentView === 'overview') {
         renderOverview(response.data);
+        updateAutoRefreshBarInDom('overview-refresh-slot', 'overview', 'loadOverview');
       }
     })
     .withFailureHandler(function(err) {
       if (reqSeq !== meta.seq) return;
       meta.inFlight = false;
       meta.lastError = (err && err.message) ? err.message : 'Connection error';
+      updateAutoRefreshBarInDom('overview-refresh-slot', 'overview', 'loadOverview');
       showToast('Backend error: ' + meta.lastError, 'error');
       if (!AppState.overviewData) {
         grid.innerHTML = '<div style="padding:40px;text-align:center;color:var(--crimson);grid-column:1/-1;">Failed to load overview data: ' + escapeHtml(meta.lastError) + '</div>';
       }
     })
-    .api_getOverviewDashboard(AppState.sessionToken);
+    .api_getOverviewDashboard(AppState.sessionToken, syncOpts);
 }
 
 function renderOverview(data) {
@@ -3309,7 +3607,7 @@ function navigateToDivision(divisionKey) {
   loadDivisionViewData(divisionKey);
 }
 
-function loadDivisionViewData(divisionKey) {
+function loadDivisionViewData(divisionKey, loadOpts) {
   divisionKey = divisionKey || AppState.currentDivisionKey;
   if (!divisionKey) return;
   var container = document.getElementById('division-view-content');
@@ -3323,8 +3621,11 @@ function loadDivisionViewData(divisionKey) {
 
   var isSameLoadedDivision = Boolean(AppState.loadedDivisionKey === divisionKey && AppState.loadedDivisionData);
   if (!isSameLoadedDivision) {
+    meta.syncToken = '';
     container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading ' + escapeHtml(divisionKey) + ' division metrics &amp; sheets…</span></div>';
   }
+  updateAutoRefreshBarInDom('division-refresh-slot', 'division', 'loadDivisionViewData');
+  var syncOpts = isSameLoadedDivision ? buildViewSyncOpts_('division', loadOpts) : { forceRefresh: Boolean(loadOpts && loadOpts.forceRefresh) };
 
   google.script.run
     .withSuccessHandler(function(response) {
@@ -3336,15 +3637,21 @@ function loadDivisionViewData(divisionKey) {
         if (!isSameLoadedDivision) {
           container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2" style="width:36px;height:36px;"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg></div><div class="empty-state-title">Access Restricted</div><div class="empty-state-desc">' + escapeHtml(msg) + '</div>' + (canUserAccessOverview() ? '<button class="button button-secondary" ' + ktplDataActionAttrs('nav-overview') + '>← Return to Overview</button>' : '') + '</div>';
         }
+        updateAutoRefreshBarInDom('division-refresh-slot', 'division', 'loadDivisionViewData');
         showToast('Error: ' + msg, 'error');
         return;
       }
-      meta.lastError = '';
-      meta.lastSuccessAt = Date.now();
+      if (response.notModified && isSameLoadedDivision) {
+        markViewSyncSuccess_('division', response);
+        updateAutoRefreshBarInDom('division-refresh-slot', 'division', 'loadDivisionViewData');
+        return;
+      }
+      markViewSyncSuccess_('division', response);
       AppState.loadedDivisionKey = divisionKey;
       AppState.loadedDivisionData = response.data;
       if (AppState.currentView === 'division' && AppState.currentDivisionKey === divisionKey) {
         renderDivisionLandingView(response.data);
+        updateAutoRefreshBarInDom('division-refresh-slot', 'division', 'loadDivisionViewData');
       }
     })
     .withFailureHandler(function(err) {
@@ -3354,9 +3661,10 @@ function loadDivisionViewData(divisionKey) {
       if (!isSameLoadedDivision) {
         container.innerHTML = '<div class="empty-state-box"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" style="width:36px;height:36px;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 1 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div><div class="empty-state-title">Connection Failure</div><div class="empty-state-desc">' + escapeHtml(meta.lastError) + '</div><button type="button" class="button button-secondary" ' + ktplDataActionAttrs('nav-division', divisionKey) + '>Retry</button></div>';
       }
+      updateAutoRefreshBarInDom('division-refresh-slot', 'division', 'loadDivisionViewData');
       showToast('Error: ' + meta.lastError, 'error');
     })
-    .api_getDivisionFullView(divisionKey, AppState.sessionToken);
+    .api_getDivisionFullView(divisionKey, AppState.sessionToken, syncOpts);
 }
 
 function renderDivisionLandingView(data) {
@@ -4009,7 +4317,7 @@ function navigateToEcnView() {
   loadEcnView();
 }
 
-function loadEcnView() {
+function loadEcnView(loadOpts) {
   var container = document.getElementById('ecn-view-content');
   if (!container) return;
   if (!canUserAccessEcn()) {
@@ -4029,23 +4337,27 @@ function loadEcnView() {
   } else {
     updateAutoRefreshBarInDom('ecn-refresh-slot', 'ecn', 'loadEcnView');
   }
+  var syncOpts = EcnTrackerState.data ? buildViewSyncOpts_('ecn', loadOpts) : { forceRefresh: Boolean(loadOpts && loadOpts.forceRefresh) };
 
   google.script.run
     .withSuccessHandler(function(res) {
       if (reqSeq !== AutoRefreshMeta.ecn.seq) return;
       AutoRefreshMeta.ecn.inFlight = false;
+      if (res && res.ok && res.notModified && EcnTrackerState.data) {
+        markViewSyncSuccess_('ecn', res);
+        updateAutoRefreshBarInDom('ecn-refresh-slot', 'ecn', 'loadEcnView');
+        return;
+      }
       if (!res || !res.ok || !res.data) {
         var msg = (res && res.error) ? res.error.message : 'Unable to load ECN register.';
         AutoRefreshMeta.ecn.lastError = msg;
         if (!hasRendered && !EcnTrackerState.data) {
           container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Access Restricted</div><div class="empty-state-desc">' + escapeHtml(msg) + '</div></div>';
-        } else {
-          updateAutoRefreshBarInDom('ecn-refresh-slot', 'ecn', 'loadEcnView');
         }
+        updateAutoRefreshBarInDom('ecn-refresh-slot', 'ecn', 'loadEcnView');
         return;
       }
-      AutoRefreshMeta.ecn.lastError = '';
-      AutoRefreshMeta.ecn.lastSuccessAt = Date.now();
+      markViewSyncSuccess_('ecn', res);
       EcnTrackerState.data = res.data;
       SalesTrackerState.data = res.data;
       SalesTrackerState.rows = Array.isArray(res.data.rows) ? res.data.rows : [];
@@ -4065,11 +4377,10 @@ function loadEcnView() {
       AutoRefreshMeta.ecn.lastError = (err && err.message) ? err.message : 'Connection error';
       if (!hasRendered && !EcnTrackerState.data) {
         container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Connection Failure</div><div class="empty-state-desc">' + escapeHtml(AutoRefreshMeta.ecn.lastError) + '</div><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('load-ecn-view') + '>Retry</button></div>';
-      } else {
-        updateAutoRefreshBarInDom('ecn-refresh-slot', 'ecn', 'loadEcnView');
       }
+      updateAutoRefreshBarInDom('ecn-refresh-slot', 'ecn', 'loadEcnView');
     })
-    .api_getSalesProjectTracker(AppState.sessionToken);
+    .api_getSalesProjectTracker(AppState.sessionToken, syncOpts);
 }
 
 function roundSalesTrackerAmountClient(val) {
@@ -4436,6 +4747,7 @@ function openSalesProjectTrackerModal(trackerId) {
   html += '<div id="spt-form-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
   html += '<form id="spt-tracker-form" ' + ktplDataEventAttrs('submit', 'submit-spt-form') + '>';
   html += '  <input type="hidden" id="spt-tracker-id" value="' + escapeHtml(v.trackerId || '') + '">';
+  html += '  <input type="hidden" id="spt-updated-at" value="' + escapeHtml(existing ? (existing.updatedAt || '') : '') + '">';
   html += '  <div class="admin-form-grid" style="grid-template-columns:repeat(3, minmax(0, 1fr));gap:12px;">';
   html += '    <div class="form-group"><label for="spt-customer-name">Customer Name *</label><input id="spt-customer-name" type="text" class="form-control" required value="' + escapeHtml(v.customerName) + '"></div>';
   html += '    <div class="form-group"><label for="spt-mould-number">Mold Number *</label><input id="spt-mould-number" type="text" class="form-control" required placeholder="e.g. 3356" value="' + escapeHtml(v.mouldNumber || v.toolNumber || '') + '"></div>';
@@ -4538,6 +4850,7 @@ function submitSalesProjectTrackerForm() {
   var mouldNumVal = (document.getElementById('spt-mould-number') || {}).value || '';
   var payload = {
     trackerId: (document.getElementById('spt-tracker-id') || {}).value || '',
+    expectedUpdatedAt: (document.getElementById('spt-updated-at') || {}).value || '',
     customerName: (document.getElementById('spt-customer-name') || {}).value || '',
     toolNumber: mouldNumVal,
     mouldNumber: mouldNumVal,
@@ -4563,6 +4876,10 @@ function submitSalesProjectTrackerForm() {
     .withSuccessHandler(function(res) {
       if (btn) { btn.disabled = false; btn.textContent = 'Save Project Row'; }
       if (!res || !res.ok || !res.data) {
+        if (res && res.error && res.error.code === 'CONCURRENT_MODIFICATION') {
+          handleConcurrentModificationUi_('spt-form-err', res, 'SPT', payload.trackerId);
+          return;
+        }
         var msg = (res && res.error) ? res.error.message : 'Unable to save row.';
         if (errEl) { errEl.textContent = msg; errEl.style.display = 'block'; }
         return;
@@ -7190,7 +7507,7 @@ function loadSheetTable(sheetName) {
         return;
       }
       meta.lastError = '';
-      meta.lastSuccessAt = Date.now();
+      markViewSyncSuccess_('sheet', response);
       AppState.loadedSheetName = sheetName;
       AppState.currentSheetData = response.data;
       if (AppState.currentView === 'sheet' && AppState.currentSheetName === sheetName) {
@@ -7813,39 +8130,41 @@ function hideAllViews() {
   if (vAudit) vAudit.style.display = 'none';
   if (vHealth) vHealth.style.display = 'none';
   if (vAdmin) vAdmin.style.display = 'none';
+  if (typeof updateGlobalSyncStatusBar === 'function') updateGlobalSyncStatusBar();
 }
 
-function refreshCurrentView() {
+function refreshCurrentView(opts) {
+  var callOpts = { forceRefresh: Boolean(!opts || opts.forceRefresh !== false) };
   if (AppState.currentView === 'overview') {
-    loadOverview();
+    loadOverview(callOpts);
   } else if (AppState.currentView === 'division') {
-    loadDivisionViewData(AppState.currentDivisionKey);
+    loadDivisionViewData(AppState.currentDivisionKey, callOpts);
   } else if (AppState.currentView === 'sheet') {
     loadSheetTable(AppState.currentSheetName);
   } else if (AppState.currentView === 'mould-costing') {
-    loadMouldCostDashboard();
+    loadMouldCostDashboard(callOpts);
   } else if (AppState.currentView === 'project-detail') {
     loadProjectDetailPage(AppState.currentProjectId);
   } else if (AppState.currentView === 'bom-costing') {
-    loadBomCostingView();
+    loadBomCostingView(callOpts);
   } else if (AppState.currentView === 'purchase-orders') {
-    loadPurchaseOrdersView();
+    loadPurchaseOrdersView(callOpts);
   } else if (AppState.currentView === 'purchase-bills') {
-    loadPurchaseBillsView();
+    loadPurchaseBillsView(callOpts);
   } else if (AppState.currentView === 'finance-approvals') {
-    loadFinanceApprovalsView();
+    loadFinanceApprovalsView(callOpts);
   } else if (AppState.currentView === 'dept-pr') {
-    loadDeptPrView();
+    loadDeptPrView(callOpts);
   } else if (AppState.currentView === 'ecn') {
-    loadEcnView();
+    loadEcnView(callOpts);
   } else if (AppState.currentView === 'audit') {
     executeAuditTestSuite();
   } else if (AppState.currentView === 'health') {
     loadHealthData();
   } else if (AppState.currentView === 'admin-users') {
-    loadAdminUserAssignments();
+    loadAdminUserAssignments(callOpts);
   }
-  showToast('Live data refreshed from Google Sheets', 'info');
+  showToast('Syncing latest data from Google Sheets…', 'info');
 }
 
 // ─── View: Super-Admin User & Division Assignments ──────────────────────────
@@ -7873,18 +8192,20 @@ function navigateToAdminUsersView() {
   loadAdminUserAssignments();
 }
 
-function loadAdminUserAssignments() {
+function loadAdminUserAssignments(loadOpts) {
   var tbody = document.getElementById('admin-assignments-table-body');
   var meta = AutoRefreshMeta['admin-users'];
   meta.seq += 1;
   var reqSeq = meta.seq;
   meta.inFlight = true;
   meta.lastError = '';
+  updateAutoRefreshBarInDom('admin-users-refresh-slot', 'admin-users', 'loadAdminUserAssignments');
 
   var hasCachedRows = Boolean(Array.isArray(AppState.adminAssignmentsData) && AppState.adminAssignmentsData.length > 0);
   if (tbody && !hasCachedRows) {
     tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:36px;color:var(--slate);"><div class="view-loading-spinner" style="margin:0 auto 12px;"></div>Loading user assignments from server…</td></tr>';
   }
+  var syncOpts = hasCachedRows ? buildViewSyncOpts_('admin-users', loadOpts) : { forceRefresh: Boolean(loadOpts && loadOpts.forceRefresh) };
 
   google.script.run
     .withSuccessHandler(function(response) {
@@ -7893,11 +8214,17 @@ function loadAdminUserAssignments() {
       if (!response || !response.ok) {
         meta.lastError = (response && response.error) ? response.error.message : 'Failed to retrieve assignments.';
         if (!hasCachedRows) renderAdminUserAssignments(response);
+        updateAutoRefreshBarInDom('admin-users-refresh-slot', 'admin-users', 'loadAdminUserAssignments');
         return;
       }
-      meta.lastError = '';
-      meta.lastSuccessAt = Date.now();
+      if (response.notModified && hasCachedRows) {
+        markViewSyncSuccess_('admin-users', response);
+        updateAutoRefreshBarInDom('admin-users-refresh-slot', 'admin-users', 'loadAdminUserAssignments');
+        return;
+      }
+      markViewSyncSuccess_('admin-users', response);
       renderAdminUserAssignments(response);
+      updateAutoRefreshBarInDom('admin-users-refresh-slot', 'admin-users', 'loadAdminUserAssignments');
     })
     .withFailureHandler(function(err) {
       if (reqSeq !== meta.seq) return;
@@ -7906,9 +8233,10 @@ function loadAdminUserAssignments() {
       if (tbody && !hasCachedRows) {
         tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:36px;color:var(--crimson);">Failed to load assignments: ' + escapeHtml(meta.lastError) + '</td></tr>';
       }
+      updateAutoRefreshBarInDom('admin-users-refresh-slot', 'admin-users', 'loadAdminUserAssignments');
       showToast('Admin error: ' + meta.lastError, 'error');
     })
-    .api_getUserAssignments(AppState.sessionToken);
+    .api_getUserAssignments(AppState.sessionToken, syncOpts);
 }
 
 function renderAdminUserAssignments(response) {
@@ -8051,7 +8379,7 @@ function submitAdminUserAssignment() {
       showToast('Assignment saved for ' + email, 'info');
       resetAdminUserForm();
       applyInstantAdminAssignmentUpsert_(payload);
-      loadAdminUserAssignments();
+      loadAdminUserAssignments({ forceRefresh: true });
     })
     .withFailureHandler(function(err) {
       if (btn) {
@@ -8076,7 +8404,7 @@ function deleteAdminUser(email) {
       }
       showToast('Assignment removed for ' + email, 'info');
       applyInstantAdminAssignmentDelete_(email);
-      loadAdminUserAssignments();
+      loadAdminUserAssignments({ forceRefresh: true });
     })
     .withFailureHandler(function(err) {
       showToast('Server error: ' + err.message, 'error');
@@ -8184,7 +8512,7 @@ function refreshSalesTrackerConnectedViews_() {
   }
 }
 
-function loadMouldCostDashboard() {
+function loadMouldCostDashboard(loadOpts) {
   var container = document.getElementById('mould-costing-content');
   if (!container) return;
 
@@ -8200,22 +8528,26 @@ function loadMouldCostDashboard() {
   } else {
     updateAutoRefreshBarInDom('mould-costing-refresh-slot', 'mould-costing', 'loadMouldCostDashboard');
   }
+  var syncOpts = ProjectCostState.data ? buildViewSyncOpts_('mould-costing', loadOpts) : { forceRefresh: Boolean(loadOpts && loadOpts.forceRefresh) };
   google.script.run
     .withSuccessHandler(function(response) {
       if (reqSeq !== meta.seq) return;
       meta.inFlight = false;
+      if (response && response.ok && response.notModified && ProjectCostState.data) {
+        markViewSyncSuccess_('mould-costing', response);
+        updateAutoRefreshBarInDom('mould-costing-refresh-slot', 'mould-costing', 'loadMouldCostDashboard');
+        return;
+      }
       if (!response || !response.ok) {
         var msg = (response && response.error) ? response.error.message : 'Unable to load projects.';
         meta.lastError = msg;
         if (!hasRendered && !ProjectCostState.data) {
           container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Access or Load Error</div><div class="empty-state-desc">' + escapeHtml(msg) + '</div><button class="button button-secondary" ' + ktplDataActionAttrs('nav-overview') + '>← Return to Overview</button></div>';
-        } else {
-          updateAutoRefreshBarInDom('mould-costing-refresh-slot', 'mould-costing', 'loadMouldCostDashboard');
         }
+        updateAutoRefreshBarInDom('mould-costing-refresh-slot', 'mould-costing', 'loadMouldCostDashboard');
         return;
       }
-      meta.lastError = '';
-      meta.lastSuccessAt = Date.now();
+      markViewSyncSuccess_('mould-costing', response);
       ProjectCostState.data = response.data;
       ProjectCostState.allProjects = Array.isArray(response.data && response.data.projects)
         ? response.data.projects.slice()
@@ -8232,11 +8564,10 @@ function loadMouldCostDashboard() {
       meta.lastError = (err && err.message) ? err.message : 'Connection error';
       if (!hasRendered && !ProjectCostState.data) {
         container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Connection Failure</div><div class="empty-state-desc">' + escapeHtml(meta.lastError) + '</div><button class="button button-secondary" ' + ktplDataActionAttrs('load-mould-dashboard') + '>Retry</button></div>';
-      } else {
-        updateAutoRefreshBarInDom('mould-costing-refresh-slot', 'mould-costing', 'loadMouldCostDashboard');
       }
+      updateAutoRefreshBarInDom('mould-costing-refresh-slot', 'mould-costing', 'loadMouldCostDashboard');
     })
-    .api_getProjectsDashboard(AppState.sessionToken, {});
+    .api_getProjectsDashboard(AppState.sessionToken, syncOpts);
 }
 
 function renderRealProjectsDashboard(data) {
@@ -8578,7 +8909,7 @@ function loadProjectDetailPage(projectId) {
         return;
       }
       meta.lastError = '';
-      meta.lastSuccessAt = Date.now();
+      markViewSyncSuccess_('project-detail', res);
       ProjectCostState.detailData = res.data;
       if (AppState.currentView === 'project-detail' && AppState.currentProjectId === projectId) {
         var focusSnap = captureActiveViewInputFocus(container);
@@ -10000,6 +10331,7 @@ function openCreateEditProjectModal(projectId) {
   html += '<p style="font-size:12.5px;color:var(--slate);background:var(--surface-subtle);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:14px;">' + (hasPoLink ? ('Budget was automatically extracted from PO <code>' + escapeHtml(existing.sourcePoRef) + '</code>. Update project name, mould number, status, or notes below.') : 'Update project details synced with <code>Projects_Master</code>.') + '</p>';
   html += '<div id="proj-modal-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
   html += '<form novalidate ' + ktplDataEventAttrs('submit', 'submit-edit-project') + '>';
+  html += '  <input type="hidden" id="proj-updated-at" value="' + escapeHtml(existing.updatedAt || '') + '">';
   html += '  <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:12px;">';
   html += '    <div class="form-group"><label>Project ID</label><input id="proj-id" class="form-control" value="' + escapeHtml(existing.projectId) + '" readonly></div>';
   html += '    <div class="form-group"><label>Project Name *</label><input id="proj-name" class="form-control" value="' + escapeHtml(existing.projectName) + '" required><div id="err-proj-edit-name" class="field-error" style="display:none;color:#b91c1c;font-size:11.5px;margin-top:4px;"></div></div>';
@@ -10074,6 +10406,7 @@ function submitCreateEditProject() {
 
   var payload = {
     projectId: document.getElementById('proj-id').value,
+    expectedUpdatedAt: (document.getElementById('proj-updated-at') || {}).value || '',
     projectName: String(nameEl.value).trim(),
     customer: String(custEl.value).trim(),
     mouldNumber: mouldEl ? String(mouldEl.value).trim() : '',
@@ -10088,6 +10421,10 @@ function submitCreateEditProject() {
     .withSuccessHandler(function(res) {
       if (btn) { btn.disabled = false; btn.textContent = 'Save Project'; }
       if (!res || !res.ok) {
+        if (res && res.error && res.error.code === 'CONCURRENT_MODIFICATION') {
+          handleConcurrentModificationUi_('proj-modal-err', res, 'PROJECT', payload.projectId);
+          return;
+        }
         var msg = (res && res.error) ? res.error.message : 'Failed to save project.';
         if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; }
         showToast(msg, 'error');
@@ -10099,9 +10436,9 @@ function submitCreateEditProject() {
       if (AppState.currentView === 'project-detail' && res.data && res.data.projectId) {
         loadProjectDetailPage(res.data.projectId);
       } else if (AppState.currentView === 'overview') {
-        loadOverview();
+        loadOverview({ forceRefresh: true });
       } else {
-        loadMouldCostDashboard();
+        loadMouldCostDashboard({ forceRefresh: true });
       }
     })
     .withFailureHandler(function(err) {
@@ -10663,6 +11000,7 @@ function exportProjectCostCsv(projectId, exportMode) {
 function openMouldModalShell(innerHtml, maxWidth) {
   var modal = document.getElementById('mould-cost-modal');
   if (!modal) return;
+  resetActiveFormGuard_();
   var safeWidth = /^\d{2,4}(?:px|%)$/.test(String(maxWidth || '').trim()) ? String(maxWidth).trim() : '860px';
   var wmEl = (typeof document.querySelector === 'function') ? document.querySelector('.app-watermark-img') : null;
   var wmSrc = wmEl ? (wmEl.getAttribute('src') || wmEl.src || '') : '';
@@ -10673,6 +11011,7 @@ function openMouldModalShell(innerHtml, maxWidth) {
 
 function closeMouldModal() {
   if (typeof closePrItemDropdown === 'function') closePrItemDropdown();
+  resetActiveFormGuard_();
   if (typeof PurchaseOrdersState !== 'undefined') {
     PurchaseOrdersState.modalOpen = false;
     PurchaseOrdersState.returnToPoModal = false;
@@ -11107,7 +11446,7 @@ function navigateToBomCostingView() {
   loadBomCostingView();
 }
 
-function loadBomCostingView() {
+function loadBomCostingView(loadOpts) {
   var container = document.getElementById('bom-costing-content');
   if (!container) return;
 
@@ -11128,11 +11467,17 @@ function loadBomCostingView() {
   } else {
     updateAutoRefreshBarInDom('bom-costing-refresh-slot', 'bom-costing', 'loadBomCostingView');
   }
+  var syncOpts = BomCostState.data ? buildViewSyncOpts_('bom-costing', loadOpts) : { forceRefresh: Boolean(loadOpts && loadOpts.forceRefresh) };
 
   google.script.run
     .withSuccessHandler(function(res) {
       if (reqSeq !== meta.seq) return;
       meta.inFlight = false;
+      if (res && res.ok && res.notModified && BomCostState.data) {
+        markViewSyncSuccess_('bom-costing', res);
+        updateAutoRefreshBarInDom('bom-costing-refresh-slot', 'bom-costing', 'loadBomCostingView');
+        return;
+      }
       if (!isValidBomPayload(res)) {
         var msg = (res && res.error) ? res.error.message : 'Unable to load complete BOM & Costing data.';
         meta.lastError = msg;
@@ -11147,8 +11492,7 @@ function loadBomCostingView() {
         }
         return;
       }
-      meta.lastError = '';
-      meta.lastSuccessAt = Date.now();
+      markViewSyncSuccess_('bom-costing', res);
       BomCostState.data = res.data;
       BomCostState.rowByKey = {};
       var allRows = res.data.rows || [];
@@ -11180,7 +11524,7 @@ function loadBomCostingView() {
         showToast('BOM refresh failed: ' + errMsg, 'error');
       }
     })
-    .api_getBomCostingData(AppState.sessionToken);
+    .api_getBomCostingData(AppState.sessionToken, syncOpts);
 }
 
 function applyBomClientFilters(rows, filters) {
@@ -12375,7 +12719,7 @@ function submitBomItemCostingEdit(stableKey) {
       closeMouldModal();
       if (res.data) applyInstantBomRowUpsert_(res.data);
       showToast(res.message || 'Saved BOM item costing.', 'success');
-      loadBomCostingView();
+      loadBomCostingView({ forceRefresh: true });
     })
     .withFailureHandler(function(err) {
       if (btn) { btn.disabled = false; btn.textContent = 'Save Costing to Workbook'; }
@@ -12531,7 +12875,57 @@ function hydratePurchaseWorkspaceState(data) {
   syncPurchaseSidebarBadges(data.summary || {});
 }
 
-function loadPurchaseBillsView() {
+function applyIncrementalPurchaseWorkspaceDelta_(delta) {
+  var cur = PurchaseBillsState.data;
+  if (!cur || !delta) return cur;
+  var mergeListByKey = function(existingArr, deltaArr, keepIds, keyField) {
+    var map = {};
+    (existingArr || []).forEach(function(item) {
+      if (item && item[keyField]) map[item[keyField]] = item;
+    });
+    (deltaArr || []).forEach(function(item) {
+      if (item && item[keyField]) map[item[keyField]] = item;
+    });
+    if (Array.isArray(keepIds)) {
+      var out = [];
+      keepIds.forEach(function(id) {
+        if (map[id]) out.push(map[id]);
+      });
+      return out;
+    }
+    return Object.keys(map).map(function(k) { return map[k]; });
+  };
+  var appendUniqueByKey = function(existingArr, deltaArr, keyField, maxLen) {
+    var seen = {};
+    var out = [];
+    (deltaArr || []).forEach(function(item) {
+      if (item && item[keyField] && !seen[item[keyField]]) {
+        seen[item[keyField]] = true;
+        out.push(item);
+      }
+    });
+    (existingArr || []).forEach(function(item) {
+      if (item && item[keyField] && !seen[item[keyField]]) {
+        seen[item[keyField]] = true;
+        out.push(item);
+      }
+    });
+    return maxLen ? out.slice(0, maxLen) : out;
+  };
+  var merged = shallowMergeRecord_(cur, {
+    permissions: delta.permissions || cur.permissions,
+    bills: mergeListByKey(cur.bills, delta.bills, delta.billIds, 'billId'),
+    requests: mergeListByKey(cur.requests, delta.requests, delta.requestIds, 'prId'),
+    payments: appendUniqueByKey(cur.payments, delta.payments, 'paymentId', 0),
+    auditLog: appendUniqueByKey(cur.auditLog, delta.auditLog, 'auditId', 300),
+    summary: delta.summary || cur.summary,
+    policy: delta.policy || cur.policy,
+    financialGovernanceNote: delta.financialGovernanceNote || cur.financialGovernanceNote
+  });
+  return merged;
+}
+
+function loadPurchaseBillsView(loadOpts) {
   var container = document.getElementById('purchase-bills-content');
   if (!container) return;
   if (!canUserAccessPurchaseBills()) {
@@ -12551,12 +12945,25 @@ function loadPurchaseBillsView() {
   } else {
     updateAutoRefreshBarInDom('purchase-bills-refresh-slot', 'purchase-bills', 'loadPurchaseBillsView');
   }
+  var syncOpts = PurchaseBillsState.data ? buildViewSyncOpts_('purchase-bills', loadOpts) : { forceRefresh: Boolean(loadOpts && loadOpts.forceRefresh) };
 
   google.script.run
     .withSuccessHandler(function(res) {
       if (reqSeq !== meta.seq) return;
       meta.inFlight = false;
-      if (!isValidPurchaseWorkspacePayload(res)) {
+      if (res && res.ok && res.notModified && PurchaseBillsState.data) {
+        markViewSyncSuccess_('purchase-bills', res);
+        markViewSyncSuccess_('finance-approvals', res);
+        updateAutoRefreshBarInDom('purchase-bills-refresh-slot', 'purchase-bills', 'loadPurchaseBillsView');
+        return;
+      }
+      var finalData = null;
+      if (res && res.ok && res.incremental && res.data && PurchaseBillsState.data) {
+        finalData = applyIncrementalPurchaseWorkspaceDelta_(res.data);
+      } else if (isValidPurchaseWorkspacePayload(res)) {
+        finalData = res.data;
+      }
+      if (!finalData) {
         var msg = (res && res.error) ? res.error.message : 'Unable to load complete Purchase Bills workspace.';
         meta.lastError = msg;
         if (!hasRendered && !PurchaseBillsState.data) {
@@ -12565,18 +12972,17 @@ function loadPurchaseBillsView() {
           if (!container.querySelector('#purchase-bills-refresh-slot') && PurchaseBillsState.data) {
             renderPurchaseBillsWorkspaceView(PurchaseBillsState.data);
           }
-          updateAutoRefreshBarInDom('purchase-bills-refresh-slot', 'purchase-bills', 'loadPurchaseBillsView');
           showToast('Purchase Bills refresh failed: ' + msg, 'error');
         }
+        updateAutoRefreshBarInDom('purchase-bills-refresh-slot', 'purchase-bills', 'loadPurchaseBillsView');
         return;
       }
-      meta.lastError = '';
-      meta.lastSuccessAt = Date.now();
-      AutoRefreshMeta['finance-approvals'].lastSuccessAt = meta.lastSuccessAt;
-      hydratePurchaseWorkspaceState(res.data);
+      markViewSyncSuccess_('purchase-bills', res);
+      markViewSyncSuccess_('finance-approvals', res);
+      hydratePurchaseWorkspaceState(finalData);
       if (AppState.currentView === 'purchase-bills') {
         var focusSnap = captureActiveViewInputFocus(container);
-        renderPurchaseBillsWorkspaceView(res.data);
+        renderPurchaseBillsWorkspaceView(finalData);
         restoreActiveViewInputFocus(focusSnap);
       }
     })
@@ -12591,11 +12997,11 @@ function loadPurchaseBillsView() {
         if (!container.querySelector('#purchase-bills-refresh-slot') && PurchaseBillsState.data) {
           renderPurchaseBillsWorkspaceView(PurchaseBillsState.data);
         }
-        updateAutoRefreshBarInDom('purchase-bills-refresh-slot', 'purchase-bills', 'loadPurchaseBillsView');
         showToast('Purchase Bills refresh failed: ' + errMsg, 'error');
       }
+      updateAutoRefreshBarInDom('purchase-bills-refresh-slot', 'purchase-bills', 'loadPurchaseBillsView');
     })
-    .api_getPurchaseBillsWorkspace(AppState.sessionToken);
+    .api_getPurchaseBillsWorkspace(AppState.sessionToken, syncOpts);
 }
 
 function setPurchaseBillsTab(tabKey) {
@@ -13409,7 +13815,7 @@ function refreshLinkedPurchaseWorkspaceBackground() {
       }
     })
     .withFailureHandler(function() {})
-    .api_getPurchaseBillsWorkspace(AppState.sessionToken);
+    .api_getPurchaseBillsWorkspace(AppState.sessionToken, { forceRefresh: true });
 }
 
 function refreshLinkedDeptPrBackground() {
@@ -13418,7 +13824,7 @@ function refreshLinkedDeptPrBackground() {
   google.script.run
     .withSuccessHandler(function(res) {
       if (!isValidDeptPrPayload(res)) return;
-      AutoRefreshMeta['dept-pr'].lastSuccessAt = Date.now();
+      markViewSyncSuccess_('dept-pr', res);
       DeptPrState.data = res.data;
       DeptPrState.prById = {};
       (res.data.requests || []).forEach(function(r) { if (r && r.prId) DeptPrState.prById[r.prId] = r; });
@@ -13427,14 +13833,15 @@ function refreshLinkedDeptPrBackground() {
       }
     })
     .withFailureHandler(function() {})
-    .api_getDepartmentPurchaseRequests(null, AppState.sessionToken);
+    .api_getDepartmentPurchaseRequests(null, AppState.sessionToken, { forceRefresh: true });
 }
 
 function reloadAfterDeptPrMutation() {
-  loadDeptPrView();
+  loadDeptPrView({ forceRefresh: true });
   refreshLinkedPurchaseWorkspaceBackground();
   if (BomCostState && BomCostState.data && typeof canUserAccessFinanceBom === 'function' && canUserAccessFinanceBom()) {
     AutoRefreshMeta['bom-costing'].lastSuccessAt = 0;
+    AutoRefreshMeta['bom-costing'].syncToken = '';
   }
 }
 
@@ -13442,23 +13849,25 @@ function reloadActivePurchaseUi(bannerMsg, bannerType) {
   if (typeof FinanceApprovalsState !== 'undefined' && bannerMsg) {
     FinanceApprovalsState.banner = { message: bannerMsg, type: bannerType || 'success' };
   }
+  var forceOpt = { forceRefresh: true };
   if (AppState.currentView === 'finance-approvals' && typeof loadFinanceApprovalsView === 'function') {
-    loadFinanceApprovalsView();
+    loadFinanceApprovalsView(forceOpt);
   } else if (AppState.currentView === 'purchase-bills' && typeof loadPurchaseBillsView === 'function') {
-    loadPurchaseBillsView();
+    loadPurchaseBillsView(forceOpt);
   } else if (AppState.currentView === 'dept-pr' && typeof loadDeptPrView === 'function') {
-    loadDeptPrView();
+    loadDeptPrView(forceOpt);
     refreshLinkedPurchaseWorkspaceBackground();
   } else if (AppState.currentView === 'bom-costing' && typeof loadBomCostingView === 'function') {
-    loadBomCostingView();
+    loadBomCostingView(forceOpt);
   } else {
-    loadPurchaseBillsView();
+    loadPurchaseBillsView(forceOpt);
   }
   if (AppState.currentView !== 'dept-pr' && DeptPrState && DeptPrState.data) {
     refreshLinkedDeptPrBackground();
   }
   if (AppState.currentView !== 'bom-costing' && BomCostState && BomCostState.data && typeof canUserAccessFinanceBom === 'function' && canUserAccessFinanceBom()) {
     AutoRefreshMeta['bom-costing'].lastSuccessAt = 0;
+    AutoRefreshMeta['bom-costing'].syncToken = '';
   }
 }
 
@@ -13604,6 +14013,7 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '<div id="pb-form-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
   html += '<form id="pb-create-edit-form" ' + ktplDataEventAttrs('submit', 'submit-pb-form', billId || '') + '>';
   html += '  <input id="pbf-paid-readonly" type="hidden" value="' + defPaidAmt + '">';
+  html += '  <input id="pbf-updated-at" type="hidden" value="' + escapeHtml(existing ? (existing.updatedAt || '') : '') + '">';
   html += '  <input id="pbf-poid" type="hidden" value="' + escapeHtml(defPoId) + '">';
   html += '  <input id="pbf-poupdatedat" type="hidden" value="">';
   html += '  <input id="pbf-legacy-potype" type="hidden" value="' + escapeHtml(defLegacyPoType) + '">';
@@ -14741,6 +15151,7 @@ function submitPurchaseBillForm(billId) {
 
   var payload = {
     billId: billId || '',
+    expectedUpdatedAt: g('pbf-updated-at'),
     billNumber: g('pbf-billno'),
     customerName: g('pbf-customer'),
     billMode: g('pbf-mode'),
@@ -14797,6 +15208,10 @@ function submitPurchaseBillForm(billId) {
     .withSuccessHandler(function(res) {
       if (btn) { btn.disabled = false; btn.textContent = 'Save Purchase Bill'; }
       if (!res || !res.ok) {
+        if (res && res.error && res.error.code === 'CONCURRENT_MODIFICATION') {
+          handleConcurrentModificationUi_('pb-form-err', res, 'BILL', billId || '');
+          return;
+        }
         var msg = (res && res.error) ? res.error.message : 'Unable to save Purchase Bill.';
         if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; }
         showToast(msg, 'error');
@@ -15130,7 +15545,12 @@ function openFinanceDecisionModal(entityType, entityId, decision) {
   html += '</div>';
   html += '<div id="fa-dec-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px;margin-bottom:10px;color:#991b1b;font-size:12px;"></div>';
   html += '<div class="bom-readonly-box">Record: <code>' + escapeHtml(entityType + ' ' + entityId) + '</code> · Action: <strong>' + escapeHtml(decision) + '</strong>' + (isApproveOrReject ? '<br><span style="font-size:11.5px;color:var(--slate);">Please review carefully and confirm below. This action updates status and writes an immutable audit log entry.</span>' : '') + '</div>';
+  var decRec = entityType === 'BILL'
+    ? ((typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.billById) ? PurchaseBillsState.billById[entityId] : null)
+    : ((typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.prById) ? PurchaseBillsState.prById[entityId] : null);
+  var decExpectedUpd = (decRec && decRec.updatedAt) ? decRec.updatedAt : '';
   html += '<form ' + ktplDataEventAttrs('submit', 'submit-finance-decision', entityType, entityId, decision) + '>';
+  html += '  <input type="hidden" id="fa-dec-updated-at" value="' + escapeHtml(decExpectedUpd) + '">';
   html += '  <div class="form-group"><label>' + (needsMandatoryNote ? 'Mandatory Reason / Note *' : 'Remarks / Audit Note (Optional)') + '</label><textarea id="fa-dec-note" class="form-control" rows="3"' + (needsMandatoryNote ? ' required' : '') + ' placeholder="' + (needsMandatoryNote ? 'Enter clear reason or correction instructions' : 'Optional stage approval remarks') + '"></textarea></div>';
   if (isApproveOrReject) {
     html += '<div style="margin-top:8px;"><label style="font-size:12px;font-weight:600;color:var(--navy);"><input id="fa-dec-confirm" type="checkbox" required> I confirm this ' + escapeHtml(decision.toLowerCase()) + ' action and understand it will be audited.</label></div>';
@@ -15163,6 +15583,7 @@ function submitFinanceDecisionModal(entityType, entityId, decision) {
   var btn = document.getElementById('fa-dec-submit');
   if (btn) { btn.disabled = true; btn.textContent = 'Submitting…'; }
 
+  var expUpd = (document.getElementById('fa-dec-updated-at') || {}).value || '';
   if (entityType === 'BILL') {
     google.script.run
       .withSuccessHandler(function(res) {
@@ -15182,9 +15603,9 @@ function submitFinanceDecisionModal(entityType, entityId, decision) {
         if (btn) { btn.disabled = false; btn.textContent = 'Confirm ' + decision; }
         if (errBox) { errBox.textContent = 'Error: ' + err.message; errBox.style.display = 'block'; }
       })
-      .api_decidePurchaseBill({ billId: entityId, decision: dec, note: note }, AppState.sessionToken);
+      .api_decidePurchaseBill({ billId: entityId, decision: dec, note: note, expectedUpdatedAt: expUpd }, AppState.sessionToken);
   } else {
-    var payload = { prId: entityId, targetStatus: decision, note: note };
+    var payload = { prId: entityId, targetStatus: decision, note: note, expectedUpdatedAt: expUpd };
     if (decision === 'Rejected') payload.rejectionReason = note;
     if (decision === 'Returned for Correction') payload.returnNote = note;
     google.script.run
@@ -15358,7 +15779,7 @@ function navigateToDeptPrView() {
   loadDeptPrView();
 }
 
-function loadDeptPrView() {
+function loadDeptPrView(loadOpts) {
   var container = document.getElementById('dept-pr-content');
   if (!container) return;
 
@@ -15374,11 +15795,17 @@ function loadDeptPrView() {
   } else {
     updateAutoRefreshBarInDom('dept-pr-refresh-slot', 'dept-pr', 'loadDeptPrView');
   }
+  var syncOpts = DeptPrState.data ? buildViewSyncOpts_('dept-pr', loadOpts) : { forceRefresh: Boolean(loadOpts && loadOpts.forceRefresh) };
 
   google.script.run
     .withSuccessHandler(function(res) {
       if (reqSeq !== meta.seq) return;
       meta.inFlight = false;
+      if (res && res.ok && res.notModified && DeptPrState.data) {
+        markViewSyncSuccess_('dept-pr', res);
+        updateAutoRefreshBarInDom('dept-pr-refresh-slot', 'dept-pr', 'loadDeptPrView');
+        return;
+      }
       if (!isValidDeptPrPayload(res)) {
         var msg = (res && res.error) ? res.error.message : 'Unable to load complete Purchase Requests data.';
         meta.lastError = msg;
@@ -15388,13 +15815,12 @@ function loadDeptPrView() {
           if (!container.querySelector('#dept-pr-refresh-slot') && DeptPrState.data) {
             renderDeptPrView(DeptPrState.data);
           }
-          updateAutoRefreshBarInDom('dept-pr-refresh-slot', 'dept-pr', 'loadDeptPrView');
           showToast('Purchase Requests refresh failed: ' + msg, 'error');
         }
+        updateAutoRefreshBarInDom('dept-pr-refresh-slot', 'dept-pr', 'loadDeptPrView');
         return;
       }
-      meta.lastError = '';
-      meta.lastSuccessAt = Date.now();
+      markViewSyncSuccess_('dept-pr', res);
       DeptPrState.data = res.data;
       DeptPrState.prById = {};
       (res.data.requests || []).forEach(function(r) { if (r && r.prId) DeptPrState.prById[r.prId] = r; });
@@ -15415,11 +15841,11 @@ function loadDeptPrView() {
         if (!container.querySelector('#dept-pr-refresh-slot') && DeptPrState.data) {
           renderDeptPrView(DeptPrState.data);
         }
-        updateAutoRefreshBarInDom('dept-pr-refresh-slot', 'dept-pr', 'loadDeptPrView');
         showToast('Purchase Requests refresh failed: ' + errMsg, 'error');
       }
+      updateAutoRefreshBarInDom('dept-pr-refresh-slot', 'dept-pr', 'loadDeptPrView');
     })
-    .api_getDepartmentPurchaseRequests(null, AppState.sessionToken);
+    .api_getDepartmentPurchaseRequests(null, AppState.sessionToken, syncOpts);
 }
 
 function renderDeptPrView(data) {
@@ -15841,6 +16267,7 @@ function openPurchaseRequestFormModal(prId, fromDeptView) {
   html += '<div id="pr-form-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
   html += '<form novalidate ' + ktplDataEventAttrs('submit', 'submit-pr-form', fromDeptView ? '1' : '0') + '>';
   html += '  <input type="hidden" id="prf-prid" value="' + escapeHtml(defPrId) + '">';
+  html += '  <input type="hidden" id="prf-updated-at" value="' + escapeHtml(existing ? (existing.updatedAt || '') : '') + '">';
   var defCat = existing ? (existing.category || 'IT_EQUIPMENT') : 'IT_EQUIPMENT';
   var isMouldCat = (defCat === 'MOULD_COMPONENT');
   var defMouldNo = (existing && existing.mouldNo) ? String(existing.mouldNo) : '';
@@ -16440,6 +16867,10 @@ function submitPurchaseRequestForm(fromDeptFlag, submitNow) {
   google.script.run
     .withSuccessHandler(function(res) {
       if (!res || !res.ok) {
+        if (res && res.error && res.error.code === 'CONCURRENT_MODIFICATION') {
+          handleConcurrentModificationUi_('pr-form-err', res, 'PR', g('prf-prid'));
+          return;
+        }
         showErr((res && res.error) ? res.error.message : 'Unable to save Purchase Request.');
         return;
       }
@@ -16452,6 +16883,7 @@ function submitPurchaseRequestForm(fromDeptFlag, submitNow) {
     .withFailureHandler(function(err) { showErr('Error: ' + err.message); })
     .api_savePurchaseRequest({
       prId: g('prf-prid'),
+      expectedUpdatedAt: g('prf-updated-at'),
       department: dept,
       category: cat,
       mouldNo: mouldCheck.value,
@@ -17073,7 +17505,7 @@ function navigateToFinanceApprovalsView() {
   loadFinanceApprovalsView();
 }
 
-function loadFinanceApprovalsView() {
+function loadFinanceApprovalsView(loadOpts) {
   var container = document.getElementById('finance-approvals-content');
   if (!container) return;
   if (!canUserAccessFinanceApprovalQueues()) {
@@ -17093,12 +17525,25 @@ function loadFinanceApprovalsView() {
   } else {
     updateAutoRefreshBarInDom('finance-approvals-refresh-slot', 'finance-approvals', 'loadFinanceApprovalsView');
   }
+  var syncOpts = PurchaseBillsState.data ? buildViewSyncOpts_('finance-approvals', loadOpts) : { forceRefresh: Boolean(loadOpts && loadOpts.forceRefresh) };
 
   google.script.run
     .withSuccessHandler(function(res) {
       if (reqSeq !== meta.seq) return;
       meta.inFlight = false;
-      if (!isValidPurchaseWorkspacePayload(res)) {
+      if (res && res.ok && res.notModified && PurchaseBillsState.data) {
+        markViewSyncSuccess_('finance-approvals', res);
+        markViewSyncSuccess_('purchase-bills', res);
+        updateAutoRefreshBarInDom('finance-approvals-refresh-slot', 'finance-approvals', 'loadFinanceApprovalsView');
+        return;
+      }
+      var finalData = null;
+      if (res && res.ok && res.incremental && res.data && PurchaseBillsState.data) {
+        finalData = applyIncrementalPurchaseWorkspaceDelta_(res.data);
+      } else if (isValidPurchaseWorkspacePayload(res)) {
+        finalData = res.data;
+      }
+      if (!finalData) {
         var msg = (res && res.error) ? res.error.message : 'Unable to load complete Finance Approval queues.';
         meta.lastError = msg;
         if (!hasRendered && !PurchaseBillsState.data) {
@@ -17107,18 +17552,17 @@ function loadFinanceApprovalsView() {
           if (!container.querySelector('#finance-approvals-refresh-slot') && PurchaseBillsState.data) {
             renderFinanceApprovalsWorkspaceView(PurchaseBillsState.data);
           }
-          updateAutoRefreshBarInDom('finance-approvals-refresh-slot', 'finance-approvals', 'loadFinanceApprovalsView');
           showToast('Finance Review refresh failed: ' + msg, 'error');
         }
+        updateAutoRefreshBarInDom('finance-approvals-refresh-slot', 'finance-approvals', 'loadFinanceApprovalsView');
         return;
       }
-      meta.lastError = '';
-      meta.lastSuccessAt = Date.now();
-      AutoRefreshMeta['purchase-bills'].lastSuccessAt = meta.lastSuccessAt;
-      hydratePurchaseWorkspaceState(res.data);
+      markViewSyncSuccess_('finance-approvals', res);
+      markViewSyncSuccess_('purchase-bills', res);
+      hydratePurchaseWorkspaceState(finalData);
       if (AppState.currentView === 'finance-approvals') {
         var focusSnap = captureActiveViewInputFocus(container);
-        renderFinanceApprovalsWorkspaceView(res.data);
+        renderFinanceApprovalsWorkspaceView(finalData);
         restoreActiveViewInputFocus(focusSnap);
       }
     })
@@ -17133,11 +17577,11 @@ function loadFinanceApprovalsView() {
         if (!container.querySelector('#finance-approvals-refresh-slot') && PurchaseBillsState.data) {
           renderFinanceApprovalsWorkspaceView(PurchaseBillsState.data);
         }
-        updateAutoRefreshBarInDom('finance-approvals-refresh-slot', 'finance-approvals', 'loadFinanceApprovalsView');
         showToast('Finance Review refresh failed: ' + errMsg, 'error');
       }
+      updateAutoRefreshBarInDom('finance-approvals-refresh-slot', 'finance-approvals', 'loadFinanceApprovalsView');
     })
-    .api_getPurchaseBillsWorkspace(AppState.sessionToken);
+    .api_getPurchaseBillsWorkspace(AppState.sessionToken, syncOpts);
 }
 
 function setFinanceApprovalsQueue(queueKey) {
@@ -18369,7 +18813,29 @@ function navigateToPurchaseOrdersView() {
   loadPurchaseOrdersView();
 }
 
-function loadPurchaseOrdersView() {
+function applyIncrementalPoWorkspaceDelta_(delta) {
+  var cur = PurchaseOrdersState.data;
+  if (!cur || !delta) return cur;
+  var map = {};
+  (cur.orders || []).forEach(function(po) {
+    if (po && po.poId) map[po.poId] = po;
+  });
+  (delta.orders || []).forEach(function(po) {
+    if (po && po.poId) map[po.poId] = po;
+  });
+  var nextOrders = Array.isArray(delta.orderIds)
+    ? delta.orderIds.map(function(id) { return map[id]; }).filter(Boolean)
+    : Object.keys(map).map(function(k) { return map[k]; });
+  return shallowMergeRecord_(cur, {
+    orders: nextOrders,
+    dashboard: delta.dashboard || cur.dashboard,
+    permissions: delta.permissions || cur.permissions,
+    webAppUrl: delta.webAppUrl || cur.webAppUrl,
+    companyProfile: delta.companyProfile || cur.companyProfile
+  });
+}
+
+function loadPurchaseOrdersView(loadOpts) {
   var container = document.getElementById('purchase-orders-content');
   if (!container) return;
   if (!canUserAccessPurchaseOrders()) {
@@ -18387,25 +18853,36 @@ function loadPurchaseOrdersView() {
   } else {
     updateAutoRefreshBarInDom('purchase-orders-refresh-slot', 'purchase-orders', 'loadPurchaseOrdersView');
   }
+  var syncOpts = PurchaseOrdersState.data ? buildViewSyncOpts_('purchase-orders', loadOpts) : { forceRefresh: Boolean(loadOpts && loadOpts.forceRefresh) };
   google.script.run
     .withSuccessHandler(function(res) {
       if (reqSeq !== meta.seq) return;
       meta.inFlight = false;
-      if (!res || !res.ok || !res.data) {
+      if (res && res.ok && res.notModified && PurchaseOrdersState.data) {
+        markViewSyncSuccess_('purchase-orders', res);
+        updateAutoRefreshBarInDom('purchase-orders-refresh-slot', 'purchase-orders', 'loadPurchaseOrdersView');
+        return;
+      }
+      var finalData = null;
+      if (res && res.ok && res.incremental && res.data && PurchaseOrdersState.data) {
+        finalData = applyIncrementalPoWorkspaceDelta_(res.data);
+      } else if (res && res.ok && res.data) {
+        finalData = res.data;
+      }
+      if (!finalData) {
         meta.lastError = (res && res.error) ? res.error.message : 'Unable to load Purchase Orders.';
         if (!hasRendered && !PurchaseOrdersState.data) {
           container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Unable to Load Purchase Orders</div><div class="empty-state-desc">' + escapeHtml(meta.lastError) + '</div><button type="button" class="button button-secondary" ' + ktplDataActionAttrs('retry-refresh', 'loadPurchaseOrdersView') + '>Retry</button></div>';
         } else {
-          updateAutoRefreshBarInDom('purchase-orders-refresh-slot', 'purchase-orders', 'loadPurchaseOrdersView');
           showToast(meta.lastError, 'error');
         }
+        updateAutoRefreshBarInDom('purchase-orders-refresh-slot', 'purchase-orders', 'loadPurchaseOrdersView');
         return;
       }
-      meta.lastError = '';
-      meta.lastSuccessAt = Date.now();
-      PurchaseOrdersState.data = res.data;
+      markViewSyncSuccess_('purchase-orders', res);
+      PurchaseOrdersState.data = finalData;
       PurchaseOrdersState.poById = {};
-      (res.data.orders || []).forEach(function(po) { PurchaseOrdersState.poById[po.poId] = po; });
+      (finalData.orders || []).forEach(function(po) { PurchaseOrdersState.poById[po.poId] = po; });
 
       if (!PurchaseOrdersState.draft) {
         PurchaseOrdersState.draft = createFreshPoDraft(null);
@@ -18427,11 +18904,11 @@ function loadPurchaseOrdersView() {
       if (!hasRendered && !PurchaseOrdersState.data) {
         container.innerHTML = '<div class="empty-state-box"><div class="empty-state-title">Backend Error</div><div class="empty-state-desc">' + escapeHtml(meta.lastError) + '</div><button type="button" class="button button-secondary" ' + ktplDataActionAttrs('retry-refresh', 'loadPurchaseOrdersView') + '>Retry</button></div>';
       } else {
-        updateAutoRefreshBarInDom('purchase-orders-refresh-slot', 'purchase-orders', 'loadPurchaseOrdersView');
         showToast(meta.lastError, 'error');
       }
+      updateAutoRefreshBarInDom('purchase-orders-refresh-slot', 'purchase-orders', 'loadPurchaseOrdersView');
     })
-    .api_getPurchaseOrdersWorkspace(AppState.sessionToken);
+    .api_getPurchaseOrdersWorkspace(AppState.sessionToken, syncOpts);
 }
 
 function formatPoAmountInWordsClient(amt) {
@@ -19875,6 +20352,10 @@ function submitPoDraftUi(submitNow) {
     .withSuccessHandler(function(res) {
       setPoSubmitButtonsBusy_(false, Boolean(submitNow));
       if (!res || !res.ok) {
+        if (res && res.error && res.error.code === 'CONCURRENT_MODIFICATION') {
+          handleConcurrentModificationUi_('po-form-err', res, 'PO', d.poId || '');
+          return;
+        }
         setPoModalErrorUi_((res && res.error) ? res.error.message : 'Unable to save Purchase Order.');
         return;
       }
@@ -19885,7 +20366,7 @@ function submitPoDraftUi(submitNow) {
       closeMouldModal();
       if (res.data) applyInstantPurchaseOrderUpsert_(res.data, true);
       showToast(res.message || 'Purchase Order saved.', 'success');
-      loadPurchaseOrdersView();
+      loadPurchaseOrdersView({ forceRefresh: true });
     })
     .withFailureHandler(function(err) {
       setPoSubmitButtonsBusy_(false, Boolean(submitNow));
@@ -20592,7 +21073,7 @@ function executePoTransitionUi(poId, targetStatus) {
       closeMouldModal();
       if (res.data) applyInstantPurchaseOrderUpsert_(res.data, false);
       showToast(res.message || 'Purchase Order updated.', 'success');
-      loadPurchaseOrdersView();
+      loadPurchaseOrdersView({ forceRefresh: true });
     })
     .withFailureHandler(function(err) {
       showToast('PO status update failed: ' + err.message, 'error');
@@ -21247,7 +21728,10 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'nav-health': navigateToHealthView(); break;
       case 'sign-out': signOutToLanding(); break;
       case 'toggle-profile-menu': toggleProfileMenu(ev); break;
-      case 'refresh-current-view': refreshCurrentView(); break;
+      case 'refresh-current-view': refreshCurrentView({ forceRefresh: true }); break;
+      case 'toggle-auto-sync': toggleAutoRefreshPaused(); break;
+      case 'conflict-reload-record': conflictReloadLatestRecord(a0, a1); break;
+      case 'conflict-keep-editing': conflictKeepEditing(a0); break;
       case 'overview-category-filter': setOverviewCategoryFilter(a0, el); break;
       case 'run-audit': executeAuditTestSuite(); break;
       case 'load-health': loadHealthData(); break;
@@ -21330,7 +21814,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
           loadDeptPrView: typeof loadDeptPrView === 'function' ? loadDeptPrView : null,
           loadEcnView: typeof loadEcnView === 'function' ? loadEcnView : null
         };
-        if (retryMap[a0]) retryMap[a0]();
+        if (retryMap[a0]) retryMap[a0]({ forceRefresh: true });
         break;
       }
       case 'division-focus-action': {

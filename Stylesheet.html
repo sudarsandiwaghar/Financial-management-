@@ -4798,9 +4798,64 @@
     transform: translateX(-50%) translateY(0);
   }
 
-  /* ─── Auto-Refresh Status & Non-Destructive Error Banner ──────────── */
+  /* ─── Auto-Refresh Status, Global Sync Pill & Conflict Banner ───────── */
   @keyframes ktplRefreshSpin {
     to { transform: rotate(360deg); }
+  }
+  .ktpl-global-sync-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .ktpl-sync-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+  .ktpl-sync-pill.is-syncing {
+    border-color: var(--primary-border);
+    background: var(--primary-soft);
+    color: var(--primary-deep);
+  }
+  .ktpl-sync-pill.is-paused {
+    border-color: #fde68a;
+    background: #fffbeb;
+    color: #92400e;
+  }
+  .ktpl-sync-pill.is-error {
+    border-color: #fecaca;
+    background: #fef2f2;
+    color: #991b1b;
+  }
+  .ktpl-sync-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--primary);
+    flex-shrink: 0;
+  }
+  .ktpl-sync-pill.is-syncing .ktpl-sync-dot {
+    width: 11px;
+    height: 11px;
+    border: 2px solid rgba(12, 97, 34, 0.24);
+    border-top-color: var(--primary);
+    background: transparent;
+    animation: ktplRefreshSpin 0.75s linear infinite;
+  }
+  .ktpl-sync-pill.is-paused .ktpl-sync-dot {
+    background: #d97706;
+  }
+  .ktpl-sync-pill.is-error .ktpl-sync-dot {
+    background: #dc2626;
   }
   .ktpl-refresh-bar {
     display: flex;
@@ -4814,16 +4869,43 @@
     font-size: 12.5px;
     font-weight: 500;
   }
+  .ktpl-refresh-bar.is-idle {
+    background: var(--surface-low);
+    border: 1px solid var(--border);
+    color: var(--ink-muted);
+  }
   .ktpl-refresh-bar.is-loading {
     background: var(--surface-low);
     border: 1px solid var(--primary-border);
     color: var(--primary-deep);
     justify-content: flex-start;
   }
+  .ktpl-refresh-bar.is-paused {
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    color: #92400e;
+  }
   .ktpl-refresh-bar.is-error {
     background: #fef2f2;
     border: 1px solid #fecaca;
     color: #991b1b;
+  }
+  .ktpl-conflict-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    margin: 8px 0 12px;
+    border-radius: 10px;
+    background: #fffbeb;
+    border: 1.5px solid #f59e0b;
+    color: #78350f;
+    font-size: 13px;
+  }
+  .ktpl-conflict-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
   }
   .ktpl-refresh-spinner {
     width: 14px;

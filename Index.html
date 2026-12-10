@@ -622,10 +622,19 @@
             </div>
           </div>
 
-          <button class="button button-secondary button-sm" data-ktpl-action="refresh-current-view" title="Refresh latest data from Google Sheets" style="display:inline-flex;align-items:center;gap:6px;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
-            <span>Sync Data</span>
-          </button>
+          <div id="ktpl-sync-status-bar" class="ktpl-global-sync-wrap" aria-live="polite">
+            <span id="ktpl-sync-status-pill" class="ktpl-sync-pill is-idle" title="Automatic page sync every 45s">
+              <span class="ktpl-sync-dot" aria-hidden="true"></span>
+              <span id="ktpl-sync-status-text">Auto-sync: 45s</span>
+            </span>
+            <button type="button" class="button button-secondary button-sm" id="ktpl-auto-sync-toggle" data-ktpl-action="toggle-auto-sync" title="Pause or resume automatic page updates">
+              Pause Sync
+            </button>
+            <button type="button" class="button button-secondary button-sm" data-ktpl-action="refresh-current-view" title="Refresh latest data from Google Sheets" style="display:inline-flex;align-items:center;gap:6px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
+              <span>Sync Data</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -641,6 +650,7 @@
              ══════════════════════════════════════════════════════════════════ -->
         <section id="view-overview" class="landing-view">
           
+          <div id="overview-refresh-slot"></div>
           <!-- Clean View Header -->
           <div class="view-header" style="margin-bottom:20px;">
             <div>
@@ -719,6 +729,7 @@
              VIEW 2: DEDICATED DIVISION LANDING VIEW
              ══════════════════════════════════════════════════════════════════ -->
         <section id="view-division" class="landing-view" style="display:none;">
+          <div id="division-refresh-slot"></div>
           <div id="division-view-content">
             <!-- Dynamically populated by renderDivisionView(data) -->
           </div>
@@ -922,6 +933,7 @@
              VIEW 6: ADMIN-ONLY USER & DIVISION ASSIGNMENTS VIEW
              ══════════════════════════════════════════════════════════════════ -->
         <section id="view-admin-users" class="landing-view" style="display:none;">
+          <div id="admin-users-refresh-slot"></div>
           <div class="view-header">
             <div>
               <div class="landing-badge" style="margin-bottom:12px;">Server-Enforced Access Control</div>

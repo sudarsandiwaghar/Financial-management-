@@ -1533,13 +1533,27 @@ function persistPurchaseEntityWithSheetFallback_(propKey, list, sheetName, heade
     var cacheRes = savePurchaseJsonProp_(propKey, cached);
     propertyTrimmedToSheetCache = Boolean(cacheRes && cacheRes.ok);
   }
-  return {
+  var cacheResMsg = {
     ok: true,
     propSaved: propRes.ok,
     sheetSynced: sheetRes.synced,
     propertyTrimmedToSheetCache: propertyTrimmedToSheetCache,
     sheetError: sheetRes.error || ''
   };
+  if (typeof invalidateWorkbookReadCache_ === 'function') {
+    invalidateWorkbookReadCache_(sheetName);
+  }
+  if (typeof bumpPortalSyncToken_ === 'function') {
+    var domainsToBump = ['OVERVIEW'];
+    if (typeof PROP_KEYS !== 'undefined') {
+      if (propKey === PROP_KEYS.SUPPLIER_PROFILES_STORE) domainsToBump = ['CAT_PO', 'CAT_PB', 'PO', 'PB'];
+      else if (propKey === PROP_KEYS.PURCHASE_ORDERS_STORE) domainsToBump = ['PO', 'PB', 'PROJ', 'OVERVIEW'];
+      else if (propKey === PROP_KEYS.PURCHASE_REQUESTS_STORE) domainsToBump = ['PR', 'PB', 'PO', 'OVERVIEW'];
+      else domainsToBump = ['PB', 'OVERVIEW'];
+    }
+    bumpPortalSyncToken_(domainsToBump);
+  }
+  return cacheResMsg;
 }
 
 function persistPurchaseBill_(bill, allBills) {
@@ -2714,7 +2728,8 @@ function buildPurchaseDashboardSummary_(enrichedBills, enrichedPrs, payments, ca
 
 // ─── 5. Read APIs (Strictly Zero Writes, Zero Emails, Zero Alerts) ──────────
 
-function getPurchaseBillsWorkspaceData(userProfile) {
+function getPurchaseBillsWorkspaceData(userProfile, syncOpts) {
+  syncOpts = syncOpts || {};
   var authErr = enforcePurchaseBillsDeskAccess_(userProfile);
   if (authErr) return authErr;
 
@@ -2727,6 +2742,26 @@ function getPurchaseBillsWorkspaceData(userProfile) {
   var deskDept = isStageReviewer ? '' : getPurchaseDeskDepartmentScope_(userProfile);
   if (!isStageReviewer && !deskDept) {
     return errorResponse('FORBIDDEN', 'Purchase Desk account requires an assigned department scope.');
+  }
+
+  var pbWbRef = (typeof getWorkbookRefVersion_ === 'function') ? getWorkbookRefVersion_(typeof getMouldWorkbookId === 'function' ? getMouldWorkbookId() : '') : '0';
+  var scopeKey = isStageReviewer ? (isFinanceView ? 'FIN' : 'REV') : ('DESK:' + deskDept + (isPurchaseReviewer ? ':PRV' : ''));
+  var pbSyncTok = (typeof getCompositeSyncToken_ === 'function')
+    ? (getCompositeSyncToken_(['PB', 'PR', 'PO', 'BOM', 'PROJ', 'SPT', 'CAT_PB']) + ':' + scopeKey + ':' + pbWbRef)
+    : '';
+  var catTok = (typeof getCompositeSyncToken_ === 'function')
+    ? getCompositeSyncToken_(['CAT_PB', 'BOM', 'SPT'])
+    : '';
+  var poTok = (typeof getPortalSyncToken_ === 'function') ? String(getPortalSyncToken_('PO')) : '';
+  if (!syncOpts.forceRefresh && syncOpts.syncToken && pbSyncTok && String(syncOpts.syncToken) === String(pbSyncTok)) {
+    return {
+      ok: true,
+      notModified: true,
+      syncToken: pbSyncTok,
+      catalogToken: catTok,
+      poToken: poTok,
+      serverTime: new Date().toISOString()
+    };
   }
 
   var policy = getPurchasePolicyConfig();
@@ -2861,27 +2896,59 @@ function getPurchaseBillsWorkspaceData(userProfile) {
   var safeSuppliers = (catalogs.suppliers || []).map(function(sup) {
     return sanitizePurchaseAttachmentFieldsForClient_(sup);
   });
+  var srvNowIso = new Date().toISOString();
+  var permsObj = {
+    isPurchaseReviewer: isPurchaseReviewer,
+    isFinanceApprover: isFinanceApprover,
+    isFinanceView: isFinanceView,
+    isPlantHead: isPlantHead,
+    isDirector: isDirector,
+    isPurchaseDesk: !isStageReviewer && Boolean(userProfile && userProfile.isPurchaseDesk),
+    departmentScope: deskDept || 'ALL',
+    canPurchaseReviewBills: isPurchaseReviewer,
+    canVerifyFinanceBills: isFinanceApprover,
+    canApproveFinanceFinalBills: isFinanceApprover,
+    canApprovePlantHeadBills: isPlantHead,
+    canApproveDirectorBills: isDirector,
+    canRecordBillPayments: isFinanceView,
+    canApproveOrPayBills: isStageReviewer || isPurchaseReviewer,
+    canManagePolicy: isFinanceView
+  };
+  var policyOut = isFinanceView ? policy : { defaultCurrency: policy.defaultCurrency, connectBillsToThresholdAlerts: false };
+  var govNote = 'BOM Estimated Cost, PR Estimates, PO Commitments, Supplier Bills, and Actual Payments are tracked as separate measures with zero double-counting. Opening this page triggers no writes, emails, or budget threshold alerts.';
+
+  if (!syncOpts.forceRefresh && syncOpts.sinceUpdatedAt && syncOpts.catalogToken && catTok && String(syncOpts.catalogToken) === String(catTok) && (!syncOpts.poToken || String(syncOpts.poToken) === String(poTok))) {
+    var sinceStr = String(syncOpts.sinceUpdatedAt);
+    return {
+      ok: true,
+      incremental: true,
+      syncToken: pbSyncTok,
+      catalogToken: catTok,
+      poToken: poTok,
+      serverTime: srvNowIso,
+      data: {
+        permissions: permsObj,
+        bills: scopedBills.filter(function(b) { return b && String(b.updatedAt || b.createdAt || '') >= sinceStr; }),
+        billIds: scopedBills.map(function(b) { return b.billId; }),
+        requests: scopedPrs.filter(function(pr) { return pr && String(pr.updatedAt || pr.createdAt || '') >= sinceStr; }),
+        requestIds: scopedPrs.map(function(r) { return r.prId; }),
+        payments: scopedPayments.filter(function(p) { return p && String(p.recordedAt || p.paymentDate || '') >= sinceStr; }),
+        auditLog: scopedAuditLog.filter(function(ev) { return ev && String(ev.timestamp || '') >= sinceStr; }),
+        summary: summary,
+        policy: policyOut,
+        financialGovernanceNote: govNote
+      }
+    };
+  }
 
   return {
     ok: true,
+    syncToken: pbSyncTok,
+    catalogToken: catTok,
+    poToken: poTok,
+    serverTime: srvNowIso,
     data: {
-      permissions: {
-        isPurchaseReviewer: isPurchaseReviewer,
-        isFinanceApprover: isFinanceApprover,
-        isFinanceView: isFinanceView,
-        isPlantHead: isPlantHead,
-        isDirector: isDirector,
-        isPurchaseDesk: !isStageReviewer && Boolean(userProfile && userProfile.isPurchaseDesk),
-        departmentScope: deskDept || 'ALL',
-        canPurchaseReviewBills: isPurchaseReviewer,
-        canVerifyFinanceBills: isFinanceApprover,
-        canApproveFinanceFinalBills: isFinanceApprover,
-        canApprovePlantHeadBills: isPlantHead,
-        canApproveDirectorBills: isDirector,
-        canRecordBillPayments: isFinanceView,
-        canApproveOrPayBills: isStageReviewer || isPurchaseReviewer,
-        canManagePolicy: isFinanceView
-      },
+      permissions: permsObj,
       bills: scopedBills,
       requests: scopedPrs,
       payments: scopedPayments,
@@ -2928,7 +2995,7 @@ function getPurchaseBillsWorkspaceData(userProfile) {
             return { key: k, label: DIVISIONS[k].label, code: DIVISIONS[k].code };
           })
       },
-      financialGovernanceNote: 'BOM Estimated Cost, PR Estimates, PO Commitments, Supplier Bills, and Actual Payments are tracked as separate measures with zero double-counting. Opening this page triggers no writes, emails, or budget threshold alerts.'
+      financialGovernanceNote: govNote
     }
   };
 }
@@ -2994,20 +3061,42 @@ function sanitizePrForDepartmentUser_(pr, auditLog) {
   };
 }
 
-function getDepartmentPurchaseRequestsData(userProfile, requestedDept) {
+function getDepartmentPurchaseRequestsData(userProfile, requestedDept, syncOpts) {
+  syncOpts = syncOpts || {};
   var authErr = (typeof enforcePurchaseRequestsAccess === 'function') ? enforcePurchaseRequestsAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
 
   var isFinance = canAccessPurchaseFinance_(userProfile);
+  var reqDeptPreview = validatePurchaseDepartmentKey_(requestedDept);
+  var userDeptPreview = isFinance ? '' : validatePurchaseDepartmentKey_(userProfile.division);
+  if (!isFinance && !userDeptPreview) {
+    return errorResponse('FORBIDDEN', 'Your account has no authorized department for Purchase Requests.');
+  }
+  if (!isFinance && reqDeptPreview && reqDeptPreview !== userDeptPreview) {
+    return errorResponse('FORBIDDEN', 'You can only view or submit Purchase Requests for your own department (' + userDeptPreview + ').');
+  }
+  var prSyncTok = (typeof getCompositeSyncToken_ === 'function')
+    ? (getCompositeSyncToken_(['PR', 'PO', 'BOM', 'PROJ']) + ':' + (isFinance ? ('FIN:' + (reqDeptPreview || 'ALL')) : ('DEPT:' + userDeptPreview)))
+    : '';
+  if (!syncOpts.forceRefresh && syncOpts.syncToken && prSyncTok && String(syncOpts.syncToken) === String(prSyncTok)) {
+    return {
+      ok: true,
+      notModified: true,
+      syncToken: prSyncTok,
+      serverTime: new Date().toISOString()
+    };
+  }
   var allPrs = loadAllPurchaseRequests_();
   var auditLog = loadAllPurchaseAuditLog_();
 
   if (isFinance) {
-    var deptFilter = validatePurchaseDepartmentKey_(requestedDept);
+    var deptFilter = reqDeptPreview;
     var filteredFin = deptFilter ? allPrs.filter(function(r) { return r.department === deptFilter; }) : allPrs;
     var catsFin = loadPurchaseReferenceCatalogs_([], allPrs);
     return {
       ok: true,
+      syncToken: prSyncTok,
+      serverTime: new Date().toISOString(),
       data: {
         isFinance: true,
         department: deptFilter || 'ALL',
@@ -3053,6 +3142,8 @@ function getDepartmentPurchaseRequestsData(userProfile, requestedDept) {
 
   return {
     ok: true,
+    syncToken: prSyncTok,
+    serverTime: new Date().toISOString(),
     data: {
       isFinance: false,
       confidentialFinanceStripped: true,
@@ -5374,6 +5465,8 @@ function deletePurchaseRequestForUser(userProfile, prId) {
     appendPurchaseAuditEvent_(userProfile, 'PR', cleanId, 'PR_DELETED',
       'Draft', 'Deleted', target.estimatedTotal || 0, '',
       'Deleted Draft Purchase Request (' + (target.itemTitle || cleanId) + ')');
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_(PURCHASE_SHEET_NAMES.REQUESTS);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PR', 'PB', 'PO', 'OVERVIEW']);
     if (typeof recordSecurityEvent_ === 'function') {
       recordSecurityEvent_({
         category: 'ADMIN',
@@ -5436,6 +5529,7 @@ function updatePurchasePolicyConfigForUser(userProfile, payload) {
   };
 
   savePurchaseJsonProp_(PROP_KEYS.PURCHASE_POLICY_CONFIG, next);
+  if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PB', 'PO', 'CAT_PB']);
   appendPurchaseAuditEvent_(userProfile, 'POLICY', 'PURCHASE_POLICY', 'POLICY_UPDATED',
     String(current.porterCycleDays), String(next.porterCycleDays), next.porterCycleDays, '',
     'Updated Porter cycle to ' + next.porterCycleDays + ' days, Due Soon window to ' + next.dueSoonWindowDays + ' days.');

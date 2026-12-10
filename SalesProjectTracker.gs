@@ -994,11 +994,24 @@ function sanitizeSalesTrackerRowForCapabilities_(row, caps) {
   return copy;
 }
 
-function getSalesProjectTrackerForUser(userProfile) {
+function getSalesProjectTrackerForUser(userProfile, syncOpts) {
+  syncOpts = syncOpts || {};
   var authErr = (typeof enforceSalesTrackerReadAccess === 'function')
     ? enforceSalesTrackerReadAccess(userProfile)
     : enforceDivisionAccess(userProfile, 'SALES');
   if (authErr) return authErr;
+
+  var sptSyncTok = (typeof getCompositeSyncToken_ === 'function')
+    ? (getCompositeSyncToken_(['SPT', 'PROJ', 'OVERVIEW']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId === 'function' ? getWorkbookId() : '') : '0'))
+    : '';
+  if (!syncOpts.forceRefresh && syncOpts.syncToken && sptSyncTok && String(syncOpts.syncToken) === String(sptSyncTok)) {
+    return {
+      ok: true,
+      notModified: true,
+      syncToken: sptSyncTok,
+      serverTime: new Date().toISOString()
+    };
+  }
 
   var caps = (typeof getSalesAndProjectRoleCapabilities === 'function')
     ? getSalesAndProjectRoleCapabilities(userProfile)
@@ -1020,6 +1033,8 @@ function getSalesProjectTrackerForUser(userProfile) {
   });
   return {
     ok: true,
+    syncToken: sptSyncTok,
+    serverTime: new Date().toISOString(),
     data: {
       worksheetName: SALES_PROJECT_TRACKER_SHEET_NAME,
       dataSource: loaded.source,
@@ -1515,6 +1530,9 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
       }
     }
 
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_(SALES_PROJECT_TRACKER_SHEET_NAME);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['SPT', 'PROJ', 'OVERVIEW']);
+
     return {
       ok: true,
       data: {
@@ -1614,6 +1632,8 @@ function updateSalesProjectTrackerMilestoneForUser(userProfile, payload) {
         summary: 'Updated milestone/trial status on Mold ' + (rows[idx].mouldNumber || rows[idx].toolNumber) + ': ' + rows[idx].trialStatus + ' (' + rows[idx].eligibleStage + ').'
       });
     }
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_(SALES_PROJECT_TRACKER_SHEET_NAME);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['SPT', 'PROJ', 'OVERVIEW']);
     return {
       ok: true,
       data: {
@@ -1686,6 +1706,8 @@ function updateSalesTrackerFinanceHandoverForUser(userProfile, payload) {
     if (!persistRes || !persistRes.ok) {
       return (persistRes && persistRes.error) || errorResponse('PERSISTENCE_FAILED', 'Unable to persist Finance handover update.');
     }
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_(SALES_PROJECT_TRACKER_SHEET_NAME);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['SPT', 'PROJ', 'OVERVIEW']);
     return {
       ok: true,
       data: { row: rows[idx], rows: rows },
@@ -2291,6 +2313,11 @@ function confirmSalesTrackerImportForUser(userProfile, payload) {
           Logger.log('SalesProjectTracker import budget sync note: ' + eImpSync.message);
         }
       }
+    }
+
+    if (importedCount > 0 || updatedCount > 0) {
+      if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_(SALES_PROJECT_TRACKER_SHEET_NAME);
+      if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['SPT', 'PROJ', 'OVERVIEW']);
     }
 
     return {

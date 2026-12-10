@@ -6815,6 +6815,7 @@ function saveBomJobProjectMappingStore_(mapObj) {
     BOM_COSTING_CONFIG.PROP_JOB_PROJECT_MAP,
     JSON.stringify(mapObj || {})
   );
+  if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'OVERVIEW']);
 }
 
 /**
@@ -7146,6 +7147,17 @@ function getBomCostingWorkspaceData(options) {
   if (wsErr) return wsErr;
   var authResult = { ok: true, user: user };
   var caps = getBomWorkflowCapabilities(user);
+  var bomSyncTok = (typeof getCompositeSyncToken_ === 'function')
+    ? (getCompositeSyncToken_(['BOM', 'PO', 'PB', 'PROJ']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId === 'function' ? getWorkbookId() : '') : '0'))
+    : '';
+  if (!options.forceRefresh && options.syncToken && bomSyncTok && String(options.syncToken) === String(bomSyncTok)) {
+    return {
+      ok: true,
+      notModified: true,
+      syncToken: bomSyncTok,
+      serverTime: new Date().toISOString()
+    };
+  }
 
   var primaryJobNumber = '';
   try {
@@ -7541,6 +7553,8 @@ function getBomCostingWorkspaceData(options) {
 
     return {
       ok: true,
+      syncToken: bomSyncTok,
+      serverTime: new Date().toISOString(),
       data: {
         userRoleScope: caps.isDesign ? 'DESIGN' : (caps.isFinance ? 'FINANCE' : (caps.isCosting ? 'COSTING' : 'RESTRICTED')),
         permissions: caps,
@@ -7855,6 +7869,8 @@ function saveBomTechnicalItemForUser(userProfile, payload, options) {
     });
     bomSheet.getRange(lastRow + 1, 1, 1, headers.length).setValues([rowOut]);
     SpreadsheetApp.flush();
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'OVERVIEW']);
 
     return {
       ok: true,
@@ -7947,6 +7963,8 @@ function saveBomActualPriceForUser(userProfile, payload, options) {
     if (matchRow === -1) return bomError_('ROW_NOT_FOUND', 'BOM row with Stable Key "' + stableKey + '" was not found.');
     if (colMap.actualPrice) bomSheet.getRange(matchRow, colMap.actualPrice).setValue(actualPriceOut);
     SpreadsheetApp.flush();
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'OVERVIEW']);
     return {
       ok: true,
       message: 'Recorded Actual Price for ' + stableKey + '.',
@@ -8186,6 +8204,8 @@ function saveBomItemCostingFields(payload, options) {
     }
 
     SpreadsheetApp.flush();
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'OVERVIEW']);
 
     var refreshedRow = bomSheet.getRange(targetRow, 1, 1, lastCol).getValues()[0];
     var sheetUnitRate = colMap.unitRate ? refreshedRow[colMap.unitRate - 1] : '';
@@ -9741,6 +9761,8 @@ function confirmBomImportForUser(userProfile, payload) {
       });
     }
 
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'OVERVIEW']);
     return {
       ok: true,
       message: 'BOM import applied (backup: ' + (backupSheetName || 'initial') + '): ' + importedCount + ' added, ' + updatedCount + ' updated, ' + skippedDuplicateCount + ' duplicate(s) skipped.',

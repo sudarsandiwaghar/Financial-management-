@@ -8,18 +8,143 @@
  * All operations are strictly READ-ONLY.
  */
 
+var _ktplExecWorkbookMap = {};
+var _ktplExecSheetDataMap = {};
+var _ktplExecMouldWbMap = {};
+
+function clearAllExecutionReadCaches_() {
+  _ktplExecWorkbookMap = {};
+  _ktplExecSheetDataMap = {};
+  _ktplExecMouldWbMap = {};
+}
+
+function getWorkbookRefVersion_(wbId) {
+  var id = String(wbId || '').trim();
+  if (!id) return '0';
+  var cacheKey = 'ktpl_wb_ref_ver_' + id;
+  try {
+    var cache = CacheService.getScriptCache();
+    if (cache) {
+      var cv = cache.get(cacheKey);
+      if (cv) return String(cv);
+    }
+  } catch (eC) {}
+  try {
+    var pv = PropertiesService.getScriptProperties().getProperty(cacheKey);
+    if (pv) {
+      try {
+        var cachePut = CacheService.getScriptCache();
+        if (cachePut) cachePut.put(cacheKey, String(pv), 300);
+      } catch (eCp) {}
+      return String(pv);
+    }
+  } catch (eP) {}
+  return '1';
+}
+
+function invalidateWorkbookReadCache_(sheetNameOpt, wbIdOpt) {
+  clearAllExecutionReadCaches_();
+  var id = wbIdOpt ? String(wbIdOpt).trim() : (typeof getWorkbookId === 'function' ? String(getWorkbookId() || '').trim() : '');
+  var mouldId = (typeof getMouldWorkbookId === 'function') ? String(getMouldWorkbookId() || '').trim() : '';
+  var ids = [];
+  if (id) ids.push(id);
+  if (mouldId && ids.indexOf(mouldId) === -1) ids.push(mouldId);
+
+  var newVer = String(new Date().getTime()) + '_' + Math.floor(Math.random() * 1000);
+  var cache = null;
+  try { cache = CacheService.getScriptCache(); } catch (eC) {}
+  var props = null;
+  try { props = PropertiesService.getScriptProperties(); } catch (eP) {}
+
+  for (var i = 0; i < ids.length; i++) {
+    var verKey = 'ktpl_wb_ref_ver_' + ids[i];
+    if (sheetNameOpt) {
+      var curVer = getWorkbookRefVersion_(ids[i]);
+      if (cache) {
+        try { cache.remove('mfg_sdata_' + ids[i] + '_' + curVer + '_' + sheetNameOpt); } catch (eRmSd) {}
+        try { cache.remove('mfg_headers_' + ids[i] + '_' + sheetNameOpt); } catch (eRmHdr) {}
+      }
+    } else {
+      if (props) {
+        try { props.setProperty(verKey, newVer); } catch (ePv) {}
+      }
+      if (cache) {
+        try { cache.put(verKey, newVer, 300); } catch (eCv) {}
+        try { cache.remove('mfg_all_sheet_names_' + ids[i]); } catch (eRmAll) {}
+      }
+    }
+  }
+}
+
+function getPortalSyncToken_(domainKey) {
+  var dk = String(domainKey || 'GLOBAL').toUpperCase().trim();
+  var cacheKey = 'ktpl_sync_tok_' + dk;
+  try {
+    var cache = CacheService.getScriptCache();
+    if (cache) {
+      var cached = cache.get(cacheKey);
+      if (cached) return String(cached);
+    }
+  } catch (eC) {}
+  try {
+    var stored = PropertiesService.getScriptProperties().getProperty(cacheKey);
+    if (stored) {
+      try {
+        var c2 = CacheService.getScriptCache();
+        if (c2) c2.put(cacheKey, String(stored), 300);
+      } catch (eCp) {}
+      return String(stored);
+    }
+  } catch (eP) {}
+  return '1';
+}
+
+function getCompositeSyncToken_(domains) {
+  var list = Array.isArray(domains) ? domains : [domains || 'GLOBAL'];
+  return list.map(function(d) { return d + ':' + getPortalSyncToken_(d); }).join('|');
+}
+
+function bumpPortalSyncToken_(domains) {
+  clearAllExecutionReadCaches_();
+  var list = Array.isArray(domains) ? domains : [domains || 'GLOBAL'];
+  var nextTok = String(new Date().getTime()) + '_' + Math.floor(Math.random() * 10000);
+  var cache = null;
+  try { cache = CacheService.getScriptCache(); } catch (eC) {}
+  var props = null;
+  try { props = PropertiesService.getScriptProperties(); } catch (eP) {}
+  for (var i = 0; i < list.length; i++) {
+    var dk = String(list[i] || '').toUpperCase().trim();
+    if (!dk) continue;
+    var cacheKey = 'ktpl_sync_tok_' + dk;
+    if (props) {
+      try { props.setProperty(cacheKey, nextTok); } catch (ePs) {}
+    }
+    if (cache) {
+      try { cache.put(cacheKey, nextTok, 300); } catch (eCs) {}
+    }
+  }
+  return nextTok;
+}
+
 function isWorkbookConfigured() {
   var id = getWorkbookId();
   return !!(id && id.trim().length > 0);
 }
 
-function openWorkbook() {
+function openWorkbook(opts) {
+  opts = opts || {};
   var id = getWorkbookId();
   if (!id) {
     return null;
   }
+  var cleanId = id.trim();
+  if (!opts.forceRefresh && _ktplExecWorkbookMap[cleanId] && (new Date().getTime() - _ktplExecWorkbookMap[cleanId].ts) < 2000) {
+    return _ktplExecWorkbookMap[cleanId].wb;
+  }
   try {
-    return SpreadsheetApp.openById(id.trim());
+    var wb = SpreadsheetApp.openById(cleanId);
+    _ktplExecWorkbookMap[cleanId] = { wb: wb, ts: new Date().getTime() };
+    return wb;
   } catch (e) {
     Logger.log('WorkbookRepository: Error opening workbook ID "' + id + '": ' + e.message);
     return null;
@@ -147,12 +272,37 @@ function getSheetHeaders(sheetName) {
   return headers;
 }
 
-function readSheetData(sheetName) {
+function readSheetData(sheetName, opts) {
+  opts = opts || {};
   if (!sheetName || typeof sheetName !== 'string') {
     return { headers: [], rows: [], totalRows: 0, isSampleData: false, workbookMissing: false };
   }
+  var wbId = (typeof getWorkbookId === 'function') ? String(getWorkbookId() || '').trim() : '';
+  var forceRefresh = Boolean(opts.forceRefresh);
+  var nowMs = new Date().getTime();
+  var execKey = wbId + '::' + sheetName;
+  if (!forceRefresh && _ktplExecSheetDataMap[execKey] && (nowMs - _ktplExecSheetDataMap[execKey].ts) < 1500) {
+    return _ktplExecSheetDataMap[execKey].val;
+  }
 
-  var wb = openWorkbook();
+  var refVer = wbId ? getWorkbookRefVersion_(wbId) : '0';
+  var cache = null;
+  var cacheKey = 'mfg_sdata_' + wbId + '_' + refVer + '_' + sheetName;
+  try { cache = CacheService.getScriptCache(); } catch (eC) {}
+  if (!forceRefresh && cache && wbId) {
+    try {
+      var cachedRaw = cache.get(cacheKey);
+      if (cachedRaw) {
+        var parsed = JSON.parse(cachedRaw);
+        if (parsed && Array.isArray(parsed.rows)) {
+          _ktplExecSheetDataMap[execKey] = { ts: nowMs, val: parsed };
+          return parsed;
+        }
+      }
+    } catch (eParse) {}
+  }
+
+  var wb = openWorkbook({ forceRefresh: forceRefresh });
   if (!wb) {
     Logger.log('WorkbookRepository: Workbook unavailable in readSheetData("' + sheetName + '") (fail-closed, sample data disabled).');
     return {
@@ -166,19 +316,25 @@ function readSheetData(sheetName) {
 
   var sheet = wb.getSheetByName(sheetName);
   if (!sheet) {
-    return { headers: [], rows: [], totalRows: 0, isSampleData: false };
+    var missingRes = { headers: [], rows: [], totalRows: 0, isSampleData: false };
+    _ktplExecSheetDataMap[execKey] = { ts: nowMs, val: missingRes };
+    return missingRes;
   }
 
   var headers = getSheetHeaders(sheetName);
   if (headers.length === 0) {
-    return { headers: [], rows: [], totalRows: 0, isSampleData: false };
+    var emptyHdrRes = { headers: [], rows: [], totalRows: 0, isSampleData: false };
+    _ktplExecSheetDataMap[execKey] = { ts: nowMs, val: emptyHdrRes };
+    return emptyHdrRes;
   }
 
   var lastRow = sheet.getLastRow();
   var totalDataRows = Math.max(0, lastRow - 1);
 
   if (totalDataRows === 0) {
-    return { headers: headers, rows: [], totalRows: 0, isSampleData: false };
+    var emptyRes = { headers: headers, rows: [], totalRows: 0, isSampleData: false };
+    _ktplExecSheetDataMap[execKey] = { ts: nowMs, val: emptyRes };
+    return emptyRes;
   }
 
   var rawValues = sheet.getRange(2, 1, totalDataRows, headers.length).getValues();
@@ -204,12 +360,22 @@ function readSheetData(sheetName) {
     records.push(record);
   }
 
-  return {
+  var out = {
     headers: headers,
     rows: records,
     totalRows: records.length,
     isSampleData: false
   };
+  _ktplExecSheetDataMap[execKey] = { ts: nowMs, val: out };
+  if (cache && wbId) {
+    try {
+      var serialized = JSON.stringify(out);
+      if (serialized.length <= 90000) {
+        cache.put(cacheKey, serialized, 45);
+      }
+    } catch (ePut) {}
+  }
+  return out;
 }
 
 function getSheetSummary(sheetName) {

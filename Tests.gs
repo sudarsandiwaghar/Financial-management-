@@ -7642,3 +7642,214 @@ function runPurchaseOrderEndToEndTests(options) {
     }
   };
 }
+
+/**
+ * Tests incremental delta sync, syncToken invalidation, workbook read caching,
+ * RBAC preservation under caching, and concurrent modification detection.
+ */
+function runAutoSyncAndCachingTests(options) {
+  options = options || {};
+  var results = [];
+  var startTime = new Date().getTime();
+  var record = function(testName, passed, details) {
+    results.push({ testName: testName, passed: Boolean(passed), details: details || '' });
+  };
+
+  var props = PropertiesService.getScriptProperties();
+  var backup = {};
+  var trackedKeys = [
+    PROP_KEYS.PURCHASE_BILLS_STORE,
+    PROP_KEYS.PURCHASE_REQUESTS_STORE,
+    PROP_KEYS.PURCHASE_PAYMENTS_STORE,
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE,
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
+    PROP_KEYS.SUPPLIER_PROFILES_STORE,
+    PROP_KEYS.PROJECTS_MASTER_STORE,
+    PROP_KEYS.SALES_PROJECT_TRACKER_STORE,
+    'KTPL_SYNC_TOKEN_DOMAINS_V1',
+    'KTPL_WB_REF_VERSION_V1'
+  ];
+  trackedKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+
+  var finUser = { authenticated: true, email: 'fin.sync@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+  var purchUser = { authenticated: true, email: 'purch.sync@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: ['SUPPLY_CHAIN'], isPurchaseDesk: true, isAdmin: false };
+  var prodUser = { authenticated: true, email: 'prod.sync@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+  var hrUser = { authenticated: true, email: 'hr.sync@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'HR', accessibleDivisions: ['HR'], isAdmin: false };
+
+  try {
+    clearAllExecutionReadCaches_();
+    invalidateWorkbookReadCache_();
+
+    // 1. Sync token monotonicity & invalidation across saves
+    var ov1 = getOverviewDashboard(finUser, {});
+    var ov2 = getOverviewDashboard(finUser, { syncToken: ov1.syncToken });
+    bumpPortalSyncToken_(['OVERVIEW']);
+    var ov3 = getOverviewDashboard(finUser, { syncToken: ov1.syncToken });
+    var ovForce = getOverviewDashboard(finUser, { syncToken: ov3.syncToken, forceRefresh: true });
+    record('1. Overview dashboard returns syncToken, honors notModified when unchanged, invalidates on mutation, and honors forceRefresh',
+      Boolean(ov1 && ov1.ok && ov1.syncToken && ov2 && ov2.ok && ov2.notModified === true && ov3 && ov3.ok && !ov3.notModified && ov3.data && ovForce && ovForce.ok && !ovForce.notModified),
+      'tok1=' + (ov1 && ov1.syncToken) + ', ov2NotMod=' + Boolean(ov2 && ov2.notModified) + ', ov3NotMod=' + Boolean(ov3 && ov3.notModified));
+
+    // 2. Division dashboard & Project Costing syncToken + notModified
+    var div1 = getDivisionDashboard(prodUser, 'PRODUCTION', {});
+    var div2 = getDivisionDashboard(prodUser, 'PRODUCTION', { syncToken: div1.syncToken });
+    var proj1 = getProjectsDashboardData(finUser, {});
+    var proj2 = getProjectsDashboardData(finUser, { syncToken: proj1.syncToken });
+    var projBlocked = getProjectsDashboardData(hrUser, {});
+    record('2. Division and Project Costing honor notModified while preserving RBAC blocks',
+      Boolean(div1 && div1.ok && div2 && div2.notModified === true && proj1 && proj1.ok && proj2 && proj2.notModified === true && projBlocked && !projBlocked.ok && projBlocked.error && projBlocked.error.code === 'FORBIDDEN'),
+      'divNotMod=' + Boolean(div2 && div2.notModified) + ', projNotMod=' + Boolean(proj2 && proj2.notModified) + ', hrBlocked=' + (projBlocked && projBlocked.error && projBlocked.error.code));
+
+    // 3. Purchase Orders: save + notModified + incremental delta + concurrent conflict
+    var supRes = saveSupplierProfileForUser(finUser, {
+      supplierName: 'Sync Delta Metals Pvt Ltd',
+      registeredAddress: 'Coimbatore, TN',
+      supplierGstin: '33AAACS1111A1Z5',
+      creditDays: 30
+    });
+    var poCreate = savePurchaseOrderForUser(purchUser, {
+      poDate: '2026-12-10',
+      buyerDepartment: 'SUPPLY_CHAIN',
+      supplierId: supRes && supRes.data ? supRes.data.supplierId : '',
+      supplierName: 'Sync Delta Metals Pvt Ltd',
+      supplierAddress: 'Coimbatore, TN',
+      supplierGstin: '33AAACS1111A1Z5',
+      creditDays: 30,
+      paymentTerms: '30 Days Credit',
+      shipTo: 'KTPL Plant 1',
+      lines: [{ mouldNo: '3283', description: 'Plate Steel', quantity: 2, uom: "No's", unitPrice: 1500 }],
+      submitNow: false
+    });
+    var poId = poCreate && poCreate.data ? poCreate.data.poId : '';
+    var poWs1 = getPurchaseOrdersWorkspaceData(purchUser, {});
+    var poWsUnchanged = getPurchaseOrdersWorkspaceData(purchUser, { syncToken: poWs1.syncToken });
+    var poUpdate = savePurchaseOrderForUser(purchUser, {
+      poId: poId,
+      expectedUpdatedAt: poCreate.data.updatedAt,
+      poDate: '2026-12-10',
+      buyerDepartment: 'SUPPLY_CHAIN',
+      supplierId: supRes && supRes.data ? supRes.data.supplierId : '',
+      supplierName: 'Sync Delta Metals Pvt Ltd',
+      supplierAddress: 'Coimbatore, TN',
+      supplierGstin: '33AAACS1111A1Z5',
+      creditDays: 45,
+      paymentTerms: '45 Days Credit',
+      shipTo: 'KTPL Plant 1',
+      lines: [{ mouldNo: '3283', description: 'Plate Steel', quantity: 2, uom: "No's", unitPrice: 1600 }],
+      submitNow: false
+    });
+    var poWsDelta = getPurchaseOrdersWorkspaceData(purchUser, {
+      syncToken: poWs1.syncToken,
+      catalogToken: poWs1.catalogToken,
+      sinceUpdatedAt: poWs1.serverTime
+    });
+    var poStaleConflict = savePurchaseOrderForUser(purchUser, {
+      poId: poId,
+      expectedUpdatedAt: poCreate.data.updatedAt,
+      poDate: '2026-12-10',
+      buyerDepartment: 'SUPPLY_CHAIN',
+      supplierId: supRes && supRes.data ? supRes.data.supplierId : '',
+      supplierName: 'Sync Delta Metals Pvt Ltd',
+      supplierAddress: 'Coimbatore, TN',
+      supplierGstin: '33AAACS1111A1Z5',
+      creditDays: 60,
+      paymentTerms: '60 Days Credit',
+      shipTo: 'KTPL Plant 1',
+      lines: [{ mouldNo: '3283', description: 'Plate Steel', quantity: 2, uom: "No's", unitPrice: 1700 }],
+      submitNow: false
+    });
+    record('3. PO workspace supports notModified, lightweight incremental delta without re-sending catalogs, and CONCURRENT_MODIFICATION conflict guard',
+      Boolean(poCreate && poCreate.ok && poWsUnchanged && poWsUnchanged.notModified === true &&
+        poUpdate && poUpdate.ok && poWsDelta && poWsDelta.ok && poWsDelta.incremental === true &&
+        poWsDelta.data && Array.isArray(poWsDelta.data.orders) && poWsDelta.data.orders.length === 1 &&
+        poWsDelta.data.orders[0].poId === poId && !poWsDelta.data.catalogs &&
+        poStaleConflict && !poStaleConflict.ok && poStaleConflict.error && poStaleConflict.error.code === 'CONCURRENT_MODIFICATION'),
+      'deltaOrders=' + (poWsDelta && poWsDelta.data && poWsDelta.data.orders && poWsDelta.data.orders.length) +
+      ', conflictCode=' + (poStaleConflict && poStaleConflict.error && poStaleConflict.error.code));
+
+    // 4. Purchase Bills & PR: notModified, incremental delta, cross-department PR isolation, concurrent bill conflict
+    var pbCreate = savePurchaseBillForUser(purchUser, {
+      billNumber: 'INV-SYNC-100',
+      billMode: 'NON_PO',
+      category: 'CONSUMABLES',
+      department: 'SUPPLY_CHAIN',
+      supplierName: 'Sync Delta Metals Pvt Ltd',
+      nonPoReason: 'Tooling consumables',
+      purchaseDate: '2026-12-10',
+      baseAmount: 1000,
+      taxAmount: 180
+    });
+    var billId = pbCreate && pbCreate.data ? pbCreate.data.billId : '';
+    var pbWs1 = getPurchaseBillsWorkspaceData(finUser, {});
+    var pbWsUnchanged = getPurchaseBillsWorkspaceData(finUser, { syncToken: pbWs1.syncToken });
+    var pbUpd = savePurchaseBillForUser(finUser, {
+      billId: billId,
+      expectedUpdatedAt: pbCreate.data.updatedAt,
+      billNumber: 'INV-SYNC-100',
+      billMode: 'NON_PO',
+      category: 'CONSUMABLES',
+      department: 'SUPPLY_CHAIN',
+      supplierName: 'Sync Delta Metals Pvt Ltd',
+      nonPoReason: 'Tooling consumables revised',
+      purchaseDate: '2026-12-10',
+      baseAmount: 1200,
+      taxAmount: 216
+    });
+    var pbWsDelta = getPurchaseBillsWorkspaceData(finUser, {
+      syncToken: pbWs1.syncToken,
+      catalogToken: pbWs1.catalogToken,
+      poToken: pbWs1.poToken,
+      sinceUpdatedAt: pbWs1.serverTime
+    });
+    var pbStaleConflict = savePurchaseBillForUser(finUser, {
+      billId: billId,
+      expectedUpdatedAt: pbCreate.data.updatedAt,
+      billNumber: 'INV-SYNC-100',
+      billMode: 'NON_PO',
+      category: 'CONSUMABLES',
+      department: 'SUPPLY_CHAIN',
+      supplierName: 'Sync Delta Metals Pvt Ltd',
+      nonPoReason: 'Stale edit',
+      purchaseDate: '2026-12-10',
+      baseAmount: 1500,
+      taxAmount: 270
+    });
+    var prBlockedCross = getDepartmentPurchaseRequestsData(prodUser, 'HR', {});
+    var prProd1 = getDepartmentPurchaseRequestsData(prodUser, null, {});
+    var prProd2 = getDepartmentPurchaseRequestsData(prodUser, null, { syncToken: prProd1.syncToken });
+    record('4. PB workspace supports notModified + incremental delta + CONCURRENT_MODIFICATION, and PR endpoint enforces department RBAC with syncToken',
+      Boolean(pbCreate && pbCreate.ok && pbWsUnchanged && pbWsUnchanged.notModified === true &&
+        pbUpd && pbUpd.ok && pbWsDelta && pbWsDelta.ok && pbWsDelta.incremental === true &&
+        pbWsDelta.data && Array.isArray(pbWsDelta.data.bills) && pbWsDelta.data.bills.length === 1 && !pbWsDelta.data.catalogs &&
+        pbStaleConflict && !pbStaleConflict.ok && pbStaleConflict.error && pbStaleConflict.error.code === 'CONCURRENT_MODIFICATION' &&
+        prBlockedCross && !prBlockedCross.ok && prBlockedCross.error.code === 'FORBIDDEN' &&
+        prProd1 && prProd1.ok && prProd2 && prProd2.notModified === true),
+      'pbDelta=' + (pbWsDelta && pbWsDelta.data && pbWsDelta.data.bills && pbWsDelta.data.bills.length) +
+      ', pbConflict=' + (pbStaleConflict && pbStaleConflict.error && pbStaleConflict.error.code) +
+      ', prNotMod=' + Boolean(prProd2 && prProd2.notModified));
+  } finally {
+    trackedKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    clearAllExecutionReadCaches_();
+    invalidateWorkbookReadCache_();
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}

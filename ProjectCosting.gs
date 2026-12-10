@@ -399,6 +399,8 @@ function persistProjectRecord(projObj) {
       }
     }
 
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PROJ', 'CAT_PO', 'CAT_PB', 'OVERVIEW', 'SPT']);
     return { ok: true, data: projObj };
   }, PROJECT_COSTING_LOCK_TIMEOUT_MS, 'Another project save is currently processing. Please retry.');
 }
@@ -558,6 +560,8 @@ function persistProjectCostEntry(entryObj, options) {
       var refreshedEntries = loadAllRawProjectEntries();
       updatedSummary = computeInternalProjectRecord(targetProject, refreshedEntries);
     }
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PROJ', 'OVERVIEW', 'SPT']);
 
     return {
       ok: true,
@@ -1233,6 +1237,18 @@ function getProjectsDashboardData(userProfile, filters) {
   if (authErr) return authErr;
 
   filters = filters || {};
+  var projSyncTok = (typeof getCompositeSyncToken_ === 'function')
+    ? (getCompositeSyncToken_(['PROJ', 'SPT', 'PO', 'OVERVIEW']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getMouldWorkbookId === 'function' ? getMouldWorkbookId() : '') : '0'))
+    : '';
+  var hasFilterSubset = Boolean(filters.search || filters.mouldNumber || filters.projectId || filters.projectName || filters.customer || filters.projectStatus || (filters.status && filters.status !== 'ALL'));
+  if (!filters.forceRefresh && !hasFilterSubset && filters.syncToken && projSyncTok && String(filters.syncToken) === String(projSyncTok)) {
+    return {
+      ok: true,
+      notModified: true,
+      syncToken: projSyncTok,
+      serverTime: new Date().toISOString()
+    };
+  }
   var canSeeFull = canViewFullMouldAmount(userProfile);
   var allProjects = getAllInternalProjectRecords();
   ensureAutomaticProjectThresholdAlerts_(allProjects, userProfile.email);
@@ -1387,6 +1403,8 @@ function getProjectsDashboardData(userProfile, filters) {
 
   return {
     ok: true,
+    syncToken: projSyncTok,
+    serverTime: new Date().toISOString(),
     data: {
       summary: summary,
       projects: sanitizedProjects,
@@ -2349,6 +2367,9 @@ function deleteProjectForUser(userProfile, projectId) {
         summary: 'Deleted project ' + cleanId + '.'
       });
     }
+
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PROJ', 'CAT_PO', 'CAT_PB', 'OVERVIEW', 'SPT']);
 
     return {
       ok: true,

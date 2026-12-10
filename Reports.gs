@@ -8,9 +8,23 @@
  * Every function strictly checks server-side authorization before returning data.
  */
 
-function getOverviewDashboard(userProfile) {
+function getOverviewDashboard(userProfile, syncOpts) {
+  syncOpts = syncOpts || {};
   var authErr = (typeof enforceOverviewAccess === 'function') ? enforceOverviewAccess(userProfile) : enforceAuth(userProfile);
   if (authErr) return authErr;
+
+  var ovSyncTok = (typeof getCompositeSyncToken_ === 'function')
+    ? (getCompositeSyncToken_(['OVERVIEW', 'PROJ', 'PO', 'PB', 'PR', 'SPT', 'BOM', 'ADMIN']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId === 'function' ? getWorkbookId() : '') : '0'))
+    : '';
+  if (!syncOpts.forceRefresh && syncOpts.syncToken && ovSyncTok && String(syncOpts.syncToken) === String(ovSyncTok)) {
+    return {
+      ok: true,
+      notModified: true,
+      syncToken: ovSyncTok,
+      serverTime: new Date().toISOString()
+    };
+  }
+  var readOpts = { forceRefresh: Boolean(syncOpts.forceRefresh) };
 
   var accessibleDivisions = userProfile.accessibleDivisions || [];
   var divisionSummaries = [];
@@ -29,7 +43,7 @@ function getOverviewDashboard(userProfile) {
 
     for (var s = 0; s < sheetNames.length; s++) {
       try {
-        var sheetData = readSheetData(sheetNames[s]);
+        var sheetData = readSheetData(sheetNames[s], readOpts);
         divRecordCount += sheetData.totalRows;
         if (sheetData.isSampleData) isSample = true;
       } catch (e) {
@@ -76,6 +90,8 @@ function getOverviewDashboard(userProfile) {
 
   return {
     ok: true,
+    syncToken: ovSyncTok,
+    serverTime: new Date().toISOString(),
     data: {
       accessibleDivisionCount: accessibleDivisions.length,
       totalDivisions: Object.keys(DIVISIONS).length,
@@ -321,9 +337,22 @@ function computeMouldDomainMetrics(accessibleDivisions) {
   return kpis;
 }
 
-function getDivisionDashboard(userProfile, divisionKey) {
+function getDivisionDashboard(userProfile, divisionKey, syncOpts) {
+  syncOpts = syncOpts || {};
   var authErr = enforceDivisionAccess(userProfile, divisionKey);
   if (authErr) return authErr;
+
+  var divSyncTok = (typeof getCompositeSyncToken_ === 'function')
+    ? ('DIV:' + String(divisionKey || '').toUpperCase() + ':' + getCompositeSyncToken_(['OVERVIEW']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId === 'function' ? getWorkbookId() : '') : '0'))
+    : '';
+  if (!syncOpts.forceRefresh && syncOpts.syncToken && divSyncTok && String(syncOpts.syncToken) === String(divSyncTok)) {
+    return {
+      ok: true,
+      notModified: true,
+      syncToken: divSyncTok,
+      serverTime: new Date().toISOString()
+    };
+  }
 
   var div = DIVISIONS[divisionKey];
   var sheetNames = getDivisionSheetNames(divisionKey);
@@ -351,6 +380,8 @@ function getDivisionDashboard(userProfile, divisionKey) {
 
   return {
     ok: true,
+    syncToken: divSyncTok,
+    serverTime: new Date().toISOString(),
     data: {
       divisionKey: divisionKey,
       divisionLabel: div.label,

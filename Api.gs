@@ -154,20 +154,20 @@ function api_getSheetMetadata(sessionToken) {
   }
 }
 
-function api_getOverviewDashboard(sessionToken) {
+function api_getOverviewDashboard(sessionToken, syncOpts) {
   try {
     var user = resolveCurrentUser(sessionToken);
-    return getOverviewDashboard(user);
+    return getOverviewDashboard(user, syncOpts || {});
   } catch (e) {
     Logger.log('API: api_getOverviewDashboard error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Failed to load overview dashboard.');
   }
 }
 
-function api_getDivisionDashboard(divisionKey, sessionToken) {
+function api_getDivisionDashboard(divisionKey, sessionToken, syncOpts) {
   try {
     var user = resolveCurrentUser(sessionToken);
-    return getDivisionDashboard(user, divisionKey);
+    return getDivisionDashboard(user, divisionKey, syncOpts || {});
   } catch (e) {
     Logger.log('API: api_getDivisionDashboard error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Failed to load division dashboard.');
@@ -207,14 +207,15 @@ function api_getSheetColumns(sheetName, sessionToken) {
   }
 }
 
-function api_getDivisionFullView(divisionKey, sessionToken) {
+function api_getDivisionFullView(divisionKey, sessionToken, syncOpts) {
   try {
     var user = resolveCurrentUser(sessionToken);
     var authErr = enforceDivisionAccess(user, divisionKey);
     if (authErr) return authErr;
 
-    var dashboard = getDivisionDashboard(user, divisionKey);
+    var dashboard = getDivisionDashboard(user, divisionKey, syncOpts || {});
     if (!dashboard.ok) return dashboard;
+    if (dashboard.notModified) return dashboard;
 
     var sheetNames = getDivisionSheetNames(divisionKey);
     var sheetsWithHeaders = sheetNames.map(function(name) {
@@ -304,15 +305,27 @@ function api_runAccessTests(sessionToken) {
 
 // ─── Super-Admin User Management Endpoints ─────────────────────────────────
 
-function api_getUserAssignments(sessionToken) {
+function api_getUserAssignments(sessionToken, syncOpts) {
   try {
+    syncOpts = syncOpts || {};
     var user = resolveCurrentUser(sessionToken);
     var adminErr = enforceSuperAdmin(user);
     if (adminErr) return adminErr;
 
+    var adminTok = (typeof getCompositeSyncToken_ === 'function') ? getCompositeSyncToken_(['ADMIN']) : '';
+    if (!syncOpts.forceRefresh && syncOpts.syncToken && adminTok && String(syncOpts.syncToken) === String(adminTok)) {
+      return {
+        ok: true,
+        notModified: true,
+        syncToken: adminTok,
+        serverTime: new Date().toISOString()
+      };
+    }
     var assignments = getAllUserAssignments();
     return {
       ok: true,
+      syncToken: adminTok,
+      serverTime: new Date().toISOString(),
       data: assignments
     };
   } catch (e) {
@@ -874,9 +887,10 @@ function api_deleteProject(projectId, sessionToken) {
 
 // ─── Finance-Only BOM & Costing Endpoints ──────────────────────────────────
 
-function api_getBomCostingData(sessionToken) {
+function api_getBomCostingData(sessionToken, syncOpts) {
   try {
-    return getBomCostingWorkspaceData({ sessionToken: sessionToken });
+    var opts = Object.assign({}, syncOpts || {}, { sessionToken: sessionToken });
+    return getBomCostingWorkspaceData(opts);
   } catch (e) {
     Logger.log('API: api_getBomCostingData error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Failed to load BOM & Costing workspace.');
@@ -979,20 +993,20 @@ function api_exportBomCsv(options, sessionToken) {
 
 // ─── Purchase Bills & Purchase Requests Endpoints ───────────────────────────
 
-function api_getPurchaseBillsWorkspace(sessionToken) {
+function api_getPurchaseBillsWorkspace(sessionToken, syncOpts) {
   try {
     var user = resolveCurrentUser(sessionToken);
-    return getPurchaseBillsWorkspaceData(user);
+    return getPurchaseBillsWorkspaceData(user, syncOpts || {});
   } catch (e) {
     Logger.log('API: api_getPurchaseBillsWorkspace error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Failed to load Purchase Bills workspace.');
   }
 }
 
-function api_getDepartmentPurchaseRequests(requestedDept, sessionToken) {
+function api_getDepartmentPurchaseRequests(requestedDept, sessionToken, syncOpts) {
   try {
     var user = resolveCurrentUser(sessionToken);
-    return getDepartmentPurchaseRequestsData(user, requestedDept);
+    return getDepartmentPurchaseRequestsData(user, requestedDept, syncOpts || {});
   } catch (e) {
     Logger.log('API: api_getDepartmentPurchaseRequests error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Failed to load Purchase Requests.');
@@ -1202,10 +1216,10 @@ function api_confirmPurchaseBillImport(payload, sessionToken) {
 
 // ─── Sales Division Project Tracker Endpoints ──────────────────────────────
 
-function api_getSalesProjectTracker(sessionToken) {
+function api_getSalesProjectTracker(sessionToken, syncOpts) {
   try {
     var user = resolveCurrentUser(sessionToken);
-    return getSalesProjectTrackerForUser(user);
+    return getSalesProjectTrackerForUser(user, syncOpts || {});
   } catch (e) {
     Logger.log('API: api_getSalesProjectTracker error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Failed to load Sales Project Tracker.');
@@ -1333,10 +1347,10 @@ function api_saveSupplierProfile(payload, sessionToken) {
   }
 }
 
-function api_getPurchaseOrdersWorkspace(sessionToken) {
+function api_getPurchaseOrdersWorkspace(sessionToken, syncOpts) {
   try {
     var user = resolveCurrentUser(sessionToken);
-    return getPurchaseOrdersWorkspaceData(user);
+    return getPurchaseOrdersWorkspaceData(user, syncOpts || {});
   } catch (e) {
     Logger.log('API: api_getPurchaseOrdersWorkspace error: ' + e.message);
     return errorResponse('INTERNAL_ERROR', 'Failed to load Purchase Orders workspace.');

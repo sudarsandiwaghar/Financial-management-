@@ -1133,6 +1133,8 @@ function persistPurchaseOrderWithLines_(po, existingOrders) {
       restorePrimaryProps();
       return res;
     }
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_(PO_SHEET_NAMES.ORDER_LINES);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PO', 'PB', 'PROJ', 'OVERVIEW']);
     return { ok: true, data: normPo };
   } catch (ePersist) {
     restorePrimaryProps();
@@ -2263,9 +2265,28 @@ function transitionPurchaseOrderForUser(userProfile, payload) {
   }
 }
 
-function getPurchaseOrdersWorkspaceData(userProfile) {
+function getPurchaseOrdersWorkspaceData(userProfile, syncOpts) {
+  syncOpts = syncOpts || {};
   var authErr = enforcePurchaseOrdersAccess(userProfile);
   if (authErr) return authErr;
+
+  var canSeeFinRateCheck = Boolean(typeof isAuthorizedRateEditor === 'function' ? isAuthorizedRateEditor(userProfile) : canAccessPurchaseFinance_(userProfile));
+  var poWbRef = (typeof getWorkbookRefVersion_ === 'function') ? getWorkbookRefVersion_(typeof getMouldWorkbookId === 'function' ? getMouldWorkbookId() : '') : '0';
+  var poSyncTok = (typeof getCompositeSyncToken_ === 'function')
+    ? (getCompositeSyncToken_(['PO', 'PB', 'PR', 'BOM', 'PROJ', 'SPT', 'CAT_PO']) + ':' + (canSeeFinRateCheck ? 'FIN' : 'STD') + ':' + poWbRef)
+    : '';
+  var catTok = (typeof getCompositeSyncToken_ === 'function')
+    ? getCompositeSyncToken_(['CAT_PO', 'BOM', 'SPT', 'PR'])
+    : '';
+  if (!syncOpts.forceRefresh && syncOpts.syncToken && poSyncTok && String(syncOpts.syncToken) === String(poSyncTok)) {
+    return {
+      ok: true,
+      notModified: true,
+      syncToken: poSyncTok,
+      catalogToken: catTok,
+      serverTime: new Date().toISOString()
+    };
+  }
 
   var orders = loadAllPurchaseOrders_();
   var bills = loadAllPurchaseBills_();
@@ -2342,15 +2363,42 @@ function getPurchaseOrdersWorkspaceData(userProfile) {
   });
 
   var svcUrl = resolvePublicKtplWebAppUrl_();
+  var srvNowIso = new Date().toISOString();
+  var companyProfOut = (typeof KTPL_COMPANY_PROFILE !== 'undefined') ? KTPL_COMPANY_PROFILE : {};
+
+  if (!syncOpts.forceRefresh && syncOpts.sinceUpdatedAt && syncOpts.catalogToken && catTok && String(syncOpts.catalogToken) === String(catTok)) {
+    var sinceStr = String(syncOpts.sinceUpdatedAt);
+    var deltaOrders = orders.filter(function(o) {
+      return o && String(o.updatedAt || o.poDate || '') >= sinceStr;
+    });
+    return {
+      ok: true,
+      incremental: true,
+      syncToken: poSyncTok,
+      catalogToken: catTok,
+      serverTime: srvNowIso,
+      data: {
+        orders: deltaOrders,
+        orderIds: orders.map(function(o) { return o.poId; }),
+        dashboard: dashboard,
+        permissions: caps,
+        webAppUrl: svcUrl,
+        companyProfile: companyProfOut
+      }
+    };
+  }
 
   return {
     ok: true,
+    syncToken: poSyncTok,
+    catalogToken: catTok,
+    serverTime: srvNowIso,
     data: {
       orders: orders,
       dashboard: dashboard,
       permissions: caps,
       webAppUrl: svcUrl,
-      companyProfile: (typeof KTPL_COMPANY_PROFILE !== 'undefined') ? KTPL_COMPANY_PROFILE : {},
+      companyProfile: companyProfOut,
       catalogs: {
         suppliers: (catalogs.suppliers || []).map(sanitizePurchaseAttachmentFieldsForClient_),
         bomItems: safeBomItems,

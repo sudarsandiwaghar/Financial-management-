@@ -238,11 +238,26 @@ function parseKarthigeyaMouldSheetGrid(values, sheetName) {
 /**
  * Opens the target Mould Google Sheets workbook if configured/accessible.
  */
-function openMouldWorkbook() {
+function openMouldWorkbook(opts) {
+  opts = opts || {};
   var id = getMouldWorkbookId();
   if (!id) return null;
+  var cleanId = String(id).trim();
+  if (!cleanId) return null;
+  var forceRefresh = Boolean(opts.forceRefresh);
+  var now = Date.now();
+  if (!forceRefresh && typeof _ktplExecMouldWbMap !== 'undefined' && _ktplExecMouldWbMap[cleanId]) {
+    var entry = _ktplExecMouldWbMap[cleanId];
+    if (entry && entry.wb && (now - entry.ts) <= 2000) {
+      return entry.wb;
+    }
+  }
   try {
-    return SpreadsheetApp.openById(id.trim());
+    var wb = SpreadsheetApp.openById(cleanId);
+    if (wb && typeof _ktplExecMouldWbMap !== 'undefined') {
+      _ktplExecMouldWbMap[cleanId] = { wb: wb, ts: Date.now() };
+    }
+    return wb;
   } catch (e) {
     Logger.log('MouldCosting: Unable to open workbook "' + id + '": ' + e.message);
     return null;
@@ -1417,6 +1432,8 @@ function addMouldPoEntryForUser(userProfile, payload, options) {
 
     var canSeeFull = canViewFullMouldAmount(userProfile);
     var history = getMouldAlertHistory();
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PROJ', 'OVERVIEW']);
 
     return {
       ok: true,
@@ -1515,6 +1532,8 @@ function addMouldActualCostEntryForUser(userProfile, payload) {
     var updatedMould = computeInternalMouldRecord(updatedBase, updatedTxs);
     var canSeeFull = canViewFullMouldAmount(userProfile);
     var history = getMouldAlertHistory();
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PROJ', 'OVERVIEW']);
 
     return {
       ok: true,

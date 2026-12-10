@@ -1549,6 +1549,9 @@ function saveUserAssignmentConfig(email, divisionKey, roleKey, status, password,
         }
       });
     }
+    if (typeof bumpPortalSyncToken_ === 'function') {
+      bumpPortalSyncToken_(['ADMIN', 'OVERVIEW']);
+    }
     return {
       ok: true,
       data: {
@@ -1618,6 +1621,9 @@ function deleteUserAssignmentConfig(email, options) {
           beforeStatus: prevStatus
         }
       });
+    }
+    if (typeof bumpPortalSyncToken_ === 'function') {
+      bumpPortalSyncToken_(['ADMIN', 'OVERVIEW']);
     }
     return {
       ok: true,
