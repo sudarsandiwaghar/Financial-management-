@@ -989,6 +989,16 @@ function api_getPurchaseBillsWorkspace(sessionToken) {
   }
 }
 
+function api_getPurchaseBillAutoFillAmounts(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return getPurchaseBillAutoFillAmountsForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_getPurchaseBillAutoFillAmounts error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to load PO/PR auto-fill amounts.');
+  }
+}
+
 function api_getDepartmentPurchaseRequests(requestedDept, sessionToken) {
   try {
     var user = resolveCurrentUser(sessionToken);
