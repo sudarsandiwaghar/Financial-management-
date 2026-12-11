@@ -908,6 +908,36 @@ function parseJsonArraySafe_(raw) {
   }
 }
 
+function extractPoNotesFromTermsJson_(termsJsonStr) {
+  var s = purchaseTrim_(termsJsonStr);
+  if (!s || s.charAt(0) !== '{') return '';
+  try {
+    var parsed = JSON.parse(s);
+    if (parsed && typeof parsed === 'object') {
+      return purchaseTrim_(parsed.poNotes || parsed.notes || '');
+    }
+  } catch (e) {}
+  return '';
+}
+
+function mergePoNotesIntoTermsJson_(termsJsonStr, poNotes) {
+  var cleanNotes = purchaseTrim_(poNotes);
+  var s = purchaseTrim_(termsJsonStr);
+  var obj = {};
+  if (s && s.charAt(0) === '{') {
+    try {
+      var parsed = JSON.parse(s);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) obj = parsed;
+    } catch (e) {}
+  }
+  if (cleanNotes) {
+    obj.poNotes = cleanNotes;
+  } else if (Object.prototype.hasOwnProperty.call(obj, 'poNotes')) {
+    delete obj.poNotes;
+  }
+  return Object.keys(obj).length > 0 ? JSON.stringify(obj) : (s && s.charAt(0) !== '{' ? s : '');
+}
+
 function normalizePurchaseOrderRecord_(raw, externalLinesByPoId) {
   raw = raw || {};
   var poId = purchaseTrim_(raw.poId || raw.PO_ID);
@@ -952,6 +982,13 @@ function normalizePurchaseOrderRecord_(raw, externalLinesByPoId) {
     if (l.mouldNo && !seenM[l.mouldNo]) { seenM[l.mouldNo] = true; mouldList.push(l.mouldNo); }
   });
   var mouldSummary = purchaseTrim_(raw.mouldNumbersSummary || raw.Mould_Numbers_Summary) || mouldList.join('/');
+  var rawTermsJson = purchaseTrim_(raw.termsJson || raw.Terms_JSON);
+  var resolvedPoNotes = purchaseTrim_(
+    raw.poNotes !== undefined ? raw.poNotes
+      : (raw.PO_Notes !== undefined ? raw.PO_Notes
+        : (raw.notes !== undefined ? raw.notes : extractPoNotesFromTermsJson_(rawTermsJson)))
+  );
+  var mergedTermsJson = mergePoNotesIntoTermsJson_(rawTermsJson, resolvedPoNotes);
 
   return {
     poId: poId,
@@ -1004,7 +1041,8 @@ function normalizePurchaseOrderRecord_(raw, externalLinesByPoId) {
       : formatSupplierPaymentTermsLabel_(creditDays, rawPoTerms),
     creditDays: creditDays,
     creditDaysMissing: creditDaysMissing,
-    termsJson: purchaseTrim_(raw.termsJson || raw.Terms_JSON),
+    poNotes: resolvedPoNotes,
+    termsJson: mergedTermsJson,
     duplicateBomOverrideReason: purchaseTrim_(raw.duplicateBomOverrideReason || raw.Duplicate_BOM_Override_Reason),
     lineCount: lines.length,
     totalPoQty: totalQty,
@@ -1415,6 +1453,7 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
   var packingForwarding = purchaseTrim_(payload.packingForwarding) || 'Supplier Scope';
   var shipTo = purchaseTrim_(payload.shipTo) || ((typeof KTPL_COMPANY_PROFILE !== 'undefined') ? KTPL_COMPANY_PROFILE.shipTo : 'Karthigeya Tool Room');
   var duplicateReason = purchaseTrim_(payload.duplicateBomOverrideReason);
+  var poNotes = purchaseTrim_(payload.poNotes !== undefined ? payload.poNotes : (payload.notes !== undefined ? payload.notes : ''));
   var amendmentReason = purchaseTrim_(payload.amendmentReason);
   var prId = purchaseTrim_(payload.prId);
   var projectId = purchaseTrim_(payload.projectId);
@@ -1449,7 +1488,8 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
       [packingForwarding, 'Packing & Forwarding', 120, false],
       [additionalChargesNote, 'Additional Charges Note', 300, true],
       [shipTo, 'Ship To', 250, false],
-      [duplicateReason, 'Duplicate BOM override reason', 400, true]
+      [duplicateReason, 'Duplicate BOM override reason', 400, true],
+      [poNotes, 'PO Notes', 1000, true]
     ]);
     if (txtErr) return txtErr;
   }
@@ -1906,6 +1946,8 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
       packingForwarding: packingForwarding,
       paymentTerms: paymentTerms,
       creditDays: creditDays,
+      poNotes: (payload.poNotes !== undefined || payload.notes !== undefined) ? poNotes : (existingPo ? existingPo.poNotes : ''),
+      termsJson: mergePoNotesIntoTermsJson_(existingPo ? existingPo.termsJson : '', (payload.poNotes !== undefined || payload.notes !== undefined) ? poNotes : (existingPo ? existingPo.poNotes : '')),
       duplicateBomOverrideReason: duplicateReason,
       revisionNo: nextRevisionNo,
       lastAmendmentReason: isAmendment ? amendmentReason : (existingPo ? existingPo.lastAmendmentReason : ''),

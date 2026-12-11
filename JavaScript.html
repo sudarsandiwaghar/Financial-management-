@@ -19698,6 +19698,7 @@ function createFreshPoDraft(existingPo, opts) {
       additionalChargesNote: existingPo.additionalChargesNote || '',
       shipTo: existingPo.shipTo || 'Karthigeya Tool Room',
       duplicateBomOverrideReason: existingPo.duplicateBomOverrideReason || '',
+      poNotes: existingPo.poNotes || '',
       remarks: '',
       lines: (existingPo.lines || []).map(function(l) {
         return {
@@ -19754,6 +19755,7 @@ function createFreshPoDraft(existingPo, opts) {
     additionalChargesNote: '',
     shipTo: 'Karthigeya Tool Room',
     duplicateBomOverrideReason: '',
+    poNotes: '',
     remarks: '',
     lines: [{ bomStableKey: '', mouldNo: '', description: '', poQty: 1, uom: 'Nos', unitPrice: 0, remarks: '' }]
   };
@@ -19936,6 +19938,7 @@ function getPoDraftComparableSnapshot_(d) {
     packingForwarding: d.packingForwarding || '',
     additionalCharges: Number(d.additionalCharges) || 0,
     additionalChargesNote: d.additionalChargesNote || '',
+    poNotes: d.poNotes || '',
     duplicateBomOverrideReason: d.duplicateBomOverrideReason || '',
     lines: (d.lines || []).map(function(l) {
       return {
@@ -20388,6 +20391,7 @@ function buildDraftAsPoPreviewObject() {
     gstAmount: 0,
     additionalCharges: addChg,
     additionalChargesNote: d.additionalChargesNote || '',
+    poNotes: d.poNotes || '',
     finalPayableAmount: totalVal,
     totalPoValue: totalVal,
     amountInWords: formatPoAmountInWordsClient(totalVal),
@@ -20890,6 +20894,9 @@ function renderKtplPoDocumentHtml(po) {
     ? ('Credit Days Missing — Action Required' + (po.paymentTerms && !/^Credit Days Missing/i.test(po.paymentTerms) ? (' (' + po.paymentTerms + ')') : ''))
     : (po.creditDays + ' Days' + (po.paymentTerms ? (' — ' + po.paymentTerms) : ''));
   h += '<div>5. Payment Terms &amp; Credit Days : ' + escapeHtml(poPayTermsText) + '</div>';
+  if (String(po.poNotes || '').trim()) {
+    h += '<div style="margin-top:4px;white-space:pre-line;"><strong>6. Notes / Special Instructions :</strong> ' + escapeHtml(String(po.poNotes).trim()) + '</div>';
+  }
   h += '</div>';
 
   var qrUrl = buildPoVerificationUrl_(po);
@@ -21094,8 +21101,20 @@ function downloadKtplPoPdf(po) {
       '4. Expected Delivery Date : ' + delTxt,
       '5. Payment Terms & Credit Days : ' + pdfPayTermsText
     ];
-    tc.forEach(function(line, ti) { doc.text(line, m, y + ti * 13); });
     var pdfQrUrl = buildPoVerificationUrl_(po);
+    var tcMaxWidth = pdfQrUrl ? (w - 86) : w;
+    var cleanNotes = String(po.poNotes || '').trim();
+    if (cleanNotes) {
+      tc.push('6. Notes : ' + cleanNotes);
+    }
+    var wrappedTcLines = [];
+    tc.forEach(function(line) {
+      var parts = doc.splitTextToSize(String(line), tcMaxWidth);
+      parts.forEach(function(p) { wrappedTcLines.push(p); });
+    });
+    wrappedTcLines.forEach(function(line, ti) {
+      doc.text(line, m, y + ti * 13);
+    });
     if (pdfQrUrl) {
       try {
         var pQr = generateKtplQrMatrix_(pdfQrUrl);
@@ -21122,7 +21141,9 @@ function downloadKtplPoPdf(po) {
         doc.setFontSize(9);
       } catch (ePdfQr) {}
     }
-    y += tc.length * 13 + 38;
+    var tcBlockHeight = Math.max(wrappedTcLines.length * 13 + 22, pdfQrUrl ? 86 : 30);
+    y += tcBlockHeight + 14;
+    if (y > 700) { doc.addPage(); y = 48; }
 
     var sigs = [
       resolvePoSignatureStageDisplay_(po, 'PREPARED'),
@@ -21197,6 +21218,7 @@ function syncPoFormInputsToState_() {
     'po-f-pf': 'packingForwarding',
     'po-f-addchg': 'additionalCharges',
     'po-f-addnote': 'additionalChargesNote',
+    'po-f-notes': 'poNotes',
     'po-f-dup-reason': 'duplicateBomOverrideReason',
     'po-f-amend-reason': 'amendmentReason'
   };
@@ -21330,6 +21352,7 @@ function submitPoDraftUi(submitNow, opts) {
     gstMode: 'EXTRA_AT_ACTUALS',
     additionalCharges: Number(d.additionalCharges) || 0,
     additionalChargesNote: d.additionalChargesNote || '',
+    poNotes: d.poNotes || '',
     shipTo: d.shipTo,
     duplicateBomOverrideReason: d.duplicateBomOverrideReason,
     amendmentReason: d.amendmentReason || '',
@@ -23192,6 +23215,7 @@ function renderPoFormModalHtml() {
   h += '      <div class="pb-attr-grid" style="margin-bottom:10px;">';
   h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Additional Charges (₹, P&amp;F / Freight / Other)</span></div><input id="po-f-addchg" type="number" step="0.01" min="0" class="form-control" value="' + escapeHtml(String(addChgVal)) + '" ' + ktplDataEventAttrs('input', 'po-draft-field', 'additionalCharges') + '></div>';
   h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Additional Charges Note</span></div><input id="po-f-addnote" class="form-control" value="' + escapeHtml(d.additionalChargesNote || '') + '" placeholder="e.g. Special packing / freight" ' + ktplDataEventAttrs('input', 'po-draft-field', 'additionalChargesNote') + '></div>';
+  h += '        <div class="pb-attr-box" style="grid-column:1 / -1;"><div class="pb-attr-title"><span>PO Notes / Special Instructions (Carried to Printable PO)</span></div><textarea id="po-f-notes" rows="2" maxlength="1000" class="form-control" placeholder="e.g. 30 days before payment / Include MTC &amp; dimensional inspection report" ' + ktplDataEventAttrs('input', 'po-draft-field', 'poNotes') + '>' + escapeHtml(d.poNotes || '') + '</textarea></div>';
   h += '      </div>';
   h += '      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));gap:10px;padding:10px 12px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;">';
   h += '        <div><div style="font-size:11px;color:var(--slate);">Subtotal</div><div id="po-draft-subtotal-display" style="font-weight:700;">' + formatInr(totSubVal) + '</div></div>';
