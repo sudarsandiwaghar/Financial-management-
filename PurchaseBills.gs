@@ -1984,6 +1984,17 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
               bomStableKey: l.bomStableKey || ''
             };
           });
+          var kDescParts = [];
+          var kDescSeen = {};
+          (kpo.lines || []).forEach(function(kl) {
+            var dTxt = purchaseTrim_(kl && kl.description);
+            if (!dTxt) return;
+            var dLow = dTxt.toLowerCase();
+            if (!kDescSeen[dLow]) {
+              kDescSeen[dLow] = true;
+              kDescParts.push(dTxt);
+            }
+          });
           upsertPo({
             poId: kpo.poId,
             poRef: kpo.poNumber,
@@ -2008,7 +2019,7 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
             creditDaysMissing: Boolean(kpo.creditDaysMissing),
             updatedAt: kpo.updatedAt || '',
             lines: enrichedLines,
-            description: (kpo.lines && kpo.lines[0] ? kpo.lines[0].description : '') || kpo.mouldNumbersSummary || kpo.poNumber
+            description: kDescParts.length > 0 ? kDescParts.join(', ') : (kpo.mouldNumbersSummary || kpo.poNumber)
           });
         } else {
           if (kpo.poId) unapprovedPortalPoById[kpo.poId] = kpo;
