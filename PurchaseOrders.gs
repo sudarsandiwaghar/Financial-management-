@@ -248,6 +248,62 @@ function resolveUnifiedSupplierList_(scpsSuppliers, catalogNames) {
   return ordered.map(function(k) { return byNorm[k]; });
 }
 
+function autoPersistMissingSupplierCreditTermsFromPo_(userProfile, matchedSupplier, creditDays, paymentTerms, supplierGstin, supplierAddress, nowIso) {
+  if (!matchedSupplier || matchedSupplier.creditDaysConfigured !== false) return null;
+  if (creditDays === null || creditDays === undefined || !isFinite(Number(creditDays))) return null;
+
+  var existingProfiles = loadAllSupplierProfiles_();
+  var normTarget = normalizePurchaseMatchKey_(matchedSupplier.supplierName);
+  var reqId = purchaseTrim_(matchedSupplier.supplierId);
+  var matchedOverride = null;
+  for (var i = 0; i < existingProfiles.length; i++) {
+    var p = existingProfiles[i];
+    if (p && ((reqId && p.supplierId === reqId) || (normTarget && normalizePurchaseMatchKey_(p.supplierName) === normTarget))) {
+      matchedOverride = p;
+      break;
+    }
+  }
+  var resolvedId = (matchedOverride && matchedOverride.supplierId) || reqId || purchaseGenId_('SUP');
+  var supRecord = normalizeSupplierProfileRecord_({
+    supplierId: resolvedId,
+    supplierName: matchedSupplier.supplierName,
+    legalName: (matchedOverride && matchedOverride.legalName) || matchedSupplier.legalName || matchedSupplier.supplierName,
+    registeredAddress: (matchedOverride && matchedOverride.registeredAddress) || matchedSupplier.registeredAddress || supplierAddress || '',
+    supplierGstin: (matchedOverride && matchedOverride.supplierGstin) || matchedSupplier.supplierGstin || supplierGstin || '',
+    contactPerson: (matchedOverride && matchedOverride.contactPerson) || matchedSupplier.contactPerson || '',
+    contactEmail: (matchedOverride && matchedOverride.contactEmail) || matchedSupplier.contactEmail || '',
+    contactPhone: (matchedOverride && matchedOverride.contactPhone) || matchedSupplier.contactPhone || '',
+    creditDays: Number(creditDays),
+    paymentTerms: formatSupplierPaymentTermsLabel_(Number(creditDays), paymentTerms),
+    activeStatus: (matchedOverride && matchedOverride.activeStatus) || matchedSupplier.activeStatus || 'ACTIVE',
+    gstCertificateFileId: (matchedOverride && matchedOverride.gstCertificateFileId) || matchedSupplier.gstCertificateFileId || '',
+    gstCertificateName: (matchedOverride && matchedOverride.gstCertificateName) || matchedSupplier.gstCertificateName || '',
+    msmeCertificateFileId: (matchedOverride && matchedOverride.msmeCertificateFileId) || matchedSupplier.msmeCertificateFileId || '',
+    msmeCertificateName: (matchedOverride && matchedOverride.msmeCertificateName) || matchedSupplier.msmeCertificateName || '',
+    sourceCatalog: (matchedOverride && matchedOverride.sourceCatalog) || matchedSupplier.sourceCatalog || 'PORTAL',
+    createdBy: (matchedOverride && matchedOverride.createdBy) || userProfile.email,
+    createdAt: (matchedOverride && matchedOverride.createdAt) || nowIso,
+    updatedBy: userProfile.email,
+    updatedAt: nowIso
+  });
+
+  var persistRes = persistSupplierProfile_(supRecord, existingProfiles);
+  if (!persistRes || !persistRes.ok) return null;
+
+  appendPurchaseAuditEvent_(
+    userProfile,
+    'SUPPLIER',
+    supRecord.supplierId,
+    'SUPPLIER_CREDIT_TERMS_AUTO_SAVED',
+    '',
+    supRecord.activeStatus,
+    supRecord.creditDays,
+    supRecord.supplierName,
+    'Auto-saved Credit Days (' + supRecord.creditDays + 'd) to Supplier Master from PO'
+  );
+  return sanitizePurchaseAttachmentFieldsForClient_(supRecord);
+}
+
 function saveSupplierProfileForUser(userProfile, payload) {
   var authErr = enforceAuth(userProfile);
   if (authErr) return authErr;
@@ -1878,6 +1934,10 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     var persistRes = persistPurchaseOrderWithLines_(record, existingOrders);
     if (!persistRes.ok) return persistRes.error;
 
+    var autoSavedSupplier = autoPersistMissingSupplierCreditTermsFromPo_(
+      userProfile, matchedSupplier, creditDays, paymentTerms, supplierGstin, supplierAddress, nowIso
+    );
+
     if (!existingPo && supersedesPoObj) {
       supersedesPoObj.status = 'SUPERSEDED';
       supersedesPoObj.supersededByPoId = record.poId;
@@ -1943,11 +2003,12 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     return {
       ok: true,
       data: persistRes.data,
+      updatedSupplier: autoSavedSupplier || null,
       message: isAmendment
         ? ('Amendment Rev ' + nextRevisionNo + ' created for ' + record.poNumber + ' and submitted for Finance -> Plant Head -> Directors re-approval.')
         : (submitNow
             ? ('Purchase Order ' + record.poNumber + ' submitted for Finance Verification.')
-            : ('Purchase Order draft ' + record.poNumber + ' saved.'))
+            : ('Purchase Order draft ' + record.poNumber + ' saved.' + (autoSavedSupplier ? (' Credit Days (' + autoSavedSupplier.creditDays + 'd) auto-saved to Supplier Master.') : '')))
     };
   } finally {
     lock.releaseLock();
