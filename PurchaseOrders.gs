@@ -680,14 +680,13 @@ function allocateUniquePoGsn_(existingOrders, poDateIso) {
   for (var attempt = 0; attempt < 100; attempt++) {
     seq += 1;
     var seqPart = ('0000' + seq).slice(-4);
-    var suffix = '';
-    try {
-      suffix = (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.getUuid === 'function')
-        ? Utilities.getUuid().replace(/-/g, '').slice(0, 4).toUpperCase()
-        : ('0000' + Math.floor(Math.random() * 65536).toString(16).toUpperCase()).slice(-4);
-    } catch (eUuid) {
-      suffix = ('0000' + Math.floor(Math.random() * 65536).toString(16).toUpperCase()).slice(-4);
+    if (typeof Utilities === 'undefined' || !Utilities || typeof Utilities.getUuid !== 'function') {
+      Logger.log('PurchaseOrders: Secure UUID generator unavailable during GSN allocation.');
+      var errGsn = new Error('Secure PO GSN generator service is unavailable.');
+      errGsn.code = 'SECURITY_SERVICE_UNAVAILABLE';
+      throw errGsn;
     }
+    var suffix = Utilities.getUuid().replace(/-/g, '').slice(0, 4).toUpperCase();
     candidate = 'GSN-' + cleanDate + '-' + seqPart + '-' + suffix;
     if (!used[candidate] && !forbiddenIds[candidate]) break;
   }
@@ -703,63 +702,107 @@ function getOrInitPoVerificationHmacSecret_() {
   var secretKey = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.PO_VERIFICATION_HMAC_SECRET)
     ? PROP_KEYS.PO_VERIFICATION_HMAC_SECRET
     : 'PO_VERIFICATION_HMAC_SECRET';
-  var sp = PropertiesService.getScriptProperties();
+  var sp = null;
+  try {
+    sp = (typeof PropertiesService !== 'undefined' && PropertiesService && typeof PropertiesService.getScriptProperties === 'function')
+      ? PropertiesService.getScriptProperties()
+      : null;
+  } catch (eSp) {
+    sp = null;
+  }
+  if (!sp) {
+    Logger.log('PurchaseOrders: ScriptProperties unavailable during PO verification key lookup.');
+    var errSp = new Error('Secure PO verification key storage is unavailable.');
+    errSp.code = 'SECURITY_SERVICE_UNAVAILABLE';
+    throw errSp;
+  }
+
   var existing = '';
   try {
     existing = purchaseTrim_(sp.getProperty(secretKey));
-  } catch (eReadSec) {}
-  if (existing && existing.length >= 32) return existing;
+  } catch (eReadSec) {
+    existing = '';
+  }
+  if (existing && /^[A-Fa-f0-9]{32,128}$/.test(existing)) return existing;
+
+  if (typeof Utilities === 'undefined' || !Utilities ||
+      typeof Utilities.getUuid !== 'function' ||
+      typeof Utilities.computeDigest !== 'function' ||
+      !Utilities.DigestAlgorithm || !Utilities.Charset) {
+    Logger.log('PurchaseOrders: Cryptographic Utilities unavailable for PO verification secret initialization.');
+    var errUtil = new Error('Secure PO verification key generator is unavailable.');
+    errUtil.code = 'SECURITY_SERVICE_UNAVAILABLE';
+    throw errUtil;
+  }
 
   var rawSeed = [
     'KTPL-PO-VERIFY-HMAC',
-    (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.getUuid === 'function') ? Utilities.getUuid() : String(Math.random()),
-    (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.getUuid === 'function') ? Utilities.getUuid() : String(Math.random()),
+    Utilities.getUuid(),
+    Utilities.getUuid(),
     String(new Date().getTime())
   ].join('|');
   var derived = '';
   try {
-    if (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.computeDigest === 'function') {
-      var dig = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, rawSeed, Utilities.Charset.UTF_8);
-      derived = dig.map(function(b) {
-        var v = b < 0 ? b + 256 : b;
-        return ('0' + v.toString(16)).slice(-2);
-      }).join('');
-    }
-  } catch (eDig) {}
+    var dig = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, rawSeed, Utilities.Charset.UTF_8);
+    derived = dig.map(function(b) {
+      var v = b < 0 ? b + 256 : b;
+      return ('0' + v.toString(16)).slice(-2);
+    }).join('');
+  } catch (eDig) {
+    Logger.log('PurchaseOrders: Failed to derive PO verification HMAC secret.');
+    var errDig = new Error('Secure PO verification key derivation failed.');
+    errDig.code = 'SECURITY_SERVICE_UNAVAILABLE';
+    throw errDig;
+  }
   if (!derived || derived.length < 32) {
-    derived = ('ktpl' + rawSeed.replace(/[^A-Za-z0-9]/g, '') + '0123456789abcdef0123456789abcdef').slice(0, 64);
+    Logger.log('PurchaseOrders: Derived PO verification HMAC secret did not meet minimum length.');
+    var errLen = new Error('Secure PO verification key generation failed.');
+    errLen.code = 'SECURITY_SERVICE_UNAVAILABLE';
+    throw errLen;
   }
   try {
     sp.setProperty(secretKey, derived);
-  } catch (eSaveSec) {}
+  } catch (eSaveSec) {
+    Logger.log('PurchaseOrders: Unable to persist PO verification HMAC secret.');
+    var errPersist = new Error('Unable to persist PO verification key safely.');
+    errPersist.code = 'SECURITY_SERVICE_UNAVAILABLE';
+    throw errPersist;
+  }
   return derived;
 }
 
 /**
  * Generates an unpredictable, tamper-resistant 24-char URL-safe verification token
- * bound via HMAC-SHA256 to a random per-PO entropy seed + server-only secret.
+ * bound via HMAC-SHA256 to a CSPRNG UUID seed + server-only secret.
+ * Fails closed cleanly if crypto/storage primitives are unavailable.
  */
 function allocatePoVerificationToken_(poId, gsn) {
   var secret = getOrInitPoVerificationHmacSecret_();
-  var entropy = '';
-  try {
-    entropy = (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.getUuid === 'function')
-      ? (Utilities.getUuid() + '-' + Utilities.getUuid())
-      : (String(Math.random()) + '-' + String(new Date().getTime()));
-  } catch (eEnt) {
-    entropy = String(Math.random()) + '-' + String(new Date().getTime());
+  if (typeof Utilities === 'undefined' || !Utilities ||
+      typeof Utilities.getUuid !== 'function' ||
+      typeof Utilities.computeHmacSha256Signature !== 'function' ||
+      typeof Utilities.base64EncodeWebSafe !== 'function') {
+    Logger.log('PurchaseOrders: Secure QR HMAC utilities unavailable.');
+    var errCrypto = new Error('Secure PO QR verification token service is unavailable.');
+    errCrypto.code = 'SECURITY_SERVICE_UNAVAILABLE';
+    throw errCrypto;
   }
-  var msg = [purchaseTrim_(poId), purchaseTrim_(gsn).toUpperCase(), entropy, String(new Date().getTime())].join('|');
+
   try {
-    if (typeof Utilities !== 'undefined' && Utilities &&
-        typeof Utilities.computeHmacSha256Signature === 'function' &&
-        typeof Utilities.base64EncodeWebSafe === 'function') {
-      var sigBytes = Utilities.computeHmacSha256Signature(msg, secret);
-      return String(Utilities.base64EncodeWebSafe(sigBytes) || '').replace(/=+$/, '').slice(0, 24);
+    var entropy = Utilities.getUuid() + '-' + Utilities.getUuid();
+    var msg = [purchaseTrim_(poId), purchaseTrim_(gsn).toUpperCase(), entropy, String(new Date().getTime())].join('|');
+    var sigBytes = Utilities.computeHmacSha256Signature(msg, secret);
+    var encoded = String(Utilities.base64EncodeWebSafe(sigBytes) || '').replace(/=+$/, '').slice(0, 24);
+    if (!encoded || encoded.length < 16 || !/^[A-Za-z0-9_-]{16,64}$/.test(encoded)) {
+      throw new Error('Invalid HMAC verification token output');
     }
-  } catch (eHmac) {}
-  var fallback = (entropy.replace(/[^A-Za-z0-9]/g, '') + 'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345').slice(0, 24);
-  return fallback;
+    return encoded;
+  } catch (eHmac) {
+    Logger.log('PurchaseOrders: Secure QR token generation failed (' + (eHmac && eHmac.message ? 'crypto_error' : 'unknown') + ').');
+    var errTok = new Error('Unable to generate secure PO QR verification token.');
+    errTok.code = 'SECURITY_SERVICE_UNAVAILABLE';
+    throw errTok;
+  }
 }
 
 function constantTimeEqualStrings_(a, b) {
@@ -1495,12 +1538,21 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     var allocMap = computeBomAllocationsFromOrders_(existingOrders, editPoId);
     var nowIso = purchaseNowIso_();
     var poId = existingPo ? existingPo.poId : purchaseGenId_('PO');
-    var poGsn = (existingPo && existingPo.gsn)
-      ? existingPo.gsn
-      : allocateUniquePoGsn_(existingOrders, poDate);
-    var poVerifyToken = (existingPo && existingPo.verificationToken)
-      ? existingPo.verificationToken
-      : allocatePoVerificationToken_(poId, poGsn);
+    var poGsn = '';
+    var poVerifyToken = '';
+    try {
+      poGsn = (existingPo && existingPo.gsn)
+        ? existingPo.gsn
+        : allocateUniquePoGsn_(existingOrders, poDate);
+      poVerifyToken = (existingPo && existingPo.verificationToken)
+        ? existingPo.verificationToken
+        : allocatePoVerificationToken_(poId, poGsn);
+    } catch (eSecTok) {
+      return errorResponse(
+        (eSecTok && eSecTok.code) ? eSecTok.code : 'SECURITY_SERVICE_UNAVAILABLE',
+        'Secure Purchase Order verification service is unavailable. PO was not saved.'
+      );
+    }
     var supersedesPoId = !existingPo ? purchaseTrim_(payload.supersedesPoId) : (existingPo.supersedesPoId || '');
     var supersedesPoObj = null;
     if (!existingPo && supersedesPoId) {
@@ -2930,10 +2982,40 @@ function checkPublicPoVerifyRateLimit_(refKey) {
   } catch (eCache) {
     cache = null;
   }
-  if (!cache) return { allowed: true };
+  if (!cache || typeof cache.get !== 'function' || typeof cache.put !== 'function') {
+    Logger.log('PurchaseOrders: Public QR rate-limit CacheService unavailable; failing closed.');
+    return { allowed: false, code: 'RATE_LIMIT_UNAVAILABLE' };
+  }
 
-  var lock = LockService.getScriptLock();
-  if (!lock.tryLock(3000)) {
+  if (typeof computeSha256Hex_ !== 'function') {
+    Logger.log('PurchaseOrders: Public QR rate-limit hash helper unavailable; failing closed.');
+    return { allowed: false, code: 'RATE_LIMIT_UNAVAILABLE' };
+  }
+
+  if (typeof LockService === 'undefined' || !LockService || typeof LockService.getScriptLock !== 'function') {
+    Logger.log('PurchaseOrders: Public QR rate-limit LockService unavailable; failing closed.');
+    return { allowed: false, code: 'RATE_LIMIT_UNAVAILABLE' };
+  }
+
+  var lock = null;
+  try {
+    lock = LockService.getScriptLock();
+  } catch (eLockObj) {
+    Logger.log('PurchaseOrders: Failed to obtain ScriptLock for public QR rate limiting.');
+    return { allowed: false, code: 'RATE_LIMIT_UNAVAILABLE' };
+  }
+  if (!lock || typeof lock.tryLock !== 'function') {
+    Logger.log('PurchaseOrders: Invalid ScriptLock for public QR rate limiting.');
+    return { allowed: false, code: 'RATE_LIMIT_UNAVAILABLE' };
+  }
+  var acquired = false;
+  try {
+    acquired = Boolean(lock.tryLock(3000));
+  } catch (eTryLock) {
+    Logger.log('PurchaseOrders: Public QR rate-limit lock check failed.');
+    return { allowed: false, code: 'RATE_LIMIT_UNAVAILABLE' };
+  }
+  if (!acquired) {
     return { allowed: false, code: 'RATE_LIMITED' };
   }
   try {
@@ -2941,22 +3023,21 @@ function checkPublicPoVerifyRateLimit_(refKey) {
       var raw = cache.get(key);
       var count = raw ? parseInt(raw, 10) : 0;
       if (!isFinite(count) || count < 0) count = 0;
-      if (count >= maxLimit) return false;
+      if (count >= maxLimit) return { ok: true, hit: true };
       cache.put(key, String(count + 1), WINDOW_SEC);
-      return true;
+      return { ok: true, hit: false };
     };
-    if (!bumpKey('pub_po_rl_global_v1', MAX_GLOBAL_PER_MIN)) {
-      return { allowed: false, code: 'RATE_LIMITED' };
-    }
-    var refHash = (typeof computeSha256Hex_ === 'function')
-      ? computeSha256Hex_(String(refKey || 'MISSING').toUpperCase()).slice(0, 24)
-      : String(refKey || 'MISSING').replace(/[^A-Za-z0-9]/g, '').slice(0, 24);
-    if (!bumpKey('pub_po_rl_ref_' + refHash, MAX_PER_REF_PER_MIN)) {
-      return { allowed: false, code: 'RATE_LIMITED' };
-    }
+    var gRes = bumpKey('pub_po_rl_global_v1', MAX_GLOBAL_PER_MIN);
+    if (gRes.hit) return { allowed: false, code: 'RATE_LIMITED' };
+    var refHash = computeSha256Hex_(String(refKey || 'MISSING').toUpperCase()).slice(0, 24);
+    var rRes = bumpKey('pub_po_rl_ref_' + refHash, MAX_PER_REF_PER_MIN);
+    if (rRes.hit) return { allowed: false, code: 'RATE_LIMITED' };
     return { allowed: true };
+  } catch (eRlStorage) {
+    Logger.log('PurchaseOrders: Public QR rate-limit cache operation failed; failing closed.');
+    return { allowed: false, code: 'RATE_LIMIT_UNAVAILABLE' };
   } finally {
-    lock.releaseLock();
+    try { lock.releaseLock(); } catch (eRelRl) {}
   }
 }
 
@@ -2999,6 +3080,9 @@ function verifyPublicPurchaseOrderQr(gsnInput, tokenInput, revInput) {
 
   var rl = checkPublicPoVerifyRateLimit_(cleanGsn || 'EMPTY');
   if (!rl.allowed) {
+    if (rl.code === 'RATE_LIMIT_UNAVAILABLE') {
+      return errorResponse('RATE_LIMIT_UNAVAILABLE', 'Verification rate-limiting service is temporarily unavailable. Please try again shortly.');
+    }
     return errorResponse('RATE_LIMITED', 'Too many verification requests. Please wait a minute and try again.');
   }
 
@@ -3055,7 +3139,7 @@ function verifyPublicPurchaseOrderQr(gsnInput, tokenInput, revInput) {
     msg = 'This Purchase Order was CANCELLED by KTPL and is not valid for supply or billing.';
   } else if (matched.status === 'REJECTED') {
     verResult = 'Invalid';
-    msg = 'This Purchase Order was NOT approved by KTPL and is not valid for supply or billing.';
+    msg = 'This Purchase Order record is not authorized or valid for supply or billing.';
   } else if (scannedRev !== null && scannedRev < curRev) {
     verResult = 'Superseded';
     supByNo = matched.poNumber || '';
@@ -3063,15 +3147,24 @@ function verifyPublicPurchaseOrderQr(gsnInput, tokenInput, revInput) {
     msg = 'Printed Revision ' + scannedRev + ' has been superseded by Revision ' + curRev + ' of PO ' + (matched.poNumber || '') +
       ((matched.status === 'ISSUED' || matched.status === 'APPROVED')
         ? '.'
-        : (' (Revision ' + curRev + ' currently in stage: ' + matched.status + ').'));
+        : (' (Revision ' + curRev + ' pending final issuance).'));
   } else if (matched.status === 'ISSUED' || matched.status === 'APPROVED') {
     verResult = 'Valid';
     msg = isAmended
       ? ('Genuine KTPL Purchase Order (Amended — Current Valid Revision ' + curRev + ').')
       : 'Genuine KTPL Purchase Order issued by Karthigeya Toolroom Pvt. Ltd.';
   } else {
-    verResult = 'Invalid';
-    msg = 'This Purchase Order is in internal workflow (' + matched.status + ') and has not yet been authorized for final issuance.';
+    // Draft or intermediate approval stages must not leak supplier/destination/item/internal stage details anonymously
+    var nonIssuedResp = buildPublicPoInvalidResponse_();
+    nonIssuedResp.data.message = 'This Purchase Order record is not finalized or valid for external verification.';
+    return nonIssuedResp;
+  }
+
+  // Strictly block anonymous data disclosure for Rejected POs too
+  if (verResult === 'Invalid') {
+    var rejectedResp = buildPublicPoInvalidResponse_();
+    rejectedResp.data.message = msg;
+    return rejectedResp;
   }
 
   var isCurrentValidRev = Boolean(
@@ -3084,14 +3177,18 @@ function verifyPublicPurchaseOrderQr(gsnInput, tokenInput, revInput) {
       : (verResult === 'Superseded' ? (' (Superseded' + (scannedRev !== null && scannedRev < curRev ? (': Scanned Rev ' + scannedRev + ', Current Rev ' + curRev) : '') + ')')
         : (verResult === 'Cancelled' ? ' (Cancelled)' : ' (Not Active / Finalized)'))
   );
-  var publicItems = (matched.lines || []).map(function(l, idx) {
-    return {
-      lineNo: l.lineNo || (idx + 1),
-      description: l.description || '',
-      quantity: Number(l.poQty) || 0,
-      uom: l.uom || "No's"
-    };
-  });
+  // Expose supplier GSTIN, delivery destination, and receipt items ONLY for currently valid active POs
+  var includeReceiptDetails = Boolean(isCurrentValidRev);
+  var publicItems = includeReceiptDetails
+    ? (matched.lines || []).map(function(l, idx) {
+        return {
+          lineNo: l.lineNo || (idx + 1),
+          description: l.description || '',
+          quantity: Number(l.poQty) || 0,
+          uom: l.uom || "No's"
+        };
+      })
+    : [];
 
   return {
     ok: true,
@@ -3101,9 +3198,11 @@ function verifyPublicPurchaseOrderQr(gsnInput, tokenInput, revInput) {
       gsn: matched.gsn || '',
       poNumber: matched.poNumber || '',
       supplierName: matched.supplierLegalName || matched.supplierName || '',
-      supplierGstin: purchaseTrim_(matched.supplierGstin).toUpperCase(),
+      supplierGstin: includeReceiptDetails ? purchaseTrim_(matched.supplierGstin).toUpperCase() : '',
       poDate: matched.poDate || '',
-      deliveryDestination: matched.shipTo || ((typeof KTPL_COMPANY_PROFILE !== 'undefined' && KTPL_COMPANY_PROFILE.shipTo) ? KTPL_COMPANY_PROFILE.shipTo : 'Karthigeya Tool Room'),
+      deliveryDestination: includeReceiptDetails
+        ? (matched.shipTo || ((typeof KTPL_COMPANY_PROFILE !== 'undefined' && KTPL_COMPANY_PROFILE.shipTo) ? KTPL_COMPANY_PROFILE.shipTo : 'Karthigeya Tool Room'))
+        : '',
       currentStatus: matched.status || '',
       revisionNo: curRev,
       isCurrentValidRevision: isCurrentValidRev,
@@ -3220,8 +3319,17 @@ function migratePurchaseOrderGsnsForUser(userProfile, options) {
         updatedList.push(cur);
         continue;
       }
-      var newGsn = hadGsn ? cur.gsn : allocateUniquePoGsn_(allOrders, cur.poDate);
-      var newVt = hadVt ? cur.verificationToken : allocatePoVerificationToken_(cur.poId, newGsn);
+      var newGsn = '';
+      var newVt = '';
+      try {
+        newGsn = hadGsn ? cur.gsn : allocateUniquePoGsn_(allOrders, cur.poDate);
+        newVt = hadVt ? cur.verificationToken : allocatePoVerificationToken_(cur.poId, newGsn);
+      } catch (eMigSec) {
+        return errorResponse(
+          (eMigSec && eMigSec.code) ? eMigSec.code : 'SECURITY_SERVICE_UNAVAILABLE',
+          'Secure PO verification key/token service is unavailable; GSN migration halted safely.'
+        );
+      }
       cur.gsn = newGsn;
       cur.verificationToken = newVt;
       if (propById[cur.poId]) {

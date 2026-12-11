@@ -1,0 +1,56 @@
+name: PR Security & RBAC Checks
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secret-scan:
+    name: Secret Scanning
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Scan tracked files for exposed credentials & secrets
+        run: node scripts/scan-secrets.js
+
+      - name: Scan full Git history for exposed credentials & secrets
+        run: node scripts/scan-secrets.js --history
+
+      - name: Run Gitleaks on repository history
+        uses: gitleaks/gitleaks-action@v2
+        if: env.GITLEAKS_ENABLE == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE: ${{ vars.GITLEAKS_ENABLE || 'false' }}
+
+  syntax-rbac-security-tests:
+    name: Syntax, RBAC & Security Test Suites
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run syntax, RBAC, and security test suites
+        run: node scripts/run-ci-checks.js
