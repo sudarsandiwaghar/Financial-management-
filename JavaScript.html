@@ -20220,28 +20220,9 @@ function addBomItemToPoDraft(stableKey) {
   if (cur.length === 1 && !cur[0].description && !cur[0].bomStableKey) {
     cur = [];
   }
-  var qtyNum = (item.quantity !== null && item.quantity !== undefined && item.quantity !== '' && Number(item.quantity) > 0) ? Number(item.quantity) : '';
-  cur.push({
-    bomStableKey: item.stableKey,
-    bomBatchId: item.batchId || '',
-    bomItemNo: item.itemNo || '',
-    bomSection: item.section || '',
-    bomSourcePage: item.sourcePage || '',
-    mouldNo: item.mouldNo || item.jobNumber || '',
-    partNumber: item.partNumber || '',
-    description: item.description || '',
-    finishedSize: item.finishedSize || '',
-    material: item.material || '',
-    condition: item.condition || '',
-    bomOriginalQty: qtyNum !== '' ? qtyNum : null,
-    poQty: qtyNum,
-    uom: item.uom || "No's",
-    unitPrice: 0,
-    remarks: item.remarks || '',
-    hasExistingPo: (item.poAllocatedQty || 0) > 0,
-    linkedPoNumbers: item.linkedPoNumbers || []
-  });
-  if (qtyNum === '') {
+  var ln = buildPoLineFromBomCatalogItem_(item);
+  cur.push(ln);
+  if (ln.poQty === '') {
     showToast('Source BOM QTY is blank for P No. ' + (item.itemNo || item.description) + '; please enter PO Quantity explicitly.', 'warning');
   }
   PurchaseOrdersState.draft.lines = cur;
