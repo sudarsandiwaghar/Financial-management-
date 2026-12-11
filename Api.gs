@@ -1427,6 +1427,16 @@ function api_verifyPurchaseOrderQr(poRef, sessionToken) {
   }
 }
 
+function api_addCustomPoUom(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return addCustomPoUomForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_addCustomPoUom error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save custom PO unit.');
+  }
+}
+
 /**
  * Single public read-only API for external PO QR verification (no KTPL login required).
  * Requires a valid PO GSN paired with its server-issued tamper-resistant token,

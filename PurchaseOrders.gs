@@ -2326,6 +2326,103 @@ function transitionPurchaseOrderForUser(userProfile, payload) {
   }
 }
 
+var DEFAULT_PO_UOMS = ['Nos', 'Sets', 'Kgs', 'Meters'];
+
+function normalizePoUomDisplay_(rawUom) {
+  var s = purchaseTrim_(rawUom);
+  if (!s) return 'Nos';
+  var low = s.toLowerCase();
+  if (low === "no's" || low === 'no' || low === 'nos' || low === 'no.' || low === 'ea') return 'Nos';
+  if (low === 'set' || low === 'sets') return 'Sets';
+  if (low === 'kg' || low === 'kgs' || low === 'kilogram' || low === 'kilograms') return 'Kgs';
+  if (low === 'm' || low === 'mtr' || low === 'mtrs' || low === 'meter' || low === 'meters' || low === 'metre' || low === 'metres') return 'Meters';
+  return s;
+}
+
+function loadCustomPoUoms_() {
+  var list = getPurchaseJsonArrayProp_(PROP_KEYS.PO_CUSTOM_UOMS_STORE);
+  var out = [];
+  var seen = {};
+  (list || []).forEach(function(item) {
+    var val = purchaseTrim_(typeof item === 'string' ? item : (item && (item.uom || item.name)));
+    if (!val) return;
+    var norm = val.toLowerCase();
+    if (seen[norm]) return;
+    seen[norm] = true;
+    out.push(val);
+  });
+  return out;
+}
+
+function getUnifiedPoUoms_() {
+  var out = DEFAULT_PO_UOMS.slice();
+  var seen = {};
+  out.forEach(function(u) { seen[u.toLowerCase()] = true; });
+  loadCustomPoUoms_().forEach(function(u) {
+    var low = u.toLowerCase();
+    if (!seen[low]) {
+      seen[low] = true;
+      out.push(u);
+    }
+  });
+  return out;
+}
+
+function addCustomPoUomForUser(userProfile, payload) {
+  var authErr = enforcePurchaseOrdersAccess(userProfile);
+  if (authErr) return authErr;
+  if (!isPurchaseOrdersEditorRole_(userProfile)) {
+    return errorResponse('FORBIDDEN', 'Only Purchase Department, Finance Department, or Super Admins can add PO units.');
+  }
+
+  payload = payload || {};
+  var rawUom = purchaseTrim_(payload.uom || payload.unit || payload.name);
+  if (!rawUom) {
+    return errorResponse('INVALID_INPUT', 'Unit name is required.');
+  }
+  if (typeof validateFreeTextFields_ === 'function') {
+    var txtErr = validateFreeTextFields_([[rawUom, 'Unit (UOM)', 40, false]]);
+    if (txtErr) return txtErr;
+  }
+  var cleanUom = normalizePoUomDisplay_(rawUom);
+  if (!cleanUom || cleanUom.length > 40) {
+    return errorResponse('INVALID_INPUT', 'Unit name must be between 1 and 40 characters.');
+  }
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    return errorResponse('CONCURRENT_LOCKED', 'Unit save lock busy. Please retry.');
+  }
+  try {
+    var unified = getUnifiedPoUoms_();
+    var existingMatch = null;
+    for (var i = 0; i < unified.length; i++) {
+      if (unified[i].toLowerCase() === cleanUom.toLowerCase()) {
+        existingMatch = unified[i];
+        break;
+      }
+    }
+    if (!existingMatch) {
+      var customList = loadCustomPoUoms_();
+      customList.push(cleanUom);
+      var saveRes = savePurchaseJsonProp_(PROP_KEYS.PO_CUSTOM_UOMS_STORE, customList);
+      if (saveRes && !saveRes.ok) {
+        return errorResponse('PERSISTENCE_FAILED', saveRes.message || 'Unable to save custom PO unit.');
+      }
+      if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['CAT_PO']);
+      unified = getUnifiedPoUoms_();
+      existingMatch = cleanUom;
+    }
+    return {
+      ok: true,
+      data: { uom: existingMatch, uoms: unified },
+      message: 'Unit "' + existingMatch + '" is available in PO Units.'
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function getPurchaseOrdersWorkspaceData(userProfile, syncOpts) {
   syncOpts = syncOpts || {};
   var authErr = enforcePurchaseOrdersAccess(userProfile);
@@ -2464,6 +2561,7 @@ function getPurchaseOrdersWorkspaceData(userProfile, syncOpts) {
         suppliers: (catalogs.suppliers || []).map(sanitizePurchaseAttachmentFieldsForClient_),
         bomItems: safeBomItems,
         approvedPrs: approvedPrs,
+        uoms: getUnifiedPoUoms_(),
         projects: catalogs.projects || [],
         moulds: catalogs.moulds || [],
         salesMolds: catalogs.salesMolds || [],

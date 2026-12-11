@@ -19629,6 +19629,8 @@ function downloadPurchaseAttachmentUi(entityType, entityId, attachmentKind) {
 
 // ─── Purchase Orders Workspace, KTPL Preview/PDF, Workflow & Supplier Master ─
 
+var DEFAULT_PO_UOMS = ['Nos', 'Sets', 'Kgs', 'Meters'];
+
 var PurchaseOrdersState = {
   data: null,
   poById: {},
@@ -19638,6 +19640,8 @@ var PurchaseOrdersState = {
   bomMaterialFilter: 'ALL',
   bomMouldFilter: 'ALL',
   bomSelectedKeys: {},
+  addingUomLineIdx: -1,
+  customUoms: [],
   modalOpen: false,
   openModalOnLoad: false,
   submitting: false,
@@ -19748,7 +19752,7 @@ function createFreshPoDraft(existingPo, opts) {
     shipTo: 'Karthigeya Tool Room',
     duplicateBomOverrideReason: '',
     remarks: '',
-    lines: [{ bomStableKey: '', mouldNo: '', description: '', poQty: 1, uom: "No's", unitPrice: 0, remarks: '' }]
+    lines: [{ bomStableKey: '', mouldNo: '', description: '', poQty: 1, uom: 'Nos', unitPrice: 0, remarks: '' }]
   };
 }
 
@@ -19986,6 +19990,9 @@ function openPoFormModal(opts) {
     PurchaseOrdersState.bomMaterialFilter = 'ALL';
     PurchaseOrdersState.bomMouldFilter = 'ALL';
     PurchaseOrdersState.bomSelectedKeys = {};
+    PurchaseOrdersState.addingUomLineIdx = -1;
+  } else {
+    PurchaseOrdersState.addingUomLineIdx = -1;
   }
   PurchaseOrdersState.modalOpen = true;
   PurchaseOrdersState.draftBaselineJson = opts.isDirty
@@ -22238,6 +22245,117 @@ function getFilteredPoBomCatalog_(bomList) {
   });
 }
 
+function getPoAvailableUoms_() {
+  var out = DEFAULT_PO_UOMS.slice();
+  var seen = {};
+  out.forEach(function(u) { seen[u.toLowerCase()] = true; });
+  var catUoms = (PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs && Array.isArray(PurchaseOrdersState.data.catalogs.uoms))
+    ? PurchaseOrdersState.data.catalogs.uoms
+    : [];
+  catUoms.concat(PurchaseOrdersState.customUoms || []).forEach(function(u) {
+    var clean = String(u || '').trim();
+    if (!clean) return;
+    var low = clean.toLowerCase();
+    if (!seen[low]) {
+      seen[low] = true;
+      out.push(clean);
+    }
+  });
+  return out;
+}
+
+function resolvePoUomOptionValue_(rawUom, uomList) {
+  var list = Array.isArray(uomList) && uomList.length ? uomList : getPoAvailableUoms_();
+  var s = String(rawUom || '').trim();
+  if (!s) return 'Nos';
+  var low = s.toLowerCase();
+  if (low === "no's" || low === 'no' || low === 'nos' || low === 'no.' || low === 'ea') s = 'Nos';
+  else if (low === 'set' || low === 'sets') s = 'Sets';
+  else if (low === 'kg' || low === 'kgs' || low === 'kilogram' || low === 'kilograms') s = 'Kgs';
+  else if (low === 'm' || low === 'mtr' || low === 'mtrs' || low === 'meter' || low === 'meters' || low === 'metre' || low === 'metres') s = 'Meters';
+  var targetLow = s.toLowerCase();
+  for (var i = 0; i < list.length; i++) {
+    if (String(list[i] || '').toLowerCase() === targetLow) return list[i];
+  }
+  return s;
+}
+
+function renderPoUomCellHtml_(idx, rawUom) {
+  if (PurchaseOrdersState.addingUomLineIdx === idx) {
+    return '<div class="po-uom-add-inline">' +
+      '<input id="po-uom-custom-input" type="text" maxlength="40" class="form-control" placeholder="New unit" ' + ktplDataEventAttrs('keydown', 'po-uom-input-keydown', idx) + '>' +
+      '<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-uom-save-new', idx) + '>Add</button>' +
+      '<button type="button" class="button button-secondary button-sm" aria-label="Cancel add unit" ' + ktplDataActionAttrs('po-uom-cancel-new') + '>✕</button>' +
+      '</div>';
+  }
+  var opts = getPoAvailableUoms_();
+  var selected = resolvePoUomOptionValue_(rawUom, opts);
+  var hasSelected = opts.some(function(u) { return u.toLowerCase() === selected.toLowerCase(); });
+  if (selected && !hasSelected) opts.push(selected);
+  var html = '<select class="form-control po-uom-select" aria-label="Unit of measurement" ' + ktplDataEventAttrs('change', 'po-line-uom-select', idx) + '>';
+  opts.forEach(function(u) {
+    html += '<option value="' + escapeHtml(u) + '"' + (u.toLowerCase() === selected.toLowerCase() ? ' selected' : '') + '>' + escapeHtml(u) + '</option>';
+  });
+  html += '<option value="__ADD_NEW__">+ Add Unit...</option>';
+  html += '</select>';
+  return html;
+}
+
+function openInlineAddPoUom_(idx) {
+  PurchaseOrdersState.addingUomLineIdx = Number(idx);
+  if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_();
+  var inp = document.getElementById('po-uom-custom-input');
+  if (inp) inp.focus();
+}
+
+function cancelInlineAddPoUom_() {
+  PurchaseOrdersState.addingUomLineIdx = -1;
+  if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_();
+}
+
+function submitInlineAddPoUom_(idx) {
+  var inp = document.getElementById('po-uom-custom-input');
+  var raw = inp ? String(inp.value || '').trim() : '';
+  if (!raw) {
+    showToast('Enter a unit name (e.g. Boxes, Liters, Pair).', 'warning');
+    if (inp) inp.focus();
+    return;
+  }
+  if (raw.length > 40) {
+    showToast('Unit name must be 40 characters or fewer.', 'error');
+    if (inp) inp.focus();
+    return;
+  }
+  var resolved = resolvePoUomOptionValue_(raw, getPoAvailableUoms_());
+  var existingLow = getPoAvailableUoms_().map(function(u) { return u.toLowerCase(); });
+  if (existingLow.indexOf(resolved.toLowerCase()) === -1) {
+    if (!Array.isArray(PurchaseOrdersState.customUoms)) PurchaseOrdersState.customUoms = [];
+    PurchaseOrdersState.customUoms.push(resolved);
+    if (PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs) {
+      if (!Array.isArray(PurchaseOrdersState.data.catalogs.uoms)) {
+        PurchaseOrdersState.data.catalogs.uoms = DEFAULT_PO_UOMS.slice();
+      }
+      PurchaseOrdersState.data.catalogs.uoms.push(resolved);
+    }
+  }
+  if (PurchaseOrdersState.draft && PurchaseOrdersState.draft.lines && PurchaseOrdersState.draft.lines[idx]) {
+    PurchaseOrdersState.draft.lines[idx].uom = resolved;
+  }
+  PurchaseOrdersState.addingUomLineIdx = -1;
+  if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_();
+  showToast('Unit "' + resolved + '" added and selected.', 'success');
+  if (typeof google !== 'undefined' && google.script && google.script.run && typeof google.script.run.withSuccessHandler === 'function') {
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res && res.ok && res.data && Array.isArray(res.data.uoms) && PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs) {
+          PurchaseOrdersState.data.catalogs.uoms = res.data.uoms;
+        }
+      })
+      .withFailureHandler(function() {})
+      .api_addCustomPoUom({ uom: resolved }, AppState.sessionToken);
+  }
+}
+
 function buildPoLineFromBomCatalogItem_(item) {
   var qtyNum = (item.quantity !== null && item.quantity !== undefined && item.quantity !== '' && Number(item.quantity) > 0) ? Number(item.quantity) : '';
   return {
@@ -22254,7 +22372,7 @@ function buildPoLineFromBomCatalogItem_(item) {
     condition: item.condition || '',
     bomOriginalQty: qtyNum !== '' ? qtyNum : null,
     poQty: qtyNum,
-    uom: item.uom || "No's",
+    uom: resolvePoUomOptionValue_(item.uom, getPoAvailableUoms_()),
     unitPrice: 0,
     remarks: item.remarks || '',
     hasExistingPo: (item.poAllocatedQty || 0) > 0,
@@ -22663,7 +22781,7 @@ function renderPoFormModalHtml() {
   h += '    <div class="po-modal-section-card">';
   h += '      <div class="po-modal-section-title"><span>3. PO Line Items &amp; Commercial Breakdown</span><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-add-line') + '>+ Add Manual Line</button></div>';
   h += '      <div class="po-lines-table-wrap"><table class="data-table po-lines-table" style="font-size:12px;">';
-  h += '        <colgroup><col style="width:38px;"><col style="width:110px;"><col style="width:270px;"><col style="width:92px;"><col style="width:86px;"><col style="width:124px;"><col style="width:104px;"><col style="width:46px;"></colgroup>';
+  h += '        <colgroup><col style="width:38px;"><col style="width:110px;"><col style="width:238px;"><col style="width:92px;"><col style="width:118px;"><col style="width:124px;"><col style="width:104px;"><col style="width:46px;"></colgroup>';
   h += '        <thead><tr><th>#</th><th>Mould No.</th><th>Description *</th><th>Quantity *</th><th>UOM</th><th>Unit Price (Rs) *</th><th style="text-align:right;">Amount (Rs)</th><th></th></tr></thead><tbody>';
   (d.lines || []).forEach(function(l, idx) {
     var lAmt = Math.round((Number(l.poQty) || 0) * (Number(l.unitPrice) || 0) * 100) / 100;
@@ -22681,7 +22799,7 @@ function renderPoFormModalHtml() {
     h += '  <td><input class="form-control" value="' + escapeHtml(l.mouldNo) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'mouldNo') + '></td>';
     h += '  <td><input class="form-control" value="' + escapeHtml(l.description) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'description') + '></td>';
     h += '  <td><input type="number" step="0.01" min="0.01" class="form-control" value="' + escapeHtml(qtyValStr) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'poQty') + '></td>';
-    h += '  <td><input class="form-control" value="' + escapeHtml(l.uom) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'uom') + '></td>';
+    h += '  <td>' + renderPoUomCellHtml_(idx, l.uom) + '</td>';
     h += '  <td><input type="number" step="0.01" min="0" class="form-control" value="' + escapeHtml(priceValStr) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'unitPrice') + '></td>';
     h += '  <td id="po-draft-line-amt-' + idx + '" class="po-line-amount-cell">' + formatInr(lAmt) + '</td>';
     h += '  <td style="text-align:center;"><button type="button" aria-label="Remove PO line" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-remove-line', idx) + '>✕</button></td>';
@@ -22982,8 +23100,10 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'po-edit-in-wizard': openPoFormModal({ existingPo: PurchaseOrdersState.poById[a0], amendmentMode: false }); break;
       case 'po-amend-in-wizard': openPoFormModal({ existingPo: PurchaseOrdersState.poById[a0], amendmentMode: true }); break;
       case 'po-reconcile-sync': reconcilePoRecoveryQueueUi(); break;
-      case 'po-add-line': if (!PurchaseOrdersState.draft) PurchaseOrdersState.draft = createFreshPoDraft(null); PurchaseOrdersState.draft.lines.push({ bomStableKey: '', mouldNo: '', description: '', poQty: 1, uom: "No's", unitPrice: 0, remarks: '' }); if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_(); else renderPurchaseOrdersWorkspace(); break;
-      case 'po-remove-line': if (PurchaseOrdersState.draft && PurchaseOrdersState.draft.lines.length > 1) { PurchaseOrdersState.draft.lines.splice(Number(a0), 1); if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_(); else renderPurchaseOrdersWorkspace(); } break;
+      case 'po-add-line': if (!PurchaseOrdersState.draft) PurchaseOrdersState.draft = createFreshPoDraft(null); PurchaseOrdersState.draft.lines.push({ bomStableKey: '', mouldNo: '', description: '', poQty: 1, uom: 'Nos', unitPrice: 0, remarks: '' }); if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_(); else renderPurchaseOrdersWorkspace(); break;
+      case 'po-remove-line': if (PurchaseOrdersState.draft && PurchaseOrdersState.draft.lines.length > 1) { PurchaseOrdersState.addingUomLineIdx = -1; PurchaseOrdersState.draft.lines.splice(Number(a0), 1); if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_(); else renderPurchaseOrdersWorkspace(); } break;
+      case 'po-uom-save-new': submitInlineAddPoUom_(Number(a0)); break;
+      case 'po-uom-cancel-new': cancelInlineAddPoUom_(); break;
       case 'po-preview-draft': previewPoDraftModal(); break;
       case 'po-download-draft-pdf': downloadKtplPoPdf(buildDraftAsPoPreviewObject()); break;
       case 'po-download-saved-pdf': downloadKtplPoPdf(PurchaseOrdersState.poById[a0]); break;
@@ -23274,6 +23394,10 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
         }
         break;
       case 'po-draft-field': onPoDraftFieldChanged(a0, el.value); break;
+      case 'po-line-uom-select':
+        if (el.value === '__ADD_NEW__') openInlineAddPoUom_(Number(a0));
+        else onPoLineFieldChange(Number(a0), 'uom', el.value);
+        break;
     }
   });
 
@@ -23364,7 +23488,9 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       var mModal = document.getElementById('mould-cost-modal');
       if (mModal && mModal.style && mModal.style.display !== 'none') {
         ev.preventDefault();
-        if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.modalOpen) {
+        if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.modalOpen && PurchaseOrdersState.addingUomLineIdx >= 0) {
+          cancelInlineAddPoUom_();
+        } else if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.modalOpen) {
           requestClosePoModal();
         } else {
           closeMouldModal();
@@ -23381,6 +23507,9 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       else if (kdAct === 'create-proj-mould-keydown') handleCreateProjMouldKeydown(ev);
       else if (kdAct === 'pbf-po-keydown') handlePbPoKeydown(ev);
       else if (kdAct === 'block-non-int-qty') blockNonIntegerQtyKey(ev);
+      else if (kdAct === 'po-uom-input-keydown') {
+        if (ev.key === 'Enter') { ev.preventDefault(); submitInlineAddPoUom_(Number(kdEl.dataset.arg0)); }
+      }
       return;
     }
     if (ev.key !== 'Enter') return;

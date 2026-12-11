@@ -118,6 +118,7 @@ var PROP_KEYS = {
   PURCHASE_SYNC_RECOVERY_QUEUE: 'PURCHASE_SYNC_RECOVERY_QUEUE', // Cross-workbook sync recovery queue
   AUTHORIZED_DIRECTOR_EMAILS:'AUTHORIZED_DIRECTOR_EMAILS', // Optional explicit email allowlist for final Directors PO approval
   SUPPLIER_PROFILES_STORE:  'SUPPLIER_PROFILES_STORE',  // Bounded cache backed by Supplier_Profiles sheet
+  PO_CUSTOM_UOMS_STORE:     'PO_CUSTOM_UOMS_STORE',     // Custom PO Units of Measurement added via PO screen
   PURCHASE_PAYMENTS_STORE:  'PURCHASE_PAYMENTS_STORE',  // Bill settlement / credit-transfer payment records
   PURCHASE_AUDIT_LOG_STORE: 'PURCHASE_AUDIT_LOG_STORE', // Immutable lifecycle audit trail
   PURCHASE_ATTACHMENT_META_STORE: 'PURCHASE_ATTACHMENT_META_STORE', // Private attachment provenance & folder scope
