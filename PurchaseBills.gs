@@ -374,8 +374,11 @@ function sanitizePurchaseBillForDeskUser_(b) {
     currency: b.currency || 'INR',
     baseAmount: b.baseAmount || 0,
     taxAmount: b.taxAmount || 0,
+    taxRate: (b.taxRate !== undefined && b.taxRate !== null && b.taxRate !== '') ? b.taxRate : '',
+    taxSplitMode: b.taxSplitMode || 'MANUAL',
     cgstAmount: b.cgstAmount || 0,
     sgstAmount: b.sgstAmount || 0,
+    igstAmount: b.igstAmount || 0,
     reverseChargeTaxAmount: b.reverseChargeTaxAmount || 0,
     rcmCgstAmount: b.rcmCgstAmount || 0,
     rcmSgstAmount: b.rcmSgstAmount || 0,
@@ -1927,6 +1930,10 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         poDate: parsePurchaseDateIso_(rec.poDate),
         poAmount: poAmt,
         totalPoQty: rec.totalPoQty || 0,
+        totalBilledQty: rec.totalBilledQty || 0,
+        remainingPoQty: rec.remainingPoQty !== undefined ? rec.remainingPoQty : (rec.totalPoQty || 0),
+        closedAt: rec.closedAt || '',
+        priorBills: Array.isArray(rec.priorBills) ? rec.priorBills : [],
         paymentTerms: rec.paymentTerms || '',
         creditDays: rawRecCredit,
         creditDaysMissing: recCreditMissing,
@@ -1939,7 +1946,9 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         remainingPoBalance: purchaseRound2_(poAmt - billedToDate)
       };
       if (rec.poId) poById[rec.poId] = poMap[norm];
-      poList.push(poMap[norm]);
+      if (!rec.excludeFromSelectableList) {
+        poList.push(poMap[norm]);
+      }
     } else {
       if (!poMap[norm].projectId && recPid) poMap[norm].projectId = recPid;
       if (!poMap[norm].projectName && recPname) poMap[norm].projectName = recPname;
@@ -1962,7 +1971,7 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         var kpo = portalPos[ppi];
         if (!kpo) continue;
         if (String(kpo.poId || '').indexOf('DEMO-') === 0 || String(kpo.poNumber || '').indexOf('DEMO-') === 0) continue;
-        if (kpo.status === 'ISSUED' || kpo.status === 'APPROVED') {
+        if (kpo.status === 'ISSUED' || kpo.status === 'APPROVED' || kpo.status === 'CLOSED') {
           var activeForKpo = bills.filter(function(b) {
             return b && isBillActiveForTotals_(b) && isBillLinkedToKtplPo_(b, kpo);
           });
@@ -1995,11 +2004,28 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
               kDescParts.push(dTxt);
             }
           });
+          var priorBillsForKpo = activeForKpo.map(function(ab) {
+            var abQty = Array.isArray(ab.lines)
+              ? ab.lines.reduce(function(acc, bl) { return acc + (Number(bl && (bl.billedQty || bl.qty)) || 0); }, 0)
+              : 0;
+            return {
+              billId: ab.billId,
+              billNumber: ab.billNumber,
+              billDate: ab.billDate || ab.purchaseDate || '',
+              baseAmount: purchaseRound2_(Number(ab.baseAmount) || 0),
+              taxAmount: purchaseRound2_(Number(ab.taxAmount) || 0),
+              totalAmount: purchaseRound2_(Number(ab.totalAmount) || 0),
+              billedQty: purchaseRound2_(abQty),
+              approvalStatus: ab.approvalStatus || ''
+            };
+          });
           upsertPo({
             poId: kpo.poId,
             poRef: kpo.poNumber,
             sourceType: 'KTPL_PO',
             status: kpo.status,
+            excludeFromSelectableList: kpo.status === 'CLOSED',
+            closedAt: kpo.closedAt || '',
             supplier: kpo.supplierName,
             supplierId: kpo.supplierId,
             supplierLegalName: kpo.supplierLegalName,
@@ -2014,11 +2040,14 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
             poDate: kpo.poDate,
             poAmount: kpo.totalPoValue,
             totalPoQty: kpo.totalPoQty,
+            totalBilledQty: kpo.totalBilledQty || 0,
+            remainingPoQty: kpo.remainingPoQty !== undefined ? kpo.remainingPoQty : (kpo.totalPoQty || 0),
             paymentTerms: kpo.paymentTerms,
             creditDays: kpo.creditDays,
             creditDaysMissing: Boolean(kpo.creditDaysMissing),
             updatedAt: kpo.updatedAt || '',
             lines: enrichedLines,
+            priorBills: priorBillsForKpo,
             description: kDescParts.length > 0 ? kDescParts.join(', ') : (kpo.mouldNumbersSummary || kpo.poNumber)
           });
         } else {
@@ -2915,6 +2944,18 @@ function getPurchaseBillsWorkspaceData(userProfile, syncOpts) {
           paymentTerms: po.paymentTerms || '',
           creditDays: po.creditDaysMissing ? null : po.creditDays,
           creditDaysMissing: Boolean(po.creditDaysMissing),
+          totalPoQty: po.totalPoQty || 0,
+          totalBilledQty: po.totalBilledQty || 0,
+          remainingPoQty: po.remainingPoQty !== undefined ? po.remainingPoQty : (po.totalPoQty || 0),
+          priorBills: Array.isArray(po.priorBills) ? po.priorBills.map(function(pb) {
+            return {
+              billId: pb.billId,
+              billNumber: pb.billNumber,
+              billDate: pb.billDate || '',
+              billedQty: pb.billedQty || 0,
+              approvalStatus: pb.approvalStatus || ''
+            };
+          }) : [],
           lines: Array.isArray(po.lines) ? po.lines.map(function(l) {
             return {
               poLineId: l.poLineId,
@@ -3185,6 +3226,7 @@ function getPurchaseBillAutoFillAmountsForUser(userProfile, payload) {
         source: 'PO',
         poId: po.poId || '',
         poRef: po.poRef || '',
+        status: po.status || '',
         mouldNo: po.mouldNo || '',
         projectId: po.projectId || '',
         projectName: po.projectName || '',
@@ -3195,6 +3237,16 @@ function getPurchaseBillAutoFillAmountsForUser(userProfile, payload) {
         billedToDate: billedToDate,
         remainingPoBalance: remainingPoBalance,
         suggestedBaseAmount: suggestedBaseAmount,
+        priorBills: Array.isArray(po.priorBills) ? po.priorBills.map(function(pb) {
+          if (isFinanceApprover || isStageReviewer) return pb;
+          return {
+            billId: pb.billId,
+            billNumber: pb.billNumber,
+            billDate: pb.billDate || '',
+            billedQty: pb.billedQty || 0,
+            approvalStatus: pb.approvalStatus || ''
+          };
+        }) : [],
         lines: outLines
       }
     };
@@ -3625,6 +3677,10 @@ function savePurchaseBillForUser(userProfile, payload) {
       }
     }
     if (linkedKtplPo) {
+      if (linkedKtplPo.status === 'CLOSED' && !(existingBill && isBillLinkedToKtplPo_(existingBill, linkedKtplPo))) {
+        return errorResponse('PO_CLOSED',
+          'Purchase Order "' + linkedKtplPo.poRef + '" is Closed (fully billed across existing bills) and cannot accept new Purchase Bills.');
+      }
       var expPoUpdatedAt = purchaseTrim_(payload.expectedPoUpdatedAt);
       if (expPoUpdatedAt && linkedKtplPo.updatedAt && String(linkedKtplPo.updatedAt) !== expPoUpdatedAt) {
         return errorResponse('CONCURRENT_MODIFICATION',
@@ -3779,14 +3835,27 @@ function savePurchaseBillForUser(userProfile, payload) {
     if (!cgstRes.ok) return cgstRes.error;
     var sgstRes = parseNonNegTaxSplit(payload.sgstAmount, 'SGST Amount');
     if (!sgstRes.ok) return sgstRes.error;
+    var igstRes = parseNonNegTaxSplit(payload.igstAmount, 'IGST Amount');
+    if (!igstRes.ok) return igstRes.error;
+    var rawTaxRateStr = (payload.taxRate !== undefined && payload.taxRate !== null) ? String(payload.taxRate).trim() : '';
+    var cleanTaxRate = '';
+    if (rawTaxRateStr !== '') {
+      var trNum = Number(rawTaxRateStr);
+      if (!isFinite(trNum) || trNum < 0 || trNum > 100) {
+        return errorResponse('INVALID_INPUT', 'Tax rate % must be between 0 and 100.');
+      }
+      cleanTaxRate = purchaseRound2_(trNum);
+    }
+    var cleanTaxSplitMode = purchaseTrim_(payload.taxSplitMode || 'MANUAL').toUpperCase();
+    if (['MANUAL', 'CGST_SGST', 'IGST'].indexOf(cleanTaxSplitMode) === -1) cleanTaxSplitMode = 'MANUAL';
     var rcmRes = parseNonNegTaxSplit(payload.reverseChargeTaxAmount, 'Reverse Charge Tax Amount');
     if (!rcmRes.ok) return rcmRes.error;
     var rcmCgstRes = parseNonNegTaxSplit(payload.rcmCgstAmount, 'RCM CGST Amount');
     if (!rcmCgstRes.ok) return rcmCgstRes.error;
     var rcmSgstRes = parseNonNegTaxSplit(payload.rcmSgstAmount, 'RCM SGST Amount');
     if (!rcmSgstRes.ok) return rcmSgstRes.error;
-    if (cgstRes.value + sgstRes.value > taxAmount + 0.05) {
-      return errorResponse('INVALID_INPUT', 'CGST + SGST cannot exceed Tax Amount (' + taxAmount + ').');
+    if (cgstRes.value + sgstRes.value + igstRes.value > taxAmount + 0.05) {
+      return errorResponse('INVALID_INPUT', 'CGST + SGST + IGST cannot exceed Tax Amount (' + taxAmount + ').');
     }
     if (rcmRes.value > 0 && (rcmCgstRes.value + rcmSgstRes.value) > rcmRes.value + 0.05) {
       return errorResponse('INVALID_INPUT', 'RCM CGST + RCM SGST cannot exceed Reverse Charge Tax Amount.');
@@ -3885,6 +3954,13 @@ function savePurchaseBillForUser(userProfile, payload) {
         });
         var lineRecRes = reconcileBillLinesAgainstKtplPo_(linkedKtplPo, payload.lines, activeForRec);
         if (!lineRecRes.ok) return lineRecRes.error;
+        if (lineRecRes.hasQtyExceeded) {
+          var priorInvTxt = activeForRec.length > 0
+            ? (' Prior bills on PO ' + linkedKtplPo.poRef + ': ' + activeForRec.map(function(ab) { return ab.billNumber; }).join(', ') + '.')
+            : '';
+          return errorResponse('PO_VARIANCE_APPROVAL_REQUIRED',
+            'Billing blocked: entered quantity exceeds remaining PO balance (' + lineRecRes.qtyExceededSummary + ').' + priorInvTxt + ' Cross-check earlier bills on this PO.');
+        }
         reconciledBillLines = lineRecRes.lines;
         if (lineRecRes.hasMismatch) {
           lineMismatchReason = lineRecRes.mismatchSummary;
@@ -4140,8 +4216,11 @@ function savePurchaseBillForUser(userProfile, payload) {
       currency: currency,
       baseAmount: baseAmount,
       taxAmount: taxAmount,
+      taxRate: cleanTaxRate,
+      taxSplitMode: cleanTaxSplitMode,
       cgstAmount: cgstRes.value,
       sgstAmount: sgstRes.value,
+      igstAmount: igstRes.value,
       reverseChargeTaxAmount: rcmRes.value,
       rcmCgstAmount: rcmCgstRes.value,
       rcmSgstAmount: rcmSgstRes.value,
@@ -6988,6 +7067,8 @@ function validateImportRowForPreview_(mapped, bills, batchKeys, catalogs) {
       errors.push('"' + mapped.poRef + '" is a Project Cost Control project ID, not a Purchase Order.');
     } else if (!impPoMatch) {
       errors.push('PO "' + mapped.poRef + '" was not found among Approved/Issued Purchase Orders.');
+    } else if (impPoMatch.status === 'CLOSED') {
+      errors.push('PO "' + impPoMatch.poRef + '" is already Closed (fully billed) and cannot accept new bills.');
     } else {
       if (mapped.supplierName && impPoMatch.supplier) {
         var impSupN = normalizePurchaseMatchKey_(mapped.supplierName);

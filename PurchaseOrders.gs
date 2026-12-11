@@ -32,6 +32,7 @@ var PO_STATUS_LIST = [
   'DIRECTOR_REVIEW',
   'APPROVED',
   'ISSUED',
+  'CLOSED',
   'REJECTED',
   'CANCELLED',
   'SUPERSEDED'
@@ -1033,7 +1034,7 @@ function normalizePurchaseOrderRecord_(raw, externalLinesByPoId) {
   );
   var mergedTermsJson = mergePoNotesIntoTermsJson_(rawTermsJson, resolvedPoNotes);
 
-  return {
+  var poOut = {
     poId: poId,
     gsn: purchaseTrim_(raw.gsn || raw.GSN).toUpperCase(),
     verificationToken: purchaseTrim_(raw.verificationToken || raw.Verification_Token),
@@ -1132,6 +1133,11 @@ function normalizePurchaseOrderRecord_(raw, externalLinesByPoId) {
     updatedBy: purchaseTrim_(raw.updatedBy || raw.Updated_By),
     updatedAt: purchaseTrim_(raw.updatedAt || raw.Updated_At)
   };
+  var closedAtVal = purchaseTrim_(raw.closedAt || raw.Closed_At);
+  if (closedAtVal) poOut.closedAt = closedAtVal;
+  var priorPreCloseVal = purchaseTrim_(raw.priorPreCloseStatus || '');
+  if (priorPreCloseVal) poOut.priorPreCloseStatus = priorPreCloseVal;
+  return poOut;
 }
 
 function purchaseOrderToSheetRow_(po) {
@@ -1580,8 +1586,8 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
         }
         if (!quotationNo) quotationNo = existingPo.quotationNo;
         if (!quotationDate) quotationDate = existingPo.quotationDate;
-      } else if (existingPo.status === 'ISSUED' || existingPo.status === 'APPROVED' || existingPo.status === 'CANCELLED') {
-        return errorResponse('PO_LOCKED_EDIT_FORBIDDEN', 'Issued, Approved, or Cancelled Purchase Orders cannot be silently edited (current: ' + existingPo.status + '). Use an authorized PO Amendment or Cancellation.');
+      } else if (existingPo.status === 'ISSUED' || existingPo.status === 'APPROVED' || existingPo.status === 'CLOSED' || existingPo.status === 'CANCELLED') {
+        return errorResponse('PO_LOCKED_EDIT_FORBIDDEN', 'Issued, Approved, Closed, or Cancelled Purchase Orders cannot be silently edited (current: ' + existingPo.status + '). Use an authorized PO Amendment or Cancellation.');
       }
       var expUpdated = purchaseTrim_(payload.expectedUpdatedAt);
       if (expUpdated && existingPo.updatedAt && existingPo.updatedAt !== expUpdated) {
@@ -2790,6 +2796,7 @@ function getPurchaseOrdersWorkspaceData(userProfile, syncOpts) {
     pendingDirectorApproval: 0,
     approvedPos: 0,
     issuedPos: 0,
+    closedPos: 0,
     rejectedPos: 0,
     cancelledPos: 0,
     missingGsnCount: 0,
@@ -2807,6 +2814,9 @@ function getPurchaseOrdersWorkspaceData(userProfile, syncOpts) {
     else if (po.status === 'APPROVED') dashboard.approvedPos++;
     else if (po.status === 'ISSUED') {
       dashboard.issuedPos++;
+      dashboard.totalIssuedValue = purchaseRound2_(dashboard.totalIssuedValue + (Number(po.totalPoValue) || 0));
+    } else if (po.status === 'CLOSED') {
+      dashboard.closedPos++;
       dashboard.totalIssuedValue = purchaseRound2_(dashboard.totalIssuedValue + (Number(po.totalPoValue) || 0));
     } else if (po.status === 'REJECTED') dashboard.rejectedPos++;
     else if (po.status === 'CANCELLED') dashboard.cancelledPos++;
@@ -2931,6 +2941,7 @@ function reconcileBillLinesAgainstKtplPo_(ktplPo, rawPayloadLines, activeBillsFo
   var totalBilledQty = 0;
   var totalBilledBase = 0;
   var mismatches = [];
+  var qtyExceededList = [];
 
   if (!Array.isArray(rawPayloadLines) || rawPayloadLines.length === 0) {
     return {
@@ -2979,7 +2990,10 @@ function reconcileBillLinesAgainstKtplPo_(ktplPo, rawPayloadLines, activeBillsFo
       var remQty = Math.max(0, purchaseRound2_(poLine.poQty - prev.billedQty));
       var remAmt = Math.max(0, purchaseRound2_(poLine.lineAmount - prev.billedAmount));
       if (bQty > remQty + 0.001) {
-        mismatches.push(poLine.mouldNo + ' qty ' + bQty + ' exceeds remaining ' + remQty);
+        var lineLabel = poLine.description || poLine.mouldNo || poLine.poLineId;
+        var qMsg = lineLabel + ' qty ' + bQty + ' exceeds remaining PO balance ' + remQty + ' (already billed: ' + prev.billedQty + ' / ' + poLine.poQty + ')';
+        mismatches.push(qMsg);
+        qtyExceededList.push(qMsg);
       }
       if (bAmt > remAmt + 0.01) {
         mismatches.push(poLine.mouldNo + ' amount ' + bAmt + ' exceeds remaining ' + remAmt);
@@ -3019,6 +3033,8 @@ function reconcileBillLinesAgainstKtplPo_(ktplPo, rawPayloadLines, activeBillsFo
     lines: resultLines,
     totalBilledQty: totalBilledQty,
     totalBilledBase: totalBilledBase,
+    hasQtyExceeded: qtyExceededList.length > 0,
+    qtyExceededSummary: qtyExceededList.join('; '),
     hasMismatch: mismatches.length > 0,
     mismatchSummary: mismatches.join('; ')
   };
@@ -3076,6 +3092,18 @@ function syncPurchaseOrderBillingTotals_(poIdOrRef, allBills) {
   po.remainingPoQty = Math.max(0, purchaseRound2_(po.totalPoQty - totalBilledQty));
   po.linkedBillIds = linkedActive.map(function(b) { return b.billId; });
   po.billCount = linkedActive.length;
+  var allLinesZeroRem = (po.lines && po.lines.length > 0)
+    ? po.lines.every(function(l) { return (Number(l.remainingQty) || 0) <= 0.0001; })
+    : true;
+  var isFullyBilled = linkedActive.length > 0 && po.totalPoQty > 0 && po.remainingPoQty <= 0.0001 && allLinesZeroRem;
+  if (isFullyBilled && (po.status === 'ISSUED' || po.status === 'APPROVED')) {
+    po.priorPreCloseStatus = po.status;
+    po.status = 'CLOSED';
+    po.closedAt = po.closedAt || purchaseNowIso_();
+  } else if (!isFullyBilled && po.status === 'CLOSED') {
+    po.status = (po.priorPreCloseStatus === 'APPROVED' ? 'APPROVED' : 'ISSUED');
+    po.closedAt = '';
+  }
   po.updatedAt = purchaseNowIso_();
 
   return persistPurchaseOrderWithLines_(po, orders);
@@ -3348,7 +3376,7 @@ function getPoVerificationRecordForUser(userProfile, poRef) {
   var gstinFormatValid = hasGstin && isValidIndianGstinFormat_(cleanGstin);
   var isCancelled = matched.status === 'CANCELLED';
   var isSuperseded = Boolean(matched.status === 'SUPERSEDED' || matched.supersededByPoId || matched.supersededByPoNumber);
-  var internalResult = isSuperseded ? 'Superseded' : (isCancelled ? 'Cancelled' : ((matched.status === 'ISSUED' || matched.status === 'APPROVED') ? 'Valid' : 'Pending Approval'));
+  var internalResult = isSuperseded ? 'Superseded' : (isCancelled ? 'Cancelled' : ((matched.status === 'ISSUED' || matched.status === 'APPROVED' || matched.status === 'CLOSED') ? 'Valid' : 'Pending Approval'));
 
   return {
     ok: true,
@@ -3574,14 +3602,16 @@ function verifyPublicPurchaseOrderQr(gsnInput, tokenInput, revInput) {
     supByNo = matched.poNumber || '';
     supByGsn = matched.gsn || '';
     msg = 'Printed Revision ' + scannedRev + ' has been superseded by Revision ' + curRev + ' of PO ' + (matched.poNumber || '') +
-      ((matched.status === 'ISSUED' || matched.status === 'APPROVED')
+      ((matched.status === 'ISSUED' || matched.status === 'APPROVED' || matched.status === 'CLOSED')
         ? '.'
         : (' (Revision ' + curRev + ' pending final issuance).'));
-  } else if (matched.status === 'ISSUED' || matched.status === 'APPROVED') {
+  } else if (matched.status === 'ISSUED' || matched.status === 'APPROVED' || matched.status === 'CLOSED') {
     verResult = 'Valid';
-    msg = isAmended
-      ? ('Genuine KTPL Purchase Order (Amended — Current Valid Revision ' + curRev + ').')
-      : 'Genuine KTPL Purchase Order issued by Karthigeya Toolroom Pvt. Ltd.';
+    msg = matched.status === 'CLOSED'
+      ? 'Genuine KTPL Purchase Order (Closed — Fully Billed).'
+      : (isAmended
+          ? ('Genuine KTPL Purchase Order (Amended — Current Valid Revision ' + curRev + ').')
+          : 'Genuine KTPL Purchase Order issued by Karthigeya Toolroom Pvt. Ltd.');
   } else {
     // Draft or intermediate approval stages must not leak supplier/destination/item/internal stage details anonymously
     var nonIssuedResp = buildPublicPoInvalidResponse_();
@@ -3598,7 +3628,7 @@ function verifyPublicPurchaseOrderQr(gsnInput, tokenInput, revInput) {
 
   var isCurrentValidRev = Boolean(
     verResult === 'Valid' &&
-    (matched.status === 'ISSUED' || matched.status === 'APPROVED') &&
+    (matched.status === 'ISSUED' || matched.status === 'APPROVED' || matched.status === 'CLOSED') &&
     (scannedRev === null || scannedRev === curRev)
   );
   var revLabel = 'Rev ' + curRev + (

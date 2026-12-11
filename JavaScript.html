@@ -13999,6 +13999,11 @@ function openPurchaseBillFormModal(billId, prefill) {
     defAutoBaseSource = 'From BOM item ' + (defBomItemMatch.itemNo || defBomKey);
   }
   var defTax = existing ? existing.taxAmount : (pre.taxAmount !== undefined ? pre.taxAmount : 0);
+  var defTaxRate = (existing && existing.taxRate !== undefined && existing.taxRate !== null && existing.taxRate !== '')
+    ? String(existing.taxRate)
+    : ((pre.taxRate !== undefined && pre.taxRate !== null && pre.taxRate !== '') ? String(pre.taxRate) : '');
+  var defTaxSplitMode = existing && existing.taxSplitMode ? String(existing.taxSplitMode).toUpperCase() : (pre.taxSplitMode ? String(pre.taxSplitMode).toUpperCase() : 'MANUAL');
+  if (['MANUAL', 'CGST_SGST', 'IGST'].indexOf(defTaxSplitMode) === -1) defTaxSplitMode = 'MANUAL';
   var defCur = existing ? existing.currency : (pre.currency || policy.defaultCurrency || 'INR');
   var defPaidAmt = existing ? (Number(existing.paidAmount) || 0) : 0;
 
@@ -14177,15 +14182,20 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '      </div>';
   html += '    </div>';
 
-  // 11. Total / Balance Due
+  // 11. Total / Balance Due & Optional Tax Config
   html += '    <div class="pb-attr-box">';
-  html += '      <div class="pb-attr-title"><span>11. Total / Balance Due *</span></div>';
+  html += '      <div class="pb-attr-title"><span>11. Total / Tax Config / Balance Due *</span></div>';
   html += '      <div style="display:grid;grid-template-columns:1fr 1fr 78px;gap:6px;">';
   html += '        <div><label style="display:block;font-size:10.5px;color:var(--slate);">Base *</label><input id="pbf-base" type="number" step="0.01" min="0.01" class="form-control" required value="' + escapeHtml(defBase) + '" ' + ktplDataEventAttrs('input', 'pbf-base-change') + '></div>';
-  html += '        <div><label style="display:block;font-size:10.5px;color:var(--slate);">Tax</label><input id="pbf-tax" type="number" step="0.01" min="0" class="form-control" value="' + escapeHtml(defTax) + '" ' + ktplDataEventAttrs('input', 'pbf-tax-manual') + '></div>';
+  html += '        <div><label style="display:block;font-size:10.5px;color:var(--slate);">Tax (&#8377;)</label><input id="pbf-tax" type="number" step="0.01" min="0" class="form-control" value="' + escapeHtml(defTax) + '" ' + ktplDataEventAttrs('input', 'pbf-tax-manual') + '></div>';
   html += '        <div><label style="display:block;font-size:10.5px;color:var(--slate);">Curr</label><select id="pbf-cur" class="form-control" ' + ktplDataEventAttrs('change', 'pbf-preview') + '>' + ['INR','USD','EUR','GBP','JPY','CHF'].map(function(cu) { return '<option value="' + cu + '"' + (defCur === cu ? ' selected' : '') + '>' + cu + '</option>'; }).join('') + '</select></div>';
   html += '      </div>';
-  html += '      <div id="pbf-total-preview" style="font-size:11px;color:var(--navy);font-weight:700;margin-top:5px;">Total: ₹0 · Bal Due: ₹0</div>';
+  html += '      <div style="display:grid;grid-template-columns:115px 1fr;gap:6px;margin-top:6px;">';
+  html += '        <div><label style="display:block;font-size:10px;color:var(--slate);">Tax % (Optional)</label><input id="pbf-tax-rate" type="number" step="0.01" min="0" max="100" class="form-control" placeholder="Manual" value="' + escapeHtml(defTaxRate) + '" ' + ktplDataEventAttrs('input', 'pbf-tax-cfg-change') + ' ' + ktplDataEventAttrs('change', 'pbf-tax-cfg-change') + '></div>';
+  html += '        <div><label style="display:block;font-size:10px;color:var(--slate);">Tax Breakdown</label><select id="pbf-tax-split" class="form-control" ' + ktplDataEventAttrs('change', 'pbf-tax-cfg-change') + '><option value="MANUAL"' + (defTaxSplitMode === 'MANUAL' ? ' selected' : '') + '>Manual / Total Only</option><option value="CGST_SGST"' + (defTaxSplitMode === 'CGST_SGST' ? ' selected' : '') + '>CGST + SGST (50/50)</option><option value="IGST"' + (defTaxSplitMode === 'IGST' ? ' selected' : '') + '>IGST (Full Tax)</option></select></div>';
+  html += '      </div>';
+  html += '      <div id="pbf-tax-split-preview" style="font-size:10.5px;color:var(--slate);margin-top:4px;">Manual tax entry (enter Tax &#8377; directly or set Tax % to scale with Qty)</div>';
+  html += '      <div id="pbf-total-preview" style="font-size:11px;color:var(--navy);font-weight:700;margin-top:4px;">Total: ₹0 · Bal Due: ₹0</div>';
   html += '      <div id="pbf-amount-source-note" style="font-size:10.5px;color:var(--slate);margin-top:2px;"></div>';
   html += '    </div>';
 
@@ -14557,6 +14567,17 @@ function refreshPbPoSelectionPanel_(item) {
     });
     mh += '<div style="margin-top:5px;color:#334155;"><strong>PO Lines:</strong> ' + lineSnips.join(' · ') + (item.lines.length > 4 ? (' + ' + (item.lines.length - 4) + ' more') : '') + '</div>';
   }
+  var priorList = Array.isArray(item._autoFillPriorBills) ? item._autoFillPriorBills : (Array.isArray(item.priorBills) ? item.priorBills : []);
+  if (priorList.length > 0) {
+    var priorSnips = priorList.slice(0, 5).map(function(pb) {
+      var amtPart = (!item.isAmountRedactedForDesk && Number(pb.baseAmount) > 0) ? (' · ' + formatPbAmountByCur_(pb.baseAmount, item.currency || 'INR')) : '';
+      return '<code>' + escapeHtml(pb.billNumber || pb.billId) + '</code> (' + escapeHtml(String(pb.billedQty || 0)) + ' qty' + amtPart + ')';
+    });
+    mh += '<div style="margin-top:5px;color:#0f172a;"><strong>Prior Partial Bills (' + priorList.length + '):</strong> ' + priorSnips.join(' · ') + (priorList.length > 5 ? (' + ' + (priorList.length - 5) + ' more') : '') + '</div>';
+  }
+  if (String(item.status || '').toUpperCase() === 'CLOSED') {
+    mh += '<div style="margin-top:6px;padding:6px 8px;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;color:#991b1b;font-weight:600;">This PO is Closed (all quantities already billed across prior bills) and cannot accept new bills.</div>';
+  }
   mh += '</div>';
   metaBanner.innerHTML = mh;
 }
@@ -14652,8 +14673,8 @@ function renderPbPoLineItemsBox_(item, existingBillLines) {
   h += '    <table class="util-table" style="font-size:11.5px;margin:0;"><thead><tr>';
   h += '      <th style="width:32px;text-align:center;">Pick</th>';
   h += '      <th>PO Line Item</th>';
-  h += '      <th style="text-align:right;">PO / Rem</th>';
-  h += '      <th style="width:92px;text-align:right;">Bill Qty</th>';
+  h += '      <th style="text-align:right;">PO / Billed / Rem</th>';
+  h += '      <th style="width:104px;text-align:right;">Bill Qty</th>';
   h += '      <th style="text-align:right;">Rate</th>';
   h += '      <th style="text-align:right;">Line Amt</th>';
   h += '    </tr></thead><tbody>';
@@ -14661,23 +14682,28 @@ function renderPbPoLineItemsBox_(item, existingBillLines) {
   for (var i = 0; i < lines.length; i++) {
     var l = lines[i] || {};
     var remQty = Number(l.remainingQty !== undefined ? l.remainingQty : l.poQty) || 0;
+    var billedPrevQty = Number(l.billedQty) || 0;
     var poQty = Number(l.poQty) || 0;
     var rate = Number(l.unitPrice) || 0;
     var matchedEx = l.poLineId ? existingByLineId[l.poLineId] : null;
+    var effMaxQty = (hasExistingLines && matchedEx && !Array.isArray(item._autoFillLines))
+      ? Math.max(remQty, Number(matchedEx.billedQty) || 0)
+      : remQty;
+    var isLineExhausted = effMaxQty <= 0 && !matchedEx;
     var isChecked = hasExistingLines ? Boolean(matchedEx) : (remQty > 0);
     var defQty = matchedEx ? (Number(matchedEx.billedQty) || 0) : (remQty > 0 ? remQty : 0);
     var lineAmt = isChecked ? Math.round(defQty * rate * 100) / 100 : 0;
 
     h += '<tr>';
-    h += '  <td style="text-align:center;"><input type="checkbox" class="pbf-poline-chk" data-line-idx="' + i + '"' + (isChecked ? ' checked' : '') + ' ' + ktplDataEventAttrs('change', 'pbf-poline-calc') + '></td>';
+    h += '  <td style="text-align:center;"><input type="checkbox" class="pbf-poline-chk" data-line-idx="' + i + '"' + (isChecked ? ' checked' : '') + (isLineExhausted ? ' disabled' : '') + ' ' + ktplDataEventAttrs('change', 'pbf-poline-calc') + '></td>';
     h += '  <td><div style="font-weight:600;color:var(--navy);">' + escapeHtml(l.description || 'PO Item') + '</div>';
     var subMeta = [];
     if (l.mouldNo) subMeta.push('Mould ' + l.mouldNo);
     if (l.bomStableKey) subMeta.push('BOM ' + l.bomStableKey);
     if (subMeta.length) h += '<div style="font-size:10px;color:var(--slate);">' + escapeHtml(subMeta.join(' · ')) + '</div>';
     h += '  </td>';
-    h += '  <td style="text-align:right;white-space:nowrap;">' + escapeHtml(String(poQty)) + ' / <strong>' + escapeHtml(String(remQty)) + '</strong> ' + escapeHtml(l.uom || '') + '</td>';
-    h += '  <td style="text-align:right;"><input type="number" step="0.01" min="0" class="form-control pbf-poline-qty" data-line-idx="' + i + '" value="' + escapeHtml(String(defQty)) + '" style="padding:3px 6px;font-size:11.5px;text-align:right;width:82px;margin-left:auto;" ' + ktplDataEventAttrs('input', 'pbf-poline-calc') + ' ' + ktplDataEventAttrs('change', 'pbf-poline-calc') + '></td>';
+    h += '  <td style="text-align:right;white-space:nowrap;">' + escapeHtml(String(poQty)) + ' / ' + escapeHtml(String(billedPrevQty)) + ' / ' + (effMaxQty <= 0 ? '<span class="bom-status-pill bom-pill-costed" style="font-size:9.5px;padding:1px 5px;">0 Rem</span>' : ('<strong style="color:var(--success);">' + escapeHtml(String(effMaxQty)) + '</strong>')) + ' ' + escapeHtml(l.uom || '') + '</td>';
+    h += '  <td style="text-align:right;"><input type="number" step="0.01" min="0" max="' + escapeHtml(String(effMaxQty)) + '" data-max-qty="' + escapeHtml(String(effMaxQty)) + '" class="form-control pbf-poline-qty" data-line-idx="' + i + '" value="' + escapeHtml(String(defQty)) + '"' + (isLineExhausted ? ' disabled' : '') + ' style="padding:3px 6px;font-size:11.5px;text-align:right;width:84px;margin-left:auto;" ' + ktplDataEventAttrs('input', 'pbf-poline-calc') + ' ' + ktplDataEventAttrs('change', 'pbf-poline-calc') + '><div id="pbf-poline-err-' + i + '" style="display:none;font-size:9.5px;color:#b91c1c;margin-top:2px;font-weight:600;"></div></td>';
     h += '  <td style="text-align:right;white-space:nowrap;">' + escapeHtml(formatPbAmountByCur_(rate, cur)) + '</td>';
     h += '  <td id="pbf-poline-amt-' + i + '" style="text-align:right;font-weight:700;white-space:nowrap;">' + escapeHtml(formatPbAmountByCur_(lineAmt, cur)) + '</td>';
     h += '</tr>';
@@ -14691,6 +14717,7 @@ function renderPbPoLineItemsBox_(item, existingBillLines) {
 }
 
 function updatePbPoLinesSummaryOnly_(item) {
+  var boxEl = document.getElementById('pbf-po-lines-box');
   var sumEl = document.getElementById('pbf-polines-summary');
   if (!sumEl || !item) return;
   var lines = getPbPoEffectiveLines_(item);
@@ -14699,21 +14726,61 @@ function updatePbPoLinesSummaryOnly_(item) {
   var cur = item.currency || 'INR';
   var cnt = 0;
   var total = 0;
+  var totalQtyNow = 0;
+  var totalRemAfter = 0;
+  var overErrs = [];
   for (var i = 0; i < chks.length; i++) {
     var idx = Number(chks[i].dataset.lineIdx);
     var l = lines[idx];
     if (!l) continue;
-    var q = Number(qtyEls[i] ? qtyEls[i].value : 0) || 0;
+    var qEl = qtyEls[i];
+    var q = Number(qEl ? qEl.value : 0) || 0;
+    var rawRem = Number(l.remainingQty !== undefined ? l.remainingQty : l.poQty) || 0;
+    var maxQty = (qEl && qEl.dataset && qEl.dataset.maxQty !== undefined && qEl.dataset.maxQty !== '')
+      ? (Number(qEl.dataset.maxQty) || 0)
+      : rawRem;
+    var errEl = document.getElementById('pbf-poline-err-' + idx);
+    var isOver = Boolean(chks[i].checked && q > maxQty + 0.0001);
+    if (qEl && qEl.style) {
+      qEl.style.borderColor = isOver ? '#dc2626' : '';
+      qEl.style.background = isOver ? '#fef2f2' : '';
+    }
+    if (errEl) {
+      if (isOver) {
+        errEl.textContent = 'Max rem: ' + maxQty;
+        errEl.style.display = 'block';
+      } else {
+        errEl.textContent = '';
+        errEl.style.display = 'none';
+      }
+    }
+    if (isOver) {
+      overErrs.push((l.description || l.mouldNo || ('Line ' + (idx + 1))) + ' (' + q + ' > ' + maxQty + ')');
+    }
     var rate = Number(l.unitPrice) || 0;
     var amt = chks[i].checked && q > 0 ? Math.round(q * rate * 100) / 100 : 0;
     if (chks[i].checked && q > 0) {
       cnt++;
       total = Math.round((total + amt) * 100) / 100;
+      totalQtyNow = Math.round((totalQtyNow + q) * 100) / 100;
+      totalRemAfter = Math.round((totalRemAfter + Math.max(0, maxQty - q)) * 100) / 100;
+    } else {
+      totalRemAfter = Math.round((totalRemAfter + Math.max(0, maxQty)) * 100) / 100;
     }
     var amtCell = document.getElementById('pbf-poline-amt-' + idx);
     if (amtCell) amtCell.textContent = formatPbAmountByCur_(amt, cur);
   }
-  sumEl.innerHTML = '<span>Selected PO Lines: <strong>' + cnt + ' / ' + lines.length + '</strong></span><span>Lines Base Total: <strong>' + escapeHtml(formatPbAmountByCur_(total, cur)) + '</strong></span>';
+  if (boxEl && boxEl.dataset) {
+    boxEl.dataset.qtyExceeded = overErrs.length > 0 ? '1' : '';
+    boxEl.dataset.qtyExceededMsg = overErrs.join('; ');
+  }
+  if (overErrs.length > 0) {
+    sumEl.style.background = '#fef2f2';
+    sumEl.innerHTML = '<span style="color:#991b1b;font-weight:700;">Over-Quantity Blocked: ' + escapeHtml(overErrs.join('; ')) + ' (cross-check prior bills)</span><span>Lines Base Total: <strong>' + escapeHtml(formatPbAmountByCur_(total, cur)) + '</strong></span>';
+  } else {
+    sumEl.style.background = '#f0fdf4';
+    sumEl.innerHTML = '<span>Selected: <strong>' + cnt + ' / ' + lines.length + '</strong> · Billed Now: <strong>' + escapeHtml(String(totalQtyNow)) + ' qty</strong> · Rem After Bill: <strong>' + escapeHtml(String(totalRemAfter)) + ' qty</strong></span><span>Lines Base Total: <strong>' + escapeHtml(formatPbAmountByCur_(total, cur)) + '</strong></span>';
+  }
 }
 
 function setPbPoLinesAll_(selectAll) {
@@ -14867,6 +14934,8 @@ function requestPbAutoFillAmountsFromServer_(reqPayload, poItem, opts) {
           poItem._autoFillBilledToDate = d.billedToDate;
           poItem._autoFillSuggestedBase = d.suggestedBaseAmount;
           if (Array.isArray(d.lines)) poItem._autoFillLines = d.lines;
+          if (Array.isArray(d.priorBills)) poItem._autoFillPriorBills = d.priorBills;
+          if (d.status) poItem.status = d.status;
           if (d.updatedAt) poItem.updatedAt = d.updatedAt;
         }
         var poAmtEl = document.getElementById('pbf-poamt');
@@ -15047,10 +15116,48 @@ function onPurchaseBillBaseInput() {
   updatePurchaseBillFormPreviews();
 }
 
+function computePbTaxSplitAmounts_(taxAmt, splitMode) {
+  var t = Math.round((Math.max(0, Number(taxAmt) || 0)) * 100) / 100;
+  var m = String(splitMode || 'MANUAL').toUpperCase();
+  if (m === 'CGST_SGST') {
+    var cgst = Math.round((t / 2) * 100) / 100;
+    var sgst = Math.round((t - cgst) * 100) / 100;
+    return { cgstAmount: cgst, sgstAmount: sgst, igstAmount: 0 };
+  }
+  if (m === 'IGST') {
+    return { cgstAmount: 0, sgstAmount: 0, igstAmount: t };
+  }
+  return { cgstAmount: 0, sgstAmount: 0, igstAmount: 0 };
+}
+
+function onPurchaseBillTaxConfigChange() {
+  var rateEl = document.getElementById('pbf-tax-rate');
+  var baseEl = document.getElementById('pbf-base');
+  var taxEl = document.getElementById('pbf-tax');
+  if (rateEl && taxEl) {
+    var rawRate = String(rateEl.value || '').trim();
+    if (rawRate !== '' && isFinite(Number(rawRate)) && Number(rawRate) >= 0) {
+      var bVal = Number(baseEl ? baseEl.value : 0) || 0;
+      if (bVal > 0) {
+        taxEl.value = String(Math.round((bVal * (Number(rawRate) / 100)) * 100) / 100);
+      } else {
+        taxEl.value = '0';
+      }
+      taxEl._manualTax = false;
+    }
+  }
+  updatePurchaseBillFormPreviews();
+}
+
 function onPurchaseBillTaxInput() {
   var taxEl = document.getElementById('pbf-tax');
+  var rateEl = document.getElementById('pbf-tax-rate');
   if (taxEl) {
     taxEl._manualTax = String(taxEl.value || '').trim() !== '';
+  }
+  // Manual Tax ₹ edit clears optional % rate so manual tax is never overwritten
+  if (rateEl && String(rateEl.value || '').trim() !== '') {
+    rateEl.value = '';
   }
   updatePurchaseBillFormPreviews();
 }
@@ -16012,15 +16119,36 @@ function updatePurchaseBillFormPreviews() {
   }
 
   var base = Number(g('pbf-base') || 0);
+  var effBase = isFinite(base) && base > 0 ? Math.round(base * 100) / 100 : 0;
+  var rateEl = document.getElementById('pbf-tax-rate');
+  var taxEl = document.getElementById('pbf-tax');
+  var rawRateCfg = rateEl ? String(rateEl.value || '').trim() : '';
+  if (rawRateCfg !== '' && isFinite(Number(rawRateCfg)) && Number(rawRateCfg) >= 0 && taxEl) {
+    var calcTax = Math.round((effBase * (Number(rawRateCfg) / 100)) * 100) / 100;
+    taxEl.value = String(calcTax);
+  }
   var tax = Number(g('pbf-tax') || 0);
   var paid = Number(g('pbf-paid-readonly') || 0);
   var cur = g('pbf-cur') || 'INR';
-  var effBase = isFinite(base) && base > 0 ? base : 0;
-  var effTax = isFinite(tax) && tax > 0 ? tax : 0;
+  var effTax = isFinite(tax) && tax > 0 ? Math.round(tax * 100) / 100 : 0;
+  var splitMode = String(g('pbf-tax-split') || 'MANUAL').toUpperCase();
+  var splitParts = computePbTaxSplitAmounts_(effTax, splitMode);
+  var splitPrevEl = document.getElementById('pbf-tax-split-preview');
+  if (splitPrevEl) {
+    if (splitMode === 'CGST_SGST') {
+      splitPrevEl.textContent = (rawRateCfg !== '' ? ('@ ' + rawRateCfg + '% → ') : '') + 'CGST: ' + formatPbAmountByCur_(splitParts.cgstAmount, cur) + ' + SGST: ' + formatPbAmountByCur_(splitParts.sgstAmount, cur);
+    } else if (splitMode === 'IGST') {
+      splitPrevEl.textContent = (rawRateCfg !== '' ? ('@ ' + rawRateCfg + '% → ') : '') + 'IGST: ' + formatPbAmountByCur_(splitParts.igstAmount, cur);
+    } else if (rawRateCfg !== '') {
+      splitPrevEl.textContent = 'Proportional tax @ ' + rawRateCfg + '% of Base: ' + formatPbAmountByCur_(effTax, cur);
+    } else {
+      splitPrevEl.textContent = 'Manual tax entry (enter Tax ₹ directly or set Tax % to scale with Qty)';
+    }
+  }
   var tot = Math.round((effBase + effTax) * 100) / 100;
   var bal = Math.max(0, Math.round((tot - paid) * 100) / 100);
   var totPrevEl = document.getElementById('pbf-total-preview');
-  if (totPrevEl) totPrevEl.textContent = 'Total: ' + formatPbAmountByCur_(tot, cur) + ' · Bal Due: ' + formatPbAmountByCur_(bal, cur);
+  if (totPrevEl) totPrevEl.textContent = 'Base: ' + formatPbAmountByCur_(effBase, cur) + ' + Tax: ' + formatPbAmountByCur_(effTax, cur) + ' = Total: ' + formatPbAmountByCur_(tot, cur) + ' · Bal Due: ' + formatPbAmountByCur_(bal, cur);
 
   var srcNoteEl = document.getElementById('pbf-amount-source-note');
   if (srcNoteEl) {
@@ -16100,6 +16228,25 @@ function submitPurchaseBillForm(billId) {
       showToast(poErrMsg, 'error');
       return;
     }
+    if (matchedSubPo && String(matchedSubPo.status || '').toUpperCase() === 'CLOSED' && !billId) {
+      var closedMsg = 'Purchase Order "' + matchedSubPo.poRef + '" is already Closed (fully billed) and cannot accept new bills.';
+      if (errBox) { errBox.textContent = closedMsg; errBox.style.display = 'block'; }
+      showToast(closedMsg, 'error');
+      return;
+    }
+    var poLinesBoxEl = document.getElementById('pbf-po-lines-box');
+    if (poLinesBoxEl && poLinesBoxEl.dataset && poLinesBoxEl.dataset.qtyExceeded === '1') {
+      var priorListSub = Array.isArray(matchedSubPo && matchedSubPo._autoFillPriorBills)
+        ? matchedSubPo._autoFillPriorBills
+        : (Array.isArray(matchedSubPo && matchedSubPo.priorBills) ? matchedSubPo.priorBills : []);
+      var priorTxtSub = priorListSub.length > 0
+        ? (' Cross-check prior bills: ' + priorListSub.map(function(pb) { return pb.billNumber || pb.billId; }).join(', ') + '.')
+        : '';
+      var qBlockMsg = 'Quantity exceeds remaining PO balance (' + (poLinesBoxEl.dataset.qtyExceededMsg || 'check line qty') + ').' + priorTxtSub;
+      if (errBox) { errBox.textContent = qBlockMsg; errBox.style.display = 'block'; }
+      showToast(qBlockMsg, 'error');
+      return;
+    }
     if (matchedSubPo && !g('pbf-poid')) {
       var poIdHidden = document.getElementById('pbf-poid');
       if (poIdHidden) poIdHidden.value = matchedSubPo.poId || '';
@@ -16137,6 +16284,11 @@ function submitPurchaseBillForm(billId) {
   try { linesArr = JSON.parse(g('pbf-lines-json') || '[]'); } catch (eLJson) {}
 
   var attUrlVal = g('pbf-att-url');
+
+  var rawTaxSub = Number(g('pbf-tax') || 0);
+  var taxRateSub = String(g('pbf-tax-rate') || '').trim();
+  var taxSplitSub = String(g('pbf-tax-split') || 'MANUAL').toUpperCase();
+  var taxSplitsOut = computePbTaxSplitAmounts_(rawTaxSub, taxSplitSub);
 
   var payload = {
     billId: billId || '',
@@ -16183,6 +16335,11 @@ function submitPurchaseBillForm(billId) {
     dueDate: g('pbf-due'),
     baseAmount: g('pbf-base'),
     taxAmount: g('pbf-tax'),
+    taxRate: taxRateSub,
+    taxSplitMode: taxSplitSub,
+    cgstAmount: taxSplitsOut.cgstAmount,
+    sgstAmount: taxSplitsOut.sgstAmount,
+    igstAmount: taxSplitsOut.igstAmount,
     currency: g('pbf-cur'),
     approvalStatus: g('pbf-from-pdf-ocr') === '1' ? 'PURCHASE_REVIEW' : dest,
     creditDays: g('pbf-creditdays'),
@@ -16304,7 +16461,14 @@ function openPurchaseBillDetailModal(billId, isDemo) {
   html += '  <div><div class="bom-readonly-label">8. PO / PR Link</div>' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(b.poBilledToDate) + ' / ' + formatInr(b.poApprovedAmountLive) + ')') : escapeHtml(b.nonPoReason || 'Non-PO')) + (linkedPr ? ('<br>PR: <code>' + escapeHtml(linkedPr.prId) + '</code> (' + escapeHtml(linkedPr.status) + ')') : (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '')) + '</div>';
   html += '  <div><div class="bom-readonly-label">9. Mould Number</div>' + (b.mouldNo ? ('<code>' + escapeHtml(b.mouldNo) + '</code>' + (b.projectName ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.projectName) + '</span>') : '')) : ('<span style="color:var(--slate);">—</span>' + (b.projectName ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.projectName) + '</span>') : ''))) + '</div>';
   html += '  <div><div class="bom-readonly-label">10. Bill Dates</div>Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: ' + ((b.dueDateBasisMissing && !(b.creditDueDate || b.dueDate)) ? '<span class="bom-status-pill bom-pill-review">Review Required (Basis Missing)</span>' : ('<strong>' + escapeHtml(b.creditDueDate || b.dueDate || '—') + '</strong>')) + '</div>';
-  html += '  <div><div class="bom-readonly-label">11. Total / Balance Due</div>Payable: <strong>' + formatInr(b.totalAmount) + '</strong> · Paid: ' + formatInr(b.paidAmount) + '<br><strong>Bal Due: ' + formatInr(b.balanceDue) + '</strong><br><span style="font-size:10.5px;color:var(--slate);">Taxable ' + formatInr(b.baseAmount) + ' + GST ' + formatInr(b.taxAmount || 0) + '</span>' + (b.reverseChargeTaxAmount > 0 ? ('<br><strong style="color:#b45309;">RCM Tax: ' + formatInr(b.reverseChargeTaxAmount) + '</strong>') : '') + '</div>';
+  var taxSplitDetail = '';
+  if (b.taxSplitMode === 'CGST_SGST' && (Number(b.cgstAmount) > 0 || Number(b.sgstAmount) > 0)) {
+    taxSplitDetail = ' (CGST ' + formatInr(b.cgstAmount) + ' + SGST ' + formatInr(b.sgstAmount) + ')';
+  } else if (b.taxSplitMode === 'IGST' && Number(b.igstAmount) > 0) {
+    taxSplitDetail = ' (IGST ' + formatInr(b.igstAmount) + ')';
+  }
+  var taxRateTag = (b.taxRate !== undefined && b.taxRate !== null && b.taxRate !== '') ? (' @ ' + b.taxRate + '%') : '';
+  html += '  <div><div class="bom-readonly-label">11. Total / Balance Due</div>Payable: <strong>' + formatInr(b.totalAmount) + '</strong> · Paid: ' + formatInr(b.paidAmount) + '<br><strong>Bal Due: ' + formatInr(b.balanceDue) + '</strong><br><span style="font-size:10.5px;color:var(--slate);">Taxable ' + formatInr(b.baseAmount) + ' + Tax' + escapeHtml(taxRateTag) + ' ' + formatInr(b.taxAmount || 0) + escapeHtml(taxSplitDetail) + '</span>' + (b.reverseChargeTaxAmount > 0 ? ('<br><strong style="color:#b45309;">RCM Tax: ' + formatInr(b.reverseChargeTaxAmount) + '</strong>') : '') + '</div>';
   html += '  <div><div class="bom-readonly-label">12. Approval / Payment</div><span class="bom-status-pill ' + getPurchaseApprovalPillClass(appSt) + '">' + escapeHtml(appSt) + '</span><br><span class="bom-status-pill ' + getPurchaseBillStatusPillClass(b) + '" style="margin-top:3px;">Pay: ' + escapeHtml(paySt) + '</span></div>';
   html += '  <div><div class="bom-readonly-label">13. Supplier Bill Status</div><span class="bom-status-pill ' + getSupplierBillStatePillClass(supBillSt) + '">' + escapeHtml(supBillSt) + '</span>' + (b.paymentTermLabel ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.paymentTermLabel) + '</span>') : '') + '</div>';
   html += '  <div><div class="bom-readonly-label">14. Credit Days</div><strong>' + escapeHtml(credLabel) + '</strong>' + credSourceHtml + '</div>';
@@ -19939,6 +20103,7 @@ function formatPoAmountInWordsClient(amt) {
 
 function getPoStatusBadgeClass(st) {
   if (st === 'ISSUED' || st === 'APPROVED') return 'bom-pill-verified';
+  if (st === 'CLOSED') return 'bom-pill-costed';
   if (st === 'REJECTED' || st === 'CANCELLED') return 'bom-pill-uncosted';
   return 'bom-pill-costed';
 }
@@ -22061,7 +22226,7 @@ function openPoDetailModal(poId) {
   h += '<div style="margin-top:14px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;">';
   h += '  <div style="margin-bottom:8px;"><label style="font-size:11.5px;font-weight:700;">Verification / Approval / Rejection Remarks</label><input id="po-action-remarks" class="form-control" placeholder="Enter remarks (mandatory on rejection/cancellation)"></div>';
   h += '  <div style="display:flex;gap:8px;flex-wrap:wrap;">';
-  if (po.status !== 'ISSUED' && po.status !== 'APPROVED' && po.status !== 'CANCELLED' && caps.canEditPo) {
+  if (po.status !== 'ISSUED' && po.status !== 'APPROVED' && po.status !== 'CLOSED' && po.status !== 'CANCELLED' && caps.canEditPo) {
     h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-edit-in-wizard', po.poId) + '>' + ((po.status === 'DRAFT' || po.status === 'REJECTED') ? 'Edit Draft / Fix' : 'Edit PO (Resets Approvals)') + '</button>';
     if (po.status === 'DRAFT' || po.status === 'REJECTED') {
       h += '    <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-transition', po.poId, 'SUBMITTED') + '>Submit to Finance →</button>';
@@ -22082,7 +22247,7 @@ function openPoDetailModal(poId) {
     h += '    <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-transition', po.poId, 'ISSUED') + '>Directors Authorize &amp; Issue PO ✓</button>';
     h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-transition', po.poId, 'REJECTED') + '>Reject (Directors)</button>';
   }
-  var canCancelThisPo = (po.status !== 'CANCELLED' && (po.billCount || 0) === 0) &&
+  var canCancelThisPo = (po.status !== 'CANCELLED' && po.status !== 'CLOSED' && (po.billCount || 0) === 0) &&
     ((po.status === 'ISSUED' || po.status === 'APPROVED') ? caps.canCancelIssuedPo : caps.canCancelPo);
   if (canCancelThisPo) {
     h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-transition', po.poId, 'CANCELLED') + '>Cancel PO</button>';
@@ -23361,6 +23526,7 @@ function renderPurchaseOrdersWorkspace() {
       ['Pending Directors', dash.pendingDirectorApproval || 0],
       ['Approved POs', dash.approvedPos || 0],
       ['Issued POs', dash.issuedPos || 0],
+      ['Closed POs', dash.closedPos || 0],
       ['Rejected POs', dash.rejectedPos || 0],
       ['Cancelled POs', dash.cancelledPos || 0]
     ];
@@ -23384,7 +23550,7 @@ function renderPurchaseOrdersWorkspace() {
     h += '        <input id="po-flt-sup" class="form-control" style="max-width:170px;" value="' + escapeHtml(flt.supplierName) + '" placeholder="Supplier Name" ' + ktplDataEventAttrs('input', 'po-filter') + '>';
     h += '        <input id="po-flt-mould" class="form-control" style="max-width:130px;" value="' + escapeHtml(flt.mouldNo) + '" placeholder="Mould No." ' + ktplDataEventAttrs('input', 'po-filter') + '>';
     h += '        <select id="po-flt-dept" class="filter-select" ' + ktplDataEventAttrs('change', 'po-filter') + '><option value="ALL">All Departments</option>' + (cats.departments || []).map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (flt.department === d.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(d.label)) + '</option>'; }).join('') + '</select>';
-    h += '        <select id="po-flt-status" class="filter-select" ' + ktplDataEventAttrs('change', 'po-filter') + '><option value="ALL">All Statuses</option>' + ['DRAFT','SUBMITTED','FINANCE_REVIEW','FINANCE_APPROVED','PLANT_HEAD_REVIEW','PLANT_HEAD_APPROVED','DIRECTOR_REVIEW','APPROVED','ISSUED','REJECTED','CANCELLED'].map(function(st) { return '<option value="' + st + '"' + (flt.status === st ? ' selected' : '') + '>' + st + '</option>'; }).join('') + '</select>';
+    h += '        <select id="po-flt-status" class="filter-select" ' + ktplDataEventAttrs('change', 'po-filter') + '><option value="ALL">All Statuses</option>' + ['DRAFT','SUBMITTED','FINANCE_REVIEW','FINANCE_APPROVED','PLANT_HEAD_REVIEW','PLANT_HEAD_APPROVED','DIRECTOR_REVIEW','APPROVED','ISSUED','CLOSED','REJECTED','CANCELLED'].map(function(st) { return '<option value="' + st + '"' + (flt.status === st ? ' selected' : '') + '>' + st + '</option>'; }).join('') + '</select>';
     h += '      </div>';
     h += '      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">';
     if (hasPoFilters) {
@@ -23422,9 +23588,14 @@ function renderPurchaseOrdersWorkspace() {
         h += '  <td class="po-col-terms">' + ((po.creditDaysMissing || po.creditDays === null || po.creditDays === undefined) ? '<span class="bom-status-pill bom-pill-review">Missing</span>' : escapeHtml(po.creditDays + 'd')) + '</td>';
         h += '  <td class="po-col-value" style="font-family:var(--font-mono);font-weight:700;">' + formatInr(po.totalPoValue || 0) + '</td>';
         h += '  <td style="font-family:var(--font-mono);"><div class="po-rem-cell"><span>' + formatInr(po.remainingPoAmount !== undefined ? po.remainingPoAmount : (po.totalPoValue || 0)) + '</span><span class="po-rem-qty">(' + escapeHtml(String(po.remainingPoQty !== undefined ? po.remainingPoQty : (po.totalPoQty || 0))) + ' qty)</span></div></td>';
-        h += '  <td class="po-col-status"><span class="bom-status-pill ' + getPoStatusBadgeClass(po.status) + '">' + escapeHtml(po.status) + '</span></td>';
+        var poBillingSub = po.status === 'CLOSED'
+          ? '<div style="font-size:10px;color:#334155;margin-top:2px;">Fully Billed</div>'
+          : ((po.status === 'ISSUED' && (po.billCount || 0) > 0 && (po.remainingPoQty || 0) > 0)
+              ? ('<div style="font-size:10px;color:#b45309;margin-top:2px;">Partially Billed (' + escapeHtml(String(po.billCount)) + ' bill' + (po.billCount > 1 ? 's' : '') + ')</div>')
+              : '');
+        h += '  <td class="po-col-status"><span class="bom-status-pill ' + getPoStatusBadgeClass(po.status) + '">' + escapeHtml(po.status) + '</span>' + poBillingSub + '</td>';
         var rowEditBtnHtml = '';
-        if (canShowPoRowEdit && po.status !== 'CANCELLED') {
+        if (canShowPoRowEdit && po.status !== 'CANCELLED' && po.status !== 'CLOSED') {
           rowEditBtnHtml = (po.status === 'ISSUED' || po.status === 'APPROVED')
             ? ('<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-amend-in-wizard', po.poId) + '>Edit</button>')
             : ('<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-edit-in-wizard', po.poId) + '>Edit</button>');
@@ -23818,6 +23989,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'fa-filter': onFinanceApprovalFilterChange(); break;
       case 'toggle-pb-import-row': toggleImportRowSelection(Number(a0), el.checked); break;
       case 'pbf-poline-calc': recalcPbPoLinesAndBase(); break;
+      case 'pbf-tax-cfg-change': onPurchaseBillTaxConfigChange(); break;
       case 'pbf-bom-calc': onPbBomCalcInput(a0, true); break;
       case 'po-filter': onPoFilterChanged(); break;
       case 'po-add-bom-item': if (el.value) { addBomItemToPoDraft(el.value); el.value = ''; } break;
@@ -23886,6 +24058,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'pbf-prj-manual': onPbProjectIdManualInput(); break;
       case 'pbf-base-change': onPurchaseBillBaseInput(); break;
       case 'pbf-tax-manual': onPurchaseBillTaxInput(); break;
+      case 'pbf-tax-cfg-change': onPurchaseBillTaxConfigChange(); break;
       case 'pbf-creditdays-change': onPurchaseBillCreditDaysInput(); break;
       case 'pbf-creditterm-manual': onPurchaseBillCreditTermInput(); break;
       case 'pbf-preview': updatePurchaseBillFormPreviews(); break;
