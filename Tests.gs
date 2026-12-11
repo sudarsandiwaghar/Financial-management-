@@ -7853,3 +7853,1260 @@ function runAutoSyncAndCachingTests(options) {
     }
   };
 }
+
+function createIsolatedInMemoryTestWorkbook_() {
+  var sheetsByName = {};
+  var orderedSheets = [];
+  var cloneRow = function(r) { return Array.isArray(r) ? r.slice() : []; };
+  var makeSheet = function(name) {
+    var rows = [];
+    var padRowWidth = function(width) {
+      for (var i = 0; i < rows.length; i++) {
+        while (rows[i].length < width) rows[i].push('');
+      }
+    };
+    var obj = {
+      getName: function() { return name; },
+      getLastRow: function() { return rows.length; },
+      getLastColumn: function() {
+        var maxCol = 0;
+        for (var i = 0; i < rows.length; i++) {
+          if (rows[i].length > maxCol) maxCol = rows[i].length;
+        }
+        return maxCol;
+      },
+      getRange: function(row, col, numRows, numCols) {
+        var r0 = Math.max(0, (parseInt(row, 10) || 1) - 1);
+        var c0 = Math.max(0, (parseInt(col, 10) || 1) - 1);
+        var nr = Math.max(0, parseInt(numRows, 10) || 1);
+        var nc = Math.max(0, parseInt(numCols, 10) || 1);
+        return {
+          getValues: function() {
+            var out = [];
+            for (var ri = 0; ri < nr; ri++) {
+              var src = rows[r0 + ri] || [];
+              var line = [];
+              for (var ci = 0; ci < nc; ci++) {
+                line.push((c0 + ci) < src.length ? src[c0 + ci] : '');
+              }
+              out.push(line);
+            }
+            return out;
+          },
+          setValues: function(vals) {
+            if (!Array.isArray(vals)) return obj;
+            while (rows.length < r0 + nr) rows.push([]);
+            padRowWidth(c0 + nc);
+            for (var ri = 0; ri < nr && ri < vals.length; ri++) {
+              var src = Array.isArray(vals[ri]) ? vals[ri] : [];
+              for (var ci = 0; ci < nc && ci < src.length; ci++) {
+                rows[r0 + ri][c0 + ci] = src[ci];
+              }
+            }
+            return obj;
+          }
+        };
+      },
+      getDataRange: function() {
+        return obj.getRange(1, 1, Math.max(1, obj.getLastRow()), Math.max(1, obj.getLastColumn()));
+      },
+      appendRow: function(rowVals) {
+        rows.push(cloneRow(rowVals));
+        return obj;
+      },
+      deleteRow: function(rowNum) {
+        var idx = (parseInt(rowNum, 10) || 0) - 1;
+        if (idx >= 0 && idx < rows.length) rows.splice(idx, 1);
+        return obj;
+      },
+      clearContents: function() {
+        rows = [];
+        return obj;
+      }
+    };
+    return obj;
+  };
+  return {
+    getSheetByName: function(name) { return sheetsByName[name] || null; },
+    insertSheet: function(name) {
+      if (sheetsByName[name]) return sheetsByName[name];
+      var s = makeSheet(name);
+      sheetsByName[name] = s;
+      orderedSheets.push(s);
+      return s;
+    },
+    getSheets: function() { return orderedSheets.slice(); }
+  };
+}
+
+/**
+ * Staging-only provenance inspector and safe cleanup helper for synthetic records previously
+ * written by unisolated runs of runQrHardeningAndPasswordMigrationTests().
+ * Defaults to DRY RUN (read-only backup log); never matches on supplier name alone.
+ */
+function inspectOrCleanQrHardeningTestStagingRows(options) {
+  options = options || {};
+  var stagingSafe = String(getScriptProp(PROP_KEYS.STAGING_SAFE_MODE) || '').toLowerCase() === 'true';
+  var emailsDisabled = String(getScriptProp(PROP_KEYS.DISABLE_EXTERNAL_EMAILS) || '').toLowerCase() === 'true';
+  if (!stagingSafe || !emailsDisabled) {
+    return {
+      ok: false,
+      error: {
+        code: 'STAGING_GUARD_REQUIRED',
+        message: 'inspectOrCleanQrHardeningTestStagingRows requires STAGING_SAFE_MODE=true and DISABLE_EXTERNAL_EMAILS=true.'
+      }
+    };
+  }
+
+  var applyDelete = Boolean(options.applyDelete === true);
+  var wb = options._mockWorkbookForUnitTest || ((typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null);
+  if (!wb) {
+    return { ok: false, error: { code: 'WORKBOOK_UNAVAILABLE', message: 'Staging workbook unavailable.' } };
+  }
+
+  var trimS = function(v) { return String(v === null || v === undefined ? '' : v).trim(); };
+  var readTabRows = function(sheetName) {
+    var sh = wb.getSheetByName(sheetName);
+    if (!sh || sh.getLastRow() <= 1 || sh.getLastColumn() <= 0) return { sheet: sh, headers: [], rows: [] };
+    var vals = sh.getRange(1, 1, sh.getLastRow(), sh.getLastColumn()).getValues();
+    var hdrs = vals[0].map(trimS);
+    var out = [];
+    for (var ri = 1; ri < vals.length; ri++) {
+      var obj = {};
+      for (var ci = 0; ci < hdrs.length; ci++) {
+        if (hdrs[ci]) obj[hdrs[ci]] = vals[ri][ci];
+      }
+      out.push({ rowNumber: ri + 1, data: obj });
+    }
+    return { sheet: sh, headers: hdrs, rows: out };
+  };
+
+  var SUP_SHIP_SET = { 'Internal Draft Bay': 1, 'KTPL Gate 2 Receiving': 1, 'Bay 4': 1, 'Internal Rejected Bay': 1, 'Old Gate 1': 1 };
+  var SUP_QUOT_SET = { '': 1, 'QT-SEC-01': 1, 'QT-REJ-01': 1, 'QT-REPL-01': 1 };
+  var LINE_DESC_SET = {
+    'Draft Confidential Block': 1,
+    'Hardened Guide Pillar': 1,
+    'Cancelled Secret Part': 1,
+    'Rejected Secret Flange': 1,
+    'Old Superseded Pin': 1,
+    'Replacement Hardened Pin': 1
+  };
+
+  var supTab = readTabRows(PO_SHEET_NAMES.SUPPLIER_PROFILES);
+  var poTab = readTabRows(PO_SHEET_NAMES.ORDERS);
+  var lineTab = readTabRows(PO_SHEET_NAMES.ORDER_LINES);
+
+  var matchedSuppliers = [];
+  var matchedSupIds = { 'SUP-20261211-E8D0066F': 1 };
+  supTab.rows.forEach(function(r) {
+    var d = r.data;
+    var supId = trimS(d.Supplier_ID);
+    var exactKnownId = supId === 'SUP-20261211-E8D0066F';
+    var exactComposite = (
+      trimS(d.Created_By).toLowerCase() === 'fin.qrh@karthigeya.com' &&
+      trimS(d.Supplier_Name) === 'Security Test Precision Vendors' &&
+      trimS(d.Registered_Address) === 'Secret Industrial Plot 99, Peenya' &&
+      trimS(d.Supplier_GSTIN).toUpperCase() === '29AAACS9999B1Z1'
+    );
+    if (exactKnownId || exactComposite) {
+      if (supId) matchedSupIds[supId] = 1;
+      matchedSuppliers.push({
+        rowNumber: r.rowNumber,
+        supplierId: supId,
+        supplierName: trimS(d.Supplier_Name),
+        createdBy: trimS(d.Created_By),
+        createdAt: trimS(d.Created_At),
+        provenance: exactKnownId ? 'KNOWN_ID_SUP_20261211_E8D0066F' : 'STRICT_COMPOSITE_MATCH'
+      });
+    }
+  });
+
+  var matchedOrders = [];
+  var matchedPoIds = {};
+  poTab.rows.forEach(function(r) {
+    var d = r.data;
+    var poId = trimS(d.PO_ID);
+    var supId = trimS(d.Supplier_ID);
+    var supName = trimS(d.Supplier_Name);
+    var gst = trimS(d.Supplier_GSTIN).toUpperCase();
+    var prepBy = trimS(d.Prepared_By).toLowerCase();
+    var crBy = trimS(d.Created_By).toLowerCase();
+    var poDate = trimS(d.PO_Date);
+    var shipTo = trimS(d.Ship_To);
+    var quot = trimS(d.Quotation_No);
+
+    var supplierLinked = Boolean(matchedSupIds[supId] || (supName === 'Security Test Precision Vendors' && (gst === '29AAACS9999B1Z1' || gst === '')));
+    if (prepBy === 'purch.qrh@karthigeya.com' &&
+        crBy === 'purch.qrh@karthigeya.com' &&
+        poDate === '2026-12-10' &&
+        supplierLinked &&
+        SUP_SHIP_SET[shipTo] === 1 &&
+        SUP_QUOT_SET[quot] === 1) {
+      if (poId) matchedPoIds[poId] = 1;
+      matchedOrders.push({
+        rowNumber: r.rowNumber,
+        poId: poId,
+        poNumber: trimS(d.PO_Number),
+        gsn: trimS(d.GSN),
+        status: trimS(d.Status),
+        supplierId: supId,
+        preparedBy: prepBy,
+        poDate: poDate,
+        shipTo: shipTo,
+        createdAt: trimS(d.Created_At)
+      });
+    }
+  });
+
+  var matchedLines = [];
+  var matchedLineIds = {};
+  lineTab.rows.forEach(function(r) {
+    var d = r.data;
+    var poId = trimS(d.PO_ID);
+    var lineId = trimS(d.PO_Line_ID);
+    var desc = trimS(d.Description);
+    var mould = trimS(d.Mould_No);
+    if (matchedPoIds[poId] === 1 && mould === '3283' && LINE_DESC_SET[desc] === 1) {
+      if (lineId) matchedLineIds[lineId] = 1;
+      matchedLines.push({
+        rowNumber: r.rowNumber,
+        poLineId: lineId,
+        poId: poId,
+        description: desc,
+        mouldNo: mould
+      });
+    }
+  });
+
+  var backupPayload = {
+    dryRun: !applyDelete,
+    environment: (typeof getEnvironmentLabel === 'function') ? getEnvironmentLabel() : 'UNKNOWN',
+    capturedAt: new Date().toISOString(),
+    matchedSuppliersCount: matchedSuppliers.length,
+    matchedOrdersCount: matchedOrders.length,
+    matchedLinesCount: matchedLines.length,
+    matchedSuppliers: matchedSuppliers,
+    matchedOrders: matchedOrders,
+    matchedLines: matchedLines
+  };
+  Logger.log('=== QR TEST STAGING RECORD BACKUP === ' + JSON.stringify(backupPayload));
+
+  var deleted = { suppliers: 0, orders: 0, lines: 0, propsPruned: false };
+  if (applyDelete) {
+    var deleteBottomUp = function(sh, items) {
+      if (!sh || !items.length) return 0;
+      var sorted = items.slice().sort(function(a, b) { return b.rowNumber - a.rowNumber; });
+      for (var i = 0; i < sorted.length; i++) {
+        sh.deleteRow(sorted[i].rowNumber);
+      }
+      return sorted.length;
+    };
+    deleted.lines = deleteBottomUp(lineTab.sheet, matchedLines);
+    deleted.orders = deleteBottomUp(poTab.sheet, matchedOrders);
+    deleted.suppliers = deleteBottomUp(supTab.sheet, matchedSuppliers);
+
+    if (!options.skipPropPrune) {
+      var supList = getPurchaseJsonArrayProp_(PROP_KEYS.SUPPLIER_PROFILES_STORE).filter(function(x) {
+        return x && !matchedSuppliers.some(function(m) { return m.supplierId && m.supplierId === trimS(x.supplierId); });
+      });
+      var ordList = getPurchaseJsonArrayProp_(PROP_KEYS.PURCHASE_ORDERS_STORE).filter(function(x) {
+        return x && !matchedPoIds[trimS(x.poId)];
+      });
+      var linList = getPurchaseJsonArrayProp_(PROP_KEYS.PURCHASE_ORDER_LINES_STORE).filter(function(x) {
+        return x && !matchedLineIds[trimS(x.poLineId)] && !matchedPoIds[trimS(x.poId)];
+      });
+      if (supList.length <= 0 || JSON.stringify(supList).length <= 8500) savePurchaseJsonProp_(PROP_KEYS.SUPPLIER_PROFILES_STORE, supList);
+      if (ordList.length <= 0 || JSON.stringify(ordList).length <= 8500) savePurchaseJsonProp_(PROP_KEYS.PURCHASE_ORDERS_STORE, ordList);
+      if (linList.length <= 0 || JSON.stringify(linList).length <= 8500) savePurchaseJsonProp_(PROP_KEYS.PURCHASE_ORDER_LINES_STORE, linList);
+      deleted.propsPruned = true;
+    }
+    if (typeof invalidateWorkbookReadCache_ === 'function') {
+      invalidateWorkbookReadCache_(PO_SHEET_NAMES.SUPPLIER_PROFILES);
+      invalidateWorkbookReadCache_(PO_SHEET_NAMES.ORDERS);
+      invalidateWorkbookReadCache_(PO_SHEET_NAMES.ORDER_LINES);
+    }
+  }
+
+  return {
+    ok: true,
+    data: {
+      dryRun: !applyDelete,
+      backup: backupPayload,
+      deleted: deleted
+    }
+  };
+}
+
+/**
+ * Staging-only cleanup helper for a manually created test PO.
+ * Defaults to a read-only dry run, requires STAGING_SAFE_MODE=true and DISABLE_EXTERNAL_EMAILS=true,
+ * matches ONLY explicitly supplied exact PO_ID, PO_Line_ID, and Supplier_ID values, backs up all matched
+ * sheet/property records, and safely updates both Sheets and bounded Script Property mirrors when applyDelete=true.
+ */
+function cleanExplicitStagingManualTestPo(options) {
+  options = options || {};
+  var stagingSafe = String(getScriptProp(PROP_KEYS.STAGING_SAFE_MODE) || '').toLowerCase() === 'true';
+  var emailsDisabled = String(getScriptProp(PROP_KEYS.DISABLE_EXTERNAL_EMAILS) || '').toLowerCase() === 'true';
+  if (!stagingSafe || !emailsDisabled) {
+    return {
+      ok: false,
+      error: {
+        code: 'STAGING_GUARD_REQUIRED',
+        message: 'cleanExplicitStagingManualTestPo requires STAGING_SAFE_MODE=true and DISABLE_EXTERNAL_EMAILS=true.'
+      }
+    };
+  }
+
+  var trimS = function(v) { return String(v === null || v === undefined ? '' : v).trim(); };
+  var normalizeExplicitIds = function(arrVal, singleVal) {
+    var raw = [];
+    if (Array.isArray(arrVal)) raw = raw.concat(arrVal);
+    if (singleVal !== undefined && singleVal !== null && trimS(singleVal)) raw.push(singleVal);
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < raw.length; i++) {
+      var id = trimS(raw[i]);
+      if (!id) continue;
+      if (/[*?]/.test(id) || id.length > 120) {
+        return { error: 'Explicit ID "' + id + '" cannot contain wildcards or exceed 120 characters.' };
+      }
+      if (!seen[id]) {
+        seen[id] = true;
+        out.push(id);
+      }
+    }
+    return { ids: out };
+  };
+
+  var poIdsNorm = normalizeExplicitIds(options.poIds, options.poId);
+  var lineIdsNorm = normalizeExplicitIds(options.poLineIds, options.poLineId);
+  var supIdsNorm = normalizeExplicitIds(options.supplierIds, options.supplierId);
+  if (poIdsNorm.error || lineIdsNorm.error || supIdsNorm.error) {
+    return errorResponse('INVALID_EXPLICIT_ID', poIdsNorm.error || lineIdsNorm.error || supIdsNorm.error);
+  }
+  var poIds = poIdsNorm.ids;
+  var lineIds = lineIdsNorm.ids;
+  var supIds = supIdsNorm.ids;
+  if (!poIds.length && !lineIds.length && !supIds.length) {
+    return errorResponse('NO_EXPLICIT_IDS_SUPPLIED', 'Provide explicit poIds, poLineIds, or supplierIds; blank or wildcard cleanup is refused.');
+  }
+
+  var applyDelete = Boolean(options.applyDelete === true);
+  var wb = options._mockWorkbookForUnitTest || ((typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null);
+  if (!wb) {
+    return errorResponse('WORKBOOK_UNAVAILABLE', 'Staging workbook is unavailable.');
+  }
+
+  if (typeof LockService === 'undefined' || !LockService || typeof LockService.getScriptLock !== 'function') {
+    return errorResponse('CONCURRENT_LOCKED', 'ScriptLock unavailable for safe Staging cleanup.');
+  }
+  var lock = LockService.getScriptLock();
+  if (!lock || !lock.tryLock(10000)) {
+    return errorResponse('CONCURRENT_LOCKED', 'Purchase Order store busy; please retry Staging cleanup.');
+  }
+
+  try {
+    var toIdMap = function(arr) {
+      var m = {};
+      arr.forEach(function(id) { m[id] = true; });
+      return m;
+    };
+    var poIdSet = toIdMap(poIds);
+    var lineIdSet = toIdMap(lineIds);
+    var supIdSet = toIdMap(supIds);
+
+    var readTab = function(sheetName, idColHeader) {
+      var sh = wb.getSheetByName(sheetName);
+      if (!sh || sh.getLastRow() <= 1 || sh.getLastColumn() <= 0) {
+        return { sheet: sh, headers: [], rows: [] };
+      }
+      var vals = sh.getRange(1, 1, sh.getLastRow(), sh.getLastColumn()).getValues();
+      var hdrs = vals[0].map(trimS);
+      var idColIdx = hdrs.indexOf(idColHeader);
+      var rows = [];
+      for (var ri = 1; ri < vals.length; ri++) {
+        var obj = {};
+        for (var ci = 0; ci < hdrs.length; ci++) {
+          if (hdrs[ci]) {
+            obj[hdrs[ci]] = hdrs[ci] === 'Verification_Token' && vals[ri][ci] ? '[REDACTED]' : vals[ri][ci];
+          }
+        }
+        var rowId = idColIdx !== -1 ? trimS(vals[ri][idColIdx]) : trimS(vals[ri][0]);
+        rows.push({ rowNumber: ri + 1, id: rowId, data: obj });
+      }
+      return { sheet: sh, headers: hdrs, rows: rows };
+    };
+
+    var ordTab = readTab(PO_SHEET_NAMES.ORDERS, 'PO_ID');
+    var lineTab = readTab(PO_SHEET_NAMES.ORDER_LINES, 'PO_Line_ID');
+    var supTab = readTab(PO_SHEET_NAMES.SUPPLIER_PROFILES, 'Supplier_ID');
+
+    var matchedSheetOrders = ordTab.rows.filter(function(r) { return Boolean(r.id && poIdSet[r.id]); });
+    var matchedSheetLines = lineTab.rows.filter(function(r) { return Boolean(r.id && lineIdSet[r.id]); });
+    var matchedSheetSuppliers = supTab.rows.filter(function(r) { return Boolean(r.id && supIdSet[r.id]); });
+
+    var propOrders = getPurchaseJsonArrayProp_(PROP_KEYS.PURCHASE_ORDERS_STORE);
+    var propLines = getPurchaseJsonArrayProp_(PROP_KEYS.PURCHASE_ORDER_LINES_STORE);
+    var propSuppliers = getPurchaseJsonArrayProp_(PROP_KEYS.SUPPLIER_PROFILES_STORE);
+
+    var sanitizePropSnapshot = function(rec) {
+      if (!rec || typeof rec !== 'object') return rec;
+      var copy = JSON.parse(JSON.stringify(rec));
+      if (copy.verificationToken) copy.verificationToken = '[REDACTED]';
+      return copy;
+    };
+    var matchedPropOrders = propOrders.filter(function(x) { return x && poIdSet[trimS(x.poId)]; }).map(sanitizePropSnapshot);
+    var matchedPropLines = propLines.filter(function(x) { return x && lineIdSet[trimS(x.poLineId)]; });
+    var matchedPropSuppliers = propSuppliers.filter(function(x) { return x && supIdSet[trimS(x.supplierId)]; });
+
+    var backupPayload = {
+      dryRun: !applyDelete,
+      environment: (typeof getEnvironmentLabel === 'function') ? getEnvironmentLabel() : 'UNKNOWN',
+      capturedAt: new Date().toISOString(),
+      requestedIds: { poIds: poIds, poLineIds: lineIds, supplierIds: supIds },
+      matchedCounts: {
+        sheetOrders: matchedSheetOrders.length,
+        sheetLines: matchedSheetLines.length,
+        sheetSuppliers: matchedSheetSuppliers.length,
+        propOrders: matchedPropOrders.length,
+        propLines: matchedPropLines.length,
+        propSuppliers: matchedPropSuppliers.length
+      },
+      sheetBackup: {
+        orders: matchedSheetOrders,
+        lines: matchedSheetLines,
+        suppliers: matchedSheetSuppliers
+      },
+      propertyBackup: {
+        orders: matchedPropOrders,
+        lines: matchedPropLines,
+        suppliers: matchedPropSuppliers
+      }
+    };
+    Logger.log('=== EXPLICIT STAGING MANUAL TEST PO BACKUP === ' + JSON.stringify(backupPayload));
+
+    var deletedSheets = { orders: 0, lines: 0, suppliers: 0 };
+    var updatedProperties = { orders: false, lines: false, suppliers: false };
+
+    if (applyDelete) {
+      var deleteBottomUp = function(sh, items) {
+        if (!sh || !items.length) return 0;
+        var sorted = items.slice().sort(function(a, b) { return b.rowNumber - a.rowNumber; });
+        for (var i = 0; i < sorted.length; i++) {
+          sh.deleteRow(sorted[i].rowNumber);
+        }
+        return sorted.length;
+      };
+      deletedSheets.lines = deleteBottomUp(lineTab.sheet, matchedSheetLines);
+      deletedSheets.orders = deleteBottomUp(ordTab.sheet, matchedSheetOrders);
+      deletedSheets.suppliers = deleteBottomUp(supTab.sheet, matchedSheetSuppliers);
+
+      var pruneBoundedPropStore = function(propKey, origArr, filterFn) {
+        var remaining = origArr.filter(filterFn);
+        if (remaining.length === origArr.length) return false;
+        while (remaining.length > 1 && JSON.stringify(remaining).length > 8500) {
+          remaining.shift();
+        }
+        var saveRes = savePurchaseJsonProp_(propKey, remaining);
+        return Boolean(saveRes && saveRes.ok);
+      };
+
+      updatedProperties.lines = pruneBoundedPropStore(
+        PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
+        propLines,
+        function(x) { return x && !lineIdSet[trimS(x.poLineId)]; }
+      );
+      updatedProperties.orders = pruneBoundedPropStore(
+        PROP_KEYS.PURCHASE_ORDERS_STORE,
+        propOrders,
+        function(x) { return x && !poIdSet[trimS(x.poId)]; }
+      );
+      updatedProperties.suppliers = pruneBoundedPropStore(
+        PROP_KEYS.SUPPLIER_PROFILES_STORE,
+        propSuppliers,
+        function(x) { return x && !supIdSet[trimS(x.supplierId)]; }
+      );
+
+      if (typeof invalidateWorkbookReadCache_ === 'function') {
+        invalidateWorkbookReadCache_(PO_SHEET_NAMES.ORDER_LINES);
+        invalidateWorkbookReadCache_(PO_SHEET_NAMES.ORDERS);
+        invalidateWorkbookReadCache_(PO_SHEET_NAMES.SUPPLIER_PROFILES);
+      }
+      if (typeof bumpPortalSyncToken_ === 'function') {
+        bumpPortalSyncToken_(['PO', 'PB', 'PROJ', 'OVERVIEW', 'CAT_PO', 'CAT_PB']);
+      }
+    }
+
+    return {
+      ok: true,
+      data: {
+        dryRun: !applyDelete,
+        backup: backupPayload,
+        deletedSheets: deletedSheets,
+        updatedProperties: updatedProperties
+      }
+    };
+  } finally {
+    try { lock.releaseLock(); } catch (eRelClean) {}
+  }
+}
+
+/**
+ * Convenience Staging IDE runner for cleanExplicitStagingManualTestPo() in read-only dry-run mode.
+ * Replace the placeholder IDs below (or pass options) before running to inspect backed-up matches;
+ * calling directly with placeholders finds 0 matches and executes cleanly with no errors.
+ */
+function runManualPoCleanupDryRun(options) {
+  options = options || {};
+  var poIds = Array.isArray(options.poIds) ? options.poIds : ['<EXACT_PO_ID>'];
+  var poLineIds = Array.isArray(options.poLineIds) ? options.poLineIds : ['<EXACT_PO_LINE_ID>'];
+  var supplierIds = Array.isArray(options.supplierIds) ? options.supplierIds : ['<EXACT_TEST_SUPPLIER_ID>'];
+  var cleanArgs = {
+    poIds: poIds,
+    poLineIds: poLineIds,
+    supplierIds: supplierIds,
+    applyDelete: false
+  };
+  if (options._mockWorkbookForUnitTest) {
+    cleanArgs._mockWorkbookForUnitTest = options._mockWorkbookForUnitTest;
+  }
+  var res = cleanExplicitStagingManualTestPo(cleanArgs);
+  if (typeof Logger !== 'undefined' && Logger && typeof Logger.log === 'function') {
+    Logger.log(JSON.stringify(res, null, 2));
+  }
+  return res;
+}
+
+/**
+ * Tests public PO QR hardening (fail-closed crypto & rate-limiting, redacted draft/rejected/cancelled fields,
+ * valid/invalid scans, throttling) and non-breaking transparent PBKDF2 work-factor migration on login.
+ * Runs fully isolated against an in-memory mock workbook so live/staging Google Sheets are never touched.
+ */
+function runQrHardeningAndPasswordMigrationTests(options) {
+  options = options || {};
+  var results = [];
+  var startTime = new Date().getTime();
+  var capturedLogs = [];
+  var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : this;
+  var props = PropertiesService.getScriptProperties();
+
+  var origCacheService = rootGlobal.CacheService;
+  var origLockService = rootGlobal.LockService;
+  var origUtilities = rootGlobal.Utilities;
+  var origOpenMouldWorkbook = rootGlobal.openMouldWorkbook;
+  var origOpenWorkbook = rootGlobal.openWorkbook;
+  var origBumpSyncToken = rootGlobal.bumpPortalSyncToken_;
+  var origLoggerLog = (typeof Logger !== 'undefined' && Logger && typeof Logger.log === 'function') ? Logger.log : null;
+
+  var record = function(testName, passed, details) {
+    var ok = Boolean(passed);
+    results.push({ testName: testName, passed: ok, details: details || '' });
+    if (origLoggerLog) {
+      origLoggerLog.call(Logger, (ok ? '[PASS] ' : '[FAIL] ') + testName + (details ? ' :: ' + details : ''));
+    }
+  };
+
+  var backupKeys = [
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
+    PROP_KEYS.SUPPLIER_PROFILES_STORE,
+    PROP_KEYS.PURCHASE_ORDER_COUNTER,
+    PROP_KEYS.PO_GSN_COUNTER,
+    PROP_KEYS.PO_VERIFICATION_HMAC_SECRET,
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE,
+    PROP_KEYS.SECURITY_AUDIT_FEED,
+    PROP_KEYS.SECURITY_ALERT_FEED,
+    PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID,
+    PROP_KEYS.USER_ROLE_MAP,
+    PROP_KEYS.USER_DIVISION_MAP,
+    PROP_KEYS.USER_STATUS_MAP,
+    PROP_KEYS.USER_PASSWORD_MAP
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+
+  var purchUser = { authenticated: true, email: 'purch.qrh@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: ['SUPPLY_CHAIN'], isPurchaseDesk: true, isAdmin: false };
+  var finUser = { authenticated: true, email: 'fin.qrh@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+  var cooUser = { authenticated: true, email: 'coo.qrh@karthigeya.com', role: 'COO', division: null, accessibleDivisions: ['FINANCE', 'PRODUCTION'], isAdmin: false };
+  var boardUser = { authenticated: true, email: 'dir.qrh@karthigeya.com', role: 'BOARD', division: null, accessibleDivisions: ['FINANCE', 'PRODUCTION'], isAdmin: false };
+
+  var mockWb = createIsolatedInMemoryTestWorkbook_();
+  try {
+    if (typeof Logger !== 'undefined' && Logger && origLoggerLog) {
+      Logger.log = function(msg) {
+        var line = String(msg === null || msg === undefined ? '' : msg);
+        capturedLogs.push(line);
+        return origLoggerLog.apply(Logger, arguments);
+      };
+    }
+    rootGlobal.openMouldWorkbook = function() { return mockWb; };
+    rootGlobal.openWorkbook = function() { return mockWb; };
+    rootGlobal.bumpPortalSyncToken_ = function() {};
+
+    // Clear operational purchase/audit stores inside try (restored unconditionally in finally)
+    // so live/staging sheet data and store size never contaminate isolated test runs.
+    props.deleteProperty(PROP_KEYS.PURCHASE_ORDERS_STORE);
+    props.deleteProperty(PROP_KEYS.PURCHASE_ORDER_LINES_STORE);
+    props.deleteProperty(PROP_KEYS.SUPPLIER_PROFILES_STORE);
+    props.deleteProperty(PROP_KEYS.PURCHASE_ORDER_COUNTER);
+    props.deleteProperty(PROP_KEYS.PO_GSN_COUNTER);
+    props.deleteProperty(PROP_KEYS.PURCHASE_AUDIT_LOG_STORE);
+    props.deleteProperty(PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID);
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+
+    var supRes = saveSupplierProfileForUser(finUser, {
+      supplierName: 'Security Test Precision Vendors',
+      registeredAddress: 'Secret Industrial Plot 99, Peenya',
+      supplierGstin: '29AAACS9999B1Z1',
+      creditDays: 30
+    });
+    var supId = supRes && supRes.data ? supRes.data.supplierId : '';
+
+    var resetIsolatedPoBatch_ = function() {
+      props.deleteProperty(PROP_KEYS.PURCHASE_ORDERS_STORE);
+      props.deleteProperty(PROP_KEYS.PURCHASE_ORDER_LINES_STORE);
+      [PO_SHEET_NAMES.ORDERS, PO_SHEET_NAMES.ORDER_LINES].forEach(function(sn) {
+        var sh = mockWb.getSheetByName(sn);
+        if (sh) sh.clearContents();
+      });
+      if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+    };
+
+    // Batch A (2 POs max -> keeps PURCHASE_ORDERS_STORE under 8500 bytes): Draft + Issued
+    var draftPoRes = savePurchaseOrderForUser(purchUser, {
+      poDate: '2026-12-10',
+      buyerDepartment: 'PRODUCTION',
+      supplierId: supId,
+      supplierName: 'Security Test Precision Vendors',
+      supplierAddress: 'Secret Industrial Plot 99, Peenya',
+      supplierGstin: '29AAACS9999B1Z1',
+      creditDays: 30,
+      shipTo: 'Internal Draft Bay',
+      lines: [{ mouldNo: '3283', description: 'Draft Confidential Block', quantity: 5, uom: "No's", unitPrice: 9000 }],
+      submitNow: false
+    });
+    var draftPo = draftPoRes && draftPoRes.data;
+
+    var issPoRes = savePurchaseOrderForUser(purchUser, {
+      poDate: '2026-12-10',
+      buyerDepartment: 'PRODUCTION',
+      supplierId: supId,
+      supplierName: 'Security Test Precision Vendors',
+      supplierAddress: 'Secret Industrial Plot 99, Peenya',
+      supplierGstin: '29AAACS9999B1Z1',
+      creditDays: 30,
+      quotationNo: 'QT-SEC-01',
+      quotationDate: '2026-12-09',
+      shipTo: 'KTPL Gate 2 Receiving',
+      lines: [{ mouldNo: '3283', description: 'Hardened Guide Pillar', quantity: 10, uom: "No's", unitPrice: 1200 }],
+      submitNow: true
+    });
+    var issPoId = issPoRes && issPoRes.data ? issPoRes.data.poId : '';
+    transitionPurchaseOrderForUser(finUser, { poId: issPoId, targetStatus: 'FINANCE_APPROVED', remarks: 'Fin checked' });
+    transitionPurchaseOrderForUser(cooUser, { poId: issPoId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'PH ok' });
+    var issFinal = transitionPurchaseOrderForUser(boardUser, { poId: issPoId, targetStatus: 'ISSUED', remarks: 'Issued ok' });
+    var issuedPo = issFinal && issFinal.data;
+
+    var pubValid = api_verifyPublicPoQr(issuedPo.gsn, issuedPo.verificationToken, '0');
+    var pubDraft = api_verifyPublicPoQr(draftPo.gsn, draftPo.verificationToken, '0');
+    var pubInvalidTok = api_verifyPublicPoQr(issuedPo.gsn, 'WRONGTOKENVALUE123456', '0');
+
+    // Outage & Rate-Limit checks run against Batch A's issuedPo before rotating to Batch B
+    var rlHitCode = '';
+    try {
+      for (var ri = 0; ri < 17; ri++) {
+        var rr = api_verifyPublicPoQr('GSN-20990101-7777-TEST', 'ABCDEFGHIJKLMNOPQRSTUVWX', '');
+        if (rr && !rr.ok && rr.error) {
+          rlHitCode = rr.error.code;
+          break;
+        }
+      }
+    } finally {
+      try {
+        var c = CacheService.getScriptCache();
+        c.remove('pub_po_rl_global_v1');
+        c.remove('pub_po_rl_ref_' + computeSha256Hex_('GSN-20990101-7777-TEST').slice(0, 24));
+      } catch (eClrRl) {}
+    }
+
+    var cacheMissingRes = null;
+    var cacheThrowRes = null;
+    var lockMissingRes = null;
+    try {
+      rootGlobal.CacheService = { getScriptCache: function() { return null; } };
+      cacheMissingRes = api_verifyPublicPoQr(issuedPo.gsn, issuedPo.verificationToken, '0');
+
+      rootGlobal.CacheService = {
+        getScriptCache: function() {
+          return {
+            get: function() { throw new Error('Simulated cache outage'); },
+            put: function() { throw new Error('Simulated cache outage'); }
+          };
+        }
+      };
+      cacheThrowRes = api_verifyPublicPoQr(issuedPo.gsn, issuedPo.verificationToken, '0');
+
+      rootGlobal.CacheService = origCacheService;
+      rootGlobal.LockService = { getScriptLock: function() { return null; } };
+      lockMissingRes = api_verifyPublicPoQr(issuedPo.gsn, issuedPo.verificationToken, '0');
+    } finally {
+      rootGlobal.CacheService = origCacheService;
+      rootGlobal.LockService = origLockService;
+    }
+
+    // Batch B (2 POs max): Cancelled + Rejected
+    resetIsolatedPoBatch_();
+    var cancelPoRes = savePurchaseOrderForUser(purchUser, {
+      poDate: '2026-12-10',
+      buyerDepartment: 'PRODUCTION',
+      supplierId: supId,
+      supplierName: 'Security Test Precision Vendors',
+      creditDays: 30,
+      shipTo: 'Bay 4',
+      lines: [{ mouldNo: '3283', description: 'Cancelled Secret Part', quantity: 4, uom: "No's", unitPrice: 500 }],
+      submitNow: false
+    });
+    var cancelPoId = cancelPoRes && cancelPoRes.data ? cancelPoRes.data.poId : '';
+    transitionPurchaseOrderForUser(finUser, { poId: cancelPoId, targetStatus: 'CANCELLED', remarks: 'Budget withdrawn' });
+
+    var rejPoRes = savePurchaseOrderForUser(purchUser, {
+      poDate: '2026-12-10',
+      buyerDepartment: 'PRODUCTION',
+      supplierId: supId,
+      supplierName: 'Security Test Precision Vendors',
+      creditDays: 30,
+      quotationNo: 'QT-REJ-01',
+      quotationDate: '2026-12-09',
+      shipTo: 'Internal Rejected Bay',
+      lines: [{ mouldNo: '3283', description: 'Rejected Secret Flange', quantity: 3, uom: "No's", unitPrice: 7000 }],
+      submitNow: true
+    });
+    var rejPoId = rejPoRes && rejPoRes.data ? rejPoRes.data.poId : '';
+    transitionPurchaseOrderForUser(finUser, { poId: rejPoId, targetStatus: 'REJECTED', remarks: 'Price too high internal remark' });
+    var pubCancel = api_verifyPublicPoQr(cancelPoRes.data.gsn, cancelPoRes.data.verificationToken, '0');
+    var pubRejected = api_verifyPublicPoQr(rejPoRes.data.gsn, rejPoRes.data.verificationToken, '0');
+
+    // Batch C (2 POs max): Superseded + Replacement Issued
+    resetIsolatedPoBatch_();
+    var oldSupPoRes = savePurchaseOrderForUser(purchUser, {
+      poDate: '2026-12-10',
+      buyerDepartment: 'PRODUCTION',
+      supplierId: supId,
+      supplierName: 'Security Test Precision Vendors',
+      creditDays: 30,
+      shipTo: 'Old Gate 1',
+      lines: [{ mouldNo: '3283', description: 'Old Superseded Pin', quantity: 8, uom: "No's", unitPrice: 900 }],
+      submitNow: false
+    });
+    var oldSupPoId = oldSupPoRes && oldSupPoRes.data ? oldSupPoRes.data.poId : '';
+    transitionPurchaseOrderForUser(finUser, { poId: oldSupPoId, targetStatus: 'CANCELLED', remarks: 'Superseded setup' });
+    var replPoRes = savePurchaseOrderForUser(purchUser, {
+      poDate: '2026-12-10',
+      buyerDepartment: 'PRODUCTION',
+      supplierId: supId,
+      supplierName: 'Security Test Precision Vendors',
+      supersedesPoId: oldSupPoId,
+      creditDays: 30,
+      quotationNo: 'QT-REPL-01',
+      quotationDate: '2026-12-09',
+      shipTo: 'KTPL Gate 2 Receiving',
+      lines: [{ mouldNo: '3283', description: 'Replacement Hardened Pin', quantity: 8, uom: "No's", unitPrice: 950 }],
+      submitNow: true
+    });
+    var replPoId = replPoRes && replPoRes.data ? replPoRes.data.poId : '';
+    transitionPurchaseOrderForUser(finUser, { poId: replPoId, targetStatus: 'FINANCE_APPROVED', remarks: 'Ok' });
+    transitionPurchaseOrderForUser(cooUser, { poId: replPoId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Ok' });
+    transitionPurchaseOrderForUser(boardUser, { poId: replPoId, targetStatus: 'ISSUED', remarks: 'Ok' });
+    var pubSuperseded = api_verifyPublicPoQr(oldSupPoRes.data.gsn, oldSupPoRes.data.verificationToken, '0');
+
+    // 1. Valid vs Draft vs Rejected vs Cancelled vs Superseded vs Invalid anonymous scans + strict key allowlist
+
+    var allowedPublicTopKeys = [
+      'verificationResult', 'verified', 'gsn', 'poNumber', 'supplierName', 'supplierGstin',
+      'poDate', 'deliveryDestination', 'currentStatus', 'revisionNo', 'isCurrentValidRevision',
+      'revisionLabel', 'isAmended', 'items', 'supersededByPoNumber', 'supersededByGsn',
+      'message', 'disclaimer'
+    ];
+    var allowedPublicItemKeys = ['lineNo', 'description', 'quantity', 'uom'];
+    var keysStrictlyAllowlisted = function(obj, allow) {
+      if (!obj || typeof obj !== 'object') return false;
+      var ks = Object.keys(obj);
+      for (var ki = 0; ki < ks.length; ki++) {
+        if (allow.indexOf(ks[ki]) === -1) return false;
+      }
+      return true;
+    };
+    var itemSerialized = JSON.stringify((pubValid && pubValid.data && pubValid.data.items) || []);
+    var validFullPayloadStr = JSON.stringify(pubValid || {});
+
+    var validMinimized = Boolean(
+      pubValid && pubValid.ok && pubValid.data.verificationResult === 'Valid' &&
+      keysStrictlyAllowlisted(pubValid.data, allowedPublicTopKeys) &&
+      pubValid.data.poNumber === issuedPo.poNumber &&
+      pubValid.data.deliveryDestination === 'KTPL Gate 2 Receiving' &&
+      pubValid.data.items.length === 1 &&
+      keysStrictlyAllowlisted(pubValid.data.items[0], allowedPublicItemKeys) &&
+      pubValid.data.items[0].description === 'Hardened Guide Pillar' &&
+      itemSerialized.indexOf('unitPrice') === -1 && itemSerialized.indexOf('mouldNo') === -1 &&
+      validFullPayloadStr.indexOf('purch.qrh@') === -1 &&
+      validFullPayloadStr.indexOf('fin.qrh@') === -1 &&
+      validFullPayloadStr.indexOf('coo.qrh@') === -1 &&
+      validFullPayloadStr.indexOf('dir.qrh@') === -1 &&
+      validFullPayloadStr.indexOf('Secret Industrial Plot 99') === -1 &&
+      validFullPayloadStr.indexOf('1200') === -1 &&
+      validFullPayloadStr.indexOf('QT-SEC-01') === -1 &&
+      pubValid.data.supplierAddress === undefined && pubValid.data.totalPoValue === undefined &&
+      pubValid.data.creditDays === undefined && pubValid.data.verificationToken === undefined
+    );
+    var draftRedacted = Boolean(
+      pubDraft && pubDraft.ok && pubDraft.data.verificationResult === 'Invalid' &&
+      keysStrictlyAllowlisted(pubDraft.data, allowedPublicTopKeys) &&
+      pubDraft.data.gsn === '' && pubDraft.data.poNumber === '' &&
+      pubDraft.data.supplierName === '' && pubDraft.data.supplierGstin === '' &&
+      pubDraft.data.deliveryDestination === '' && pubDraft.data.items.length === 0 &&
+      pubDraft.data.currentStatus !== 'DRAFT'
+    );
+    var rejectedRedacted = Boolean(
+      pubRejected && pubRejected.ok && pubRejected.data.verificationResult === 'Invalid' &&
+      keysStrictlyAllowlisted(pubRejected.data, allowedPublicTopKeys) &&
+      pubRejected.data.gsn === '' && pubRejected.data.poNumber === '' &&
+      pubRejected.data.supplierName === '' && pubRejected.data.supplierGstin === '' &&
+      pubRejected.data.deliveryDestination === '' && pubRejected.data.items.length === 0 &&
+      JSON.stringify(pubRejected).indexOf('Price too high internal remark') === -1
+    );
+    var cancelRedacted = Boolean(
+      pubCancel && pubCancel.ok && pubCancel.data.verificationResult === 'Cancelled' &&
+      keysStrictlyAllowlisted(pubCancel.data, allowedPublicTopKeys) &&
+      pubCancel.data.supplierGstin === '' && pubCancel.data.deliveryDestination === '' &&
+      pubCancel.data.items.length === 0 && pubCancel.data.cancelReason === undefined &&
+      JSON.stringify(pubCancel).indexOf('Budget withdrawn') === -1
+    );
+    var supersededRedacted = Boolean(
+      pubSuperseded && pubSuperseded.ok && pubSuperseded.data.verificationResult === 'Superseded' &&
+      keysStrictlyAllowlisted(pubSuperseded.data, allowedPublicTopKeys) &&
+      pubSuperseded.data.supplierGstin === '' && pubSuperseded.data.deliveryDestination === '' &&
+      pubSuperseded.data.items.length === 0 &&
+      pubSuperseded.data.supersededByGsn === replPoRes.data.gsn
+    );
+    var invalidBlocked = Boolean(
+      pubInvalidTok && pubInvalidTok.ok && pubInvalidTok.data.verificationResult === 'Invalid' &&
+      pubInvalidTok.data.poNumber === '' && pubInvalidTok.data.items.length === 0
+    );
+    record('1. Public PO QR enforces strict field allowlist on Valid scans and redacts Draft, Rejected, Cancelled, Superseded, and Invalid scans',
+      validMinimized && draftRedacted && rejectedRedacted && cancelRedacted && supersededRedacted && invalidBlocked,
+      'valid=' + validMinimized + ', draft=' + draftRedacted + ', rejected=' + rejectedRedacted +
+      ', cancel=' + cancelRedacted + ', superseded=' + supersededRedacted + ', invalid=' + invalidBlocked);
+
+    // 2. Public QR Rate Limit enforcement + Reset (measured during Batch A)
+    record('2. Public PO QR enforces per-GSN rate limits safely',
+      rlHitCode === 'RATE_LIMITED',
+      'rlCode=' + rlHitCode);
+
+    // 3. Unavailable Rate-Limit Service & Crypto Token Services fail CLOSED without weak fallbacks
+    var tokenFailClosed = false;
+    var poSaveFailClosed = null;
+    try {
+      props.deleteProperty(PROP_KEYS.PO_VERIFICATION_HMAC_SECRET);
+      rootGlobal.Utilities = { getUuid: origUtilities.getUuid };
+      try {
+        allocatePoVerificationToken_('PO-FAIL-TEST', 'GSN-20261210-9999-FAIL');
+      } catch (eTokFail) {
+        tokenFailClosed = Boolean(eTokFail && eTokFail.code === 'SECURITY_SERVICE_UNAVAILABLE');
+      }
+      poSaveFailClosed = savePurchaseOrderForUser(purchUser, {
+        poDate: '2026-12-10',
+        buyerDepartment: 'PRODUCTION',
+        supplierId: supId,
+        supplierName: 'Security Test Precision Vendors',
+        creditDays: 30,
+        lines: [{ mouldNo: '3283', description: 'Blocked No-Crypto Item', quantity: 1, uom: "No's", unitPrice: 100 }],
+        submitNow: false
+      });
+    } finally {
+      rootGlobal.Utilities = origUtilities;
+    }
+
+    record('3. Unavailable CacheService, LockService, or HMAC crypto services fail closed cleanly without Math.random or fail-open fallbacks',
+      Boolean(
+        cacheMissingRes && !cacheMissingRes.ok && cacheMissingRes.error.code === 'RATE_LIMIT_UNAVAILABLE' &&
+        cacheThrowRes && !cacheThrowRes.ok && cacheThrowRes.error.code === 'RATE_LIMIT_UNAVAILABLE' &&
+        lockMissingRes && !lockMissingRes.ok && lockMissingRes.error.code === 'RATE_LIMIT_UNAVAILABLE' &&
+        tokenFailClosed &&
+        poSaveFailClosed && !poSaveFailClosed.ok && poSaveFailClosed.error.code === 'SECURITY_SERVICE_UNAVAILABLE'
+      ),
+      'cacheNull=' + (cacheMissingRes && cacheMissingRes.error && cacheMissingRes.error.code) +
+      ', cacheErr=' + (cacheThrowRes && cacheThrowRes.error && cacheThrowRes.error.code) +
+      ', lockNull=' + (lockMissingRes && lockMissingRes.error && lockMissingRes.error.code) +
+      ', tokFail=' + tokenFailClosed +
+      ', poFail=' + (poSaveFailClosed && poSaveFailClosed.error && poSaveFailClosed.error.code));
+
+    // 4. Gradual PBKDF2 upgrade on login preserves existing valid 10k-iteration user access, upgrades to 100k,
+    // defaults newly created hashes to 100k, and keeps legacy unsalted SHA-256 blocked
+    var migEmail = 'pbkdf2.mig@example.invalid';
+    var legEmail = 'legacy.sha@example.invalid';
+    var testPwd = 'TestMigPwd!2026';
+    var lowIterHash = hashPassword(testPwd, { iterations: 10000 });
+    var newDefaultHash = hashPassword('BrandNewSynth!2026');
+    var newDefaultInfo = inspectPasswordHashFormat_(newDefaultHash);
+    var legacyHash = computeSha256Hex_(testPwd);
+
+    var rMap = getUserRoleMap(); rMap[migEmail] = 'DEPARTMENT_HEAD'; rMap[legEmail] = 'DEPARTMENT_HEAD';
+    var dMap = getUserDivisionMap(); dMap[migEmail] = 'FINANCE'; dMap[legEmail] = 'FINANCE';
+    var sMap = getUserStatusMap(); sMap[migEmail] = 'ACTIVE'; sMap[legEmail] = 'ACTIVE';
+    var pMap = getUserPasswordMap(); pMap[migEmail] = lowIterHash; pMap[legEmail] = legacyHash;
+    props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(rMap));
+    props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(dMap));
+    props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(sMap));
+    props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pMap));
+
+    var legLogin = loginWithPassword(legEmail, testPwd);
+    var tUpg0 = new Date().getTime();
+    var lowLogin = loginWithPassword(migEmail, testPwd);
+    var upgradeLoginMs = new Date().getTime() - tUpg0;
+    var updatedMap = getUserPasswordMap();
+    var upgradedHashVal = updatedMap[migEmail];
+    var upgradedInfo = inspectPasswordHashFormat_(upgradedHashVal);
+
+    var tSteady0 = new Date().getTime();
+    var reloginAfterUpgrade = loginWithPassword(migEmail, testPwd);
+    var steady100kLoginMs = new Date().getTime() - tSteady0;
+    var steadyMapAfter = getUserPasswordMap();
+
+    record('4. Gradual PBKDF2 migration transparently upgrades valid 10,000-iteration users to 100,000 on login, defaults new hashes to 100,000, and keeps legacy SHA-256 blocked',
+      Boolean(
+        DEFAULT_PBKDF2_ITERATIONS === 100000 && MAX_PBKDF2_ITERATIONS === 100000 &&
+        newDefaultInfo.format === 'PBKDF2_SHA256' && newDefaultInfo.iterations === 100000 &&
+        legLogin && !legLogin.ok && legLogin.error && legLogin.error.code === 'PASSWORD_RESET_REQUIRED' &&
+        lowLogin && lowLogin.ok && lowLogin.sessionToken &&
+        lowLogin.hashUpgradedOnLogin === true &&
+        !lowLogin.passwordRotationRequired &&
+        upgradedInfo.format === 'PBKDF2_SHA256' && upgradedInfo.iterations === 100000 &&
+        upgradedHashVal !== lowIterHash &&
+        reloginAfterUpgrade && reloginAfterUpgrade.ok && reloginAfterUpgrade.sessionToken &&
+        !reloginAfterUpgrade.hashUpgradedOnLogin &&
+        !reloginAfterUpgrade.passwordRotationRequired &&
+        steadyMapAfter[migEmail] === upgradedHashVal
+      ),
+      'legErr=' + (legLogin && legLogin.error && legLogin.error.code) +
+      ', newDefaultIter=' + newDefaultInfo.iterations +
+      ', upgradedIter=' + upgradedInfo.iterations +
+      ', upgradeLoginMs=' + upgradeLoginMs +
+      ', steady100kLoginMs=' + steady100kLoginMs);
+
+    // 5. Staging-only PBKDF2 multi-iteration benchmark fails closed outside staging and leaks zero credentials
+    var origSafeProp = props.getProperty(PROP_KEYS.STAGING_SAFE_MODE);
+    var origDisMailProp = props.getProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS);
+    var benchBlocked = null;
+    var benchOk = null;
+    var pwdMapBeforeBench = props.getProperty(PROP_KEYS.USER_PASSWORD_MAP);
+    try {
+      props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, 'false');
+      benchBlocked = runStagingPbkdf2IterationBenchmark({ iterationsList: [10000], samples: 3 });
+
+      props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, 'true');
+      props.setProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS, 'true');
+      benchOk = runStagingPbkdf2IterationBenchmark({ iterationsList: [10000, 150000], samples: 3 });
+      var prodClampCheck = inspectPasswordHashFormat_(hashPassword('ClampProbe!2026', { iterations: 150000 }));
+    } finally {
+      if (origSafeProp !== null && origSafeProp !== undefined) props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, origSafeProp);
+      else props.deleteProperty(PROP_KEYS.STAGING_SAFE_MODE);
+      if (origDisMailProp !== null && origDisMailProp !== undefined) props.setProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS, origDisMailProp);
+      else props.deleteProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS);
+    }
+    var pwdMapAfterBench = props.getProperty(PROP_KEYS.USER_PASSWORD_MAP);
+    var benchSerialized = JSON.stringify(benchOk || {});
+    var benchZeroLeaks = (
+      benchSerialized.indexOf('SynthBench#') === -1 &&
+      benchSerialized.indexOf('WrongSynth#') === -1 &&
+      benchSerialized.indexOf('pbkdf2_sha256$') === -1 &&
+      !/[0-9a-f]{64}/i.test(benchSerialized)
+    );
+    var benchRowsValid = Boolean(
+      benchOk && benchOk.ok &&
+      benchOk.benchmarks && benchOk.benchmarks.length === 2 &&
+      benchOk.benchmarks[0].iterations === 10000 &&
+      benchOk.benchmarks[1].iterations === 150000 &&
+      benchOk.benchmarks[1].withinConfiguredMaxBounds === false &&
+      prodClampCheck && prodClampCheck.iterations === DEFAULT_PBKDF2_ITERATIONS &&
+      benchOk.benchmarks[0].hash.count === 3 &&
+      benchOk.benchmarks[0].verifyValid.count === 3 &&
+      benchOk.benchmarks[0].verifyInvalid.count === 3 &&
+      benchOk.benchmarks[0].allValidVerified && benchOk.benchmarks[0].allInvalidRejected &&
+      benchOk.benchmarks[1].hash.worstMs >= benchOk.benchmarks[1].hash.medianMs &&
+      benchOk.configuredDefaultIterations === 100000 &&
+      DEFAULT_PBKDF2_ITERATIONS === 100000 &&
+      MAX_PBKDF2_ITERATIONS === 100000 &&
+      pwdMapBeforeBench === pwdMapAfterBench
+    );
+    record('5. Staging PBKDF2 benchmark fails closed outside staging, logs zero credentials/hashes, and keeps defaults/accounts unchanged',
+      Boolean(benchBlocked && !benchBlocked.ok && benchBlocked.error && benchBlocked.error.code === 'STAGING_GUARD_REQUIRED') &&
+      benchZeroLeaks && benchRowsValid,
+      'guardBlocked=' + (benchBlocked && benchBlocked.error && benchBlocked.error.code) +
+      ', zeroLeaks=' + benchZeroLeaks + ', rowsValid=' + benchRowsValid);
+
+    // 6. Test remains isolated from real/staging workbooks with zero PURCHASE_ORDERS_STORE overflow warnings,
+    // and provenance-strict cleanup never deletes real records matching only by supplier name
+    var ordersStorePropStr = String(props.getProperty(PROP_KEYS.PURCHASE_ORDERS_STORE) || '');
+    var overflowLogs = capturedLogs.filter(function(ln) {
+      return ln.indexOf('overflowed safe 8500-byte limit') !== -1;
+    });
+    var mockOrdSheet = mockWb.getSheetByName(PO_SHEET_NAMES.ORDERS);
+    var mockSupSheet = mockWb.getSheetByName(PO_SHEET_NAMES.SUPPLIER_PROFILES);
+
+    // Seed look-alike non-test supplier & PO sharing the same Supplier_Name into mockWb
+    var mockSupHeaderRow = mockSupSheet.getRange(1, 1, 1, mockSupSheet.getLastColumn()).getValues()[0];
+    var realLookalikeSup = mockSupHeaderRow.map(function(h) {
+      if (h === 'Supplier_ID') return 'SUP-REAL-LOOKALIKE-1';
+      if (h === 'Supplier_Name') return 'Security Test Precision Vendors';
+      if (h === 'Registered_Address') return 'Authentic Industrial Park, Hosur';
+      if (h === 'Supplier_GSTIN') return '33AABCR1234A1Z9';
+      if (h === 'Created_By') return 'real.buyer@karthigeya.com';
+      return '';
+    });
+    mockSupSheet.appendRow(realLookalikeSup);
+
+    var mockPoHeaderRow = mockOrdSheet.getRange(1, 1, 1, mockOrdSheet.getLastColumn()).getValues()[0];
+    var realLookalikePo = mockPoHeaderRow.map(function(h) {
+      if (h === 'PO_ID') return 'PO-REAL-LOOKALIKE-1';
+      if (h === 'PO_Number') return 'KTPL/PUR/999/26-27';
+      if (h === 'PO_Date') return '2026-12-09';
+      if (h === 'Supplier_ID') return 'SUP-REAL-LOOKALIKE-1';
+      if (h === 'Supplier_Name') return 'Security Test Precision Vendors';
+      if (h === 'Supplier_GSTIN') return '33AABCR1234A1Z9';
+      if (h === 'Ship_To') return 'Main Plant Stores';
+      if (h === 'Prepared_By') return 'real.buyer@karthigeya.com';
+      if (h === 'Created_By') return 'real.buyer@karthigeya.com';
+      return '';
+    });
+    mockOrdSheet.appendRow(realLookalikePo);
+
+    var cleanDryRes = null;
+    var cleanDelRes = null;
+    try {
+      props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, 'true');
+      props.setProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS, 'true');
+      cleanDryRes = inspectOrCleanQrHardeningTestStagingRows({ applyDelete: false, _mockWorkbookForUnitTest: mockWb });
+      cleanDelRes = inspectOrCleanQrHardeningTestStagingRows({ applyDelete: true, skipPropPrune: true, _mockWorkbookForUnitTest: mockWb });
+    } finally {
+      if (origSafeProp !== null && origSafeProp !== undefined) props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, origSafeProp);
+      else props.deleteProperty(PROP_KEYS.STAGING_SAFE_MODE);
+      if (origDisMailProp !== null && origDisMailProp !== undefined) props.setProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS, origDisMailProp);
+      else props.deleteProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS);
+    }
+
+    var remainingSupIds = mockSupSheet.getRange(2, 1, Math.max(1, mockSupSheet.getLastRow() - 1), 1).getValues().map(function(r) { return r[0]; });
+    var remainingPoIds = mockOrdSheet.getRange(2, 1, Math.max(1, mockOrdSheet.getLastRow() - 1), 1).getValues().map(function(r) { return r[0]; });
+    var isolationAndCleanupOk = Boolean(
+      ordersStorePropStr.length > 0 &&
+      ordersStorePropStr.length <= 8500 &&
+      overflowLogs.length === 0 &&
+      cleanDryRes && cleanDryRes.ok && cleanDryRes.data.dryRun === true &&
+      cleanDryRes.data.backup.matchedOrdersCount === 2 &&
+      cleanDryRes.data.backup.matchedSuppliersCount === 1 &&
+      cleanDelRes && cleanDelRes.ok && cleanDelRes.data.deleted.orders === 2 &&
+      cleanDelRes.data.deleted.suppliers === 1 &&
+      remainingSupIds.length === 1 && remainingSupIds[0] === 'SUP-REAL-LOOKALIKE-1' &&
+      remainingPoIds.length === 1 && remainingPoIds[0] === 'PO-REAL-LOOKALIKE-1'
+    );
+    record('6. Isolated in-memory workbook prevents live sheet writes & 8500-byte overflow warnings, and provenance cleanup preserves same-name non-test rows',
+      isolationAndCleanupOk,
+      'ordersStoreBytes=' + ordersStorePropStr.length +
+      ', overflowWarnings=' + overflowLogs.length +
+      ', deletedOrders=' + (cleanDelRes && cleanDelRes.data && cleanDelRes.data.deleted && cleanDelRes.data.deleted.orders) +
+      ', preservedLookalike=' + (remainingPoIds.length === 1 && remainingPoIds[0] === 'PO-REAL-LOOKALIKE-1'));
+
+    // 7. Explicit manual Staging PO cleanup helper enforces Staging guard & explicit IDs, backs up matched rows,
+    // defaults to dry run, and updates both Sheets and Script Property mirrors without touching non-matching records
+    resetIsolatedPoBatch_();
+    props.deleteProperty(PROP_KEYS.SUPPLIER_PROFILES_STORE);
+    var supManSh = mockWb.getSheetByName(PO_SHEET_NAMES.SUPPLIER_PROFILES);
+    if (supManSh) supManSh.clearContents();
+
+    var manualWbHeadersSup = mockSupHeaderRow;
+    var manualWbHeadersPo = mockPoHeaderRow;
+    var mockLineSheet = mockWb.getSheetByName(PO_SHEET_NAMES.ORDER_LINES) || mockWb.insertSheet(PO_SHEET_NAMES.ORDER_LINES);
+    var mockLineHdrs = PURCHASE_ORDER_LINE_HEADERS;
+
+    if (supManSh) {
+      supManSh.appendRow(manualWbHeadersSup);
+      supManSh.appendRow(manualWbHeadersSup.map(function(h) {
+        if (h === 'Supplier_ID') return 'SUP-MAN-KEEP-1';
+        if (h === 'Supplier_Name') return 'Manual Test Vendor';
+        return '';
+      }));
+      supManSh.appendRow(manualWbHeadersSup.map(function(h) {
+        if (h === 'Supplier_ID') return 'SUP-MAN-TEST-1';
+        if (h === 'Supplier_Name') return 'Manual Test Vendor';
+        return '';
+      }));
+    }
+    mockOrdSheet.appendRow(manualWbHeadersPo);
+    mockOrdSheet.appendRow(manualWbHeadersPo.map(function(h) {
+      if (h === 'PO_ID') return 'PO-MAN-KEEP-1';
+      if (h === 'PO_Number') return 'KTPL/PUR/500/26-27';
+      if (h === 'Supplier_ID') return 'SUP-MAN-KEEP-1';
+      return '';
+    }));
+    mockOrdSheet.appendRow(manualWbHeadersPo.map(function(h) {
+      if (h === 'PO_ID') return 'PO-MAN-TEST-1';
+      if (h === 'PO_Number') return 'KTPL/PUR/501/26-27';
+      if (h === 'Supplier_ID') return 'SUP-MAN-TEST-1';
+      if (h === 'Verification_Token') return 'SENSITIVE_TOKEN_SHOULD_REDACT';
+      return '';
+    }));
+    mockLineSheet.appendRow(mockLineHdrs);
+    mockLineSheet.appendRow(mockLineHdrs.map(function(h) {
+      if (h === 'PO_Line_ID') return 'POL-MAN-KEEP-1';
+      if (h === 'PO_ID') return 'PO-MAN-KEEP-1';
+      if (h === 'Description') return 'Keep Production Item';
+      return '';
+    }));
+    mockLineSheet.appendRow(mockLineHdrs.map(function(h) {
+      if (h === 'PO_Line_ID') return 'POL-MAN-TEST-1';
+      if (h === 'PO_ID') return 'PO-MAN-TEST-1';
+      if (h === 'Description') return 'Synthetic QR Item';
+      return '';
+    }));
+
+    props.setProperty(PROP_KEYS.SUPPLIER_PROFILES_STORE, JSON.stringify([
+      { supplierId: 'SUP-MAN-KEEP-1', supplierName: 'Manual Test Vendor' },
+      { supplierId: 'SUP-MAN-TEST-1', supplierName: 'Manual Test Vendor' }
+    ]));
+    props.setProperty(PROP_KEYS.PURCHASE_ORDERS_STORE, JSON.stringify([
+      { poId: 'PO-MAN-KEEP-1', poNumber: 'KTPL/PUR/500/26-27', supplierId: 'SUP-MAN-KEEP-1' },
+      { poId: 'PO-MAN-TEST-1', poNumber: 'KTPL/PUR/501/26-27', supplierId: 'SUP-MAN-TEST-1', verificationToken: 'SENSITIVE_TOKEN_SHOULD_REDACT' }
+    ]));
+    props.setProperty(PROP_KEYS.PURCHASE_ORDER_LINES_STORE, JSON.stringify([
+      { poLineId: 'POL-MAN-KEEP-1', poId: 'PO-MAN-KEEP-1', description: 'Keep Production Item' },
+      { poLineId: 'POL-MAN-TEST-1', poId: 'PO-MAN-TEST-1', description: 'Synthetic QR Item' }
+    ]));
+
+    var manGuardBlocked = null;
+    var manNoIdsErr = null;
+    var manWildcardErr = null;
+    var manWrapperDefault = null;
+    var manWrapperMatched = null;
+    var manDryRun = null;
+    var manDeleteRun = null;
+    var manPostDryRun = null;
+    try {
+      props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, 'false');
+      manGuardBlocked = cleanExplicitStagingManualTestPo({ poIds: ['PO-MAN-TEST-1'], _mockWorkbookForUnitTest: mockWb });
+
+      props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, 'true');
+      props.setProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS, 'true');
+      manNoIdsErr = cleanExplicitStagingManualTestPo({ _mockWorkbookForUnitTest: mockWb });
+      manWildcardErr = cleanExplicitStagingManualTestPo({ poIds: ['PO-*'], _mockWorkbookForUnitTest: mockWb });
+      manWrapperDefault = runManualPoCleanupDryRun({ _mockWorkbookForUnitTest: mockWb });
+      manWrapperMatched = runManualPoCleanupDryRun({
+        poIds: ['PO-MAN-TEST-1'],
+        poLineIds: ['POL-MAN-TEST-1'],
+        supplierIds: ['SUP-MAN-TEST-1'],
+        _mockWorkbookForUnitTest: mockWb
+      });
+      manDryRun = cleanExplicitStagingManualTestPo({
+        poIds: ['PO-MAN-TEST-1'],
+        poLineIds: ['POL-MAN-TEST-1'],
+        supplierIds: ['SUP-MAN-TEST-1'],
+        _mockWorkbookForUnitTest: mockWb
+      });
+      manDeleteRun = cleanExplicitStagingManualTestPo({
+        poIds: ['PO-MAN-TEST-1'],
+        poLineIds: ['POL-MAN-TEST-1'],
+        supplierIds: ['SUP-MAN-TEST-1'],
+        applyDelete: true,
+        _mockWorkbookForUnitTest: mockWb
+      });
+      manPostDryRun = cleanExplicitStagingManualTestPo({
+        poIds: ['PO-MAN-TEST-1'],
+        poLineIds: ['POL-MAN-TEST-1'],
+        supplierIds: ['SUP-MAN-TEST-1'],
+        _mockWorkbookForUnitTest: mockWb
+      });
+    } finally {
+      if (origSafeProp !== null && origSafeProp !== undefined) props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, origSafeProp);
+      else props.deleteProperty(PROP_KEYS.STAGING_SAFE_MODE);
+      if (origDisMailProp !== null && origDisMailProp !== undefined) props.setProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS, origDisMailProp);
+      else props.deleteProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS);
+    }
+
+    var afterSupProp = getPurchaseJsonArrayProp_(PROP_KEYS.SUPPLIER_PROFILES_STORE);
+    var afterOrdProp = getPurchaseJsonArrayProp_(PROP_KEYS.PURCHASE_ORDERS_STORE);
+    var afterLineProp = getPurchaseJsonArrayProp_(PROP_KEYS.PURCHASE_ORDER_LINES_STORE);
+    var afterOrdSheetIds = mockOrdSheet.getRange(2, 1, Math.max(1, mockOrdSheet.getLastRow() - 1), 1).getValues().map(function(r) { return r[0]; });
+    var afterLineSheetIds = mockLineSheet.getRange(2, 1, Math.max(1, mockLineSheet.getLastRow() - 1), 1).getValues().map(function(r) { return r[0]; });
+    var afterSupSheetIds = supManSh.getRange(2, 1, Math.max(1, supManSh.getLastRow() - 1), 1).getValues().map(function(r) { return r[0]; });
+    var dryStr = JSON.stringify(manDryRun || {});
+
+    var manualCleanOk = Boolean(
+      manGuardBlocked && !manGuardBlocked.ok && manGuardBlocked.error.code === 'STAGING_GUARD_REQUIRED' &&
+      manNoIdsErr && !manNoIdsErr.ok && manNoIdsErr.error.code === 'NO_EXPLICIT_IDS_SUPPLIED' &&
+      manWildcardErr && !manWildcardErr.ok && manWildcardErr.error.code === 'INVALID_EXPLICIT_ID' &&
+      manDryRun && manDryRun.ok && manDryRun.data.dryRun === true &&
+      manWrapperDefault && manWrapperDefault.ok && manWrapperDefault.data.dryRun === true &&
+      manWrapperDefault.data.backup.matchedCounts.sheetOrders === 0 &&
+      manWrapperMatched && manWrapperMatched.ok && manWrapperMatched.data.dryRun === true &&
+      manWrapperMatched.data.backup.matchedCounts.sheetOrders === 1 &&
+      manDryRun.data.backup.matchedCounts.sheetOrders === 1 &&
+      manDryRun.data.backup.matchedCounts.sheetLines === 1 &&
+      manDryRun.data.backup.matchedCounts.sheetSuppliers === 1 &&
+      manDryRun.data.backup.matchedCounts.propOrders === 1 &&
+      dryStr.indexOf('SENSITIVE_TOKEN_SHOULD_REDACT') === -1 &&
+      manDeleteRun && manDeleteRun.ok && manDeleteRun.data.dryRun === false &&
+      manDeleteRun.data.deletedSheets.orders === 1 &&
+      manDeleteRun.data.deletedSheets.lines === 1 &&
+      manDeleteRun.data.deletedSheets.suppliers === 1 &&
+      manDeleteRun.data.updatedProperties.orders === true &&
+      manDeleteRun.data.updatedProperties.lines === true &&
+      manDeleteRun.data.updatedProperties.suppliers === true &&
+      afterOrdSheetIds.length === 1 && afterOrdSheetIds[0] === 'PO-MAN-KEEP-1' &&
+      afterLineSheetIds.length === 1 && afterLineSheetIds[0] === 'POL-MAN-KEEP-1' &&
+      afterSupSheetIds.length === 1 && afterSupSheetIds[0] === 'SUP-MAN-KEEP-1' &&
+      afterOrdProp.length === 1 && afterOrdProp[0].poId === 'PO-MAN-KEEP-1' &&
+      afterLineProp.length === 1 && afterLineProp[0].poLineId === 'POL-MAN-KEEP-1' &&
+      afterSupProp.length === 1 && afterSupProp[0].supplierId === 'SUP-MAN-KEEP-1' &&
+      manPostDryRun && manPostDryRun.ok &&
+      manPostDryRun.data.backup.matchedCounts.sheetOrders === 0 &&
+      manPostDryRun.data.backup.matchedCounts.propOrders === 0
+    );
+    record('7. Explicit manual Staging PO cleanup defaults to dry run, enforces Staging guard & exact IDs, backs up rows, and updates Sheets + Property mirrors safely',
+      manualCleanOk,
+      'dryOrd=' + (manDryRun && manDryRun.data && manDryRun.data.backup.matchedCounts.sheetOrders) +
+      ', delOrd=' + (manDeleteRun && manDeleteRun.data && manDeleteRun.data.deletedSheets.orders) +
+      ', keepSheetPo=' + (afterOrdSheetIds.length === 1 ? afterOrdSheetIds[0] : 'ERR') +
+      ', postDryOrd=' + (manPostDryRun && manPostDryRun.data && manPostDryRun.data.backup.matchedCounts.sheetOrders));
+  } finally {
+    if (origLoggerLog && typeof Logger !== 'undefined' && Logger) Logger.log = origLoggerLog;
+    rootGlobal.openMouldWorkbook = origOpenMouldWorkbook;
+    rootGlobal.openWorkbook = origOpenWorkbook;
+    rootGlobal.bumpPortalSyncToken_ = origBumpSyncToken;
+    rootGlobal.CacheService = origCacheService;
+    rootGlobal.LockService = origLockService;
+    rootGlobal.Utilities = origUtilities;
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  var durationMs = new Date().getTime() - startTime;
+  if (typeof Logger !== 'undefined' && Logger && typeof Logger.log === 'function') {
+    Logger.log('=== QR HARDENING & PASSWORD MIGRATION SUMMARY: ' + passed + '/' + total + ' passed (' + failed + ' failed) in ' + durationMs + 'ms ===');
+  }
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: durationMs,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}

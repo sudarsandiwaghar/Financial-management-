@@ -558,6 +558,9 @@ function issueServerSession_(email, roleKey, extraMeta) {
   if (extraMeta && extraMeta.passwordRotationRequired) {
     resp.passwordRotationRequired = true;
   }
+  if (extraMeta && extraMeta.hashUpgradedOnLogin) {
+    resp.hashUpgradedOnLogin = true;
+  }
   return resp;
 }
 
@@ -1951,9 +1954,53 @@ function loginWithPassword(email, password) {
   }
 
   clearAccountLoginFailures_(email);
+
+  // Transparent, non-breaking PBKDF2 work-factor upgrade on successful login
+  // when a valid PBKDF2 hash uses fewer iterations than DEFAULT_PBKDF2_ITERATIONS.
+  var upgradedOnLogin = false;
+  var rotationNeeded = Boolean(verifyRes.isLegacy || verifyRes.needsUpgrade);
+  if (verifyRes.format === 'PBKDF2_SHA256' && verifyRes.needsUpgrade &&
+      typeof hashPassword === 'function' && typeof withConfigScriptLock_ === 'function') {
+    try {
+      var upgradedHash = hashPassword(password.trim(), { iterations: DEFAULT_PBKDF2_ITERATIONS });
+      if (upgradedHash) {
+        var upRes = withConfigScriptLock_(function() {
+          var liveMap = getUserPasswordMap();
+          if (liveMap[email] !== expectedHash) {
+            return { ok: false, skipped: 'CONCURRENT_CHANGE' };
+          }
+          liveMap[email] = upgradedHash;
+          PropertiesService.getScriptProperties().setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(liveMap));
+          return { ok: true };
+        }, 'Password upgrade lock busy.');
+        if (upRes && upRes.ok) {
+          upgradedOnLogin = true;
+          rotationNeeded = false;
+          if (typeof recordSecurityEvent_ === 'function') {
+            recordSecurityEvent_({
+              category: 'AUTH',
+              eventType: 'PASSWORD_PBKDF2_UPGRADED',
+              severity: 'INFO',
+              outcome: 'SUCCESS',
+              actor: email,
+              actorKnown: true,
+              actorRole: roleKey,
+              targetEntity: 'USER_PASSWORD_MAP',
+              resourceId: email,
+              summary: 'Transparently upgraded account PBKDF2 work factor on valid login.'
+            });
+          }
+        }
+      }
+    } catch (eUpgrade) {
+      Logger.log('Auth: Non-blocking PBKDF2 transparent upgrade skipped.');
+    }
+  }
+
   return issueServerSession_(email, roleKey, {
     authMethod: 'PASSWORD_PBKDF2',
-    passwordRotationRequired: Boolean(verifyRes.isLegacy || verifyRes.needsUpgrade)
+    passwordRotationRequired: rotationNeeded,
+    hashUpgradedOnLogin: upgradedOnLogin
   });
 }
 

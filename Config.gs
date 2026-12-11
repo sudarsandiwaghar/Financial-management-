@@ -176,12 +176,12 @@ var MANUFACTURING_SMS_DEPARTMENTS = [
 // ─── 7. Password Cryptographic Hashing (Salted PBKDF2-HMAC-SHA256) ──────────
 
 var PBKDF2_HASH_PREFIX = 'pbkdf2_sha256';
-// TRANSITIONAL CONFIGURATION ONLY — NOT OWASP COMPLIANT:
-// 10,000 iterations is intentionally marked transitional and sits 60x below OWASP's
-// current 600,000-iteration PBKDF2-HMAC-SHA256 guidance because Apps Script's Java-bridge
-// overhead constrains pure-bridge iteration budgets. Do NOT treat 10,000 as final
-// production parity; benchmark in live Apps Script staging and evaluate Google Workspace SSO.
-var DEFAULT_PBKDF2_ITERATIONS = 10000;
+// TRANSITIONAL CONFIGURATION — IMPROVED WORK FACTOR (STILL BELOW OWASP 600K):
+// 100,000 pure-V8 PBKDF2-HMAC-SHA256 iterations (~539 ms hash / ~546-598 ms verify on live
+// Apps Script V8 staging) keeps interactive logins fast while 10x stronger than 10,000.
+// 600,000 iterations (~2.9-4.0 s per op) remain impractical on synchronous GAS V8 logins,
+// so Google OAuth 2.0 PKCE remains the primary target authentication path.
+var DEFAULT_PBKDF2_ITERATIONS = 100000;
 var PBKDF2_SECURITY_STATUS = 'TRANSITIONAL_BELOW_OWASP_600K';
 var MIN_PBKDF2_ITERATIONS = 2000;
 var MAX_PBKDF2_ITERATIONS = 100000;
@@ -372,10 +372,15 @@ function sha256FinalizeFromMidstatePureJs_(baseState, msgUnsigned, totalBytesLen
  * Uses pure-V8 SHA-256 with precomputed inner/outer HMAC midstates (~1000x faster than Java-bridge calls)
  * while producing bit-identical digests to Utilities.computeHmacSha256Signature.
  */
-function derivePbkdf2Sha256BytesRaw_(passwordBytes, saltBytes, iterations, dkLenBytes) {
+function derivePbkdf2Sha256BytesRaw_(passwordBytes, saltBytes, iterations, dkLenBytes, opts) {
   var iter = parseInt(iterations, 10);
   var dkLen = parseInt(dkLenBytes || 32, 10);
-  if (!isFinite(iter) || iter < 1 || iter > MAX_PBKDF2_ITERATIONS) {
+  var maxAllowedIter = (opts && opts.allowStagingBenchmarkCeiling === 600000 &&
+    String(getScriptProp(PROP_KEYS.STAGING_SAFE_MODE) || '').toLowerCase() === 'true' &&
+    String(getScriptProp(PROP_KEYS.DISABLE_EXTERNAL_EMAILS) || '').toLowerCase() === 'true')
+    ? 600000
+    : MAX_PBKDF2_ITERATIONS;
+  if (!isFinite(iter) || iter < 1 || iter > maxAllowedIter) {
     throw new Error('Invalid PBKDF2 iteration count.');
   }
   if (!isFinite(dkLen) || dkLen < 1 || dkLen > 1024) {
@@ -483,13 +488,13 @@ function derivePbkdf2Sha256BytesRaw_(passwordBytes, saltBytes, iterations, dkLen
  * Derives a 32-byte RFC 2898 PBKDF2-HMAC-SHA256 digest using Apps Script's
  * native Utilities.computeHmacSha256Signature(byte[], byte[]).
  */
-function derivePbkdf2Sha256Hex_(password, saltHex, iterations) {
+function derivePbkdf2Sha256Hex_(password, saltHex, iterations, opts) {
   var keyBytes = utf8StringToSignedBytes_(password);
   var saltBytes = hexToSignedBytes_(saltHex);
   if (saltBytes.length < 8) {
     throw new Error('Invalid password salt.');
   }
-  return bytesToHex_(derivePbkdf2Sha256BytesRaw_(keyBytes, saltBytes, iterations, 32));
+  return bytesToHex_(derivePbkdf2Sha256BytesRaw_(keyBytes, saltBytes, iterations, 32, opts));
 }
 
 /**
@@ -685,6 +690,152 @@ function reportStagingPasswordFormatAndPbkdf2Summary() {
   };
   Logger.log('=== STAGING PASSWORD & PBKDF2 REPORT === ' + JSON.stringify(report));
   return report;
+}
+
+function summarizeTimingSamples_(samples) {
+  var sorted = (samples || []).slice().sort(function(a, b) { return a - b; });
+  var n = sorted.length;
+  if (!n) {
+    return { count: 0, minMs: 0, medianMs: 0, worstMs: 0, meanMs: 0 };
+  }
+  var sum = 0;
+  for (var i = 0; i < n; i++) sum += sorted[i];
+  var mid = Math.floor(n / 2);
+  var median = (n % 2 === 1) ? sorted[mid] : Math.round(((sorted[mid - 1] + sorted[mid]) / 2) * 100) / 100;
+  return {
+    count: n,
+    minMs: sorted[0],
+    medianMs: median,
+    worstMs: sorted[n - 1],
+    meanMs: Math.round((sum / n) * 100) / 100
+  };
+}
+
+/**
+ * Staging-only PBKDF2-HMAC-SHA256 latency benchmark across candidate iteration counts
+ * between 10,000 and 600,000 using synthetic in-memory credentials only.
+ * Never logs or returns passwords, salts, or derived hashes, and never mutates accounts.
+ */
+function runStagingPbkdf2IterationBenchmark(options) {
+  options = options || {};
+  var stagingSafe = String(getScriptProp(PROP_KEYS.STAGING_SAFE_MODE) || '').toLowerCase() === 'true';
+  var emailsDisabled = String(getScriptProp(PROP_KEYS.DISABLE_EXTERNAL_EMAILS) || '').toLowerCase() === 'true';
+  if (!stagingSafe || !emailsDisabled) {
+    return {
+      ok: false,
+      error: {
+        code: 'STAGING_GUARD_REQUIRED',
+        message: 'runStagingPbkdf2IterationBenchmark requires STAGING_SAFE_MODE=true and DISABLE_EXTERNAL_EMAILS=true.'
+      }
+    };
+  }
+
+  var rawList = Array.isArray(options.iterationsList) && options.iterationsList.length
+    ? options.iterationsList
+    : [10000, 50000, 100000, 200000, 300000, 600000];
+  var candidates = [];
+  rawList.forEach(function(val) {
+    var n = parseInt(val, 10);
+    if (isFinite(n) && n >= MIN_PBKDF2_ITERATIONS && n <= 600000 && candidates.indexOf(n) === -1) {
+      candidates.push(n);
+    }
+  });
+  if (!candidates.length) candidates = [DEFAULT_PBKDF2_ITERATIONS];
+
+  var samples = parseInt(options.samples, 10);
+  if (!isFinite(samples) || samples < 3) samples = 5;
+  if (samples > 15) samples = 15;
+
+  var interactiveBudgetMs = parseInt(options.interactiveBudgetMs, 10);
+  if (!isFinite(interactiveBudgetMs) || interactiveBudgetMs < 200) interactiveBudgetMs = 1500;
+  var upgradeBudgetMs = parseInt(options.upgradeBudgetMs, 10);
+  if (!isFinite(upgradeBudgetMs) || upgradeBudgetMs < 500) upgradeBudgetMs = 2500;
+
+  // One warmup run so JIT compilation does not distort the lowest iteration sample
+  derivePbkdf2Sha256Hex_('SynthWarmup!0', generatePasswordSaltHex_(), MIN_PBKDF2_ITERATIONS);
+
+  var benchOpts = { allowStagingBenchmarkCeiling: 600000 };
+  var startedAt = Date.now();
+  var benchmarks = [];
+
+  for (var ci = 0; ci < candidates.length; ci++) {
+    var iter = candidates[ci];
+    var hashTimes = [];
+    var verifyValidTimes = [];
+    var verifyInvalidTimes = [];
+    var validOk = 0;
+    var invalidRejected = 0;
+
+    for (var s = 0; s < samples; s++) {
+      var synthSalt = generatePasswordSaltHex_();
+      var synthPass = 'SynthBench#' + iter + '#' + s + '#' + synthSalt.slice(0, 8);
+      var synthWrong = 'WrongSynth#' + iter + '#' + s + '#' + generatePasswordSaltHex_().slice(0, 8);
+
+      var tHash0 = Date.now();
+      var expectedHex = derivePbkdf2Sha256Hex_(synthPass, synthSalt, iter, benchOpts);
+      var hashMs = Date.now() - tHash0;
+      hashTimes.push(hashMs);
+
+      var tVal0 = Date.now();
+      var checkHex = derivePbkdf2Sha256Hex_(synthPass, synthSalt, iter, benchOpts);
+      var validMatch = constantTimeEquals_(checkHex, expectedHex);
+      var verifyValidMs = Date.now() - tVal0;
+      verifyValidTimes.push(verifyValidMs);
+      if (validMatch && expectedHex && expectedHex.length === 64) validOk++;
+
+      var tInv0 = Date.now();
+      var badHex = derivePbkdf2Sha256Hex_(synthWrong, synthSalt, iter, benchOpts);
+      var badMatch = constantTimeEquals_(badHex, expectedHex);
+      var verifyInvalidMs = Date.now() - tInv0;
+      verifyInvalidTimes.push(verifyInvalidMs);
+      if (!badMatch && badHex && badHex.length === 64) invalidRejected++;
+    }
+
+    var hashStats = summarizeTimingSamples_(hashTimes);
+    var verifyValidStats = summarizeTimingSamples_(verifyValidTimes);
+    var verifyInvalidStats = summarizeTimingSamples_(verifyInvalidTimes);
+    var worstVerifyMs = Math.max(verifyValidStats.worstMs, verifyInvalidStats.worstMs);
+    var practicalInteractive = worstVerifyMs <= interactiveBudgetMs;
+    var practicalUpgrade = (verifyValidStats.medianMs + hashStats.medianMs) <= upgradeBudgetMs;
+
+    benchmarks.push({
+      iterations: iter,
+      withinConfiguredMaxBounds: (iter >= MIN_PBKDF2_ITERATIONS && iter <= MAX_PBKDF2_ITERATIONS),
+      sampleCount: samples,
+      allValidVerified: (validOk === samples),
+      allInvalidRejected: (invalidRejected === samples),
+      hash: hashStats,
+      verifyValid: verifyValidStats,
+      verifyInvalid: verifyInvalidStats,
+      practicalForInteractiveLogin: practicalInteractive,
+      practicalWithTransparentUpgrade: practicalUpgrade
+    });
+  }
+
+  var practicalCandidates = benchmarks
+    .filter(function(b) { return b.practicalForInteractiveLogin; })
+    .map(function(b) { return b.iterations; });
+  var maxPracticalIterations = practicalCandidates.length
+    ? practicalCandidates[practicalCandidates.length - 1]
+    : null;
+
+  var summary = {
+    ok: true,
+    configuredDefaultIterations: DEFAULT_PBKDF2_ITERATIONS,
+    configuredMaxVerifyIterations: MAX_PBKDF2_ITERATIONS,
+    owaspBaselineIterations: 600000,
+    interactiveBudgetMs: interactiveBudgetMs,
+    upgradeBudgetMs: upgradeBudgetMs,
+    maxPracticalIterationsInThisRuntime: maxPracticalIterations,
+    sampleCountPerIteration: samples,
+    syntheticCredentialsOnly: true,
+    accountsMigratedOrModified: 0,
+    totalBenchmarkMs: Date.now() - startedAt,
+    benchmarks: benchmarks
+  };
+
+  Logger.log('=== STAGING PBKDF2 ITERATION BENCHMARK (NO SECRETS) === ' + JSON.stringify(summary));
+  return summary;
 }
 
 function getAllowedGoogleHostedDomains() {
