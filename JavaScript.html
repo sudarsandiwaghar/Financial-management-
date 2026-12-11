@@ -19642,6 +19642,9 @@ var PurchaseOrdersState = {
   bomSelectedKeys: {},
   addingUomLineIdx: -1,
   customUoms: [],
+  quickCreateMode: '',
+  quickCreateLineIdx: 0,
+  quickCreateReturnFocusId: '',
   modalOpen: false,
   openModalOnLoad: false,
   submitting: false,
@@ -20176,16 +20179,33 @@ function onPoDraftFieldChanged(field, val, skipRefresh) {
   }
 }
 
+function extractPanFromGstinClient_(gstin) {
+  var clean = String(gstin || '').trim().toUpperCase().replace(/[^0-9A-Z]/g, '');
+  if (!clean) return { pan: '', exact: false };
+  if (/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(clean)) {
+    return { pan: clean.slice(2, 12), exact: true };
+  }
+  var m = clean.match(/^[0-9]{2}([A-Z]{5}[0-9]{4}[A-Z]{1})/);
+  if (m && m[1]) {
+    return { pan: m[1], exact: false };
+  }
+  return { pan: '', exact: false };
+}
+
 function getPoGstinFormatBadgeHtml_(gstin) {
   var clean = String(gstin || '').trim().toUpperCase();
   if (!clean) {
     return '<span class="bom-status-pill bom-pill-uncosted" style="font-size:10.5px;">GSTIN Needs Review / Not Provided</span>';
   }
+  var panInfo = extractPanFromGstinClient_(clean);
+  var panBadge = panInfo.pan
+    ? (' <span class="bom-status-pill bom-pill-neutral" style="font-size:10.5px;">PAN: <code>' + escapeHtml(panInfo.pan) + '</code></span>')
+    : '';
   var ok = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(clean);
   if (!ok) {
-    return '<span class="bom-status-pill bom-pill-review" style="font-size:10.5px;">Invalid 15-Char GSTIN Format</span>';
+    return '<span class="bom-status-pill bom-pill-review" style="font-size:10.5px;">Invalid 15-Char GSTIN Format</span>' + panBadge;
   }
-  return '<span class="bom-status-pill bom-pill-verified" style="font-size:10.5px;">Valid Format</span> <span style="font-size:10.5px;color:var(--slate);">Format check only (not verified with govt GST portal)</span>';
+  return '<span class="bom-status-pill bom-pill-verified" style="font-size:10.5px;">Valid Format</span>' + panBadge + ' <span style="font-size:10.5px;color:var(--slate);">Format check only</span>';
 }
 
 function updatePoGstinBadgeOnly_() {
@@ -22115,7 +22135,8 @@ function openSupplierProfileModal(supplierNameOpt) {
   h += '    <div><label style="font-size:11.5px;font-weight:700;">Supplier Name *</label><input id="spf-name" class="form-control" required value="' + escapeHtml(existing ? existing.supplierName : (supplierNameOpt || '')) + '"></div>';
   h += '    <div><label style="font-size:11.5px;font-weight:700;">Legal Name</label><input id="spf-legal" class="form-control" value="' + escapeHtml(existing ? (existing.legalName || existing.supplierName) : '') + '"></div>';
   h += '    <div style="grid-column:1 / -1;"><label style="font-size:11.5px;font-weight:700;">Registered Address *</label><textarea id="spf-addr" rows="2" class="form-control">' + escapeHtml(existing ? (existing.registeredAddress || '') : '') + '</textarea></div>';
-  h += '    <div><label style="font-size:11.5px;font-weight:700;">Supplier GSTIN (15-char)</label><input id="spf-gstin" class="form-control" style="text-transform:uppercase;" value="' + escapeHtml(existing ? (existing.supplierGstin || existing.gstNumber || '') : '') + '"></div>';
+  h += '    <div><label style="font-size:11.5px;font-weight:700;">Supplier GSTIN (15-char)</label><input id="spf-gstin" class="form-control" style="text-transform:uppercase;" value="' + escapeHtml(existing ? (existing.supplierGstin || existing.gstNumber || '') : '') + '" ' + ktplDataEventAttrs('input', 'spf-gstin-pan') + '></div>';
+  h += '    <div><label style="font-size:11.5px;font-weight:700;">PAN (Auto-extracted from GSTIN)</label><input id="spf-pan" class="form-control" readonly style="background:var(--surface-muted);" value="' + escapeHtml(extractPanFromGstinClient_(existing ? (existing.supplierGstin || existing.gstNumber || '') : '').pan) + '" placeholder="Auto-extracted from 15-char GSTIN"></div>';
   h += '    <div><label style="font-size:11.5px;font-weight:700;">Agreed Credit Days *</label><input id="spf-credit" type="number" min="0" max="3650" class="form-control" value="' + escapeHtml(String(existing ? (existing.creditDays || 0) : 60)) + '"></div>';
   h += '    <div><label style="font-size:11.5px;font-weight:700;">Contact Person</label><input id="spf-cperson" class="form-control" value="' + escapeHtml(existing ? (existing.contactPerson || '') : '') + '"></div>';
   h += '    <div><label style="font-size:11.5px;font-weight:700;">Contact Phone</label><input id="spf-cphone" class="form-control" value="' + escapeHtml(existing ? (existing.contactPhone || '') : '') + '"></div>';
@@ -22292,7 +22313,7 @@ function renderPoUomCellHtml_(idx, rawUom) {
   var selected = resolvePoUomOptionValue_(rawUom, opts);
   var hasSelected = opts.some(function(u) { return u.toLowerCase() === selected.toLowerCase(); });
   if (selected && !hasSelected) opts.push(selected);
-  var html = '<select class="form-control po-uom-select" aria-label="Unit of measurement" ' + ktplDataEventAttrs('change', 'po-line-uom-select', idx) + '>';
+  var html = '<select id="po-line-uom-' + idx + '" class="form-control po-uom-select" aria-label="Unit of measurement" ' + ktplDataEventAttrs('change', 'po-line-uom-select', idx) + '>';
   opts.forEach(function(u) {
     html += '<option value="' + escapeHtml(u) + '"' + (u.toLowerCase() === selected.toLowerCase() ? ' selected' : '') + '>' + escapeHtml(u) + '</option>';
   });
@@ -22430,14 +22451,15 @@ function getPoBomSupplierPreviewHtml_(d) {
   d = d || {};
   if (d.supplierId) {
     var cdText = (d.creditDays !== '' && d.creditDays !== null && d.creditDays !== undefined) ? (String(d.creditDays) + ' day(s)') : 'Not set';
+    var panInfo = extractPanFromGstinClient_(d.supplierGstin || '');
     return '<div style="font-weight:700;color:var(--navy);">' + escapeHtml(d.supplierName || '') + ' <span class="bom-status-pill bom-pill-verified" style="font-size:9.5px;">Master</span></div>' +
-      '<div>GSTIN: <code>' + escapeHtml(d.supplierGstin || '—') + '</code> · Credit: ' + escapeHtml(cdText) + '</div>' +
+      '<div>GSTIN: <code>' + escapeHtml(d.supplierGstin || '—') + '</code>' + (panInfo.pan ? (' · PAN: <code>' + escapeHtml(panInfo.pan) + '</code>') : '') + ' · Credit: ' + escapeHtml(cdText) + '</div>' +
       (d.supplierAddress ? ('<div style="margin-top:2px;color:var(--slate);">' + escapeHtml(d.supplierAddress) + '</div>') : '');
   }
   if (String(d.supplierName || '').trim()) {
-    return '<div style="color:#92400e;font-weight:600;">Custom / unmatched text: "' + escapeHtml(d.supplierName) + '"</div><div>Select a registered supplier from the dropdown list or add via Supplier Master below.</div>';
+    return '<div style="color:#92400e;font-weight:600;">Custom / unmatched text: "' + escapeHtml(d.supplierName) + '"</div><div>Select from the dropdown or click <strong>+ Quick Supplier (Alt+S)</strong> to save without losing this PO.</div>';
   }
-  return '<span>No supplier assigned yet. Search &amp; pick a registered supplier above to assign to this PO.</span>';
+  return '<span>No supplier assigned yet. Search above or click <strong>+ Quick Supplier</strong>.</span>';
 }
 
 function updatePoBomSupplierPreviewOnly_() {
@@ -22642,10 +22664,10 @@ function renderPoBomWorkspacePanelHtml_(d, bomList, filteredBomCatalog, sups) {
 
   // Right: Supplier Assignment & Batch Actions Panel
   out += '  <div class="po-bom-assign-card">';
-  out += '    <div style="font-size:12px;font-weight:750;color:var(--navy);">Assign Supplier &amp; Add Items</div>';
+  out += '    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><span style="font-size:12px;font-weight:750;color:var(--navy);">Assign Supplier &amp; Add Items</span><button type="button" class="button button-secondary button-sm" style="padding:2px 8px;font-size:10.5px;" ' + ktplDataActionAttrs('po-quick-open', 'SUPPLIER') + '>+ Quick Supplier</button></div>';
   out += '    <div>';
   out += '      <label for="po-bom-sup-assign" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:4px;">Supplier for Selected Items *</label>';
-  out += '      <input id="po-bom-sup-assign" list="po-sup-datalist" class="form-control" style="font-size:12px;" value="' + escapeHtml(d.supplierName || '') + '" placeholder="Search supplier name or GSTIN…" ' + ktplDataEventAttrs('input', 'po-bom-assign-supplier') + ' ' + ktplDataEventAttrs('change', 'po-bom-assign-supplier') + '>';
+  out += '      <input id="po-bom-sup-assign" list="po-sup-datalist" class="form-control" style="font-size:12px;" value="' + escapeHtml(d.supplierName || '') + '" placeholder="Search supplier, or press F2 to Quick-Add…" ' + ktplDataEventAttrs('input', 'po-bom-assign-supplier') + ' ' + ktplDataEventAttrs('change', 'po-bom-assign-supplier') + ' ' + ktplDataEventAttrs('keydown', 'po-quick-f2', 'SUPPLIER') + '>';
   out += '    </div>';
   out += '    <div id="po-bom-sup-preview-slot" class="po-bom-sup-preview">' + getPoBomSupplierPreviewHtml_(d) + '</div>';
   out += '    <div id="po-bom-assign-summary" style="font-size:11.5px;font-weight:600;color:var(--navy);">' + (selCount === 0 ? 'Check one or more BOM items in the table on the left.' : (selCount + ' BOM item(s) selected and ready to add.')) + '</div>';
@@ -22657,6 +22679,362 @@ function renderPoBomWorkspacePanelHtml_(d, bomList, filteredBomCatalog, sups) {
   out += '  </div>';
   out += '</div>';
   return out;
+}
+
+function collectPoMouldOptionsHtml_() {
+  var cats = (PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs) || {};
+  var seen = {};
+  var out = [];
+  var addOpt = function(mNo, lbl) {
+    var clean = String(mNo || '').trim();
+    if (!clean) return;
+    var low = clean.toLowerCase();
+    if (seen[low]) return;
+    seen[low] = true;
+    out.push('<option value="' + escapeHtml(clean) + '">' + escapeHtml(lbl || ('Mold ' + clean)) + '</option>');
+  };
+  (cats.salesMolds || []).forEach(function(sm) {
+    if (sm) addOpt(sm.mouldNo, 'Mold ' + sm.mouldNo + (sm.projectName ? (' — ' + sm.projectName) : '') + (sm.customerName ? (' · ' + sm.customerName) : ''));
+  });
+  (cats.moulds || []).forEach(function(m) {
+    if (m) addOpt(m.mouldNo, 'Mold ' + m.mouldNo + (m.mouldName ? (' — ' + m.mouldName) : '') + (m.customer ? (' · ' + m.customer) : ''));
+  });
+  (cats.bomItems || []).forEach(function(b) {
+    if (b) addOpt(b.mouldNo || b.jobNumber, 'BOM Mold ' + (b.mouldNo || b.jobNumber));
+  });
+  return out.join('');
+}
+
+function collectPoDescriptionOptionsHtml_() {
+  var cats = (PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs) || {};
+  var seen = {};
+  var out = [];
+  var addOpt = function(desc, uom, mat) {
+    var clean = String(desc || '').trim();
+    if (!clean) return;
+    var low = clean.toLowerCase();
+    if (seen[low]) return;
+    seen[low] = true;
+    var labelParts = [clean];
+    if (uom) labelParts.push(uom);
+    if (mat) labelParts.push(mat);
+    out.push('<option value="' + escapeHtml(clean) + '">' + escapeHtml(labelParts.join(' · ')) + '</option>');
+  };
+  (cats.descriptions || []).forEach(function(d) {
+    if (d) addOpt(d.description, d.defaultUom || d.uom, d.material);
+  });
+  (cats.bomItems || []).forEach(function(b) {
+    if (b) addOpt(b.description, b.uom, b.material);
+  });
+  return out.join('');
+}
+
+function getPoActiveFocusLineIdx_() {
+  var active = document.activeElement;
+  if (active && active.dataset && active.dataset.arg0 !== undefined && active.id && active.id.indexOf('po-line-') === 0) {
+    return Number(active.dataset.arg0) || 0;
+  }
+  var lines = (PurchaseOrdersState.draft && PurchaseOrdersState.draft.lines) || [];
+  return lines.length > 0 ? Math.max(0, Math.min(PurchaseOrdersState.quickCreateLineIdx || 0, lines.length - 1)) : 0;
+}
+
+function closePoQuickCreatePopup_() {
+  PurchaseOrdersState.quickCreateMode = '';
+  var ov = document.getElementById('po-quick-create-overlay');
+  if (ov) {
+    ov.style.display = 'none';
+    ov.innerHTML = '';
+  }
+  var retId = PurchaseOrdersState.quickCreateReturnFocusId;
+  PurchaseOrdersState.quickCreateReturnFocusId = '';
+  if (retId) {
+    var retEl = document.getElementById(retId);
+    if (retEl && typeof retEl.focus === 'function') retEl.focus();
+  }
+}
+
+function onPoQuickSupGstinInput_() {
+  var gEl = document.getElementById('qc-sup-gstin');
+  var pEl = document.getElementById('qc-sup-pan');
+  var hEl = document.getElementById('qc-sup-pan-hint');
+  if (!gEl) return;
+  var clean = String(gEl.value || '').toUpperCase();
+  if (gEl.value !== clean) gEl.value = clean;
+  var info = extractPanFromGstinClient_(clean);
+  if (pEl) pEl.value = info.pan || '';
+  if (hEl) {
+    if (!clean) hEl.innerHTML = '<span style="color:var(--slate);">Enter 15-char GSTIN to auto-extract 10-char PAN.</span>';
+    else if (info.exact) hEl.innerHTML = '<span style="color:#166534;font-weight:600;">Valid GSTIN format · PAN extracted: <code>' + escapeHtml(info.pan) + '</code></span>';
+    else if (info.pan) hEl.innerHTML = '<span style="color:#b45309;font-weight:600;">Partial GSTIN · Tentative PAN: <code>' + escapeHtml(info.pan) + '</code></span>';
+    else hEl.innerHTML = '<span style="color:#b45309;">Enter valid 15-char GSTIN (e.g. 33AAKCK3187F1ZH) to extract PAN.</span>';
+  }
+}
+
+function openPoQuickCreatePopup_(mode, opts) {
+  if (!canUserEditPurchaseOrdersUi_()) {
+    showToast('Purchase or Finance permission is required to quick-create masters.', 'error');
+    return;
+  }
+  opts = opts || {};
+  var ov = document.getElementById('po-quick-create-overlay');
+  if (!ov) return;
+  var d = PurchaseOrdersState.draft || {};
+  var active = document.activeElement;
+  PurchaseOrdersState.quickCreateReturnFocusId = (opts.returnFocusId || (active && active.id) || '');
+  PurchaseOrdersState.quickCreateMode = mode;
+  var lineIdx = (opts.lineIdx !== undefined && opts.lineIdx !== null) ? Number(opts.lineIdx) : getPoActiveFocusLineIdx_();
+  PurchaseOrdersState.quickCreateLineIdx = lineIdx;
+  var lines = d.lines || [];
+  var targetLine = lines[lineIdx] || {};
+  var prefill = String(opts.prefill || '').trim();
+
+  var cardHtml = '<div class="po-quick-card">';
+  if (mode === 'SUPPLIER') {
+    var initName = prefill || (!d.supplierId ? String(d.supplierName || '').trim() : '');
+    var initGstin = !d.supplierId ? String(d.supplierGstin || '').trim().toUpperCase() : '';
+    var initAddr = !d.supplierId ? String(d.supplierAddress || '').trim() : '';
+    var initPan = extractPanFromGstinClient_(initGstin).pan;
+    cardHtml += '<div class="po-quick-head"><h4 style="margin:0;color:var(--navy);font-size:14.5px;">Quick-Create Supplier (In-Place)</h4><button type="button" aria-label="Close popup" ' + ktplDataActionAttrs('po-quick-close') + ' style="background:none;border:none;font-size:20px;cursor:pointer;color:var(--slate);">&times;</button></div>';
+    cardHtml += '<div id="qc-err-slot" style="display:none;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;padding:8px 10px;border-radius:6px;font-size:11.5px;margin-bottom:10px;"></div>';
+    cardHtml += '<form ' + ktplDataEventAttrs('submit', 'po-quick-submit-supplier') + '>';
+    cardHtml += '  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">';
+    cardHtml += '    <div style="grid-column:1 / -1;"><label style="font-size:11px;font-weight:700;">Supplier Name *</label><input id="qc-sup-name" class="form-control" required value="' + escapeHtml(initName) + '" placeholder="Registered vendor name"></div>';
+    cardHtml += '    <div><label style="font-size:11px;font-weight:700;">GSTIN (15-char)</label><input id="qc-sup-gstin" class="form-control" style="text-transform:uppercase;" maxlength="15" value="' + escapeHtml(initGstin) + '" placeholder="e.g. 33AAKCK3187F1ZH" ' + ktplDataEventAttrs('input', 'po-quick-gstin') + '></div>';
+    cardHtml += '    <div><label style="font-size:11px;font-weight:700;">PAN (Auto from GSTIN)</label><input id="qc-sup-pan" class="form-control" readonly style="background:var(--surface-muted);" value="' + escapeHtml(initPan) + '" placeholder="Auto-extracted"></div>';
+    cardHtml += '    <div id="qc-sup-pan-hint" style="grid-column:1 / -1;font-size:10.5px;">' + (initPan ? ('<span style="color:#166534;font-weight:600;">PAN extracted: <code>' + escapeHtml(initPan) + '</code></span>') : '<span style="color:var(--slate);">Enter 15-char GSTIN to auto-extract 10-char PAN.</span>') + '</div>';
+    cardHtml += '    <div style="grid-column:1 / -1;"><label style="font-size:11px;font-weight:700;">Registered Address *</label><textarea id="qc-sup-addr" rows="2" class="form-control" required placeholder="Full billing / registered address">' + escapeHtml(initAddr) + '</textarea></div>';
+    cardHtml += '    <div><label style="font-size:11px;font-weight:700;">Credit Days *</label><input id="qc-sup-credit" type="number" min="0" max="3650" step="1" class="form-control" required value="60"></div>';
+    cardHtml += '    <div><label style="font-size:11px;font-weight:700;">Contact Phone</label><input id="qc-sup-phone" class="form-control" placeholder="Optional phone"></div>';
+    cardHtml += '  </div>';
+    cardHtml += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">';
+    cardHtml += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-quick-close') + '>Cancel (Esc)</button>';
+    cardHtml += '    <button type="submit" id="qc-submit-btn" class="button button-primary button-sm">Save &amp; Assign to PO</button>';
+    cardHtml += '  </div></form>';
+    cardHtml += '</div>';
+    ov.innerHTML = cardHtml;
+    ov.style.display = 'flex';
+    var nEl = document.getElementById('qc-sup-name');
+    if (nEl) nEl.focus();
+    return;
+  }
+
+  if (mode === 'MOULD') {
+    var initMould = prefill || String(targetLine.mouldNo || '').trim();
+    cardHtml += '<div class="po-quick-head"><h4 style="margin:0;color:var(--navy);font-size:14.5px;">Quick-Create Mould Number (Line ' + (lineIdx + 1) + ')</h4><button type="button" aria-label="Close popup" ' + ktplDataActionAttrs('po-quick-close') + ' style="background:none;border:none;font-size:20px;cursor:pointer;color:var(--slate);">&times;</button></div>';
+    cardHtml += '<div id="qc-err-slot" style="display:none;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;padding:8px 10px;border-radius:6px;font-size:11.5px;margin-bottom:10px;"></div>';
+    cardHtml += '<form ' + ktplDataEventAttrs('submit', 'po-quick-submit-mould') + '>';
+    cardHtml += '  <div style="display:grid;grid-template-columns:1fr;gap:8px;">';
+    cardHtml += '    <div><label style="font-size:11px;font-weight:700;">Mould Number *</label><input id="qc-mould-no" class="form-control" required value="' + escapeHtml(initMould) + '" placeholder="e.g. 344 or 3285"></div>';
+    cardHtml += '    <div><label style="font-size:11px;font-weight:700;">Mould / Project Name</label><input id="qc-mould-name" class="form-control" placeholder="Optional component / mould title"></div>';
+    cardHtml += '    <div><label style="font-size:11px;font-weight:700;">Customer Name</label><input id="qc-mould-customer" class="form-control" placeholder="Optional OEM / customer"></div>';
+    cardHtml += '  </div>';
+    cardHtml += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">';
+    cardHtml += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-quick-close') + '>Cancel (Esc)</button>';
+    cardHtml += '    <button type="submit" id="qc-submit-btn" class="button button-primary button-sm">Save &amp; Fill Mould</button>';
+    cardHtml += '  </div></form>';
+    cardHtml += '</div>';
+    ov.innerHTML = cardHtml;
+    ov.style.display = 'flex';
+    var mEl = document.getElementById('qc-mould-no');
+    if (mEl) mEl.focus();
+    return;
+  }
+
+  if (mode === 'DESCRIPTION') {
+    var initDesc = prefill || String(targetLine.description || '').trim();
+    var uomOpts = getPoAvailableUoms_();
+    var curUom = resolvePoUomOptionValue_(targetLine.uom || 'Nos', uomOpts);
+    cardHtml += '<div class="po-quick-head"><h4 style="margin:0;color:var(--navy);font-size:14.5px;">Quick-Create Item Description (Line ' + (lineIdx + 1) + ')</h4><button type="button" aria-label="Close popup" ' + ktplDataActionAttrs('po-quick-close') + ' style="background:none;border:none;font-size:20px;cursor:pointer;color:var(--slate);">&times;</button></div>';
+    cardHtml += '<div id="qc-err-slot" style="display:none;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;padding:8px 10px;border-radius:6px;font-size:11.5px;margin-bottom:10px;"></div>';
+    cardHtml += '<form ' + ktplDataEventAttrs('submit', 'po-quick-submit-desc') + '>';
+    cardHtml += '  <div style="display:grid;grid-template-columns:1fr 140px;gap:8px;">';
+    cardHtml += '    <div style="grid-column:1 / -1;"><label style="font-size:11px;font-weight:700;">Item Description *</label><input id="qc-desc-text" class="form-control" required value="' + escapeHtml(initDesc) + '" placeholder="e.g. Core Pin P20 Ground"></div>';
+    cardHtml += '    <div><label style="font-size:11px;font-weight:700;">Material / Spec</label><input id="qc-desc-mat" class="form-control" placeholder="Optional (e.g. P20, H13)"></div>';
+    cardHtml += '    <div><label style="font-size:11px;font-weight:700;">Default Unit</label><select id="qc-desc-uom" class="form-control">' + uomOpts.map(function(u) { return '<option value="' + escapeHtml(u) + '"' + (u === curUom ? ' selected' : '') + '>' + escapeHtml(u) + '</option>'; }).join('') + '</select></div>';
+    cardHtml += '  </div>';
+    cardHtml += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">';
+    cardHtml += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-quick-close') + '>Cancel (Esc)</button>';
+    cardHtml += '    <button type="submit" id="qc-submit-btn" class="button button-primary button-sm">Save &amp; Fill Description</button>';
+    cardHtml += '  </div></form>';
+    cardHtml += '</div>';
+    ov.innerHTML = cardHtml;
+    ov.style.display = 'flex';
+    var dEl = document.getElementById('qc-desc-text');
+    if (dEl) dEl.focus();
+  }
+}
+
+function setPoQuickOverlayError_(msg) {
+  var errEl = document.getElementById('qc-err-slot');
+  if (errEl) {
+    errEl.textContent = msg || '';
+    errEl.style.display = msg ? 'block' : 'none';
+  }
+}
+
+function syncPoSupplierToModalDomInPlace_(supRec) {
+  if (!supRec || !PurchaseOrdersState.draft) return;
+  var d = PurchaseOrdersState.draft;
+  d.supplierId = supRec.supplierId || '';
+  d.supplierName = supRec.supplierName || '';
+  d.supplierLegalName = supRec.legalName || supRec.supplierName || '';
+  d.supplierAddress = supRec.registeredAddress || '';
+  d.supplierGstin = supRec.supplierGstin || supRec.gstNumber || '';
+  d.creditDays = (supRec.creditDays !== undefined && supRec.creditDays !== null && String(supRec.creditDays).trim() !== '') ? Number(supRec.creditDays) : 60;
+  d.paymentTerms = supRec.paymentTerms || ((d.creditDays > 0) ? (d.creditDays + ' Days from the date of Invoice received') : 'Immediate / Against Delivery');
+
+  var setVal = function(id, v) { var el = document.getElementById(id); if (el) el.value = v; };
+  setVal('po-bom-sup-assign', d.supplierName);
+  setVal('po-sup-search', d.supplierName);
+  setVal('po-f-gstin', d.supplierGstin);
+  setVal('po-f-addr', d.supplierAddress);
+  setVal('po-f-creditdays', String(d.creditDays));
+  setVal('po-f-payterms', d.paymentTerms);
+  var dl = document.getElementById('po-sup-datalist');
+  if (dl && PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs && Array.isArray(PurchaseOrdersState.data.catalogs.suppliers)) {
+    dl.innerHTML = PurchaseOrdersState.data.catalogs.suppliers.map(function(s) {
+      var lbl = s.supplierName + (s.supplierGstin ? (' · ' + s.supplierGstin) : '');
+      return '<option value="' + escapeHtml(s.supplierName) + '">' + escapeHtml(lbl + (s.activeStatus === 'INACTIVE' ? ' [INACTIVE]' : '')) + '</option>';
+    }).join('');
+  }
+  var badge = document.getElementById('po-sup-master-badge');
+  if (badge) {
+    badge.className = 'bom-status-pill bom-pill-verified';
+    badge.textContent = 'Registered Master Loaded';
+  }
+  updatePoGstinBadgeOnly_();
+  updatePoBomSupplierPreviewOnly_();
+  updatePoCreditDaysHintOnly_();
+}
+
+function submitPoQuickCreateSupplier_() {
+  var g = function(id) { var el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
+  var supplierName = g('qc-sup-name');
+  var supplierGstin = g('qc-sup-gstin').toUpperCase();
+  var registeredAddress = g('qc-sup-addr');
+  var creditStr = g('qc-sup-credit');
+  var contactPhone = g('qc-sup-phone');
+  if (!supplierName) { setPoQuickOverlayError_('Supplier Name is required.'); return; }
+  if (!registeredAddress) { setPoQuickOverlayError_('Registered Address is required.'); return; }
+  if (supplierGstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(supplierGstin)) {
+    setPoQuickOverlayError_('Enter a valid 15-character GSTIN (or leave blank if unregistered).');
+    return;
+  }
+  if (!/^\d+$/.test(creditStr) || Number(creditStr) < 0 || Number(creditStr) > 3650) {
+    setPoQuickOverlayError_('Credit Days must be a whole number between 0 and 3650.');
+    return;
+  }
+  setPoQuickOverlayError_('');
+  var btn = document.getElementById('qc-submit-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save & Assign to PO'; }
+      if (!res || !res.ok || !res.data) {
+        setPoQuickOverlayError_((res && res.error) ? res.error.message : 'Unable to save Supplier Master.');
+        return;
+      }
+      if (typeof applyInstantSupplierProfileUpsert_ === 'function') {
+        applyInstantSupplierProfileUpsert_(res.data);
+      }
+      syncPoSupplierToModalDomInPlace_(res.data);
+      closePoQuickCreatePopup_();
+      showToast('Supplier "' + res.data.supplierName + '" saved and assigned to PO.', 'success');
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save & Assign to PO'; }
+      setPoQuickOverlayError_('Save error: ' + ((err && err.message) ? err.message : 'Server error'));
+    })
+    .api_saveSupplierProfile({
+      supplierName: supplierName,
+      legalName: supplierName,
+      registeredAddress: registeredAddress,
+      supplierGstin: supplierGstin,
+      creditDays: Number(creditStr),
+      contactPhone: contactPhone,
+      activeStatus: 'ACTIVE'
+    }, AppState.sessionToken);
+}
+
+function submitPoQuickCreateMould_() {
+  var g = function(id) { var el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
+  var mouldNo = g('qc-mould-no');
+  var mouldName = g('qc-mould-name');
+  var customer = g('qc-mould-customer');
+  if (!mouldNo) { setPoQuickOverlayError_('Mould Number is required.'); return; }
+  setPoQuickOverlayError_('');
+  var lineIdx = Number(PurchaseOrdersState.quickCreateLineIdx) || 0;
+  var btn = document.getElementById('qc-submit-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save & Fill Mould'; }
+      if (!res || !res.ok || !res.data) {
+        setPoQuickOverlayError_((res && res.error) ? res.error.message : 'Unable to save Mould Number.');
+        return;
+      }
+      if (PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs && Array.isArray(res.data.moulds)) {
+        PurchaseOrdersState.data.catalogs.moulds = res.data.moulds;
+      }
+      var savedNo = (res.data.record && res.data.record.mouldNo) || mouldNo;
+      if (PurchaseOrdersState.draft && PurchaseOrdersState.draft.lines && PurchaseOrdersState.draft.lines[lineIdx]) {
+        PurchaseOrdersState.draft.lines[lineIdx].mouldNo = savedNo;
+      }
+      var lineInp = document.getElementById('po-line-mould-' + lineIdx);
+      if (lineInp) lineInp.value = savedNo;
+      var dl = document.getElementById('po-mould-datalist');
+      if (dl) dl.innerHTML = collectPoMouldOptionsHtml_();
+      closePoQuickCreatePopup_();
+      showToast('Mould "' + savedNo + '" added and filled into Line ' + (lineIdx + 1) + '.', 'success');
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save & Fill Mould'; }
+      setPoQuickOverlayError_('Save error: ' + ((err && err.message) ? err.message : 'Server error'));
+    })
+    .api_addCustomPoMould({ mouldNo: mouldNo, mouldName: mouldName, customer: customer }, AppState.sessionToken);
+}
+
+function submitPoQuickCreateDescription_() {
+  var g = function(id) { var el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
+  var description = g('qc-desc-text');
+  var material = g('qc-desc-mat');
+  var uomEl = document.getElementById('qc-desc-uom');
+  var defaultUom = uomEl ? String(uomEl.value || 'Nos').trim() : 'Nos';
+  if (!description) { setPoQuickOverlayError_('Item Description is required.'); return; }
+  setPoQuickOverlayError_('');
+  var lineIdx = Number(PurchaseOrdersState.quickCreateLineIdx) || 0;
+  var btn = document.getElementById('qc-submit-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save & Fill Description'; }
+      if (!res || !res.ok || !res.data) {
+        setPoQuickOverlayError_((res && res.error) ? res.error.message : 'Unable to save Description.');
+        return;
+      }
+      var rec = res.data.record || { description: description, defaultUom: defaultUom, material: material };
+      if (PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs) {
+        if (!Array.isArray(PurchaseOrdersState.data.catalogs.descriptions)) PurchaseOrdersState.data.catalogs.descriptions = [];
+        PurchaseOrdersState.data.catalogs.descriptions.unshift(rec);
+      }
+      if (PurchaseOrdersState.draft && PurchaseOrdersState.draft.lines && PurchaseOrdersState.draft.lines[lineIdx]) {
+        PurchaseOrdersState.draft.lines[lineIdx].description = rec.description;
+        if (rec.defaultUom) PurchaseOrdersState.draft.lines[lineIdx].uom = resolvePoUomOptionValue_(rec.defaultUom, getPoAvailableUoms_());
+      }
+      var dInp = document.getElementById('po-line-desc-' + lineIdx);
+      if (dInp) dInp.value = rec.description;
+      var uSel = document.getElementById('po-line-uom-' + lineIdx);
+      if (uSel && rec.defaultUom) uSel.value = resolvePoUomOptionValue_(rec.defaultUom, getPoAvailableUoms_());
+      var dl = document.getElementById('po-desc-datalist');
+      if (dl) dl.innerHTML = collectPoDescriptionOptionsHtml_();
+      closePoQuickCreatePopup_();
+      showToast('Description saved and filled into Line ' + (lineIdx + 1) + '.', 'success');
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save & Fill Description'; }
+      setPoQuickOverlayError_('Save error: ' + ((err && err.message) ? err.message : 'Server error'));
+    })
+    .api_addCustomPoDescription({ description: description, defaultUom: defaultUom, material: material }, AppState.sessionToken);
 }
 
 function renderPoFormModalHtml() {
@@ -22681,7 +23059,7 @@ function renderPoFormModalHtml() {
 
   var h = '<div class="po-modal-shell">';
   h += '  <div class="po-modal-head">';
-  h += '    <div><h3 style="margin:0;font-size:17px;color:var(--navy);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' + escapeHtml(modalTitle) + ' <span class="po-gsn-pill">GSN: ' + escapeHtml(d.gsn || 'Auto-assigned on first Save / Submit') + '</span></h3><div style="font-size:11.5px;color:var(--slate);">Select BOM items or an approved PR, load supplier &amp; commercial terms, review totals, then Save Draft or Submit for Finance Verification.</div></div>';
+  h += '    <div><h3 style="margin:0;font-size:17px;color:var(--navy);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' + escapeHtml(modalTitle) + ' <span class="po-gsn-pill">GSN: ' + escapeHtml(d.gsn || 'Auto-assigned on first Save / Submit') + '</span></h3><div style="font-size:11.5px;color:var(--slate);display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;"><span>Select BOM items or an approved PR, assign supplier, review totals, then Save Draft or Submit.</span><span class="po-shortcut-chip">Alt+S Quick Supplier</span><span class="po-shortcut-chip">Alt+M Quick Mould</span><span class="po-shortcut-chip">Alt+D Quick Desc</span><span class="po-shortcut-chip">F2 inside field</span></div></div>';
   h += '    <button type="button" aria-label="Close Purchase Order modal" ' + ktplDataActionAttrs('po-request-close') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   h += '  </div>';
 
@@ -22725,11 +23103,11 @@ function renderPoFormModalHtml() {
   // Section 2: Supplier & Commercial Details (Styled like Create Purchase Bill cards)
   var canEditSupUi = Boolean(((data.permissions || {}).canEditSuppliers !== undefined) ? data.permissions.canEditSuppliers : canUserEditPurchaseOrdersUi_());
   h += '    <div class="po-modal-section-card">';
-  h += '      <div class="po-modal-section-title"><span>2. Supplier &amp; Commercial Header</span>' + (canEditSupUi ? ('<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-edit-supplier') + '>Edit / Add Supplier Master</button>') : '') + '</div>';
+  h += '      <div class="po-modal-section-title"><span>2. Supplier &amp; Commercial Header</span>' + (canEditSupUi ? ('<div style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-quick-open', 'SUPPLIER') + '>+ Quick Supplier (Alt+S)</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-edit-supplier') + '>Edit / Add Supplier Master</button></div>') : '') + '</div>';
   h += '      <div class="pb-attr-grid">';
   h += '        <div class="pb-attr-box">';
-  h += '          <div class="pb-attr-title"><span>2A. Supplier (Searchable) *</span><span class="bom-status-pill ' + (d.supplierId ? 'bom-pill-verified' : 'bom-pill-neutral') + '" style="font-size:10px;">' + (d.supplierId ? 'Registered Master Loaded' : 'Select Registered Supplier') + '</span></div>';
-  h += '          <input id="po-sup-search" list="po-sup-datalist" class="form-control" value="' + escapeHtml(d.supplierName || '') + '" placeholder="Search supplier name or GSTIN…" ' + ktplDataEventAttrs('input', 'po-draft-field', 'supplierName') + '>';
+  h += '          <div class="pb-attr-title"><span>2A. Supplier (Searchable) *</span><span id="po-sup-master-badge" class="bom-status-pill ' + (d.supplierId ? 'bom-pill-verified' : 'bom-pill-neutral') + '" style="font-size:10px;">' + (d.supplierId ? 'Registered Master Loaded' : 'Select Registered Supplier') + '</span></div>';
+  h += '          <input id="po-sup-search" list="po-sup-datalist" class="form-control" value="' + escapeHtml(d.supplierName || '') + '" placeholder="Search supplier or press F2 to Quick-Add…" ' + ktplDataEventAttrs('input', 'po-draft-field', 'supplierName') + ' ' + ktplDataEventAttrs('keydown', 'po-quick-f2', 'SUPPLIER') + '>';
   h += '          <datalist id="po-sup-datalist">' + sups.map(function(s) { var lbl = s.supplierName + (s.supplierGstin ? (' · ' + s.supplierGstin) : ''); return '<option value="' + escapeHtml(s.supplierName) + '">' + escapeHtml(lbl + (s.activeStatus === 'INACTIVE' ? ' [INACTIVE]' : '')) + '</option>'; }).join('') + '</datalist>';
   h += '        </div>';
   h += '        <div class="pb-attr-box">';
@@ -22779,7 +23157,9 @@ function renderPoFormModalHtml() {
 
   // Section 3: Line Items & Commercial Totals
   h += '    <div class="po-modal-section-card">';
-  h += '      <div class="po-modal-section-title"><span>3. PO Line Items &amp; Commercial Breakdown</span><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-add-line') + '>+ Add Manual Line</button></div>';
+  h += '      <div class="po-modal-section-title"><span>3. PO Line Items &amp; Commercial Breakdown</span><div style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-quick-open', 'MOULD') + '>+ Quick Mould (Alt+M)</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-quick-open', 'DESCRIPTION') + '>+ Quick Desc (Alt+D)</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-add-line') + '>+ Add Manual Line</button></div></div>';
+  h += '      <datalist id="po-mould-datalist">' + collectPoMouldOptionsHtml_() + '</datalist>';
+  h += '      <datalist id="po-desc-datalist">' + collectPoDescriptionOptionsHtml_() + '</datalist>';
   h += '      <div class="po-lines-table-wrap"><table class="data-table po-lines-table" style="font-size:12px;">';
   h += '        <colgroup><col style="width:38px;"><col style="width:110px;"><col style="width:238px;"><col style="width:92px;"><col style="width:118px;"><col style="width:124px;"><col style="width:104px;"><col style="width:46px;"></colgroup>';
   h += '        <thead><tr><th>#</th><th>Mould No.</th><th>Description *</th><th>Quantity *</th><th>UOM</th><th>Unit Price (Rs) *</th><th style="text-align:right;">Amount (Rs)</th><th></th></tr></thead><tbody>';
@@ -22796,8 +23176,8 @@ function renderPoFormModalHtml() {
     var priceValStr = (l.unitPrice === '' || l.unitPrice === null || l.unitPrice === undefined) ? '' : String(l.unitPrice);
     h += '<tr class="po-line-main-row' + (traceParts.length ? ' has-trace' : '') + '">';
     h += '  <td>' + (idx + 1) + '</td>';
-    h += '  <td><input class="form-control" value="' + escapeHtml(l.mouldNo) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'mouldNo') + '></td>';
-    h += '  <td><input class="form-control" value="' + escapeHtml(l.description) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'description') + '></td>';
+    h += '  <td><input id="po-line-mould-' + idx + '" list="po-mould-datalist" class="form-control" title="Select Mould or press F2 to Quick-Create" placeholder="Mould / F2" value="' + escapeHtml(l.mouldNo) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'mouldNo') + ' ' + ktplDataEventAttrs('keydown', 'po-quick-f2', 'MOULD', idx) + '></td>';
+    h += '  <td><input id="po-line-desc-' + idx + '" list="po-desc-datalist" class="form-control" title="Select Description or press F2 to Quick-Create" placeholder="Description / F2" value="' + escapeHtml(l.description) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'description') + ' ' + ktplDataEventAttrs('keydown', 'po-quick-f2', 'DESCRIPTION', idx) + '></td>';
     h += '  <td><input type="number" step="0.01" min="0.01" class="form-control" value="' + escapeHtml(qtyValStr) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'poQty') + '></td>';
     h += '  <td>' + renderPoUomCellHtml_(idx, l.uom) + '</td>';
     h += '  <td><input type="number" step="0.01" min="0" class="form-control" value="' + escapeHtml(priceValStr) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'unitPrice') + '></td>';
@@ -22836,6 +23216,7 @@ function renderPoFormModalHtml() {
   }
   h += '    </div>';
   h += '  </div>';
+  h += '  <div id="po-quick-create-overlay" class="po-quick-overlay" style="display:none;" role="dialog" aria-modal="true"></div>';
   h += '</div>';
   return h;
 }
@@ -23111,6 +23492,8 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'po-save-draft-next': submitPoDraftUi(false, { keepOpenForNextSupplier: true }); break;
       case 'po-bom-add-selected': applySelectedBomItemsAndSupplierToPoDraft_(); break;
       case 'po-bom-clear-selection': clearPoBomSelection(); break;
+      case 'po-quick-open': openPoQuickCreatePopup_(a0); break;
+      case 'po-quick-close': closePoQuickCreatePopup_(); break;
       case 'po-complete-credit-days': executeCompletePoCreditDaysUi(a0); break;
       case 'po-transition': executePoTransitionUi(a0, a1); break;
       case 'po-edit-supplier': openSupplierProfileModal((PurchaseOrdersState.draft && PurchaseOrdersState.draft.supplierName) || ''); break;
@@ -23446,6 +23829,14 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'po-filter': onPoFilterChanged(); break;
       case 'po-draft-field': onPoDraftFieldChanged(a0, el.value); break;
       case 'po-bom-assign-supplier': onPoDraftFieldChanged('supplierName', el.value); break;
+      case 'po-quick-gstin': onPoQuickSupGstinInput_(); break;
+      case 'spf-gstin-pan': {
+        var gUp = String(el.value || '').toUpperCase();
+        if (el.value !== gUp) el.value = gUp;
+        var panOutEl = document.getElementById('spf-pan');
+        if (panOutEl) panOutEl.value = extractPanFromGstinClient_(gUp).pan || '';
+        break;
+      }
       case 'po-line-field': onPoLineFieldChange(Number(a0), a1, el.value); break;
       case 'po-sup-filter': PurchaseOrdersState.supplierFilter = el.value; renderPurchaseOrdersWorkspace(); break;
       case 'po-bom-filter':
@@ -23488,7 +23879,9 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       var mModal = document.getElementById('mould-cost-modal');
       if (mModal && mModal.style && mModal.style.display !== 'none') {
         ev.preventDefault();
-        if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.modalOpen && PurchaseOrdersState.addingUomLineIdx >= 0) {
+        if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.modalOpen && PurchaseOrdersState.quickCreateMode) {
+          closePoQuickCreatePopup_();
+        } else if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.modalOpen && PurchaseOrdersState.addingUomLineIdx >= 0) {
           cancelInlineAddPoUom_();
         } else if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.modalOpen) {
           requestClosePoModal();
@@ -23497,6 +23890,12 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
         }
         return;
       }
+    }
+    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.modalOpen && !PurchaseOrdersState.quickCreateMode) {
+      var altK = String(ev.key || '').toLowerCase();
+      if (altK === 's') { ev.preventDefault(); openPoQuickCreatePopup_('SUPPLIER'); return; }
+      if (altK === 'm') { ev.preventDefault(); openPoQuickCreatePopup_('MOULD'); return; }
+      if (altK === 'd') { ev.preventDefault(); openPoQuickCreatePopup_('DESCRIPTION'); return; }
     }
     var kdEl = ev.target && ev.target.closest ? ev.target.closest('[data-ktpl-keydown]') : null;
     if (kdEl) {
@@ -23509,6 +23908,13 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       else if (kdAct === 'block-non-int-qty') blockNonIntegerQtyKey(ev);
       else if (kdAct === 'po-uom-input-keydown') {
         if (ev.key === 'Enter') { ev.preventDefault(); submitInlineAddPoUom_(Number(kdEl.dataset.arg0)); }
+      } else if (kdAct === 'po-quick-f2' && ev.key === 'F2') {
+        ev.preventDefault();
+        openPoQuickCreatePopup_(kdEl.dataset.arg0, {
+          lineIdx: kdEl.dataset.arg1,
+          prefill: kdEl.id === 'po-f-gstin' ? '' : (kdEl.value || ''),
+          returnFocusId: kdEl.id || ''
+        });
       }
       return;
     }
@@ -23586,6 +23992,9 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'submit-ocr-correction': submitOcrFieldCorrection(a0, a1, a2, a3 === '1'); break;
       case 'submit-bill-payment': submitBillPaymentForm(a0); break;
       case 'submit-supplier-profile': submitSupplierProfileFormUi(); break;
+      case 'po-quick-submit-supplier': submitPoQuickCreateSupplier_(); break;
+      case 'po-quick-submit-mould': submitPoQuickCreateMould_(); break;
+      case 'po-quick-submit-desc': submitPoQuickCreateDescription_(); break;
     }
   });
 

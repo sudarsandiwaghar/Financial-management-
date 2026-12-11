@@ -89,6 +89,15 @@ function formatSupplierContactSummary_(person, email, phone) {
     .join(' | ');
 }
 
+function extractPanFromGstin_(gstin) {
+  var clean = purchaseTrim_(gstin).toUpperCase().replace(/[^0-9A-Z]/g, '');
+  if (!clean) return '';
+  if (/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(clean)) {
+    return clean.slice(2, 12);
+  }
+  return '';
+}
+
 function normalizeSupplierProfileRecord_(raw) {
   raw = raw || {};
   var supplierName = purchaseTrim_(raw.supplierName || raw.Supplier_Name);
@@ -113,6 +122,7 @@ function normalizeSupplierProfileRecord_(raw) {
     registeredAddress: purchaseTrim_(raw.registeredAddress || raw.Registered_Address),
     supplierGstin: gstin,
     gstNumber: gstin,
+    panNumber: purchaseTrim_(raw.panNumber || raw.PAN || extractPanFromGstin_(gstin)).toUpperCase(),
     contactPerson: contactPerson,
     contactEmail: contactEmail,
     contactPhone: contactPhone,
@@ -1604,6 +1614,10 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
       var k = purchaseTrim_(bi.mouldNo).toLowerCase();
       if (k) registeredMouldSet[k] = true;
     });
+    loadCustomPoMoulds_().forEach(function(cm) {
+      var k = purchaseTrim_(cm.mouldNo).toLowerCase();
+      if (k) registeredMouldSet[k] = true;
+    });
     var hasMouldRegistry = Object.keys(registeredMouldSet).length > 0;
     var matchedSalesCustomer = purchaseTrim_(payload.customerName);
     var firstResolvedMould = purchaseTrim_(payload.mouldNo);
@@ -2423,6 +2437,219 @@ function addCustomPoUomForUser(userProfile, payload) {
   }
 }
 
+function loadCustomPoMoulds_() {
+  var list = getPurchaseJsonArrayProp_(PROP_KEYS.PO_CUSTOM_MOULDS_STORE);
+  var out = [];
+  var seen = {};
+  (list || []).forEach(function(item) {
+    if (!item) return;
+    var mouldNo = purchaseTrim_(typeof item === 'string' ? item : (item.mouldNo || item.toolNumber || item.mouldNumber));
+    if (!mouldNo) return;
+    var low = mouldNo.toLowerCase();
+    if (seen[low]) return;
+    seen[low] = true;
+    out.push({
+      mouldNo: mouldNo,
+      mouldName: purchaseTrim_(item.mouldName || item.projectName),
+      customer: purchaseTrim_(item.customer || item.customerName),
+      source: 'QUICK_CREATE'
+    });
+  });
+  return out;
+}
+
+function getUnifiedPoMoulds_(baseMoulds) {
+  var out = [];
+  var seen = {};
+  (baseMoulds || []).concat(loadCustomPoMoulds_()).forEach(function(m) {
+    if (!m) return;
+    var mNo = purchaseTrim_(m.mouldNo);
+    if (!mNo) return;
+    var low = mNo.toLowerCase();
+    if (seen[low]) return;
+    seen[low] = true;
+    out.push(m);
+  });
+  return out;
+}
+
+function addCustomPoMouldForUser(userProfile, payload) {
+  var authErr = enforcePurchaseOrdersAccess(userProfile);
+  if (authErr) return authErr;
+  if (!isPurchaseOrdersEditorRole_(userProfile)) {
+    return errorResponse('FORBIDDEN', 'Only Purchase Department, Finance Department, or Super Admins can quick-create Mould numbers.');
+  }
+
+  payload = payload || {};
+  var mouldNo = purchaseTrim_(payload.mouldNo || payload.mouldNumber);
+  var mouldName = purchaseTrim_(payload.mouldName || payload.projectName);
+  var customer = purchaseTrim_(payload.customer || payload.customerName);
+  if (!mouldNo) {
+    return errorResponse('INVALID_INPUT', 'Mould Number is required.');
+  }
+  if (typeof validateFreeTextFields_ === 'function') {
+    var txtErr = validateFreeTextFields_([
+      [mouldNo, 'Mould Number', 60, false],
+      [mouldName, 'Mould / Project Name', 200, true],
+      [customer, 'Customer Name', 200, true]
+    ]);
+    if (txtErr) return txtErr;
+  }
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    return errorResponse('CONCURRENT_LOCKED', 'Mould save lock busy. Please retry.');
+  }
+  try {
+    var catalogs = loadPurchaseReferenceCatalogs_();
+    var existingList = loadCustomPoMoulds_();
+    var allExisting = getUnifiedPoMoulds_(catalogs && catalogs.moulds);
+    var low = mouldNo.toLowerCase();
+    var matched = null;
+    for (var i = 0; i < allExisting.length; i++) {
+      if (purchaseTrim_(allExisting[i].mouldNo).toLowerCase() === low) {
+        matched = allExisting[i];
+        break;
+      }
+    }
+    if (!matched) {
+      matched = {
+        mouldNo: mouldNo,
+        mouldName: mouldName,
+        customer: customer,
+        source: 'QUICK_CREATE',
+        createdBy: userProfile.email,
+        createdAt: purchaseNowIso_()
+      };
+      existingList.push(matched);
+      var saveRes = savePurchaseJsonProp_(PROP_KEYS.PO_CUSTOM_MOULDS_STORE, existingList);
+      if (saveRes && !saveRes.ok) {
+        return errorResponse('PERSISTENCE_FAILED', saveRes.message || 'Unable to save quick-create Mould.');
+      }
+      if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['CAT_PO']);
+      appendPurchaseAuditEvent_(userProfile, 'MOULD', mouldNo, 'PO_QUICK_MOULD_CREATED', '', 'ACTIVE', 0, mouldName, 'Quick-created Mould "' + mouldNo + '"');
+    }
+    return {
+      ok: true,
+      data: {
+        record: matched,
+        moulds: getUnifiedPoMoulds_(catalogs && catalogs.moulds)
+      },
+      message: 'Mould "' + matched.mouldNo + '" is ready for PO lines.'
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function loadCustomPoDescriptions_() {
+  var list = getPurchaseJsonArrayProp_(PROP_KEYS.PO_CUSTOM_DESCRIPTIONS_STORE);
+  var out = [];
+  var seen = {};
+  (list || []).forEach(function(item) {
+    if (!item) return;
+    var desc = purchaseTrim_(typeof item === 'string' ? item : item.description);
+    if (!desc) return;
+    var low = desc.toLowerCase();
+    if (seen[low]) return;
+    seen[low] = true;
+    out.push({
+      description: desc,
+      defaultUom: purchaseTrim_(item.defaultUom || item.uom || 'Nos'),
+      material: purchaseTrim_(item.material || ''),
+      source: 'QUICK_CREATE'
+    });
+  });
+  return out;
+}
+
+function getUnifiedPoDescriptions_(bomItems, orders) {
+  var out = [];
+  var seen = {};
+  var pushDesc = function(desc, uom, mat) {
+    var clean = purchaseTrim_(desc);
+    if (!clean) return;
+    var low = clean.toLowerCase();
+    if (seen[low]) return;
+    seen[low] = true;
+    out.push({
+      description: clean,
+      defaultUom: purchaseTrim_(uom || 'Nos'),
+      material: purchaseTrim_(mat || '')
+    });
+  };
+  loadCustomPoDescriptions_().forEach(function(d) { pushDesc(d.description, d.defaultUom, d.material); });
+  (bomItems || []).forEach(function(b) { if (b) pushDesc(b.description, b.uom, b.material); });
+  (orders || []).forEach(function(o) {
+    if (!o || !Array.isArray(o.lines)) return;
+    o.lines.forEach(function(l) { if (l) pushDesc(l.description, l.uom, l.material); });
+  });
+  return out.slice(0, 500);
+}
+
+function addCustomPoDescriptionForUser(userProfile, payload) {
+  var authErr = enforcePurchaseOrdersAccess(userProfile);
+  if (authErr) return authErr;
+  if (!isPurchaseOrdersEditorRole_(userProfile)) {
+    return errorResponse('FORBIDDEN', 'Only Purchase Department, Finance Department, or Super Admins can quick-create PO descriptions.');
+  }
+
+  payload = payload || {};
+  var description = purchaseTrim_(payload.description);
+  var defaultUom = normalizePoUomDisplay_(payload.defaultUom || payload.uom || 'Nos');
+  var material = purchaseTrim_(payload.material);
+  if (!description) {
+    return errorResponse('INVALID_INPUT', 'Item Description is required.');
+  }
+  if (typeof validateFreeTextFields_ === 'function') {
+    var txtErr = validateFreeTextFields_([
+      [description, 'Item Description', 500, true],
+      [defaultUom, 'Default Unit', 40, false],
+      [material, 'Material / Spec', 120, true]
+    ]);
+    if (txtErr) return txtErr;
+  }
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    return errorResponse('CONCURRENT_LOCKED', 'Description save lock busy. Please retry.');
+  }
+  try {
+    var list = loadCustomPoDescriptions_();
+    var low = description.toLowerCase();
+    var matched = null;
+    for (var i = 0; i < list.length; i++) {
+      if (purchaseTrim_(list[i].description).toLowerCase() === low) {
+        matched = list[i];
+        break;
+      }
+    }
+    if (!matched) {
+      matched = {
+        description: description,
+        defaultUom: defaultUom || 'Nos',
+        material: material,
+        source: 'QUICK_CREATE',
+        createdBy: userProfile.email,
+        createdAt: purchaseNowIso_()
+      };
+      list.unshift(matched);
+      var saveRes = savePurchaseJsonProp_(PROP_KEYS.PO_CUSTOM_DESCRIPTIONS_STORE, list.slice(0, 250));
+      if (saveRes && !saveRes.ok) {
+        return errorResponse('PERSISTENCE_FAILED', saveRes.message || 'Unable to save quick-create Description.');
+      }
+      if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['CAT_PO']);
+    }
+    return {
+      ok: true,
+      data: { record: matched },
+      message: 'Description saved to quick-select catalog.'
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function getPurchaseOrdersWorkspaceData(userProfile, syncOpts) {
   syncOpts = syncOpts || {};
   var authErr = enforcePurchaseOrdersAccess(userProfile);
@@ -2562,8 +2789,9 @@ function getPurchaseOrdersWorkspaceData(userProfile, syncOpts) {
         bomItems: safeBomItems,
         approvedPrs: approvedPrs,
         uoms: getUnifiedPoUoms_(),
+        descriptions: getUnifiedPoDescriptions_(safeBomItems, orders),
         projects: catalogs.projects || [],
-        moulds: catalogs.moulds || [],
+        moulds: getUnifiedPoMoulds_(catalogs.moulds || []),
         salesMolds: catalogs.salesMolds || [],
         departments: Object.keys(DIVISIONS).map(function(k) {
           return { key: k, label: DIVISIONS[k].label, code: DIVISIONS[k].code };

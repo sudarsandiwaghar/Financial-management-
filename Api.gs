@@ -1437,6 +1437,26 @@ function api_addCustomPoUom(payload, sessionToken) {
   }
 }
 
+function api_addCustomPoMould(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return addCustomPoMouldForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_addCustomPoMould error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save quick-create Mould.');
+  }
+}
+
+function api_addCustomPoDescription(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser(sessionToken);
+    return addCustomPoDescriptionForUser(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_addCustomPoDescription error: ' + e.message);
+    return errorResponse('INTERNAL_ERROR', 'Failed to save quick-create Item Description.');
+  }
+}
+
 /**
  * Single public read-only API for external PO QR verification (no KTPL login required).
  * Requires a valid PO GSN paired with its server-issued tamper-resistant token,
