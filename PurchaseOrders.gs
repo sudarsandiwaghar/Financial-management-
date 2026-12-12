@@ -26,7 +26,8 @@ var SUPPLIER_PROFILE_HEADERS = [
   'Contact_Person', 'Contact_Email', 'Contact_Phone', 'Payment_Terms', 'Credit_Days',
   'Active_Status', 'GST_Certificate_File_ID', 'GST_Certificate_Name',
   'MSME_Certificate_File_ID', 'MSME_Certificate_Name', 'Source_Catalog',
-  'Created_By', 'Created_At', 'Updated_By', 'Updated_At'
+  'Created_By', 'Created_At', 'Updated_By', 'Updated_At',
+  'State', 'Country'
 ];
 
 var PO_STATUS_LIST = [
@@ -134,6 +135,8 @@ function normalizeSupplierProfileRecord_(raw) {
     supplierName: supplierName,
     legalName: purchaseTrim_(raw.legalName || raw.Legal_Name) || supplierName,
     registeredAddress: purchaseTrim_(raw.registeredAddress || raw.Registered_Address),
+    state: purchaseTrim_(raw.state || raw.supplierState || raw.State || raw.Supplier_State),
+    country: purchaseTrim_(raw.country || raw.supplierCountry || raw.Country || raw.Supplier_Country),
     supplierGstin: gstin,
     gstNumber: gstin,
     panNumber: purchaseTrim_(raw.panNumber || raw.PAN || extractPanFromGstin_(gstin)).toUpperCase(),
@@ -181,7 +184,9 @@ function supplierProfileToSheetRow_(p) {
     n.createdBy,
     n.createdAt,
     n.updatedBy,
-    n.updatedAt
+    n.updatedAt,
+    n.state,
+    n.country
   ];
 }
 
@@ -226,7 +231,8 @@ function resolveUnifiedSupplierList_(scpsSuppliers, catalogNames) {
     }
     var cur = byNorm[normKey];
     var fields = [
-      'supplierId', 'legalName', 'registeredAddress', 'supplierGstin', 'gstNumber',
+      'supplierId', 'legalName', 'registeredAddress', 'state', 'country',
+      'supplierGstin', 'gstNumber', 'panNumber',
       'contactPerson', 'contactEmail', 'contactPhone', 'paymentTerms',
       'gstCertificateFileId', 'gstCertificateName', 'gstCertificateUrl',
       'msmeCertificateFileId', 'msmeCertificateName', 'msmeCertificateUrl',
@@ -279,6 +285,8 @@ function autoRegisterOrEnrichSupplierFromTransaction_(userProfile, opts) {
   var cleanGstin = purchaseTrim_(opts.supplierGstin).toUpperCase();
   var cleanPan = purchaseTrim_(opts.supplierPan || extractPanFromGstin_(cleanGstin)).toUpperCase();
   var cleanAddr = purchaseTrim_(opts.registeredAddress || opts.supplierAddress);
+  var cleanState = purchaseTrim_(opts.state || opts.supplierState);
+  var cleanCountry = purchaseTrim_(opts.country || opts.supplierCountry);
   var rawCredit = opts.creditDays;
   var hasCredit = rawCredit !== undefined && rawCredit !== null && String(rawCredit).trim() !== '' && isFinite(Number(rawCredit)) && Number(rawCredit) >= 0;
   var reqId = purchaseTrim_(opts.supplierId);
@@ -294,7 +302,8 @@ function autoRegisterOrEnrichSupplierFromTransaction_(userProfile, opts) {
   var matchedOverride = null;
   for (var i = 0; i < existingProfiles.length; i++) {
     var p = existingProfiles[i];
-    if (p && ((reqId && p.supplierId === reqId) || (normTarget && normalizePurchaseMatchKey_(p.supplierName) === normTarget))) {
+    if (p && ((reqId && p.supplierId === reqId && (!normTarget || normalizePurchaseMatchKey_(p.supplierName) === normTarget)) ||
+              (normTarget && normalizePurchaseMatchKey_(p.supplierName) === normTarget))) {
       matchedOverride = p;
       break;
     }
@@ -302,7 +311,8 @@ function autoRegisterOrEnrichSupplierFromTransaction_(userProfile, opts) {
   var matchedCatalog = null;
   for (var ci = 0; ci < catSuppliers.length; ci++) {
     var cs = catSuppliers[ci];
-    if (cs && ((reqId && cs.supplierId === reqId) || (normTarget && normalizePurchaseMatchKey_(cs.supplierName) === normTarget))) {
+    if (cs && ((reqId && cs.supplierId === reqId && (!normTarget || normalizePurchaseMatchKey_(cs.supplierName) === normTarget)) ||
+               (normTarget && normalizePurchaseMatchKey_(cs.supplierName) === normTarget))) {
       matchedCatalog = cs;
       break;
     }
@@ -314,19 +324,23 @@ function autoRegisterOrEnrichSupplierFromTransaction_(userProfile, opts) {
   var needsGstin = curSup && !purchaseTrim_(curSup.supplierGstin) && Boolean(cleanGstin);
   var needsPan = curSup && !purchaseTrim_(curSup.panNumber) && Boolean(cleanPan);
   var needsAddr = curSup && !purchaseTrim_(curSup.registeredAddress) && Boolean(cleanAddr);
-  if (!isNewSupplier && !needsCredit && !needsGstin && !needsPan && !needsAddr) {
+  var needsState = curSup && !purchaseTrim_(curSup.state) && Boolean(cleanState);
+  var needsCountry = curSup && !purchaseTrim_(curSup.country) && Boolean(cleanCountry);
+  if (!isNewSupplier && !needsCredit && !needsGstin && !needsPan && !needsAddr && !needsState && !needsCountry) {
     return null;
   }
 
   var resolvedCreditDays = hasCredit
     ? Math.floor(Number(rawCredit))
-    : ((curSup && curSup.creditDays !== null && curSup.creditDays !== undefined && isFinite(Number(curSup.creditDays))) ? Number(curSup.creditDays) : 0);
+    : ((curSup && curSup.creditDaysConfigured !== false && curSup.creditDays !== null && curSup.creditDays !== undefined && isFinite(Number(curSup.creditDays))) ? Number(curSup.creditDays) : '');
   var resolvedId = (matchedOverride && matchedOverride.supplierId) || (matchedCatalog && matchedCatalog.supplierId) || reqId || purchaseGenId_('SUP');
   var supRecord = normalizeSupplierProfileRecord_({
     supplierId: resolvedId,
     supplierName: (curSup && curSup.supplierName) || supplierName,
     legalName: (matchedOverride && matchedOverride.legalName) || (curSup && curSup.legalName) || opts.legalName || supplierName,
     registeredAddress: (matchedOverride && matchedOverride.registeredAddress) || (curSup && curSup.registeredAddress) || cleanAddr || '',
+    state: (matchedOverride && matchedOverride.state) || (curSup && curSup.state) || cleanState || '',
+    country: (matchedOverride && matchedOverride.country) || (curSup && curSup.country) || cleanCountry || '',
     supplierGstin: (matchedOverride && matchedOverride.supplierGstin) || (curSup && curSup.supplierGstin) || cleanGstin || '',
     panNumber: (matchedOverride && matchedOverride.panNumber) || (curSup && curSup.panNumber) || cleanPan || '',
     contactPerson: (matchedOverride && matchedOverride.contactPerson) || (curSup && curSup.contactPerson) || '',
@@ -363,13 +377,15 @@ function autoRegisterOrEnrichSupplierFromTransaction_(userProfile, opts) {
   return sanitizePurchaseAttachmentFieldsForClient_(supRecord);
 }
 
-function autoPersistMissingSupplierCreditTermsFromPo_(userProfile, matchedSupplier, creditDays, paymentTerms, supplierGstin, supplierAddress, nowIso, supplierPan) {
+function autoPersistMissingSupplierCreditTermsFromPo_(userProfile, matchedSupplier, creditDays, paymentTerms, supplierGstin, supplierAddress, nowIso, supplierPan, supplierState, supplierCountry) {
   if (!matchedSupplier) return null;
   return autoRegisterOrEnrichSupplierFromTransaction_(userProfile, {
     supplierId: matchedSupplier.supplierId,
     supplierName: matchedSupplier.supplierName,
     legalName: matchedSupplier.legalName,
     registeredAddress: supplierAddress,
+    state: supplierState,
+    country: supplierCountry,
     supplierGstin: supplierGstin,
     supplierPan: supplierPan,
     creditDays: creditDays,
@@ -393,6 +409,8 @@ function saveSupplierProfileForUser(userProfile, payload) {
 
   var legalName = purchaseTrim_(payload.legalName) || supplierName;
   var registeredAddress = purchaseTrim_(payload.registeredAddress);
+  var stateVal = purchaseTrim_(payload.state || payload.supplierState);
+  var countryVal = purchaseTrim_(payload.country || payload.supplierCountry);
   var supplierGstin = purchaseTrim_(payload.supplierGstin || payload.gstNumber).toUpperCase();
   var supplierPan = purchaseTrim_(payload.panNumber || payload.supplierPan || extractPanFromGstin_(supplierGstin)).toUpperCase();
   if (!isValidIndianPanFormat_(supplierPan)) {
@@ -402,14 +420,14 @@ function saveSupplierProfileForUser(userProfile, payload) {
   var contactEmail = purchaseTrim_(payload.contactEmail);
   var contactPhone = purchaseTrim_(payload.contactPhone);
   var rawCredit = payload.creditDays;
-  var creditDays = 0;
-  if (rawCredit !== undefined && rawCredit !== null && String(rawCredit).trim() !== '') {
-    var parsedCredit = Number(rawCredit);
-    if (!isFinite(parsedCredit) || parsedCredit < 0 || parsedCredit > 3650 || Math.floor(parsedCredit) !== parsedCredit) {
+  var creditDays = '';
+  var parsedSupCredit = parseStrictNonNegativeWholeCreditDays_(rawCredit);
+  if (parsedSupCredit.provided) {
+    if (!parsedSupCredit.valid) {
       return errorResponse('INVALID_INPUT', 'Credit Days must be a whole number between 0 and 3650.');
     }
-    creditDays = parsedCredit;
-  } else {
+    creditDays = parsedSupCredit.value;
+  } else if (purchaseTrim_(payload.paymentTerms)) {
     creditDays = parsePurchaseCreditPeriodDays_('', payload.paymentTerms, 0);
   }
   var paymentTerms = formatSupplierPaymentTermsLabel_(creditDays, payload.paymentTerms);
@@ -423,6 +441,8 @@ function saveSupplierProfileForUser(userProfile, payload) {
       [supplierName, 'Supplier Name', 200, false],
       [legalName, 'Legal Name', 200, false],
       [registeredAddress, 'Registered Address', 600, true],
+      [stateVal, 'State', 100, false],
+      [countryVal, 'Country', 100, false],
       [supplierGstin, 'Supplier GSTIN', 20, false],
       [contactPerson, 'Contact Person', 120, false],
       [contactEmail, 'Contact Email', 254, false],
@@ -452,9 +472,11 @@ function saveSupplierProfileForUser(userProfile, payload) {
     var matchedOverride = null;
     for (var i = 0; i < existingProfiles.length; i++) {
       var p = existingProfiles[i];
-      if ((reqId && p.supplierId === reqId) || normalizePurchaseMatchKey_(p.supplierName) === normTarget) {
+      if ((reqId && p.supplierId === reqId && (!normTarget || normalizePurchaseMatchKey_(p.supplierName) === normTarget)) ||
+          (!reqId && normalizePurchaseMatchKey_(p.supplierName) === normTarget) ||
+          (reqId && !matchedOverride && normalizePurchaseMatchKey_(p.supplierName) === normTarget)) {
         matchedOverride = p;
-        break;
+        if (reqId && p.supplierId === reqId) break;
       }
     }
 
@@ -462,9 +484,11 @@ function saveSupplierProfileForUser(userProfile, payload) {
     var catSuppliers = (catalogs && Array.isArray(catalogs.suppliers)) ? catalogs.suppliers : [];
     for (var ci = 0; ci < catSuppliers.length; ci++) {
       var cs = catSuppliers[ci];
-      if ((reqId && cs.supplierId === reqId) || normalizePurchaseMatchKey_(cs.supplierName) === normTarget) {
+      if ((reqId && cs.supplierId === reqId && (!normTarget || normalizePurchaseMatchKey_(cs.supplierName) === normTarget)) ||
+          (!reqId && normalizePurchaseMatchKey_(cs.supplierName) === normTarget) ||
+          (reqId && !matchedCatalog && normalizePurchaseMatchKey_(cs.supplierName) === normTarget)) {
         matchedCatalog = cs;
-        break;
+        if (reqId && cs.supplierId === reqId) break;
       }
     }
 
@@ -484,6 +508,8 @@ function saveSupplierProfileForUser(userProfile, payload) {
       supplierName: matchedCatalog ? matchedCatalog.supplierName : supplierName,
       legalName: legalName,
       registeredAddress: registeredAddress,
+      state: stateVal || (matchedOverride && matchedOverride.state) || (matchedCatalog && matchedCatalog.state) || '',
+      country: countryVal || (matchedOverride && matchedOverride.country) || (matchedCatalog && matchedCatalog.country) || '',
       supplierGstin: supplierGstin,
       panNumber: supplierPan,
       contactPerson: contactPerson,
@@ -570,7 +596,8 @@ var PURCHASE_ORDER_HEADERS = [
   'Final_Payable_Amount', 'Revision_No', 'Last_Amendment_Reason',
   'Last_Amended_By', 'Last_Amended_At', 'Amendment_History_JSON', 'GSN',
   'Verification_Token', 'Supersedes_PO_ID', 'Superseded_By_PO_ID', 'Superseded_By_PO_Number', 'Superseded_By_GSN',
-  'Prepared_Role', 'Finance_Checked_Role', 'Plant_Head_Approved_Role', 'Director_Authorized_Role'
+  'Prepared_Role', 'Finance_Checked_Role', 'Plant_Head_Approved_Role', 'Director_Authorized_Role',
+  'Supplier_State', 'Supplier_Country'
 ];
 
 var PURCHASE_ORDER_LINE_HEADERS = [
@@ -1207,6 +1234,10 @@ function normalizePurchaseOrderRecord_(raw, externalLinesByPoId) {
   if (priorPreCloseVal) poOut.priorPreCloseStatus = priorPreCloseVal;
   var explicitPanVal = purchaseTrim_(raw.supplierPan || raw.Supplier_PAN).toUpperCase();
   if (explicitPanVal && explicitPanVal !== extractPanFromGstin_(poOut.supplierGstin)) poOut.supplierPan = explicitPanVal;
+  var supStateVal = purchaseTrim_(raw.supplierState || raw.Supplier_State);
+  if (supStateVal) poOut.supplierState = supStateVal;
+  var supCountryVal = purchaseTrim_(raw.supplierCountry || raw.Supplier_Country);
+  if (supCountryVal) poOut.supplierCountry = supCountryVal;
   return poOut;
 }
 
@@ -1245,7 +1276,9 @@ function purchaseOrderToSheetRow_(po) {
     po.preparedRole || '',
     po.financeCheckedRole || '',
     po.plantHeadApprovedRole || '',
-    po.directorAuthorizedRole || ''
+    po.directorAuthorizedRole || '',
+    po.supplierState || '',
+    po.supplierCountry || ''
   ];
 }
 
@@ -1501,14 +1534,6 @@ function computeBomAllocationsFromOrders_(orders, excludePoId) {
         byKey[line.bomStableKey] = {
           allocatedQty: 0,
           poNumbers: [],
-          lastPoStamp: '',
-          lastSupplierId: '',
-          lastSupplierName: '',
-          lastSupplierGstin: '',
-          lastSupplierPan: '',
-          lastSupplierAddress: '',
-          lastCreditDays: '',
-          lastPaymentTerms: '',
           lastUnitPrice: 0
         };
       }
@@ -1518,15 +1543,7 @@ function computeBomAllocationsFromOrders_(orders, excludePoId) {
       if (bucket.poNumbers.indexOf(poLabel) === -1) {
         bucket.poNumbers.push(poLabel);
       }
-      if (po.supplierName && (!bucket.lastSupplierName || poStamp >= bucket.lastPoStamp)) {
-        bucket.lastPoStamp = poStamp;
-        bucket.lastSupplierId = po.supplierId || '';
-        bucket.lastSupplierName = po.supplierName || '';
-        bucket.lastSupplierGstin = po.supplierGstin || '';
-        bucket.lastSupplierPan = po.supplierPan || (typeof extractPanFromGstin_ === 'function' ? extractPanFromGstin_(po.supplierGstin || '') : '');
-        bucket.lastSupplierAddress = po.supplierAddress || '';
-        bucket.lastCreditDays = (po.creditDaysMissing || po.creditDays === null || po.creditDays === undefined) ? '' : po.creditDays;
-        bucket.lastPaymentTerms = po.paymentTerms || '';
+      if (Number(line.unitPrice) > 0) {
         bucket.lastUnitPrice = Number(line.unitPrice) || bucket.lastUnitPrice || 0;
       }
     });
@@ -1707,12 +1724,37 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     var matchedSupplier = null;
     var supList = (catalogs && Array.isArray(catalogs.suppliers)) ? catalogs.suppliers : [];
     var normSup = normalizePurchaseMatchKey_(supplierQuery);
-    for (var si = 0; si < supList.length; si++) {
-      var s = supList[si];
-      if ((supplierIdReq && s.supplierId === supplierIdReq) ||
-          (normSup && normalizePurchaseMatchKey_(s.supplierName) === normSup)) {
-        matchedSupplier = s;
-        break;
+    var reqGstinUp = purchaseTrim_(payload.supplierGstin).toUpperCase();
+    var reqStateNorm = normalizePurchaseMatchKey_(payload.supplierState);
+    if (supplierIdReq) {
+      for (var siId = 0; siId < supList.length; siId++) {
+        var sById = supList[siId];
+        if (sById && sById.supplierId === supplierIdReq) {
+          if (!normSup || normalizePurchaseMatchKey_(sById.supplierName) === normSup || normalizePurchaseMatchKey_(sById.legalName) === normSup) {
+            matchedSupplier = sById;
+            break;
+          }
+        }
+      }
+    }
+    if (!matchedSupplier && normSup) {
+      var nameMatches = supList.filter(function(s) {
+        return s && (normalizePurchaseMatchKey_(s.supplierName) === normSup || (s.legalName && normalizePurchaseMatchKey_(s.legalName) === normSup));
+      });
+      if (nameMatches.length === 1) {
+        matchedSupplier = nameMatches[0];
+      } else if (nameMatches.length > 1) {
+        var disambig = nameMatches.filter(function(s) {
+          var gOk = !reqGstinUp || purchaseTrim_(s.supplierGstin).toUpperCase() === reqGstinUp;
+          var stOk = !reqStateNorm || normalizePurchaseMatchKey_(s.state) === reqStateNorm;
+          return gOk && stOk;
+        });
+        if (disambig.length === 1) {
+          matchedSupplier = disambig[0];
+        } else {
+          return errorResponse('AMBIGUOUS_SUPPLIER',
+            'Multiple supplier records match "' + supplierQuery + '". Select the exact supplier (verify GSTIN, State, and Address) from the Supplier dropdown.');
+        }
       }
     }
     var isAutoCreatedNewSupplier = false;
@@ -1722,6 +1764,8 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
       }
       var newSupGstin = purchaseTrim_(payload.supplierGstin).toUpperCase();
       var newSupPan = purchaseTrim_(payload.supplierPan || payload.panNumber || extractPanFromGstin_(newSupGstin)).toUpperCase();
+      var newSupState = purchaseTrim_(payload.supplierState || payload.state);
+      var newSupCountry = purchaseTrim_(payload.supplierCountry || payload.country);
       if (!isValidIndianGstinFormat_(newSupGstin)) {
         return errorResponse('INVALID_GSTIN', 'Supplier GSTIN format is invalid.');
       }
@@ -1740,6 +1784,8 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
         supplierName: supplierQuery,
         legalName: supplierQuery,
         registeredAddress: purchaseTrim_(payload.supplierAddress),
+        state: newSupState,
+        country: newSupCountry,
         supplierGstin: newSupGstin,
         supplierPan: newSupPan,
         creditDays: newSupCredit.value,
@@ -1963,7 +2009,16 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     var paymentTerms = formatSupplierPaymentTermsLabel_(creditDays, explicitPoPayTerms || matchedSupplier.paymentTerms);
     var supplierGstin = purchaseTrim_(payload.supplierGstin || matchedSupplier.supplierGstin).toUpperCase();
     var supplierPan = purchaseTrim_(payload.supplierPan || payload.panNumber || extractPanFromGstin_(supplierGstin) || matchedSupplier.panNumber).toUpperCase();
-    var supplierAddress = purchaseTrim_(payload.supplierAddress || matchedSupplier.registeredAddress);
+    var supplierAddress = purchaseTrim_(payload.supplierAddress !== undefined && payload.supplierAddress !== '' ? payload.supplierAddress : matchedSupplier.registeredAddress);
+    var supplierState = purchaseTrim_(payload.supplierState || payload.state || matchedSupplier.state);
+    var supplierCountry = purchaseTrim_(payload.supplierCountry || payload.country || matchedSupplier.country);
+    if (typeof validateFreeTextFields_ === 'function') {
+      var supMetaErr = validateFreeTextFields_([
+        [supplierState, 'Supplier State', 100, false],
+        [supplierCountry, 'Supplier Country', 100, false]
+      ]);
+      if (supMetaErr) return supMetaErr;
+    }
     if (!isValidIndianGstinFormat_(supplierGstin)) {
       return errorResponse('INVALID_GSTIN', 'Supplier GSTIN format is invalid.');
     }
@@ -2120,6 +2175,8 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
       supplierName: matchedSupplier.supplierName,
       supplierLegalName: matchedSupplier.legalName || matchedSupplier.supplierName,
       supplierAddress: supplierAddress,
+      supplierState: supplierState,
+      supplierCountry: supplierCountry,
       supplierGstin: supplierGstin,
       supplierPan: supplierPan,
       supplierContact: matchedSupplier.contactInfo || '',
@@ -2186,7 +2243,7 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     var autoSavedSupplier = isAutoCreatedNewSupplier
       ? sanitizePurchaseAttachmentFieldsForClient_(matchedSupplier)
       : autoPersistMissingSupplierCreditTermsFromPo_(
-          userProfile, matchedSupplier, creditDays, paymentTerms, supplierGstin, supplierAddress, nowIso, supplierPan
+          userProfile, matchedSupplier, creditDays, paymentTerms, supplierGstin, supplierAddress, nowIso, supplierPan, supplierState, supplierCountry
         );
 
     if (!existingPo && supersedesPoObj) {

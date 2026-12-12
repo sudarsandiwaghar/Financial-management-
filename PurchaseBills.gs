@@ -2380,15 +2380,8 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         bi.poAllocatedQty = alloc ? alloc.allocatedQty : 0;
         bi.poRemainingQty = Math.max(0, purchaseRound2_((Number(bi.quantity) || 0) - (bi.poAllocatedQty || 0)));
         bi.linkedPoNumbers = alloc ? alloc.poNumbers.slice() : [];
-        if (alloc && alloc.lastSupplierName) {
-          bi.lastSupplierId = alloc.lastSupplierId || '';
-          bi.lastSupplierName = alloc.lastSupplierName || '';
-          bi.lastSupplierGstin = alloc.lastSupplierGstin || '';
-          bi.lastSupplierPan = alloc.lastSupplierPan || '';
-          bi.lastSupplierAddress = alloc.lastSupplierAddress || '';
-          bi.lastCreditDays = (alloc.lastCreditDays !== undefined && alloc.lastCreditDays !== null && alloc.lastCreditDays !== '') ? alloc.lastCreditDays : '';
-          bi.lastPaymentTerms = alloc.lastPaymentTerms || '';
-          if (alloc.lastUnitPrice > 0) bi.lastUnitPrice = alloc.lastUnitPrice;
+        if (alloc && alloc.lastUnitPrice > 0) {
+          bi.lastUnitPrice = alloc.lastUnitPrice;
         }
       });
       var poPriceByBomKey = {};
