@@ -1680,6 +1680,11 @@ function extractBomItemsFromSheetSafe_(sheet, items, seenKeys, stats) {
   var idxOcrStatus = col('OCR Review Status');
   var idxUploadedBy = col('Uploaded By');
   var idxBatchId = col('Upload Batch ID');
+  var idxSupName = col('Supplier Name');
+  if (idxSupName === -1) idxSupName = col('Preferred Supplier');
+  if (idxSupName === -1) idxSupName = col('Supplier');
+  if (idxSupName === -1) idxSupName = col('Vendor Name');
+  if (idxSupName === -1) idxSupName = col('Vendor');
 
   if (idxStableKey === -1) return;
 
@@ -1736,7 +1741,8 @@ function extractBomItemsFromSheetSafe_(sheet, items, seenKeys, stats) {
       isValidatedForPo: isValidatedForPo,
       unitRate: unitRate > 0 ? purchaseRound2_(unitRate) : 0,
       extendedCost: purchaseRound2_(extCost),
-      approvalStatus: appStatus
+      approvalStatus: appStatus,
+      supplierName: idxSupName >= 0 ? purchaseTrim_(row[idxSupName]) : ''
     });
   }
 }
@@ -2374,6 +2380,16 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         bi.poAllocatedQty = alloc ? alloc.allocatedQty : 0;
         bi.poRemainingQty = Math.max(0, purchaseRound2_((Number(bi.quantity) || 0) - (bi.poAllocatedQty || 0)));
         bi.linkedPoNumbers = alloc ? alloc.poNumbers.slice() : [];
+        if (alloc && alloc.lastSupplierName) {
+          bi.lastSupplierId = alloc.lastSupplierId || '';
+          bi.lastSupplierName = alloc.lastSupplierName || '';
+          bi.lastSupplierGstin = alloc.lastSupplierGstin || '';
+          bi.lastSupplierPan = alloc.lastSupplierPan || '';
+          bi.lastSupplierAddress = alloc.lastSupplierAddress || '';
+          bi.lastCreditDays = (alloc.lastCreditDays !== undefined && alloc.lastCreditDays !== null && alloc.lastCreditDays !== '') ? alloc.lastCreditDays : '';
+          bi.lastPaymentTerms = alloc.lastPaymentTerms || '';
+          if (alloc.lastUnitPrice > 0) bi.lastUnitPrice = alloc.lastUnitPrice;
+        }
       });
       var poPriceByBomKey = {};
       (poOrdersForBom || []).forEach(function(po) {

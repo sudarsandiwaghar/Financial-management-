@@ -20739,6 +20739,7 @@ function onPoDraftFieldChanged(field, val, skipRefresh) {
     if (sepIdx !== -1 && matchSupplierByInput_(rawName)) {
       rawName = rawName.slice(0, sepIdx).trim();
     }
+    PurchaseOrdersState.draft._supplierAutoFilledFromBom = false;
     PurchaseOrdersState.draft.supplierName = rawName;
     var matchedSup = matchSupplierByInput_(rawName);
     if (matchedSup) {
@@ -20753,8 +20754,11 @@ function onPoDraftFieldChanged(field, val, skipRefresh) {
         PurchaseOrdersState.draft.creditDays = Number(matchedSup.creditDays);
         PurchaseOrdersState.draft.paymentTerms = matchedSup.paymentTerms || ((Number(matchedSup.creditDays) > 0) ? (matchedSup.creditDays + ' Days from the date of Invoice received') : 'Immediate / Against Delivery');
       } else {
-        PurchaseOrdersState.draft.creditDays = '';
-        PurchaseOrdersState.draft.paymentTerms = '';
+        var fallbackCd = (PurchaseOrdersState.draft.creditDays !== '' && PurchaseOrdersState.draft.creditDays !== null && PurchaseOrdersState.draft.creditDays !== undefined && isFinite(Number(PurchaseOrdersState.draft.creditDays)))
+          ? Number(PurchaseOrdersState.draft.creditDays)
+          : 60;
+        PurchaseOrdersState.draft.creditDays = fallbackCd;
+        PurchaseOrdersState.draft.paymentTerms = matchedSup.paymentTerms || ((fallbackCd > 0) ? (fallbackCd + ' Days from the date of Invoice received') : 'Immediate / Against Delivery');
       }
       if (PurchaseOrdersState.modalOpen) syncPoSupplierToModalDomInPlace_(matchedSup, { keepInputFocus: Boolean(skipRefresh) });
       else renderPurchaseOrdersWorkspace();
@@ -20771,6 +20775,7 @@ function onPoDraftFieldChanged(field, val, skipRefresh) {
     }
     if (PurchaseOrdersState.modalOpen) {
       updatePoGstinBadgeOnly_();
+      updatePoBomSupplierPreviewOnly_();
     }
     return;
   }
@@ -20841,6 +20846,7 @@ function onPoDraftFieldChanged(field, val, skipRefresh) {
     return;
   }
   if (field === 'supplierGstin') {
+    PurchaseOrdersState.draft._supplierAutoFilledFromBom = false;
     var gstUp = String(val || '').toUpperCase();
     PurchaseOrdersState.draft.supplierGstin = gstUp;
     var gstEl = document.getElementById('po-f-gstin');
@@ -20856,10 +20862,11 @@ function onPoDraftFieldChanged(field, val, skipRefresh) {
     var gstClean = gstUp.replace(/\s+/g, '');
     if (gstClean.length === 15) {
       var gstMatchSup = matchSupplierByInput_(gstClean);
-      if (gstMatchSup && (!String(PurchaseOrdersState.draft.supplierName || '').trim() || !PurchaseOrdersState.draft.supplierId)) {
+      if (gstMatchSup) {
         syncPoSupplierToModalDomInPlace_(gstMatchSup, { keepGstinFocus: true });
       }
     }
+    updatePoBomSupplierPreviewOnly_();
     return;
   }
   if (field === 'supplierPan') {
@@ -20992,7 +20999,8 @@ function updatePoCreditDaysHintOnly_() {
 
 function addBomItemToPoDraft(stableKey) {
   if (!PurchaseOrdersState.data || !PurchaseOrdersState.data.catalogs) return;
-  var bomItems = PurchaseOrdersState.data.catalogs.bomItems || [];
+  if (PurchaseOrdersState.modalOpen && typeof syncPoFormInputsToState_ === 'function') syncPoFormInputsToState_();
+  var bomItems = getEffectivePoBomItems_(PurchaseOrdersState.data.catalogs);
   var item = null;
   for (var i = 0; i < bomItems.length; i++) {
     if (bomItems[i] && bomItems[i].stableKey === stableKey) { item = bomItems[i]; break; }
@@ -21009,8 +21017,31 @@ function addBomItemToPoDraft(stableKey) {
     showToast('Source BOM QTY is blank for P No. ' + (item.itemNo || item.description) + '; please enter PO Quantity explicitly.', 'warning');
   }
   PurchaseOrdersState.draft.lines = cur;
+  maybeAutoFillPoSupplierFromBomItems_([item], true);
   if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_();
   else renderPurchaseOrdersWorkspace();
+}
+
+function computePoLinesQtySummaryClient_(lines) {
+  var list = Array.isArray(lines) ? lines : [];
+  var totQty = Math.round(list.reduce(function(acc, l) {
+    var q = Number(l && l.poQty);
+    return acc + (isFinite(q) && q > 0 ? q : 0);
+  }, 0) * 100) / 100;
+  var uoms = [];
+  list.forEach(function(l) {
+    if (!l || !(Number(l.poQty) > 0)) return;
+    var u = String(l.uom || '').trim();
+    if (u && uoms.indexOf(u) === -1) uoms.push(u);
+  });
+  var uniformUom = uoms.length === 1 ? uoms[0] : '';
+  var qtyStr = totQty.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  return {
+    totalQty: totQty,
+    lineCount: list.length,
+    uniformUom: uniformUom,
+    displayText: uniformUom ? (qtyStr + ' ' + uniformUom) : qtyStr
+  };
 }
 
 function onPoLineFieldChange(idx, field, val) {
@@ -21031,6 +21062,7 @@ function onPoLineFieldChange(idx, field, val) {
 function updatePoDraftTotalsOnly() {
   var d = PurchaseOrdersState.draft || {};
   var lines = d.lines || [];
+  var qtySum = computePoLinesQtySummaryClient_(lines);
   var subtotal = Math.round(lines.reduce(function(acc, l) {
     return acc + ((Number(l.poQty) || 0) * (Number(l.unitPrice) || 0));
   }, 0) * 100) / 100;
@@ -21040,6 +21072,14 @@ function updatePoDraftTotalsOnly() {
   var cEl = document.getElementById('po-draft-charges-display');
   var tEl = document.getElementById('po-draft-total-display');
   var wEl = document.getElementById('po-draft-words-display');
+  var qEl = document.getElementById('po-draft-totalqty-display');
+  var qFootEl = document.getElementById('po-draft-qty-foot');
+  var lcEl = document.getElementById('po-draft-linecount-display');
+  var subFootEl = document.getElementById('po-draft-sub-foot');
+  if (qEl) qEl.textContent = qtySum.displayText;
+  if (qFootEl) qFootEl.textContent = qtySum.displayText;
+  if (lcEl) lcEl.textContent = String(qtySum.lineCount);
+  if (subFootEl) subFootEl.textContent = formatInr(subtotal);
   if (sEl) sEl.textContent = formatInr(subtotal);
   if (cEl) cEl.textContent = formatInr(addChg);
   if (tEl) tEl.textContent = formatInr(tot);
@@ -21641,10 +21681,11 @@ function renderKtplPoDocumentHtml(po) {
     h += '  <td style="text-align:right;font-weight:700;">' + escapeHtml((Number(l.lineAmount) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td>';
     h += '</tr>';
   });
+  var docQtySum = computePoLinesQtySummaryClient_(po.lines || []);
   var docSub = Number(po.subtotalAmount !== undefined ? po.subtotalAmount : po.totalPoValue) || 0;
   var docAddChg = Number(po.additionalCharges) || 0;
   var docFinal = Number(po.finalPayableAmount !== undefined ? po.finalPayableAmount : po.totalPoValue) || 0;
-  h += '<tr><td colspan="5" style="border-left:none;border-bottom:none;"></td><td style="font-weight:700;text-align:right;">SUBTOTAL (BASIC)</td><td style="font-weight:700;text-align:right;">INR ' + escapeHtml(docSub.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td></tr>';
+  h += '<tr style="background:#f8fafc;"><td colspan="3" style="font-weight:700;text-align:right;">TOTAL QTY</td><td style="text-align:center;font-weight:800;">' + escapeHtml(String(docQtySum.totalQty)) + '</td><td style="border-left:none;"></td><td style="font-weight:700;text-align:right;">SUBTOTAL (BASIC)</td><td style="font-weight:700;text-align:right;">INR ' + escapeHtml(docSub.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td></tr>';
   h += '<tr><td colspan="5" style="border-left:none;border-bottom:none;"></td><td style="font-weight:600;text-align:right;">GST (TERMS)</td><td style="text-align:right;font-size:11px;">Extra at Actuals</td></tr>';
   if (docAddChg > 0) {
     h += '<tr><td colspan="5" style="border-left:none;border-bottom:none;"></td><td style="font-weight:600;text-align:right;">ADDITIONAL CHARGES' + (po.additionalChargesNote ? (' (' + escapeHtml(po.additionalChargesNote) + ')') : '') + '</td><td style="text-align:right;">INR ' + escapeHtml(docAddChg.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td></tr>';
@@ -21823,11 +21864,16 @@ function downloadKtplPoPdf(po) {
       y += rh;
     });
 
-    var totLabelX = m + cols[0] + cols[1] + cols[2] + cols[3] + cols[4];
+    var totQtyX = m + cols[0] + cols[1] + cols[2];
+    var totLabelX = totQtyX + cols[3] + cols[4];
+    var pdfQtySum = computePoLinesQtySummaryClient_(po.lines || []);
     var pdfSub = Number(po.subtotalAmount !== undefined ? po.subtotalAmount : po.totalPoValue) || 0;
     var pdfAddChg = Number(po.additionalCharges) || 0;
     var pdfFinal = Number(po.finalPayableAmount !== undefined ? po.finalPayableAmount : po.totalPoValue) || 0;
     doc.setFont('helvetica', 'bold');
+    doc.rect(m, y, cols[0] + cols[1] + cols[2], 18); doc.rect(totQtyX, y, cols[3], 18); doc.rect(totQtyX + cols[3], y, cols[4], 18);
+    doc.text('TOTAL QTY', totQtyX - 4, y + 12, { align: 'right' });
+    doc.text(String(pdfQtySum.totalQty), totQtyX + 4, y + 12);
     doc.rect(totLabelX, y, cols[5], 18); doc.rect(totLabelX + cols[5], y, cols[6], 18);
     doc.text('SUBTOTAL', totLabelX + 4, y + 12);
     doc.text('INR ' + pdfSub.toFixed(2), totLabelX + cols[5] + cols[6] - 4, y + 12, { align: 'right' });
@@ -23294,17 +23340,151 @@ function getPoBomSelectableRows_(filteredBomCatalog, d) {
   });
 }
 
+function resolveBomItemSupplierRecord_(bomItem) {
+  if (!bomItem) return null;
+  var sups = (PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs && PurchaseOrdersState.data.catalogs.suppliers) || [];
+  var bySupId = {};
+  sups.forEach(function(s) {
+    if (s && s.supplierId) bySupId[String(s.supplierId)] = s;
+  });
+  var resolveFromHint = function(hint) {
+    if (!hint) return null;
+    var sid = String(hint.supplierId || '').trim();
+    if (sid && bySupId[sid]) return bySupId[sid];
+    var sName = String(hint.supplierName || '').trim();
+    var sGst = String(hint.supplierGstin || '').trim();
+    var m = (sName && matchSupplierByInput_(sName)) || (sGst && matchSupplierByInput_(sGst)) || null;
+    if (m) return m;
+    if (sName) {
+      return {
+        supplierId: sid,
+        supplierName: sName,
+        legalName: sName,
+        supplierGstin: sGst,
+        panNumber: String(hint.supplierPan || '').trim() || extractPanFromGstinClient_(sGst).pan || '',
+        registeredAddress: String(hint.supplierAddress || '').trim(),
+        creditDays: (hint.creditDays !== undefined && hint.creditDays !== null && String(hint.creditDays).trim() !== '') ? Number(hint.creditDays) : 60,
+        creditDaysConfigured: (hint.creditDays !== undefined && hint.creditDays !== null && String(hint.creditDays).trim() !== ''),
+        paymentTerms: String(hint.paymentTerms || '').trim()
+      };
+    }
+    return null;
+  };
+
+  var direct = resolveFromHint({
+    supplierId: bomItem.supplierId || bomItem.lastSupplierId || '',
+    supplierName: bomItem.supplierName || bomItem.lastSupplierName || bomItem.preferredSupplier || bomItem.vendorName || '',
+    supplierGstin: bomItem.supplierGstin || bomItem.lastSupplierGstin || '',
+    supplierPan: bomItem.supplierPan || bomItem.lastSupplierPan || '',
+    supplierAddress: bomItem.supplierAddress || bomItem.lastSupplierAddress || '',
+    creditDays: (bomItem.lastCreditDays !== undefined && bomItem.lastCreditDays !== null && String(bomItem.lastCreditDays).trim() !== '') ? bomItem.lastCreditDays : bomItem.creditDays,
+    paymentTerms: bomItem.lastPaymentTerms || bomItem.paymentTerms || ''
+  });
+  if (direct) return direct;
+
+  var orders = (PurchaseOrdersState.data && Array.isArray(PurchaseOrdersState.data.orders)) ? PurchaseOrdersState.data.orders : [];
+  var sKey = String(bomItem.stableKey || '').trim();
+  var mLow = String(bomItem.mouldNo || bomItem.jobNumber || '').trim().toLowerCase();
+  var descLow = String(bomItem.description || '').trim().toLowerCase();
+  var bestOrder = null;
+  var bestDescOrder = null;
+  for (var oi = 0; oi < orders.length; oi++) {
+    var po = orders[oi];
+    if (!po || po.status === 'REJECTED' || po.status === 'CANCELLED' || !po.supplierName) continue;
+    var pLines = Array.isArray(po.lines) ? po.lines : [];
+    for (var li = 0; li < pLines.length; li++) {
+      var ln = pLines[li];
+      if (!ln) continue;
+      if (sKey && ln.bomStableKey === sKey) {
+        bestOrder = po;
+        break;
+      }
+      if (!bestDescOrder && descLow && String(ln.description || '').trim().toLowerCase() === descLow &&
+          (!mLow || !ln.mouldNo || String(ln.mouldNo || '').trim().toLowerCase() === mLow)) {
+        bestDescOrder = po;
+      }
+    }
+    if (bestOrder) break;
+  }
+  var chosenPo = bestOrder || bestDescOrder;
+  if (chosenPo) {
+    return resolveFromHint({
+      supplierId: chosenPo.supplierId || '',
+      supplierName: chosenPo.supplierName || '',
+      supplierGstin: chosenPo.supplierGstin || '',
+      supplierPan: chosenPo.supplierPan || '',
+      supplierAddress: chosenPo.supplierAddress || '',
+      creditDays: chosenPo.creditDaysMissing ? '' : chosenPo.creditDays,
+      paymentTerms: chosenPo.paymentTerms || ''
+    });
+  }
+
+  var prs = (PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs && Array.isArray(PurchaseOrdersState.data.catalogs.approvedPrs)) ? PurchaseOrdersState.data.catalogs.approvedPrs : [];
+  for (var pi = 0; pi < prs.length; pi++) {
+    var pr = prs[pi];
+    if (!pr || !(pr.poSupplier || pr.supplierName)) continue;
+    if ((sKey && pr.bomStableKey === sKey) || (mLow && String(pr.mouldNo || '').trim().toLowerCase() === mLow && descLow && String(pr.itemTitle || '').trim().toLowerCase().indexOf(descLow) !== -1)) {
+      var prSup = resolveFromHint({ supplierName: pr.poSupplier || pr.supplierName });
+      if (prSup) return prSup;
+    }
+  }
+  return null;
+}
+
+function maybeAutoFillPoSupplierFromBomItems_(bomItemsList, notifyToast) {
+  if (!PurchaseOrdersState.draft) return false;
+  var d = PurchaseOrdersState.draft;
+  if (String(d.supplierName || '').trim() && !d._supplierAutoFilledFromBom) {
+    return false;
+  }
+  var list = Array.isArray(bomItemsList) ? bomItemsList : [];
+  var resolvedSup = null;
+  for (var i = 0; i < list.length; i++) {
+    resolvedSup = resolveBomItemSupplierRecord_(list[i]);
+    if (resolvedSup) break;
+  }
+  if (!resolvedSup) return false;
+  d._supplierAutoFilledFromBom = true;
+  if (PurchaseOrdersState.modalOpen) {
+    syncPoSupplierToModalDomInPlace_(resolvedSup);
+  } else {
+    d.supplierId = resolvedSup.supplierId || '';
+    d.supplierName = resolvedSup.supplierName || '';
+    d.supplierLegalName = resolvedSup.legalName || resolvedSup.supplierName || '';
+    d.supplierAddress = resolvedSup.registeredAddress || '';
+    d.supplierGstin = resolvedSup.supplierGstin || resolvedSup.gstNumber || '';
+    d.supplierPan = resolvedSup.panNumber || extractPanFromGstinClient_(d.supplierGstin).pan || '';
+    if (resolvedSup.creditDaysConfigured !== false && resolvedSup.creditDays !== undefined && resolvedSup.creditDays !== null && String(resolvedSup.creditDays).trim() !== '') {
+      d.creditDays = Number(resolvedSup.creditDays);
+    } else if (d.creditDays === '' || d.creditDays === null || d.creditDays === undefined) {
+      d.creditDays = 60;
+    }
+    d.paymentTerms = resolvedSup.paymentTerms || ((Number(d.creditDays) > 0) ? (d.creditDays + ' Days from the date of Invoice received') : 'Immediate / Against Delivery');
+  }
+  if (notifyToast && typeof showToast === 'function') {
+    showToast('Supplier "' + resolvedSup.supplierName + '" (GSTIN, PAN & Credit Days) auto-filled from BOM link.', 'info');
+  }
+  return true;
+}
+
 function togglePoBomRowSelection(stableKey, checked) {
   if (!stableKey) return;
+  if (PurchaseOrdersState.modalOpen && typeof syncPoFormInputsToState_ === 'function') syncPoFormInputsToState_();
   if (!PurchaseOrdersState.bomSelectedKeys) PurchaseOrdersState.bomSelectedKeys = {};
   if (checked) PurchaseOrdersState.bomSelectedKeys[stableKey] = true;
   else delete PurchaseOrdersState.bomSelectedKeys[stableKey];
+  if (checked) {
+    var bomItems = getEffectivePoBomItems_(PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs);
+    var checkedItem = bomItems.filter(function(b) { return b && b.stableKey === stableKey; });
+    maybeAutoFillPoSupplierFromBomItems_(checkedItem, false);
+  }
   if (!updatePoBomPickerDom_()) {
     if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_();
   }
 }
 
 function togglePoBomSelectAllVisible(checked) {
+  if (PurchaseOrdersState.modalOpen && typeof syncPoFormInputsToState_ === 'function') syncPoFormInputsToState_();
   var bomList = getEffectivePoBomItems_(PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs);
   var filtered = getFilteredPoBomCatalog_(bomList);
   var selectable = getPoBomSelectableRows_(filtered, PurchaseOrdersState.draft);
@@ -23313,6 +23493,9 @@ function togglePoBomSelectAllVisible(checked) {
     if (checked) PurchaseOrdersState.bomSelectedKeys[b.stableKey] = true;
     else delete PurchaseOrdersState.bomSelectedKeys[b.stableKey];
   });
+  if (checked && selectable.length > 0) {
+    maybeAutoFillPoSupplierFromBomItems_(selectable, false);
+  }
   if (!updatePoBomPickerDom_()) {
     if (PurchaseOrdersState.modalOpen) refreshPoModalInPlace_();
   }
@@ -23430,6 +23613,7 @@ function updatePoBomPickerDom_() {
   }
   var clrBtn = document.getElementById('po-bom-clear-sel-btn');
   if (clrBtn) clrBtn.style.display = (selKeys.length > 0) ? 'inline-flex' : 'none';
+  updatePoBomSupplierPreviewOnly_();
   return true;
 }
 
@@ -23437,6 +23621,7 @@ function applySelectedBomItemsAndSupplierToPoDraft_(opts) {
   opts = opts || {};
   if (!PurchaseOrdersState.data || !PurchaseOrdersState.data.catalogs) return;
   if (!PurchaseOrdersState.draft) PurchaseOrdersState.draft = createFreshPoDraft(null);
+  if (PurchaseOrdersState.modalOpen && typeof syncPoFormInputsToState_ === 'function') syncPoFormInputsToState_();
   var mainSupInput = document.getElementById('po-f-supplier');
   if (mainSupInput && String(mainSupInput.value || '').trim() && String(mainSupInput.value).trim() !== String(PurchaseOrdersState.draft.supplierName || '').trim()) {
     onPoDraftFieldChanged('supplierName', mainSupInput.value, true);
@@ -23450,6 +23635,9 @@ function applySelectedBomItemsAndSupplierToPoDraft_(opts) {
   var bomItems = getEffectivePoBomItems_(PurchaseOrdersState.data.catalogs);
   var byKey = {};
   bomItems.forEach(function(b) { if (b && b.stableKey) byKey[b.stableKey] = b; });
+
+  var selectedBomObjs = selectedKeys.map(function(k) { return byKey[k]; }).filter(Boolean);
+  maybeAutoFillPoSupplierFromBomItems_(selectedBomObjs, false);
 
   var cur = (PurchaseOrdersState.draft.lines || []).slice();
   if (cur.length === 1 && !cur[0].description && !cur[0].bomStableKey && !cur[0].mouldNo) {
@@ -23541,7 +23729,7 @@ function renderPoBomWorkspacePanelHtml_(d, bomList, filteredBomCatalog, sups) {
   out += '  <div class="po-bom-assign-card">';
   out += '    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><span style="font-size:12px;font-weight:750;color:var(--navy);">BOM Item Selection Actions</span></div>';
   out += '    <div id="po-bom-assign-summary" style="font-size:11.5px;font-weight:600;color:var(--navy);">' + (selCount === 0 ? 'Check one or more BOM items in the table on the left.' : (selCount + ' BOM item(s) selected and ready to add.')) + '</div>';
-  out += '    <div style="font-size:11px;color:var(--slate);line-height:1.45;">Select or search the Supplier Name &amp; GSTIN in <strong>Section 2</strong> below.</div>';
+  out += '    <div id="po-bom-sup-preview-slot" style="font-size:11px;padding:7px 9px;background:#f8fafc;border:1px solid var(--line);border-radius:6px;line-height:1.45;">' + getPoBomSupplierPreviewHtml_(d) + '</div>';
   out += '    <button type="button" id="po-bom-add-selected-btn" class="button button-primary button-sm"' + (selCount === 0 ? ' disabled' : '') + ' ' + ktplDataActionAttrs('po-bom-add-selected') + '>' + (selCount > 0 ? ('Add Selected (' + selCount + ') to PO') : 'Add Selected to PO') + '</button>';
   if (!d.amendmentMode) {
     out += '  <button type="button" id="po-bom-save-draft-next-btn" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-save-draft-next') + '>Save Draft &amp; Pick Next Supplier</button>';
@@ -23795,6 +23983,7 @@ function syncPoSupplierToModalDomInPlace_(supRec, opts) {
   updatePoGstinBadgeOnly_();
   updatePoPanBadgeOnly_();
   updatePoCreditDaysHintOnly_();
+  updatePoBomSupplierPreviewOnly_();
 }
 
 function submitPoQuickCreateSupplier_() {
@@ -24043,6 +24232,7 @@ function renderPoFormModalHtml() {
   var hasDupLines = (d.lines || []).some(function(l) { return Boolean(l && l.hasExistingPo); });
   var filteredBomCatalog = getFilteredPoBomCatalog_(bomList);
 
+  var totQtySummary = computePoLinesQtySummaryClient_(d.lines || []);
   var totSubVal = Math.round((d.lines || []).reduce(function(a, l) { return a + ((Number(l.poQty) || 0) * (Number(l.unitPrice) || 0)); }, 0) * 100) / 100;
   var addChgVal = Math.max(0, Math.round((Number(d.additionalCharges) || 0) * 100) / 100);
   var totVal = Math.round((totSubVal + addChgVal) * 100) / 100;
@@ -24202,13 +24392,16 @@ function renderPoFormModalHtml() {
       h += '<tr class="po-line-trace-row"><td></td><td colspan="7"><div class="po-bom-trace-pill">' + escapeHtml(traceParts.join(' · ')) + '</div></td></tr>';
     }
   });
-  h += '      </tbody></table></div>';
+  h += '      </tbody>';
+  h += '      <tfoot><tr style="background:#f8fafc;border-top:2px solid var(--line);"><td colspan="3" style="text-align:right;font-weight:700;color:var(--navy);">Total PO Lines (<span id="po-draft-linecount-display">' + totQtySummary.lineCount + '</span>)</td><td id="po-draft-qty-foot" style="font-weight:800;color:var(--navy);font-family:var(--font-mono);">' + escapeHtml(totQtySummary.displayText) + '</td><td></td><td></td><td id="po-draft-sub-foot" class="po-line-amount-cell" style="font-weight:800;">' + formatInr(totSubVal) + '</td><td></td></tr></tfoot>';
+  h += '      </table></div>';
   h += '      <div class="pb-attr-grid" style="margin-bottom:10px;">';
   h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Additional Charges (₹, P&amp;F / Freight / Other)</span></div><input id="po-f-addchg" type="number" step="0.01" min="0" class="form-control" value="' + escapeHtml(String(addChgVal)) + '" ' + ktplDataEventAttrs('input', 'po-draft-field', 'additionalCharges') + '></div>';
   h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Additional Charges Note</span></div><input id="po-f-addnote" class="form-control" value="' + escapeHtml(d.additionalChargesNote || '') + '" placeholder="e.g. Special packing / freight" ' + ktplDataEventAttrs('input', 'po-draft-field', 'additionalChargesNote') + '></div>';
   h += '        <div class="pb-attr-box" style="grid-column:1 / -1;"><div class="pb-attr-title"><span>PO Notes / Special Instructions (Carried to Printable PO)</span></div><textarea id="po-f-notes" rows="2" maxlength="1000" class="form-control" placeholder="e.g. 30 days before payment / Include MTC &amp; dimensional inspection report" ' + ktplDataEventAttrs('input', 'po-draft-field', 'poNotes') + '>' + escapeHtml(d.poNotes || '') + '</textarea></div>';
   h += '      </div>';
-  h += '      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));gap:10px;padding:10px 12px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;">';
+  h += '      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(150px, 1fr));gap:10px;padding:10px 12px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;">';
+  h += '        <div><div style="font-size:11px;color:var(--slate);">Total Quantity (All Lines)</div><div id="po-draft-totalqty-display" style="font-weight:800;color:var(--navy);font-family:var(--font-mono);">' + escapeHtml(totQtySummary.displayText) + '</div></div>';
   h += '        <div><div style="font-size:11px;color:var(--slate);">Subtotal</div><div id="po-draft-subtotal-display" style="font-weight:700;">' + formatInr(totSubVal) + '</div></div>';
   h += '        <div><div style="font-size:11px;color:var(--slate);">GST Terms</div><div style="font-weight:600;color:var(--navy);">Extra at Actuals</div></div>';
   h += '        <div><div style="font-size:11px;color:var(--slate);">Additional Charges</div><div id="po-draft-charges-display" style="font-weight:700;">' + formatInr(addChgVal) + '</div></div>';
@@ -24363,7 +24556,7 @@ function renderPurchaseOrdersWorkspace() {
     if (filtered.length === 0) {
       h += '  <div class="empty-state-box" style="margin:20px;"><div class="empty-state-title">No Purchase Orders match the selected filters</div></div>';
     } else {
-      h += '  <div class="util-table-wrap"><table class="util-table po-tracking-table"><thead><tr><th>PO Number</th><th>GSN</th><th>Date</th><th>Supplier &amp; GSTIN</th><th>Dept</th><th>Mould(s)</th><th>Credit Terms</th><th>PO Value</th><th>Remaining</th><th>Status</th><th>Actions</th></tr></thead><tbody>';
+      h += '  <div class="util-table-wrap"><table class="util-table po-tracking-table"><thead><tr><th>PO Number</th><th>GSN</th><th>Date</th><th>Supplier &amp; GSTIN</th><th>Dept</th><th>Mould(s)</th><th>Credit Terms</th><th style="text-align:right;">Total Qty</th><th>PO Value</th><th>Remaining</th><th>Status</th><th>Actions</th></tr></thead><tbody>';
       var canShowPoRowEdit = Boolean(caps.canEditPo || caps.canAmendPo || canUserEditPurchaseOrdersUi_());
       filtered.forEach(function(po) {
         h += '<tr>';
@@ -24374,6 +24567,10 @@ function renderPurchaseOrdersWorkspace() {
         h += '  <td class="po-col-dept">' + escapeHtml(po.buyerDepartment || '') + '</td>';
         h += '  <td class="po-col-mould" style="font-family:var(--font-mono);">' + escapeHtml(po.mouldNumbersSummary || '—') + '</td>';
         h += '  <td class="po-col-terms">' + ((po.creditDaysMissing || po.creditDays === null || po.creditDays === undefined) ? '<span class="bom-status-pill bom-pill-review">Missing</span>' : escapeHtml(po.creditDays + 'd')) + '</td>';
+        var rowQtySum = computePoLinesQtySummaryClient_(po.lines || []);
+        var rowTotQtyNum = (po.totalPoQty !== undefined && po.totalPoQty !== null && Number(po.totalPoQty) > 0) ? Number(po.totalPoQty) : rowQtySum.totalQty;
+        var rowQtyDisplay = rowQtySum.uniformUom ? (rowTotQtyNum.toLocaleString('en-IN', { maximumFractionDigits: 2 }) + ' ' + rowQtySum.uniformUom) : rowTotQtyNum.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+        h += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;white-space:nowrap;">' + escapeHtml(rowQtyDisplay) + '</td>';
         h += '  <td class="po-col-value" style="font-family:var(--font-mono);font-weight:700;">' + formatInr(po.totalPoValue || 0) + '</td>';
         h += '  <td style="font-family:var(--font-mono);"><div class="po-rem-cell"><span>' + formatInr(po.remainingPoAmount !== undefined ? po.remainingPoAmount : (po.totalPoValue || 0)) + '</span><span class="po-rem-qty">(' + escapeHtml(String(po.remainingPoQty !== undefined ? po.remainingPoQty : (po.totalPoQty || 0))) + ' qty)</span></div></td>';
         var poBillingSub = po.status === 'CLOSED'

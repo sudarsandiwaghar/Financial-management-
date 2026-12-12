@@ -1494,15 +1494,40 @@ function computeBomAllocationsFromOrders_(orders, excludePoId) {
   (orders || []).forEach(function(po) {
     if (!po || po.poId === excludePoId) return;
     if (po.status === 'REJECTED' || po.status === 'CANCELLED') return;
+    var poStamp = String(po.poDate || po.updatedAt || '');
     (po.lines || []).forEach(function(line) {
       if (!line || !line.bomStableKey) return;
       if (!byKey[line.bomStableKey]) {
-        byKey[line.bomStableKey] = { allocatedQty: 0, poNumbers: [] };
+        byKey[line.bomStableKey] = {
+          allocatedQty: 0,
+          poNumbers: [],
+          lastPoStamp: '',
+          lastSupplierId: '',
+          lastSupplierName: '',
+          lastSupplierGstin: '',
+          lastSupplierPan: '',
+          lastSupplierAddress: '',
+          lastCreditDays: '',
+          lastPaymentTerms: '',
+          lastUnitPrice: 0
+        };
       }
-      byKey[line.bomStableKey].allocatedQty = purchaseRound2_(byKey[line.bomStableKey].allocatedQty + (Number(line.poQty) || 0));
+      var bucket = byKey[line.bomStableKey];
+      bucket.allocatedQty = purchaseRound2_(bucket.allocatedQty + (Number(line.poQty) || 0));
       var poLabel = po.poNumber || po.poId;
-      if (byKey[line.bomStableKey].poNumbers.indexOf(poLabel) === -1) {
-        byKey[line.bomStableKey].poNumbers.push(poLabel);
+      if (bucket.poNumbers.indexOf(poLabel) === -1) {
+        bucket.poNumbers.push(poLabel);
+      }
+      if (po.supplierName && (!bucket.lastSupplierName || poStamp >= bucket.lastPoStamp)) {
+        bucket.lastPoStamp = poStamp;
+        bucket.lastSupplierId = po.supplierId || '';
+        bucket.lastSupplierName = po.supplierName || '';
+        bucket.lastSupplierGstin = po.supplierGstin || '';
+        bucket.lastSupplierPan = po.supplierPan || (typeof extractPanFromGstin_ === 'function' ? extractPanFromGstin_(po.supplierGstin || '') : '');
+        bucket.lastSupplierAddress = po.supplierAddress || '';
+        bucket.lastCreditDays = (po.creditDaysMissing || po.creditDays === null || po.creditDays === undefined) ? '' : po.creditDays;
+        bucket.lastPaymentTerms = po.paymentTerms || '';
+        bucket.lastUnitPrice = Number(line.unitPrice) || bucket.lastUnitPrice || 0;
       }
     });
   });
