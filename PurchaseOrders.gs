@@ -11,8 +11,15 @@
 var PO_SHEET_NAMES = {
   SUPPLIER_PROFILES: 'Supplier_Profiles',
   ORDERS: 'Purchase_Orders',
-  ORDER_LINES: 'Purchase_Order_Lines'
+  ORDER_LINES: 'Purchase_Order_Lines',
+  CUSTOM_UOMS: 'PO_Custom_UOMs',
+  CUSTOM_MOULDS: 'PO_Custom_Moulds',
+  CUSTOM_DESCRIPTIONS: 'PO_Custom_Descriptions'
 };
+
+var PO_CUSTOM_UOM_HEADERS = ['UOM_Name', 'Source', 'Created_By', 'Created_At'];
+var PO_CUSTOM_MOULD_HEADERS = ['Mould_No', 'Mould_Name', 'Customer_Name', 'Default_Description', 'Source', 'Created_By', 'Created_At'];
+var PO_CUSTOM_DESCRIPTION_HEADERS = ['Description', 'Default_UOM', 'Material', 'Source', 'Created_By', 'Created_At'];
 
 var SUPPLIER_PROFILE_HEADERS = [
   'Supplier_ID', 'Supplier_Name', 'Legal_Name', 'Registered_Address', 'Supplier_GSTIN',
@@ -42,6 +49,12 @@ function isValidIndianGstinFormat_(gstin) {
   var clean = purchaseTrim_(gstin).toUpperCase();
   if (!clean) return true;
   return /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(clean);
+}
+
+function isValidIndianPanFormat_(pan) {
+  var clean = purchaseTrim_(pan).toUpperCase();
+  if (!clean) return true;
+  return /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/.test(clean);
 }
 
 function isValidSupplierEmailFormat_(email) {
@@ -259,13 +272,25 @@ function resolveUnifiedSupplierList_(scpsSuppliers, catalogNames) {
   return ordered.map(function(k) { return byNorm[k]; });
 }
 
-function autoPersistMissingSupplierCreditTermsFromPo_(userProfile, matchedSupplier, creditDays, paymentTerms, supplierGstin, supplierAddress, nowIso) {
-  if (!matchedSupplier || matchedSupplier.creditDaysConfigured !== false) return null;
-  if (creditDays === null || creditDays === undefined || !isFinite(Number(creditDays))) return null;
+function autoRegisterOrEnrichSupplierFromTransaction_(userProfile, opts) {
+  opts = opts || {};
+  var supplierName = purchaseTrim_(opts.supplierName);
+  if (!supplierName) return null;
+  var cleanGstin = purchaseTrim_(opts.supplierGstin).toUpperCase();
+  var cleanPan = purchaseTrim_(opts.supplierPan || extractPanFromGstin_(cleanGstin)).toUpperCase();
+  var cleanAddr = purchaseTrim_(opts.registeredAddress || opts.supplierAddress);
+  var rawCredit = opts.creditDays;
+  var hasCredit = rawCredit !== undefined && rawCredit !== null && String(rawCredit).trim() !== '' && isFinite(Number(rawCredit)) && Number(rawCredit) >= 0;
+  var reqId = purchaseTrim_(opts.supplierId);
+  var normTarget = normalizePurchaseMatchKey_(supplierName);
+
+  if (cleanGstin && !isValidIndianGstinFormat_(cleanGstin)) return null;
+  if (cleanPan && !isValidIndianPanFormat_(cleanPan)) return null;
 
   var existingProfiles = loadAllSupplierProfiles_();
-  var normTarget = normalizePurchaseMatchKey_(matchedSupplier.supplierName);
-  var reqId = purchaseTrim_(matchedSupplier.supplierId);
+  var catalogs = opts.catalogs || loadPurchaseReferenceCatalogs_();
+  var catSuppliers = (catalogs && Array.isArray(catalogs.suppliers)) ? catalogs.suppliers : [];
+
   var matchedOverride = null;
   for (var i = 0; i < existingProfiles.length; i++) {
     var p = existingProfiles[i];
@@ -274,28 +299,51 @@ function autoPersistMissingSupplierCreditTermsFromPo_(userProfile, matchedSuppli
       break;
     }
   }
-  var resolvedId = (matchedOverride && matchedOverride.supplierId) || reqId || purchaseGenId_('SUP');
+  var matchedCatalog = null;
+  for (var ci = 0; ci < catSuppliers.length; ci++) {
+    var cs = catSuppliers[ci];
+    if (cs && ((reqId && cs.supplierId === reqId) || (normTarget && normalizePurchaseMatchKey_(cs.supplierName) === normTarget))) {
+      matchedCatalog = cs;
+      break;
+    }
+  }
+
+  var curSup = matchedOverride || matchedCatalog || null;
+  var isNewSupplier = !curSup;
+  var needsCredit = curSup && curSup.creditDaysConfigured === false && hasCredit;
+  var needsGstin = curSup && !purchaseTrim_(curSup.supplierGstin) && Boolean(cleanGstin);
+  var needsPan = curSup && !purchaseTrim_(curSup.panNumber) && Boolean(cleanPan);
+  var needsAddr = curSup && !purchaseTrim_(curSup.registeredAddress) && Boolean(cleanAddr);
+  if (!isNewSupplier && !needsCredit && !needsGstin && !needsPan && !needsAddr) {
+    return null;
+  }
+
+  var resolvedCreditDays = hasCredit
+    ? Math.floor(Number(rawCredit))
+    : ((curSup && curSup.creditDays !== null && curSup.creditDays !== undefined && isFinite(Number(curSup.creditDays))) ? Number(curSup.creditDays) : 0);
+  var resolvedId = (matchedOverride && matchedOverride.supplierId) || (matchedCatalog && matchedCatalog.supplierId) || reqId || purchaseGenId_('SUP');
   var supRecord = normalizeSupplierProfileRecord_({
     supplierId: resolvedId,
-    supplierName: matchedSupplier.supplierName,
-    legalName: (matchedOverride && matchedOverride.legalName) || matchedSupplier.legalName || matchedSupplier.supplierName,
-    registeredAddress: (matchedOverride && matchedOverride.registeredAddress) || matchedSupplier.registeredAddress || supplierAddress || '',
-    supplierGstin: (matchedOverride && matchedOverride.supplierGstin) || matchedSupplier.supplierGstin || supplierGstin || '',
-    contactPerson: (matchedOverride && matchedOverride.contactPerson) || matchedSupplier.contactPerson || '',
-    contactEmail: (matchedOverride && matchedOverride.contactEmail) || matchedSupplier.contactEmail || '',
-    contactPhone: (matchedOverride && matchedOverride.contactPhone) || matchedSupplier.contactPhone || '',
-    creditDays: Number(creditDays),
-    paymentTerms: formatSupplierPaymentTermsLabel_(Number(creditDays), paymentTerms),
-    activeStatus: (matchedOverride && matchedOverride.activeStatus) || matchedSupplier.activeStatus || 'ACTIVE',
-    gstCertificateFileId: (matchedOverride && matchedOverride.gstCertificateFileId) || matchedSupplier.gstCertificateFileId || '',
-    gstCertificateName: (matchedOverride && matchedOverride.gstCertificateName) || matchedSupplier.gstCertificateName || '',
-    msmeCertificateFileId: (matchedOverride && matchedOverride.msmeCertificateFileId) || matchedSupplier.msmeCertificateFileId || '',
-    msmeCertificateName: (matchedOverride && matchedOverride.msmeCertificateName) || matchedSupplier.msmeCertificateName || '',
-    sourceCatalog: (matchedOverride && matchedOverride.sourceCatalog) || matchedSupplier.sourceCatalog || 'PORTAL',
-    createdBy: (matchedOverride && matchedOverride.createdBy) || userProfile.email,
-    createdAt: (matchedOverride && matchedOverride.createdAt) || nowIso,
-    updatedBy: userProfile.email,
-    updatedAt: nowIso
+    supplierName: (curSup && curSup.supplierName) || supplierName,
+    legalName: (matchedOverride && matchedOverride.legalName) || (curSup && curSup.legalName) || opts.legalName || supplierName,
+    registeredAddress: (matchedOverride && matchedOverride.registeredAddress) || (curSup && curSup.registeredAddress) || cleanAddr || '',
+    supplierGstin: (matchedOverride && matchedOverride.supplierGstin) || (curSup && curSup.supplierGstin) || cleanGstin || '',
+    panNumber: (matchedOverride && matchedOverride.panNumber) || (curSup && curSup.panNumber) || cleanPan || '',
+    contactPerson: (matchedOverride && matchedOverride.contactPerson) || (curSup && curSup.contactPerson) || '',
+    contactEmail: (matchedOverride && matchedOverride.contactEmail) || (curSup && curSup.contactEmail) || '',
+    contactPhone: (matchedOverride && matchedOverride.contactPhone) || (curSup && curSup.contactPhone) || '',
+    creditDays: resolvedCreditDays,
+    paymentTerms: formatSupplierPaymentTermsLabel_(resolvedCreditDays, opts.paymentTerms || (curSup && curSup.paymentTerms)),
+    activeStatus: (matchedOverride && matchedOverride.activeStatus) || (curSup && curSup.activeStatus) || 'ACTIVE',
+    gstCertificateFileId: (matchedOverride && matchedOverride.gstCertificateFileId) || (curSup && curSup.gstCertificateFileId) || '',
+    gstCertificateName: (matchedOverride && matchedOverride.gstCertificateName) || (curSup && curSup.gstCertificateName) || '',
+    msmeCertificateFileId: (matchedOverride && matchedOverride.msmeCertificateFileId) || (curSup && curSup.msmeCertificateFileId) || '',
+    msmeCertificateName: (matchedOverride && matchedOverride.msmeCertificateName) || (curSup && curSup.msmeCertificateName) || '',
+    sourceCatalog: (matchedOverride && matchedOverride.sourceCatalog) || (curSup && curSup.sourceCatalog) || 'PORTAL_AUTO',
+    createdBy: (matchedOverride && matchedOverride.createdBy) || (userProfile && userProfile.email) || '',
+    createdAt: (matchedOverride && matchedOverride.createdAt) || opts.nowIso || purchaseNowIso_(),
+    updatedBy: (userProfile && userProfile.email) || '',
+    updatedAt: opts.nowIso || purchaseNowIso_()
   });
 
   var persistRes = persistSupplierProfile_(supRecord, existingProfiles);
@@ -305,14 +353,29 @@ function autoPersistMissingSupplierCreditTermsFromPo_(userProfile, matchedSuppli
     userProfile,
     'SUPPLIER',
     supRecord.supplierId,
-    'SUPPLIER_CREDIT_TERMS_AUTO_SAVED',
+    isNewSupplier ? 'SUPPLIER_AUTO_REGISTERED' : (needsCredit ? 'SUPPLIER_CREDIT_TERMS_AUTO_SAVED' : 'SUPPLIER_DETAILS_AUTO_SAVED'),
     '',
     supRecord.activeStatus,
     supRecord.creditDays,
     supRecord.supplierName,
-    'Auto-saved Credit Days (' + supRecord.creditDays + 'd) to Supplier Master from PO'
+    (isNewSupplier ? 'Auto-registered new Supplier "' : 'Auto-updated Supplier "') + supRecord.supplierName + '" (Credit: ' + supRecord.creditDays + 'd, GSTIN: ' + (supRecord.supplierGstin || 'UNSET') + ')'
   );
   return sanitizePurchaseAttachmentFieldsForClient_(supRecord);
+}
+
+function autoPersistMissingSupplierCreditTermsFromPo_(userProfile, matchedSupplier, creditDays, paymentTerms, supplierGstin, supplierAddress, nowIso, supplierPan) {
+  if (!matchedSupplier) return null;
+  return autoRegisterOrEnrichSupplierFromTransaction_(userProfile, {
+    supplierId: matchedSupplier.supplierId,
+    supplierName: matchedSupplier.supplierName,
+    legalName: matchedSupplier.legalName,
+    registeredAddress: supplierAddress,
+    supplierGstin: supplierGstin,
+    supplierPan: supplierPan,
+    creditDays: creditDays,
+    paymentTerms: paymentTerms,
+    nowIso: nowIso
+  });
 }
 
 function saveSupplierProfileForUser(userProfile, payload) {
@@ -331,6 +394,10 @@ function saveSupplierProfileForUser(userProfile, payload) {
   var legalName = purchaseTrim_(payload.legalName) || supplierName;
   var registeredAddress = purchaseTrim_(payload.registeredAddress);
   var supplierGstin = purchaseTrim_(payload.supplierGstin || payload.gstNumber).toUpperCase();
+  var supplierPan = purchaseTrim_(payload.panNumber || payload.supplierPan || extractPanFromGstin_(supplierGstin)).toUpperCase();
+  if (!isValidIndianPanFormat_(supplierPan)) {
+    return errorResponse('INVALID_PAN', 'Invalid Indian PAN format. Expected 10 characters (e.g. AAKCK3187F).');
+  }
   var contactPerson = purchaseTrim_(payload.contactPerson);
   var contactEmail = purchaseTrim_(payload.contactEmail);
   var contactPhone = purchaseTrim_(payload.contactPhone);
@@ -418,6 +485,7 @@ function saveSupplierProfileForUser(userProfile, payload) {
       legalName: legalName,
       registeredAddress: registeredAddress,
       supplierGstin: supplierGstin,
+      panNumber: supplierPan,
       contactPerson: contactPerson,
       contactEmail: contactEmail,
       contactPhone: contactPhone,
@@ -1137,6 +1205,8 @@ function normalizePurchaseOrderRecord_(raw, externalLinesByPoId) {
   if (closedAtVal) poOut.closedAt = closedAtVal;
   var priorPreCloseVal = purchaseTrim_(raw.priorPreCloseStatus || '');
   if (priorPreCloseVal) poOut.priorPreCloseStatus = priorPreCloseVal;
+  var explicitPanVal = purchaseTrim_(raw.supplierPan || raw.Supplier_PAN).toUpperCase();
+  if (explicitPanVal && explicitPanVal !== extractPanFromGstin_(poOut.supplierGstin)) poOut.supplierPan = explicitPanVal;
   return poOut;
 }
 
@@ -1620,8 +1690,43 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
         break;
       }
     }
+    var isAutoCreatedNewSupplier = false;
     if (!matchedSupplier) {
-      return errorResponse('SUPPLIER_NOT_FOUND', 'Selected supplier "' + (supplierQuery || supplierIdReq) + '" is not in the registered Supplier list.');
+      if (!supplierQuery) {
+        return errorResponse('SUPPLIER_NOT_FOUND', 'Selected supplier "' + supplierIdReq + '" is not in the registered Supplier list.');
+      }
+      var newSupGstin = purchaseTrim_(payload.supplierGstin).toUpperCase();
+      var newSupPan = purchaseTrim_(payload.supplierPan || payload.panNumber || extractPanFromGstin_(newSupGstin)).toUpperCase();
+      if (!isValidIndianGstinFormat_(newSupGstin)) {
+        return errorResponse('INVALID_GSTIN', 'Supplier GSTIN format is invalid.');
+      }
+      if (!isValidIndianPanFormat_(newSupPan)) {
+        return errorResponse('INVALID_PAN', 'Supplier PAN format is invalid. Expected 10 characters (e.g. AAKCK3187F).');
+      }
+      var newSupCredit = parseStrictNonNegativeWholeCreditDays_(payload.creditDays);
+      if (!newSupCredit.provided) {
+        return errorResponse('CREDIT_DAYS_REQUIRED',
+          'Credit Days is required for new supplier "' + supplierQuery + '" before saving.');
+      }
+      if (!newSupCredit.valid) {
+        return errorResponse('INVALID_CREDIT_DAYS', 'Credit Days must be a non-negative whole number between 0 and 3650.');
+      }
+      var autoCreated = autoRegisterOrEnrichSupplierFromTransaction_(userProfile, {
+        supplierName: supplierQuery,
+        legalName: supplierQuery,
+        registeredAddress: purchaseTrim_(payload.supplierAddress),
+        supplierGstin: newSupGstin,
+        supplierPan: newSupPan,
+        creditDays: newSupCredit.value,
+        paymentTerms: payload.paymentTerms,
+        catalogs: catalogs,
+        nowIso: purchaseNowIso_()
+      });
+      if (!autoCreated) {
+        return errorResponse('PERSISTENCE_FAILED', 'Unable to save new supplier "' + supplierQuery + '" to Supplier Master.');
+      }
+      matchedSupplier = autoCreated;
+      isAutoCreatedNewSupplier = true;
     }
     if (matchedSupplier.activeStatus === 'INACTIVE') {
       return errorResponse('SUPPLIER_INACTIVE', 'Supplier "' + matchedSupplier.supplierName + '" is marked INACTIVE and cannot receive new Purchase Orders.');
@@ -1832,9 +1937,13 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     if (/^Credit Days Missing/i.test(explicitPoPayTerms)) explicitPoPayTerms = '';
     var paymentTerms = formatSupplierPaymentTermsLabel_(creditDays, explicitPoPayTerms || matchedSupplier.paymentTerms);
     var supplierGstin = purchaseTrim_(payload.supplierGstin || matchedSupplier.supplierGstin).toUpperCase();
+    var supplierPan = purchaseTrim_(payload.supplierPan || payload.panNumber || extractPanFromGstin_(supplierGstin) || matchedSupplier.panNumber).toUpperCase();
     var supplierAddress = purchaseTrim_(payload.supplierAddress || matchedSupplier.registeredAddress);
     if (!isValidIndianGstinFormat_(supplierGstin)) {
       return errorResponse('INVALID_GSTIN', 'Supplier GSTIN format is invalid.');
+    }
+    if (!isValidIndianPanFormat_(supplierPan)) {
+      return errorResponse('INVALID_PAN', 'Supplier PAN format is invalid. Expected 10 characters (e.g. AAKCK3187F).');
     }
 
     if (submitNow) {
@@ -1987,6 +2096,7 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
       supplierLegalName: matchedSupplier.legalName || matchedSupplier.supplierName,
       supplierAddress: supplierAddress,
       supplierGstin: supplierGstin,
+      supplierPan: supplierPan,
       supplierContact: matchedSupplier.contactInfo || '',
       quotationNo: quotationNo,
       quotationDate: quotationDate,
@@ -2048,9 +2158,11 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     var persistRes = persistPurchaseOrderWithLines_(record, existingOrders);
     if (!persistRes.ok) return persistRes.error;
 
-    var autoSavedSupplier = autoPersistMissingSupplierCreditTermsFromPo_(
-      userProfile, matchedSupplier, creditDays, paymentTerms, supplierGstin, supplierAddress, nowIso
-    );
+    var autoSavedSupplier = isAutoCreatedNewSupplier
+      ? sanitizePurchaseAttachmentFieldsForClient_(matchedSupplier)
+      : autoPersistMissingSupplierCreditTermsFromPo_(
+          userProfile, matchedSupplier, creditDays, paymentTerms, supplierGstin, supplierAddress, nowIso, supplierPan
+        );
 
     if (!existingPo && supersedesPoObj) {
       supersedesPoObj.status = 'SUPERSEDED';
@@ -2454,11 +2566,13 @@ function normalizePoUomDisplay_(rawUom) {
 }
 
 function loadCustomPoUoms_() {
-  var list = getPurchaseJsonArrayProp_(PROP_KEYS.PO_CUSTOM_UOMS_STORE);
+  var propList = getPurchaseJsonArrayProp_(PROP_KEYS.PO_CUSTOM_UOMS_STORE);
+  var wb = (typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null;
+  var sheetRows = readSheetObjectsSafe_(wb, PO_SHEET_NAMES.CUSTOM_UOMS);
   var out = [];
   var seen = {};
-  (list || []).forEach(function(item) {
-    var val = purchaseTrim_(typeof item === 'string' ? item : (item && (item.uom || item.name)));
+  (propList || []).concat(sheetRows || []).forEach(function(item) {
+    var val = purchaseTrim_(typeof item === 'string' ? item : (item && (item.UOM_Name || item.uom || item.name)));
     if (!val) return;
     var norm = val.toLowerCase();
     if (seen[norm]) return;
@@ -2519,18 +2633,25 @@ function addCustomPoUomForUser(userProfile, payload) {
     if (!existingMatch) {
       var customList = loadCustomPoUoms_();
       customList.push(cleanUom);
-      var saveRes = savePurchaseJsonProp_(PROP_KEYS.PO_CUSTOM_UOMS_STORE, customList);
+      var saveRes = persistPurchaseEntityWithSheetFallback_(
+        PROP_KEYS.PO_CUSTOM_UOMS_STORE,
+        customList,
+        PO_SHEET_NAMES.CUSTOM_UOMS,
+        PO_CUSTOM_UOM_HEADERS,
+        cleanUom,
+        [cleanUom, 'QUICK_CREATE', userProfile.email, purchaseNowIso_()],
+        'Unable to save custom PO unit.'
+      );
       if (saveRes && !saveRes.ok) {
-        return errorResponse('PERSISTENCE_FAILED', saveRes.message || 'Unable to save custom PO unit.');
+        return saveRes.error || errorResponse('PERSISTENCE_FAILED', 'Unable to save custom PO unit.');
       }
-      if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['CAT_PO']);
       unified = getUnifiedPoUoms_();
       existingMatch = cleanUom;
     }
     return {
       ok: true,
       data: { uom: existingMatch, uoms: unified },
-      message: 'Unit "' + existingMatch + '" is available in PO Units.'
+      message: 'Unit "' + existingMatch + '" is available in PO Units and saved to workbook.'
     };
   } finally {
     lock.releaseLock();
@@ -2538,21 +2659,26 @@ function addCustomPoUomForUser(userProfile, payload) {
 }
 
 function loadCustomPoMoulds_() {
-  var list = getPurchaseJsonArrayProp_(PROP_KEYS.PO_CUSTOM_MOULDS_STORE);
+  var propList = getPurchaseJsonArrayProp_(PROP_KEYS.PO_CUSTOM_MOULDS_STORE);
+  var wb = (typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null;
+  var sheetRows = readSheetObjectsSafe_(wb, PO_SHEET_NAMES.CUSTOM_MOULDS);
   var out = [];
   var seen = {};
-  (list || []).forEach(function(item) {
+  (propList || []).concat(sheetRows || []).forEach(function(item) {
     if (!item) return;
-    var mouldNo = purchaseTrim_(typeof item === 'string' ? item : (item.mouldNo || item.toolNumber || item.mouldNumber));
+    var mouldNo = purchaseTrim_(typeof item === 'string' ? item : (item.mouldNo || item.Mould_No || item.toolNumber || item.mouldNumber));
     if (!mouldNo) return;
     var low = mouldNo.toLowerCase();
     if (seen[low]) return;
     seen[low] = true;
     out.push({
       mouldNo: mouldNo,
-      mouldName: purchaseTrim_(item.mouldName || item.projectName),
-      customer: purchaseTrim_(item.customer || item.customerName),
-      source: 'QUICK_CREATE'
+      mouldName: purchaseTrim_(item.mouldName || item.Mould_Name || item.projectName),
+      customer: purchaseTrim_(item.customer || item.Customer_Name || item.customerName),
+      defaultDescription: purchaseTrim_(item.defaultDescription || item.Default_Description || item.description),
+      source: purchaseTrim_(item.source || item.Source) || 'QUICK_CREATE',
+      createdBy: purchaseTrim_(item.createdBy || item.Created_By),
+      createdAt: purchaseTrim_(item.createdAt || item.Created_At)
     });
   });
   return out;
@@ -2584,6 +2710,7 @@ function addCustomPoMouldForUser(userProfile, payload) {
   var mouldNo = purchaseTrim_(payload.mouldNo || payload.mouldNumber);
   var mouldName = purchaseTrim_(payload.mouldName || payload.projectName);
   var customer = purchaseTrim_(payload.customer || payload.customerName);
+  var defaultDescription = purchaseTrim_(payload.defaultDescription || payload.description);
   if (!mouldNo) {
     return errorResponse('INVALID_INPUT', 'Mould Number is required.');
   }
@@ -2591,7 +2718,8 @@ function addCustomPoMouldForUser(userProfile, payload) {
     var txtErr = validateFreeTextFields_([
       [mouldNo, 'Mould Number', 60, false],
       [mouldName, 'Mould / Project Name', 200, true],
-      [customer, 'Customer Name', 200, true]
+      [customer, 'Customer Name', 200, true],
+      [defaultDescription, 'Default Item Description', 300, true]
     ]);
     if (txtErr) return txtErr;
   }
@@ -2617,17 +2745,26 @@ function addCustomPoMouldForUser(userProfile, payload) {
         mouldNo: mouldNo,
         mouldName: mouldName,
         customer: customer,
+        defaultDescription: defaultDescription,
         source: 'QUICK_CREATE',
         createdBy: userProfile.email,
         createdAt: purchaseNowIso_()
       };
       existingList.push(matched);
-      var saveRes = savePurchaseJsonProp_(PROP_KEYS.PO_CUSTOM_MOULDS_STORE, existingList);
+      var saveRes = persistPurchaseEntityWithSheetFallback_(
+        PROP_KEYS.PO_CUSTOM_MOULDS_STORE,
+        existingList,
+        PO_SHEET_NAMES.CUSTOM_MOULDS,
+        PO_CUSTOM_MOULD_HEADERS,
+        matched.mouldNo,
+        [matched.mouldNo, matched.mouldName, matched.customer, matched.defaultDescription || '', matched.source, matched.createdBy, matched.createdAt],
+        'Unable to save quick-create Mould.'
+      );
       if (saveRes && !saveRes.ok) {
-        return errorResponse('PERSISTENCE_FAILED', saveRes.message || 'Unable to save quick-create Mould.');
+        return saveRes.error || errorResponse('PERSISTENCE_FAILED', 'Unable to save quick-create Mould.');
       }
-      if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['CAT_PO']);
-      appendPurchaseAuditEvent_(userProfile, 'MOULD', mouldNo, 'PO_QUICK_MOULD_CREATED', '', 'ACTIVE', 0, mouldName, 'Quick-created Mould "' + mouldNo + '"');
+      if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['CAT_PO', 'CAT_PB', 'MOULD']);
+      appendPurchaseAuditEvent_(userProfile, 'MOULD', mouldNo, 'PO_QUICK_MOULD_CREATED', '', 'ACTIVE', 0, mouldName, 'Quick-created Mould "' + mouldNo + '" and saved to workbook.');
     }
     return {
       ok: true,
@@ -2635,7 +2772,7 @@ function addCustomPoMouldForUser(userProfile, payload) {
         record: matched,
         moulds: getUnifiedPoMoulds_(catalogs && catalogs.moulds)
       },
-      message: 'Mould "' + matched.mouldNo + '" is ready for PO lines.'
+      message: 'Mould "' + matched.mouldNo + '" saved to workbook & ready for future POs and Bills.'
     };
   } finally {
     lock.releaseLock();
@@ -2643,21 +2780,25 @@ function addCustomPoMouldForUser(userProfile, payload) {
 }
 
 function loadCustomPoDescriptions_() {
-  var list = getPurchaseJsonArrayProp_(PROP_KEYS.PO_CUSTOM_DESCRIPTIONS_STORE);
+  var propList = getPurchaseJsonArrayProp_(PROP_KEYS.PO_CUSTOM_DESCRIPTIONS_STORE);
+  var wb = (typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null;
+  var sheetRows = readSheetObjectsSafe_(wb, PO_SHEET_NAMES.CUSTOM_DESCRIPTIONS);
   var out = [];
   var seen = {};
-  (list || []).forEach(function(item) {
+  (propList || []).concat(sheetRows || []).forEach(function(item) {
     if (!item) return;
-    var desc = purchaseTrim_(typeof item === 'string' ? item : item.description);
+    var desc = purchaseTrim_(typeof item === 'string' ? item : (item.description || item.Description));
     if (!desc) return;
     var low = desc.toLowerCase();
     if (seen[low]) return;
     seen[low] = true;
     out.push({
       description: desc,
-      defaultUom: purchaseTrim_(item.defaultUom || item.uom || 'Nos'),
-      material: purchaseTrim_(item.material || ''),
-      source: 'QUICK_CREATE'
+      defaultUom: purchaseTrim_(item.defaultUom || item.Default_UOM || item.uom || 'Nos'),
+      material: purchaseTrim_(item.material || item.Material || ''),
+      source: purchaseTrim_(item.source || item.Source) || 'QUICK_CREATE',
+      createdBy: purchaseTrim_(item.createdBy || item.Created_By),
+      createdAt: purchaseTrim_(item.createdAt || item.Created_At)
     });
   });
   return out;
@@ -2734,16 +2875,23 @@ function addCustomPoDescriptionForUser(userProfile, payload) {
         createdAt: purchaseNowIso_()
       };
       list.unshift(matched);
-      var saveRes = savePurchaseJsonProp_(PROP_KEYS.PO_CUSTOM_DESCRIPTIONS_STORE, list.slice(0, 250));
+      var saveRes = persistPurchaseEntityWithSheetFallback_(
+        PROP_KEYS.PO_CUSTOM_DESCRIPTIONS_STORE,
+        list.slice(0, 250),
+        PO_SHEET_NAMES.CUSTOM_DESCRIPTIONS,
+        PO_CUSTOM_DESCRIPTION_HEADERS,
+        matched.description,
+        [matched.description, matched.defaultUom, matched.material, matched.source, matched.createdBy, matched.createdAt],
+        'Unable to save quick-create Description.'
+      );
       if (saveRes && !saveRes.ok) {
-        return errorResponse('PERSISTENCE_FAILED', saveRes.message || 'Unable to save quick-create Description.');
+        return saveRes.error || errorResponse('PERSISTENCE_FAILED', 'Unable to save quick-create Description.');
       }
-      if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['CAT_PO']);
     }
     return {
       ok: true,
       data: { record: matched },
-      message: 'Description saved to quick-select catalog.'
+      message: 'Description saved to workbook & quick-select catalog.'
     };
   } finally {
     lock.releaseLock();
@@ -2991,7 +3139,7 @@ function reconcileBillLinesAgainstKtplPo_(ktplPo, rawPayloadLines, activeBillsFo
       var remAmt = Math.max(0, purchaseRound2_(poLine.lineAmount - prev.billedAmount));
       if (bQty > remQty + 0.001) {
         var lineLabel = poLine.description || poLine.mouldNo || poLine.poLineId;
-        var qMsg = lineLabel + ' qty ' + bQty + ' exceeds remaining PO balance ' + remQty + ' (already billed: ' + prev.billedQty + ' / ' + poLine.poQty + ')';
+        var qMsg = 'PO limit is ' + poLine.poQty + ' (' + lineLabel + '): ' + prev.billedQty + ' already used, and ' + bQty + ' crosses the remaining limit (' + remQty + '). Reduce quantity to ' + remQty + ' or less';
         mismatches.push(qMsg);
         qtyExceededList.push(qMsg);
       }

@@ -1549,7 +1549,10 @@ function persistPurchaseEntityWithSheetFallback_(propKey, list, sheetName, heade
   if (typeof bumpPortalSyncToken_ === 'function') {
     var domainsToBump = ['OVERVIEW'];
     if (typeof PROP_KEYS !== 'undefined') {
-      if (propKey === PROP_KEYS.SUPPLIER_PROFILES_STORE) domainsToBump = ['CAT_PO', 'CAT_PB', 'PO', 'PB'];
+      if (propKey === PROP_KEYS.SUPPLIER_PROFILES_STORE ||
+          propKey === PROP_KEYS.PO_CUSTOM_UOMS_STORE ||
+          propKey === PROP_KEYS.PO_CUSTOM_MOULDS_STORE ||
+          propKey === PROP_KEYS.PO_CUSTOM_DESCRIPTIONS_STORE) domainsToBump = ['CAT_PO', 'CAT_PB', 'PO', 'PB'];
       else if (propKey === PROP_KEYS.PURCHASE_ORDERS_STORE) domainsToBump = ['PO', 'PB', 'PROJ', 'OVERVIEW'];
       else if (propKey === PROP_KEYS.PURCHASE_REQUESTS_STORE) domainsToBump = ['PR', 'PB', 'PO', 'OVERVIEW'];
       else domainsToBump = ['PB', 'OVERVIEW'];
@@ -2121,6 +2124,12 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
       }
     }
   }
+  if (typeof getKtplMsmeSupplierCatalogEntries_ === 'function') {
+    var msmeCatalogList = getKtplMsmeSupplierCatalogEntries_();
+    for (var mi = 0; mi < msmeCatalogList.length; mi++) {
+      catalogSupplierEntries.push(msmeCatalogList[mi]);
+    }
+  }
   var suppliers = (typeof resolveUnifiedSupplierList_ === 'function')
     ? resolveUnifiedSupplierList_(scpsSupplierEntries, catalogSupplierEntries)
     : (function() {
@@ -2296,6 +2305,23 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
       });
     }
   } catch (eMld) {}
+  try {
+    if (typeof loadCustomPoMoulds_ === 'function') {
+      (loadCustomPoMoulds_() || []).forEach(function(cm) {
+        var cmn = purchaseTrim_(cm && cm.mouldNo);
+        if (!cmn || mouldSeenNorm[cmn.toLowerCase()]) return;
+        mouldSeenNorm[cmn.toLowerCase()] = true;
+        var linkedPm = projectByMouldNorm[cmn.toLowerCase()] || null;
+        moulds.push({
+          mouldNo: cmn,
+          mouldName: purchaseTrim_(cm.mouldName),
+          customer: purchaseTrim_(cm.customer),
+          projectId: linkedPm ? linkedPm.projectId : '',
+          source: 'QUICK_CREATE'
+        });
+      });
+    }
+  } catch (eCustomMld) {}
 
   var customerSet = {};
   var customers = [];
@@ -2608,6 +2634,25 @@ function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectB
     ? ('Overdue by ' + Math.abs(daysUntil) + 'd')
     : (daysUntil === 0 && activeUnpaid ? 'Due Today' : (daysUntil !== null && activeUnpaid ? ('Due in ' + daysUntil + 'd') : '—'));
 
+  var sumBillLineQty = 0;
+  var lineUoms = [];
+  if (Array.isArray(clone.lines) && clone.lines.length > 0) {
+    clone.lines.forEach(function(ln) {
+      if (!ln) return;
+      var qv = Number(ln.billedQty !== undefined ? ln.billedQty : ln.qty);
+      if (isFinite(qv) && qv > 0) sumBillLineQty = purchaseRound2_(sumBillLineQty + qv);
+      var uv = purchaseTrim_(ln.uom);
+      if (uv && lineUoms.indexOf(uv) === -1) lineUoms.push(uv);
+    });
+  }
+  var explicitBillQty = (clone.billedQty !== undefined && clone.billedQty !== null && String(clone.billedQty).trim() !== '' && isFinite(Number(clone.billedQty)))
+    ? purchaseRound2_(Number(clone.billedQty))
+    : ((clone.quantity !== undefined && clone.quantity !== null && String(clone.quantity).trim() !== '' && isFinite(Number(clone.quantity)))
+        ? purchaseRound2_(Number(clone.quantity))
+        : 0);
+  clone.billedQty = sumBillLineQty > 0 ? sumBillLineQty : explicitBillQty;
+  clone.billedUom = lineUoms.length === 1 ? lineUoms[0] : (purchaseTrim_(clone.billedUom) || (lineUoms.length > 1 ? 'Mixed' : ''));
+
   if (clone.poRef) {
     var poNorm = normalizePurchaseMatchKey_(clone.poRef);
     var poMeta = poMap[poNorm];
@@ -2635,11 +2680,31 @@ function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectB
       if ((!clone.poLines || !clone.poLines.length) && Array.isArray(poMeta.lines) && poMeta.lines.length) {
         clone.poLines = poMeta.lines;
       }
+      var poTotQty = Number(poMeta.totalPoQty) || 0;
+      var poUsedQty = Number(poMeta.totalBilledQty) || 0;
+      var poRemQty = (poMeta.remainingPoQty !== undefined && poMeta.remainingPoQty !== null) ? Number(poMeta.remainingPoQty) : Math.max(0, purchaseRound2_(poTotQty - poUsedQty));
+      if (poTotQty <= 0 && Array.isArray(clone.poLines) && clone.poLines.length > 0) {
+        poTotQty = purchaseRound2_(clone.poLines.reduce(function(acc, pl) { return acc + (Number(pl && pl.poQty) || 0); }, 0));
+        poUsedQty = purchaseRound2_(clone.poLines.reduce(function(acc, pl) { return acc + (Number(pl && pl.billedQty) || 0); }, 0));
+        poRemQty = purchaseRound2_(clone.poLines.reduce(function(acc, pl) { return acc + (Number(pl && (pl.remainingQty !== undefined ? pl.remainingQty : pl.poQty)) || 0); }, 0));
+      }
+      clone.poTotalQty = poTotQty;
+      clone.poBilledQtyTotal = poUsedQty;
+      clone.poRemainingQty = Math.max(0, poRemQty);
+      if (!clone.billedUom && Array.isArray(clone.poLines) && clone.poLines.length === 1 && clone.poLines[0] && clone.poLines[0].uom) {
+        clone.billedUom = purchaseTrim_(clone.poLines[0].uom);
+      }
+      if (!(clone.billedQty > 0) && Array.isArray(clone.poLines) && clone.poLines.length === 1 && Number(clone.poLines[0].unitPrice) > 0 && Number(clone.baseAmount) > 0) {
+        clone.billedQty = purchaseRound2_(Number(clone.baseAmount) / Number(clone.poLines[0].unitPrice));
+      }
     }
   } else {
     clone.poBilledToDate = 0;
     clone.poApprovedAmountLive = 0;
     clone.poRemainingBalance = 0;
+    clone.poTotalQty = 0;
+    clone.poBilledQtyTotal = 0;
+    clone.poRemainingQty = 0;
   }
 
   clone.isDemoRecord = Boolean(clone.isDemoRecord);
@@ -3948,22 +4013,32 @@ function savePurchaseBillForUser(userProfile, payload) {
       } else {
         return errorResponse('PO_NOT_FOUND', 'Purchase Order "' + poRef + '" was not found among Approved/Issued Purchase Orders.');
       }
-      if (linkedKtplPo && typeof reconcileBillLinesAgainstKtplPo_ === 'function' && Array.isArray(payload.lines) && payload.lines.length > 0) {
-        var activeForRec = bills.filter(function(bItem) {
-          return bItem && bItem.billId !== editBillId && isBillActiveForTotals_(bItem) && isBillLinkedToKtplPo_(bItem, linkedKtplPo);
-        });
-        var lineRecRes = reconcileBillLinesAgainstKtplPo_(linkedKtplPo, payload.lines, activeForRec);
-        if (!lineRecRes.ok) return lineRecRes.error;
-        if (lineRecRes.hasQtyExceeded) {
-          var priorInvTxt = activeForRec.length > 0
-            ? (' Prior bills on PO ' + linkedKtplPo.poRef + ': ' + activeForRec.map(function(ab) { return ab.billNumber; }).join(', ') + '.')
-            : '';
-          return errorResponse('PO_VARIANCE_APPROVAL_REQUIRED',
-            'Billing blocked: entered quantity exceeds remaining PO balance (' + lineRecRes.qtyExceededSummary + ').' + priorInvTxt + ' Cross-check earlier bills on this PO.');
+      if (linkedKtplPo && typeof reconcileBillLinesAgainstKtplPo_ === 'function') {
+        var effectiveLinesIn = Array.isArray(payload.lines) ? payload.lines : [];
+        if (effectiveLinesIn.length === 0 && Number(payload.billedQty || payload.quantity) > 0 && Array.isArray(linkedKtplPo.lines) && linkedKtplPo.lines.length === 1) {
+          effectiveLinesIn = [{
+            poLineId: linkedKtplPo.lines[0].poLineId,
+            billedQty: Number(payload.billedQty || payload.quantity),
+            billedUnitPrice: linkedKtplPo.lines[0].unitPrice
+          }];
         }
-        reconciledBillLines = lineRecRes.lines;
-        if (lineRecRes.hasMismatch) {
-          lineMismatchReason = lineRecRes.mismatchSummary;
+        if (effectiveLinesIn.length > 0) {
+          var activeForRec = bills.filter(function(bItem) {
+            return bItem && bItem.billId !== editBillId && isBillActiveForTotals_(bItem) && isBillLinkedToKtplPo_(bItem, linkedKtplPo);
+          });
+          var lineRecRes = reconcileBillLinesAgainstKtplPo_(linkedKtplPo, effectiveLinesIn, activeForRec);
+          if (!lineRecRes.ok) return lineRecRes.error;
+          if (lineRecRes.hasQtyExceeded) {
+            var priorInvTxt = activeForRec.length > 0
+              ? (' Prior bills on PO ' + linkedKtplPo.poRef + ': ' + activeForRec.map(function(ab) { return ab.billNumber; }).join(', ') + '.')
+              : '';
+            return errorResponse('PO_VARIANCE_APPROVAL_REQUIRED',
+              'Quantity blocked — ' + lineRecRes.qtyExceededSummary + '.' + priorInvTxt);
+          }
+          reconciledBillLines = lineRecRes.lines;
+          if (lineRecRes.hasMismatch) {
+            lineMismatchReason = lineRecRes.mismatchSummary;
+          }
         }
       }
     } else {
@@ -4301,6 +4376,19 @@ function savePurchaseBillForUser(userProfile, payload) {
     if (billPersistRes && !billPersistRes.ok) {
       return billPersistRes.error;
     }
+    var autoBillSupplier = (typeof autoRegisterOrEnrichSupplierFromTransaction_ === 'function' && supplierName)
+      ? autoRegisterOrEnrichSupplierFromTransaction_(userProfile, {
+          supplierId: record.supplierId,
+          supplierName: supplierName,
+          legalName: supplierName,
+          registeredAddress: supplierAddress,
+          supplierGstin: supplierGstNumber,
+          creditDays: (creditPeriodDays !== undefined && creditPeriodDays !== null && creditPeriodDays >= 0) ? creditPeriodDays : '',
+          paymentTerms: record.paymentTermLabel,
+          catalogs: catalogs,
+          nowIso: nowIso
+        })
+      : null;
     bindAttachmentMetaToRecord_(
       [attRes.attachmentFileId, gstCertRes.attachmentFileId, msmeCertRes.attachmentFileId],
       'BILL', record.billId, record.department);
@@ -4348,6 +4436,7 @@ function savePurchaseBillForUser(userProfile, payload) {
     return {
       ok: true,
       data: isFinanceApprover ? sanitizePurchaseAttachmentFieldsForClient_(record) : sanitizePurchaseBillForDeskUser_(record),
+      updatedSupplier: autoBillSupplier || null,
       syncWarnings: syncWarnings,
       message: (existingBill ? 'Updated ' : 'Recorded ') + 'Purchase Bill ' + record.billId + ' (' + record.billNumber + ' — ' + record.approvalStatus + ').'
     };
