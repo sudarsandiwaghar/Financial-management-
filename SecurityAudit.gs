@@ -120,8 +120,8 @@ function maskSecurityActorIdentifier_(rawIdentifier, isKnownOrAuthenticated) {
 }
 
 function getSecurityAuditSpreadsheetId_() {
-  if (typeof getScriptProp !== 'function' || typeof PROP_KEYS === 'undefined') return '';
-  var id = String(getScriptProp(PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID) || '').trim();
+  if (typeof getScriptProp_ !== 'function' || typeof PROP_KEYS === 'undefined') return '';
+  var id = String(getScriptProp_(PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID) || '').trim();
   if (!id) return '';
   if (typeof isValidDriveOrSheetId_ === 'function' && !isValidDriveOrSheetId_(id)) {
     return '';
@@ -131,8 +131,8 @@ function getSecurityAuditSpreadsheetId_() {
 
 function readSecurityBoundedFeed_(propKey) {
   try {
-    if (typeof getJsonProp === 'function') {
-      var list = getJsonProp(propKey, []);
+    if (typeof getJsonProp_ === 'function') {
+      var list = getJsonProp_(propKey, []);
       return Array.isArray(list) ? list : [];
     }
   } catch (e) {}
@@ -163,7 +163,18 @@ function appendSecurityEventToDedicatedSheet_(evt) {
   if (typeof SpreadsheetApp === 'undefined' || typeof SpreadsheetApp.openById !== 'function') {
     return { configured: true, appended: false, error: 'SpreadsheetApp unavailable' };
   }
+  var lock = null;
+  var locked = false;
   try {
+    if (typeof LockService !== 'undefined' && LockService && typeof LockService.getScriptLock === 'function') {
+      lock = LockService.getScriptLock();
+      if (lock && typeof lock.tryLock === 'function') {
+        locked = lock.tryLock(3000);
+        if (!locked) {
+          return { configured: true, appended: false, error: 'Audit sheet lock busy' };
+        }
+      }
+    }
     var ss = SpreadsheetApp.openById(sheetId);
     if (!ss) return { configured: true, appended: false, error: 'Audit workbook not returned' };
     var sh = ss.getSheetByName(SECURITY_AUDIT_SHEET_NAME);
@@ -201,18 +212,22 @@ function appendSecurityEventToDedicatedSheet_(evt) {
     return { configured: true, appended: true };
   } catch (e) {
     return { configured: true, appended: false, error: scrubSecurityString_(e && e.message, 120) };
+  } finally {
+    if (locked && lock) {
+      try { lock.releaseLock(); } catch (eRelAud) {}
+    }
   }
 }
 
 function sendSecurityAlertEmailSafely_(alertRec) {
-  var recipients = (typeof getAdminEmails === 'function') ? getAdminEmails() : [];
+  var recipients = (typeof getAdminEmails_ === 'function') ? getAdminEmails_() : [];
   if (!recipients || recipients.length === 0) {
     return { status: 'NO_ADMIN_RECIPIENTS', sentCount: 0 };
   }
-  if (typeof isExternalEmailsDisabled === 'function' && isExternalEmailsDisabled()) {
+  if (typeof isExternalEmailsDisabled_ === 'function' && isExternalEmailsDisabled_()) {
     return { status: 'DISABLED_BY_ENVIRONMENT', sentCount: 0 };
   }
-  var isStaging = (typeof isStagingSafeMode === 'function' && isStagingSafeMode());
+  var isStaging = (typeof isStagingSafeMode_ === 'function' && isStagingSafeMode_());
   var filtered = (typeof filterNotificationRecipients_ === 'function')
     ? filterNotificationRecipients_(recipients)
     : recipients;
@@ -262,7 +277,7 @@ function recordSecurityAlert_(alertSpec) {
   try {
     alertSpec = alertSpec || {};
     var nowIso = new Date().toISOString();
-    var envLabel = (typeof getEnvironmentLabel === 'function') ? getEnvironmentLabel() : 'UNKNOWN';
+    var envLabel = (typeof getEnvironmentLabel_ === 'function') ? getEnvironmentLabel_() : 'UNKNOWN';
     var dedupKey = scrubSecurityString_(alertSpec.dedupKey || '', 80);
 
     if (dedupKey && typeof CacheService !== 'undefined') {
@@ -375,7 +390,16 @@ function evaluateSecurityAlertTriggers_(evt) {
       return;
     }
 
-    if (evt.category === 'ADMIN' && (et === 'USER_ASSIGNMENT_SAVED' || et === 'USER_ASSIGNMENT_DELETED' || et === 'PURCHASE_POLICY_UPDATED')) {
+    if (evt.category === 'ADMIN' && (
+      et === 'USER_ASSIGNMENT_SAVED' ||
+      et === 'USER_ASSIGNMENT_DELETED' ||
+      et === 'PURCHASE_POLICY_UPDATED' ||
+      et === 'PROJECT_DELETED' ||
+      et === 'PURCHASE_REQUEST_DELETED' ||
+      et === 'MOULD_EMAIL_RECIPIENTS_UPDATED' ||
+      et === 'BOM_WORKBOOK_MIGRATED_3283' ||
+      et === 'ALERT_HISTORY_CLEARED'
+    )) {
       recordSecurityAlert_({
         alertType: et,
         severity: 'HIGH',
@@ -400,7 +424,7 @@ function recordSecurityEvent_(spec) {
   try {
     spec = spec || {};
     var nowIso = new Date().toISOString();
-    var envLabel = (typeof getEnvironmentLabel === 'function') ? getEnvironmentLabel() : 'UNKNOWN';
+    var envLabel = (typeof getEnvironmentLabel_ === 'function') ? getEnvironmentLabel_() : 'UNKNOWN';
     var actorKnown = (spec.actorKnown !== undefined) ? Boolean(spec.actorKnown) : true;
     var evt = {
       eventId: 'SECE-' + new Date().getTime() + '-' + Math.floor(Math.random() * 10000),
@@ -454,8 +478,8 @@ function recordSecurityEvent_(spec) {
   }
 }
 
-function getSecurityAuditLogForUser(userProfile, filters) {
-  var adminErr = enforceSuperAdmin(userProfile);
+function getSecurityAuditLogForUser_(userProfile, filters) {
+  var adminErr = enforceSuperAdmin_(userProfile);
   if (adminErr) return adminErr;
   filters = filters || {};
   var limit = Math.min(Math.max(parseInt(filters.limit, 10) || 30, 1), 100);
@@ -477,8 +501,8 @@ function getSecurityAuditLogForUser(userProfile, filters) {
   };
 }
 
-function getSecurityAlertsForUser(userProfile, filters) {
-  var adminErr = enforceSuperAdmin(userProfile);
+function getSecurityAlertsForUser_(userProfile, filters) {
+  var adminErr = enforceSuperAdmin_(userProfile);
   if (adminErr) return adminErr;
   filters = filters || {};
   var limit = Math.min(Math.max(parseInt(filters.limit, 10) || 20, 1), 50);

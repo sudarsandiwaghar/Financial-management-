@@ -73,6 +73,7 @@ var PROP_KEYS = {
   USER_DIVISION_MAP:        'USER_DIVISION_MAP',
   USER_STATUS_MAP:          'USER_STATUS_MAP',
   USER_PASSWORD_MAP:        'USER_PASSWORD_MAP',
+  USER_SESSION_EPOCH_MAP:   'USER_SESSION_EPOCH_MAP',
   COO_RESTRICTED_DIVISIONS: 'COO_RESTRICTED_DIVISIONS',
   ADMIN_EMAILS:             'ADMIN_EMAILS',
   PURCHASE_DESK_EMAILS:     'PURCHASE_DESK_EMAILS',
@@ -185,6 +186,7 @@ var DEFAULT_PBKDF2_ITERATIONS = 100000;
 var PBKDF2_SECURITY_STATUS = 'TRANSITIONAL_BELOW_OWASP_600K';
 var MIN_PBKDF2_ITERATIONS = 2000;
 var MAX_PBKDF2_ITERATIONS = 100000;
+var PASSWORD_MAX_LENGTH = 128;
 
 /**
  * Constant-time string comparison preventing timing side-channels.
@@ -376,8 +378,8 @@ function derivePbkdf2Sha256BytesRaw_(passwordBytes, saltBytes, iterations, dkLen
   var iter = parseInt(iterations, 10);
   var dkLen = parseInt(dkLenBytes || 32, 10);
   var maxAllowedIter = (opts && opts.allowStagingBenchmarkCeiling === 600000 &&
-    String(getScriptProp(PROP_KEYS.STAGING_SAFE_MODE) || '').toLowerCase() === 'true' &&
-    String(getScriptProp(PROP_KEYS.DISABLE_EXTERNAL_EMAILS) || '').toLowerCase() === 'true')
+    String(getScriptProp_(PROP_KEYS.STAGING_SAFE_MODE) || '').toLowerCase() === 'true' &&
+    String(getScriptProp_(PROP_KEYS.DISABLE_EXTERNAL_EMAILS) || '').toLowerCase() === 'true')
     ? 600000
     : MAX_PBKDF2_ITERATIONS;
   if (!isFinite(iter) || iter < 1 || iter > maxAllowedIter) {
@@ -501,8 +503,8 @@ function derivePbkdf2Sha256Hex_(password, saltHex, iterations, opts) {
  * Hashes a password with a fresh per-user cryptographic salt and PBKDF2-HMAC-SHA256.
  * Format: pbkdf2_sha256$<iterations>$<32-char-salt-hex>$<64-char-derived-hex>
  */
-function hashPassword(password, options) {
-  if (!password || typeof password !== 'string') return '';
+function hashPassword_(password, options) {
+  if (!password || typeof password !== 'string' || password.length > PASSWORD_MAX_LENGTH) return '';
   var opts = options || {};
   var iterations = parseInt(opts.iterations, 10);
   if (!isFinite(iterations) || iterations < MIN_PBKDF2_ITERATIONS || iterations > MAX_PBKDF2_ITERATIONS) {
@@ -601,8 +603,8 @@ function verifyPasswordHash_(password, storedHash) {
  * or modifying live configuration (for migration planning & security audit).
  * Logs ONLY aggregate counts and configuration metadata (never emails, hashes, or salts).
  */
-function inspectStoredPasswordFormats() {
-  var map = normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_PASSWORD_MAP, null));
+function inspectStoredPasswordFormats_() {
+  var map = normalizeEmailKeyMap_(getJsonProp_(PROP_KEYS.USER_PASSWORD_MAP, null));
   var summary = {
     total: 0,
     pbkdf2: 0,
@@ -640,9 +642,31 @@ function inspectStoredPasswordFormats() {
  * password-format counts and live V8 PBKDF2 timing. Never exposes emails, hashes,
  * salts, passwords, or secrets, and fails closed outside staging isolation.
  */
+function isIdeOwnerOrLocalTest_() {
+  try {
+    if (typeof Session !== 'undefined' && Session &&
+        typeof Session.getActiveUser === 'function' && typeof Session.getEffectiveUser === 'function') {
+      var act = String(Session.getActiveUser().getEmail() || '').toLowerCase().trim();
+      var eff = String(Session.getEffectiveUser().getEmail() || '').toLowerCase().trim();
+      if (eff === 'local-preview@example.com') return true;
+      return Boolean(act && eff && act === eff);
+    }
+  } catch (eSess) {}
+  return false;
+}
+
 function reportStagingPasswordFormatAndPbkdf2Summary() {
-  var stagingSafe = String(getScriptProp(PROP_KEYS.STAGING_SAFE_MODE) || '').toLowerCase() === 'true';
-  var emailsDisabled = String(getScriptProp(PROP_KEYS.DISABLE_EXTERNAL_EMAILS) || '').toLowerCase() === 'true';
+  if (!isIdeOwnerOrLocalTest_()) {
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Diagnostic runner cannot be invoked from an unauthenticated web context.'
+      }
+    };
+  }
+  var stagingSafe = String(getScriptProp_(PROP_KEYS.STAGING_SAFE_MODE) || '').toLowerCase() === 'true';
+  var emailsDisabled = String(getScriptProp_(PROP_KEYS.DISABLE_EXTERNAL_EMAILS) || '').toLowerCase() === 'true';
   if (!stagingSafe || !emailsDisabled) {
     return {
       ok: false,
@@ -653,10 +677,10 @@ function reportStagingPasswordFormatAndPbkdf2Summary() {
     };
   }
 
-  var fmt = inspectStoredPasswordFormats();
+  var fmt = inspectStoredPasswordFormats_();
   var benchProbe = 'StagingTimingProbe#' + DEFAULT_PBKDF2_ITERATIONS;
   var hashStart = new Date().getTime();
-  var benchHash = hashPassword(benchProbe, { iterations: DEFAULT_PBKDF2_ITERATIONS });
+  var benchHash = hashPassword_(benchProbe, { iterations: DEFAULT_PBKDF2_ITERATIONS });
   var hashMs = new Date().getTime() - hashStart;
 
   var validStart = new Date().getTime();
@@ -718,8 +742,17 @@ function summarizeTimingSamples_(samples) {
  */
 function runStagingPbkdf2IterationBenchmark(options) {
   options = options || {};
-  var stagingSafe = String(getScriptProp(PROP_KEYS.STAGING_SAFE_MODE) || '').toLowerCase() === 'true';
-  var emailsDisabled = String(getScriptProp(PROP_KEYS.DISABLE_EXTERNAL_EMAILS) || '').toLowerCase() === 'true';
+  if (!isIdeOwnerOrLocalTest_()) {
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Benchmark runner cannot be invoked from an unauthenticated web context.'
+      }
+    };
+  }
+  var stagingSafe = String(getScriptProp_(PROP_KEYS.STAGING_SAFE_MODE) || '').toLowerCase() === 'true';
+  var emailsDisabled = String(getScriptProp_(PROP_KEYS.DISABLE_EXTERNAL_EMAILS) || '').toLowerCase() === 'true';
   if (!stagingSafe || !emailsDisabled) {
     return {
       ok: false,
@@ -838,8 +871,8 @@ function runStagingPbkdf2IterationBenchmark(options) {
   return summary;
 }
 
-function getAllowedGoogleHostedDomains() {
-  var raw = getScriptProp(PROP_KEYS.ALLOWED_GOOGLE_HD);
+function getAllowedGoogleHostedDomains_() {
+  var raw = getScriptProp_(PROP_KEYS.ALLOWED_GOOGLE_HD);
   if (!raw || typeof raw !== 'string') return [];
   return raw.split(',')
     .map(function(s) { return s.toLowerCase().trim(); })
@@ -850,8 +883,8 @@ function getAllowedGoogleHostedDomains() {
  * Returns explicitly allowlisted Google / Gmail email addresses allowed alongside
  * (or without) corporate Workspace hosted domains, configured strictly in Script Properties.
  */
-function getAllowedGoogleEmails() {
-  var raw = getScriptProp(PROP_KEYS.ALLOWED_GOOGLE_EMAILS);
+function getAllowedGoogleEmails_() {
+  var raw = getScriptProp_(PROP_KEYS.ALLOWED_GOOGLE_EMAILS);
   var stored = raw ? raw.split(',') : [];
   return normalizeEmailListDedup_(stored, []);
 }
@@ -860,8 +893,145 @@ function getAllowedGoogleEmails() {
  * Returns configured password hashes strictly from Script Properties.
  * Zero hardcoded defaults or runtime auto-seeding.
  */
-function getUserPasswordMap() {
-  return normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_PASSWORD_MAP, null));
+function getUserPasswordMap_() {
+  return normalizeEmailKeyMap_(getJsonProp_(PROP_KEYS.USER_PASSWORD_MAP, null));
+}
+
+function getUserSessionEpochMap_() {
+  return normalizeEmailKeyMap_(getJsonProp_(PROP_KEYS.USER_SESSION_EPOCH_MAP, null));
+}
+
+function getUserSessionEpoch_(email) {
+  if (!email || typeof email !== 'string') return 0;
+  var norm = email.toLowerCase().trim();
+  if (!norm) return 0;
+  var map = getUserSessionEpochMap_();
+  var val = parseInt(map[norm], 10);
+  return (isFinite(val) && val > 0) ? val : 0;
+}
+
+function bumpUserSessionEpochUnlocked_(email, props) {
+  if (!email || typeof email !== 'string') return 0;
+  var norm = email.toLowerCase().trim();
+  if (!norm) return 0;
+  var map = getUserSessionEpochMap_();
+  var prev = parseInt(map[norm], 10);
+  var next = (isFinite(prev) && prev > 0 ? prev : 0) + 1;
+  map[norm] = next;
+  var sp = props || PropertiesService.getScriptProperties();
+  sp.setProperty(PROP_KEYS.USER_SESSION_EPOCH_MAP, JSON.stringify(map));
+  return next;
+}
+
+/**
+ * Shared upload safety validator enforcing pre-decode size limits, extension/MIME pairing,
+ * and binary magic-byte inspection across CSV, XLSX, PDF, PNG, and JPEG uploads.
+ */
+function validateUploadedFileContent_(opts) {
+  opts = opts || {};
+  var fileName = String(opts.fileName || '').trim();
+  var mimeType = String(opts.mimeType || '').trim().toLowerCase();
+  var allowedKinds = Array.isArray(opts.allowedKinds) ? opts.allowedKinds : ['PDF', 'PNG', 'JPEG', 'CSV', 'XLSX'];
+  var maxB64Chars = opts.maxBase64Chars || 7000000;
+  var maxBytes = opts.maxBytes || (5 * 1024 * 1024);
+
+  var specs = {
+    PDF: { mimes: ['application/pdf'], exts: [/\.pdf$/i], label: 'PDF (.pdf)' },
+    PNG: { mimes: ['image/png'], exts: [/\.png$/i], label: 'PNG (.png)' },
+    JPEG: { mimes: ['image/jpeg', 'image/jpg'], exts: [/\.jpe?g$/i], label: 'JPEG (.jpg/.jpeg)' },
+    CSV: { mimes: ['text/csv', 'application/csv', 'text/plain', 'application/vnd.ms-excel'], exts: [/\.csv$/i], label: 'CSV (.csv)' },
+    XLSX: { mimes: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/zip', 'application/x-zip-compressed'], exts: [/\.xlsx$/i], label: 'Excel (.xlsx)' }
+  };
+
+  var extKind = '';
+  var mimeKind = '';
+  var specKeys = Object.keys(specs);
+  for (var si = 0; si < specKeys.length; si++) {
+    var sk = specKeys[si];
+    if (fileName && specs[sk].exts.some(function(re) { return re.test(fileName); })) extKind = sk;
+    if (mimeType && specs[sk].mimes.indexOf(mimeType) !== -1) mimeKind = sk;
+  }
+
+  var reqKind = String(opts.fileKind || '').trim().toUpperCase();
+  if (!reqKind) {
+    if (extKind && mimeKind && extKind !== mimeKind) {
+      return { ok: false, error: errorResponse_('INVALID_UPLOAD_TYPE', 'File extension does not match declared MIME type.') };
+    }
+    reqKind = extKind || mimeKind;
+  } else {
+    if (extKind && extKind !== reqKind) {
+      return { ok: false, error: errorResponse_('INVALID_UPLOAD_TYPE', 'File extension does not match selected upload format.') };
+    }
+    if (mimeKind && mimeKind !== reqKind) {
+      return { ok: false, error: errorResponse_('INVALID_UPLOAD_TYPE', 'Declared MIME type does not match selected upload format.') };
+    }
+  }
+
+  if (!reqKind || allowedKinds.indexOf(reqKind) === -1) {
+    return { ok: false, error: errorResponse_('INVALID_UPLOAD_TYPE', 'Unsupported file format for this upload.') };
+  }
+  if (opts.requireExtension && !extKind) {
+    return { ok: false, error: errorResponse_('INVALID_UPLOAD_TYPE', 'Uploaded file must include a valid file extension.') };
+  }
+
+  var b64 = String(opts.base64Data || '').trim();
+  if (opts.requireBase64 && !b64) {
+    return { ok: false, error: errorResponse_('INVALID_INPUT', 'Uploaded file content is empty.') };
+  }
+  if (!b64) {
+    return { ok: true, fileKind: reqKind, bytes: null };
+  }
+  if (b64.length > maxB64Chars) {
+    return { ok: false, error: errorResponse_('FILE_TOO_LARGE', 'Uploaded file exceeds 5 MB limit.') };
+  }
+
+  var bytes = null;
+  try {
+    bytes = Utilities.base64Decode(b64);
+  } catch (eDec) {
+    return { ok: false, error: errorResponse_('MALFORMED_IMPORT_FILE', 'Uploaded file data is not valid base64.') };
+  }
+  if (!bytes || bytes.length === 0) {
+    return { ok: false, error: errorResponse_('EMPTY_IMPORT', 'Uploaded file contains zero bytes.') };
+  }
+  if (bytes.length > maxBytes) {
+    return { ok: false, error: errorResponse_('FILE_TOO_LARGE', 'Uploaded file exceeds 5 MB limit.') };
+  }
+
+  var b0 = bytes[0] & 0xff, b1 = bytes[1] & 0xff, b2 = bytes[2] & 0xff, b3 = bytes[3] & 0xff;
+  if (reqKind === 'PDF') {
+    if (bytes.length < 5 || b0 !== 0x25 || b1 !== 0x50 || b2 !== 0x44 || b3 !== 0x46 || (bytes[4] & 0xff) !== 0x2D) {
+      return { ok: false, error: errorResponse_('INVALID_FILE_SIGNATURE', 'Uploaded PDF failed %PDF- signature validation.') };
+    }
+  } else if (reqKind === 'PNG') {
+    if (bytes.length < 8 || b0 !== 0x89 || b1 !== 0x50 || b2 !== 0x4E || b3 !== 0x47 ||
+        (bytes[4] & 0xff) !== 0x0D || (bytes[5] & 0xff) !== 0x0A || (bytes[6] & 0xff) !== 0x1A || (bytes[7] & 0xff) !== 0x0A) {
+      return { ok: false, error: errorResponse_('INVALID_FILE_SIGNATURE', 'Uploaded PNG failed file signature validation.') };
+    }
+  } else if (reqKind === 'JPEG') {
+    if (bytes.length < 3 || b0 !== 0xFF || b1 !== 0xD8 || b2 !== 0xFF) {
+      return { ok: false, error: errorResponse_('INVALID_FILE_SIGNATURE', 'Uploaded JPEG failed file signature validation.') };
+    }
+  } else if (reqKind === 'XLSX') {
+    if (bytes.length < 4 || b0 !== 0x50 || b1 !== 0x4B || b2 !== 0x03 || b3 !== 0x04) {
+      return { ok: false, error: errorResponse_('INVALID_FILE_SIGNATURE', 'Uploaded Excel workbook failed ZIP/XLSX signature validation.') };
+    }
+  } else if (reqKind === 'CSV') {
+    var hasPdfOrZipSig = (b0 === 0x25 && b1 === 0x50 && b2 === 0x44 && b3 === 0x46) ||
+      (b0 === 0x50 && b1 === 0x4B && b2 === 0x03 && b3 === 0x04) ||
+      (b0 === 0x89 && b1 === 0x50 && b2 === 0x4E && b3 === 0x47);
+    if (hasPdfOrZipSig) {
+      return { ok: false, error: errorResponse_('INVALID_FILE_SIGNATURE', 'Binary file signature rejected for CSV upload.') };
+    }
+    var scanLen = Math.min(bytes.length, 4096);
+    for (var bi = 0; bi < scanLen; bi++) {
+      if ((bytes[bi] & 0xff) === 0x00) {
+        return { ok: false, error: errorResponse_('INVALID_FILE_SIGNATURE', 'Binary NUL byte detected in CSV upload.') };
+      }
+    }
+  }
+
+  return { ok: true, fileKind: reqKind, bytes: bytes };
 }
 
 /**
@@ -891,13 +1061,13 @@ function validateFreeTextField_(val, fieldLabel, maxLen, opts) {
   var s = String(val).trim();
   if (!s) return null;
   if (KTPL_CONTROL_CHARS_RE.test(s)) {
-    return errorResponse('INVALID_INPUT', fieldLabel + ' contains unsupported control characters.');
+    return errorResponse_('INVALID_INPUT', fieldLabel + ' contains unsupported control characters.');
   }
   if (opts.allowNewlines === false && /[\r\n]/.test(s)) {
-    return errorResponse('INVALID_INPUT', fieldLabel + ' cannot span multiple lines.');
+    return errorResponse_('INVALID_INPUT', fieldLabel + ' cannot span multiple lines.');
   }
   if (maxLen && s.length > maxLen) {
-    return errorResponse('INVALID_INPUT', fieldLabel + ' exceeds maximum length (' + maxLen + ' characters).');
+    return errorResponse_('INVALID_INPUT', fieldLabel + ' exceeds maximum length (' + maxLen + ' characters).');
   }
   return null;
 }
@@ -931,7 +1101,7 @@ function escapeCsvCell_(val) {
 
 // ─── 8. Script Property Accessors ───────────────────────────────────────────
 
-function getScriptProp(key) {
+function getScriptProp_(key) {
   try {
     return PropertiesService.getScriptProperties().getProperty(key);
   } catch (e) {
@@ -940,8 +1110,8 @@ function getScriptProp(key) {
   }
 }
 
-function getJsonProp(key, fallback) {
-  var raw = getScriptProp(key);
+function getJsonProp_(key, fallback) {
+  var raw = getScriptProp_(key);
   if (!raw) return fallback;
   try {
     return JSON.parse(raw);
@@ -957,44 +1127,44 @@ function isValidDriveOrSheetId_(val) {
   return /^[A-Za-z0-9_-]{10,128}$/.test(cleaned);
 }
 
-function isStagingSafeMode() {
-  return String(getScriptProp(PROP_KEYS.STAGING_SAFE_MODE) || '').toLowerCase().trim() === 'true';
+function isStagingSafeMode_() {
+  return String(getScriptProp_(PROP_KEYS.STAGING_SAFE_MODE) || '').toLowerCase().trim() === 'true';
 }
 
-function isExternalEmailsDisabled() {
-  return String(getScriptProp(PROP_KEYS.DISABLE_EXTERNAL_EMAILS) || '').toLowerCase().trim() === 'true';
+function isExternalEmailsDisabled_() {
+  return String(getScriptProp_(PROP_KEYS.DISABLE_EXTERNAL_EMAILS) || '').toLowerCase().trim() === 'true';
 }
 
-function getAllowedNotificationEmails() {
-  var raw = getScriptProp(PROP_KEYS.ALLOWED_NOTIFICATION_EMAILS);
+function getAllowedNotificationEmails_() {
+  var raw = getScriptProp_(PROP_KEYS.ALLOWED_NOTIFICATION_EMAILS);
   var stored = raw ? raw.split(',') : [];
   return normalizeEmailListDedup_(stored, []);
 }
 
 function filterNotificationRecipients_(emails) {
-  if (isExternalEmailsDisabled()) return [];
+  if (isExternalEmailsDisabled_()) return [];
   var list = Array.isArray(emails) ? emails : [];
   var cleaned = normalizeEmailListDedup_(list, []);
-  var allowlist = getAllowedNotificationEmails();
+  var allowlist = getAllowedNotificationEmails_();
   if (allowlist.length > 0) {
     return cleaned.filter(function(em) {
       return allowlist.indexOf(em) !== -1;
     });
   }
-  if (isStagingSafeMode()) {
+  if (isStagingSafeMode_()) {
     return [];
   }
   return cleaned;
 }
 
-function getEnvironmentLabel() {
-  var env = String(getScriptProp(PROP_KEYS.ENVIRONMENT_NAME) || '').trim();
+function getEnvironmentLabel_() {
+  var env = String(getScriptProp_(PROP_KEYS.ENVIRONMENT_NAME) || '').trim();
   if (env) return env;
-  return isStagingSafeMode() ? 'STAGING' : (isWorkbookConfigured() ? 'Configured' : 'Unconfigured');
+  return isStagingSafeMode_() ? 'STAGING' : (isWorkbookConfigured_() ? 'Configured' : 'Unconfigured');
 }
 
-function getWorkbookId() {
-  var prop = getScriptProp(PROP_KEYS.WORKBOOK_ID);
+function getWorkbookId_() {
+  var prop = getScriptProp_(PROP_KEYS.WORKBOOK_ID);
   if (!prop || typeof prop !== 'string') return '';
   var cleaned = prop.trim();
   if (!isValidDriveOrSheetId_(cleaned)) {
@@ -1040,70 +1210,70 @@ function normalizeEmailListDedup_(rawList, defaultsList) {
   return out;
 }
 
-function getUserRoleMap() {
-  return normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_ROLE_MAP, null));
+function getUserRoleMap_() {
+  return normalizeEmailKeyMap_(getJsonProp_(PROP_KEYS.USER_ROLE_MAP, null));
 }
 
-function getUserDivisionMap() {
-  return normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_DIVISION_MAP, null));
+function getUserDivisionMap_() {
+  return normalizeEmailKeyMap_(getJsonProp_(PROP_KEYS.USER_DIVISION_MAP, null));
 }
 
-function getUserStatusMap() {
-  return normalizeEmailKeyMap_(getJsonProp(PROP_KEYS.USER_STATUS_MAP, null));
+function getUserStatusMap_() {
+  return normalizeEmailKeyMap_(getJsonProp_(PROP_KEYS.USER_STATUS_MAP, null));
 }
 
-function getOAuthClientId() {
-  var prop = getScriptProp(PROP_KEYS.OAUTH_CLIENT_ID);
+function getOAuthClientId_() {
+  var prop = getScriptProp_(PROP_KEYS.OAUTH_CLIENT_ID);
   return (prop && prop.trim().length > 0) ? prop.trim() : '';
 }
 
 function getOAuthClientSecret_() {
-  var prop = getScriptProp(PROP_KEYS.OAUTH_CLIENT_SECRET);
+  var prop = getScriptProp_(PROP_KEYS.OAUTH_CLIENT_SECRET);
   return (prop && prop.trim().length > 0) ? prop.trim() : '';
 }
 
-function getCooRestrictedDivisions() {
-  var raw = getScriptProp(PROP_KEYS.COO_RESTRICTED_DIVISIONS);
+function getCooRestrictedDivisions_() {
+  var raw = getScriptProp_(PROP_KEYS.COO_RESTRICTED_DIVISIONS);
   if (!raw) return [];
   return raw.split(',')
     .map(function(s) { return s.trim().toUpperCase(); })
     .filter(function(s) { return s.length > 0 && DIVISIONS.hasOwnProperty(s); });
 }
 
-function getAdminEmails() {
-  var raw = getScriptProp(PROP_KEYS.ADMIN_EMAILS);
+function getAdminEmails_() {
+  var raw = getScriptProp_(PROP_KEYS.ADMIN_EMAILS);
   var stored = raw ? raw.split(',') : [];
   return normalizeEmailListDedup_(stored, []);
 }
 
-function getPurchaseDeskEmails() {
-  var raw = getScriptProp(PROP_KEYS.PURCHASE_DESK_EMAILS);
+function getPurchaseDeskEmails_() {
+  var raw = getScriptProp_(PROP_KEYS.PURCHASE_DESK_EMAILS);
   var stored = raw ? raw.split(',') : [];
   return normalizeEmailListDedup_(stored, []);
 }
 
-function getStrictSalesEmails() {
-  var raw = getScriptProp(PROP_KEYS.STRICT_SALES_EMAILS);
+function getStrictSalesEmails_() {
+  var raw = getScriptProp_(PROP_KEYS.STRICT_SALES_EMAILS);
   var stored = raw ? raw.split(',') : [];
   return normalizeEmailListDedup_(stored, []);
 }
 
-function getAuthorizedRateEditors() {
+function getAuthorizedRateEditors_() {
   var key = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.AUTHORIZED_RATE_EDITORS) ? PROP_KEYS.AUTHORIZED_RATE_EDITORS : 'AUTHORIZED_RATE_EDITORS';
-  var raw = getScriptProp(key);
+  var raw = getScriptProp_(key);
   var stored = raw ? raw.split(',') : [];
   return normalizeEmailListDedup_(stored, []);
 }
 
-function getAuthorizedCostingEditors() {
+function getAuthorizedCostingEditors_() {
   var key = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.AUTHORIZED_COSTING_EDITORS) ? PROP_KEYS.AUTHORIZED_COSTING_EDITORS : 'AUTHORIZED_COSTING_EDITORS';
-  var raw = getScriptProp(key);
+  var raw = getScriptProp_(key);
   var stored = raw ? raw.split(',') : [];
   return normalizeEmailListDedup_(stored, []);
 }
 
-function getProjectTeamEmails() {
-  var raw = getScriptProp(PROP_KEYS.PROJECT_TEAM_EMAILS);
+function getProjectTeamEmails_() {
+  var raw = getScriptProp_(PROP_KEYS.PROJECT_TEAM_EMAILS);
   var stored = raw ? raw.split(',') : [];
   return normalizeEmailListDedup_(stored, []);
 }
@@ -1112,30 +1282,30 @@ function getProjectTeamEmails() {
  * Returns true ONLY for Finance Department Head and Admin users.
  * All other users must see only the 40% operational budget as their 100% total.
  */
-function canViewFullMouldAmount(userProfile) {
+function canViewFullMouldAmount_(userProfile) {
   if (!userProfile || !userProfile.authenticated) return false;
   if (userProfile.isAdmin === true) return true;
   if (userProfile.division === 'FINANCE') return true;
   return false;
 }
 
-function getMouldWorkbookId() {
-  var prop = getScriptProp(PROP_KEYS.MOULD_WORKBOOK_ID);
+function getMouldWorkbookId_() {
+  var prop = getScriptProp_(PROP_KEYS.MOULD_WORKBOOK_ID);
   if (prop && prop.trim().length > 0) {
     var cleaned = prop.trim();
     if (isValidDriveOrSheetId_(cleaned)) return cleaned;
     Logger.log('Config: Ignoring invalid MOULD_WORKBOOK_ID format (fail-closed).');
     return '';
   }
-  return getWorkbookId();
+  return getWorkbookId_();
 }
 
-function getMouldEmailRecipientsConfig() {
-  var cfg = getJsonProp(PROP_KEYS.MOULD_EMAIL_RECIPIENTS, null);
-  var adminEmails = getAdminEmails();
-  var roleMap = getUserRoleMap();
-  var divMap = getUserDivisionMap();
-  var statusMap = getUserStatusMap();
+function getMouldEmailRecipientsConfig_() {
+  var cfg = getJsonProp_(PROP_KEYS.MOULD_EMAIL_RECIPIENTS, null);
+  var adminEmails = getAdminEmails_();
+  var roleMap = getUserRoleMap_();
+  var divMap = getUserDivisionMap_();
+  var statusMap = getUserStatusMap_();
 
   var defaultFinanceAdmin = adminEmails.slice();
   var defaultOperational = [];
@@ -1176,7 +1346,7 @@ function withConfigScriptLock_(fn, busyMessage) {
     locked = false;
   }
   if (!locked) {
-    return errorResponse('CONCURRENT_LOCKED', busyMessage || 'Another configuration update is currently processing. Please retry.');
+    return errorResponse_('CONCURRENT_LOCKED', busyMessage || 'Another configuration update is currently processing. Please retry.');
   }
   _configScriptLockDepth++;
   try {
@@ -1187,7 +1357,7 @@ function withConfigScriptLock_(fn, busyMessage) {
   }
 }
 
-function saveMouldEmailRecipientsConfig(cfg, options) {
+function saveMouldEmailRecipientsConfig_(cfg, options) {
   options = options || {};
   var lockRes = withConfigScriptLock_(function() {
     var cleanList = function(arr) {
@@ -1231,8 +1401,8 @@ function saveMouldEmailRecipientsConfig(cfg, options) {
   return lockRes.data;
 }
 
-function getMouldPoEntriesStore() {
-  var list = getJsonProp(PROP_KEYS.MOULD_PO_ENTRIES, []);
+function getMouldPoEntriesStore_() {
+  var list = getJsonProp_(PROP_KEYS.MOULD_PO_ENTRIES, []);
   return Array.isArray(list) ? list : [];
 }
 
@@ -1252,16 +1422,16 @@ function saveCriticalArrayProp_(propKey, items) {
   }
 }
 
-function saveMouldPoEntriesStore(entries) {
+function saveMouldPoEntriesStore_(entries) {
   return saveCriticalArrayProp_(PROP_KEYS.MOULD_PO_ENTRIES, entries);
 }
 
-function getMouldAlertHistory() {
-  var rec = getJsonProp(PROP_KEYS.MOULD_ALERT_HISTORY, {});
+function getMouldAlertHistory_() {
+  var rec = getJsonProp_(PROP_KEYS.MOULD_ALERT_HISTORY, {});
   return (rec && typeof rec === 'object' && !Array.isArray(rec)) ? rec : {};
 }
 
-function saveMouldAlertHistory(history) {
+function saveMouldAlertHistory_(history) {
   if (!history || typeof history !== 'object') history = {};
   var keys = Object.keys(history);
   if (keys.length > 220) {
@@ -1291,12 +1461,12 @@ function saveMouldAlertHistory(history) {
   }
 }
 
-function getMouldInAppAlerts() {
-  var list = getJsonProp(PROP_KEYS.MOULD_IN_APP_ALERTS, []);
+function getMouldInAppAlerts_() {
+  var list = getJsonProp_(PROP_KEYS.MOULD_IN_APP_ALERTS, []);
   return Array.isArray(list) ? list : [];
 }
 
-function saveMouldInAppAlerts(alerts) {
+function saveMouldInAppAlerts_(alerts) {
   if (!Array.isArray(alerts)) alerts = [];
   if (alerts.length > 50) {
     alerts = alerts.slice(alerts.length - 50);
@@ -1315,7 +1485,7 @@ function saveMouldInAppAlerts(alerts) {
   }
 }
 
-function saveBoundedArrayProp(propKey, items, maxCount) {
+function saveBoundedArrayProp_(propKey, items, maxCount) {
   if (!Array.isArray(items)) items = [];
   if (maxCount && items.length > maxCount) {
     items = items.slice(items.length - maxCount);
@@ -1334,7 +1504,7 @@ function saveBoundedArrayProp(propKey, items, maxCount) {
   }
 }
 
-function saveBoundedMapProp(propKey, mapObj, maxKeys) {
+function saveBoundedMapProp_(propKey, mapObj, maxKeys) {
   if (!mapObj || typeof mapObj !== 'object' || Array.isArray(mapObj)) mapObj = {};
   var keys = Object.keys(mapObj);
   var byTime = function(a, b) {
@@ -1363,49 +1533,49 @@ function saveBoundedMapProp(propKey, mapObj, maxKeys) {
   }
 }
 
-function getProjectsMasterStore() {
-  var list = getJsonProp(PROP_KEYS.PROJECTS_MASTER_STORE, []);
+function getProjectsMasterStore_() {
+  var list = getJsonProp_(PROP_KEYS.PROJECTS_MASTER_STORE, []);
   return Array.isArray(list) ? list : [];
 }
 
-function saveProjectsMasterStore(list) {
+function saveProjectsMasterStore_(list) {
   return saveCriticalArrayProp_(PROP_KEYS.PROJECTS_MASTER_STORE, list);
 }
 
-function getProjectCostEntriesStore() {
-  var list = getJsonProp(PROP_KEYS.PROJECT_COST_ENTRIES_STORE, []);
+function getProjectCostEntriesStore_() {
+  var list = getJsonProp_(PROP_KEYS.PROJECT_COST_ENTRIES_STORE, []);
   return Array.isArray(list) ? list : [];
 }
 
-function saveProjectCostEntriesStore(list) {
+function saveProjectCostEntriesStore_(list) {
   return saveCriticalArrayProp_(PROP_KEYS.PROJECT_COST_ENTRIES_STORE, list);
 }
 
-function getProjectAlertHistory() {
-  var rec = getJsonProp(PROP_KEYS.PROJECT_ALERT_HISTORY, {});
+function getProjectAlertHistory_() {
+  var rec = getJsonProp_(PROP_KEYS.PROJECT_ALERT_HISTORY, {});
   return (rec && typeof rec === 'object' && !Array.isArray(rec)) ? rec : {};
 }
 
-function saveProjectAlertHistory(history) {
-  return saveBoundedMapProp(PROP_KEYS.PROJECT_ALERT_HISTORY, history, 220);
+function saveProjectAlertHistory_(history) {
+  return saveBoundedMapProp_(PROP_KEYS.PROJECT_ALERT_HISTORY, history, 220);
 }
 
-function getProjectInAppAlerts() {
-  var list = getJsonProp(PROP_KEYS.PROJECT_IN_APP_ALERTS, []);
+function getProjectInAppAlerts_() {
+  var list = getJsonProp_(PROP_KEYS.PROJECT_IN_APP_ALERTS, []);
   return Array.isArray(list) ? list : [];
 }
 
-function saveProjectInAppAlerts(alerts) {
-  return saveBoundedArrayProp(PROP_KEYS.PROJECT_IN_APP_ALERTS, alerts, 50);
+function saveProjectInAppAlerts_(alerts) {
+  return saveBoundedArrayProp_(PROP_KEYS.PROJECT_IN_APP_ALERTS, alerts, 50);
 }
 
-function getDeletedProjectIdsStore() {
-  var list = getJsonProp(PROP_KEYS.PROJECT_DELETED_IDS, []);
+function getDeletedProjectIdsStore_() {
+  var list = getJsonProp_(PROP_KEYS.PROJECT_DELETED_IDS, []);
   return Array.isArray(list) ? list : [];
 }
 
-function saveDeletedProjectIdsStore(ids) {
-  return saveBoundedArrayProp(PROP_KEYS.PROJECT_DELETED_IDS, ids, 200);
+function saveDeletedProjectIdsStore_(ids) {
+  return saveBoundedArrayProp_(PROP_KEYS.PROJECT_DELETED_IDS, ids, 200);
 }
 
 // ─── 8b. In-Website Dry-Run SMS Simulation Engine ──────────────────────────
@@ -1430,7 +1600,7 @@ var DEFAULT_DEPARTMENT_SMS_CONTACTS = {
  * In-website SMS Simulation engine configuration.
  * Fully self-contained dry-run SMS system with no external carrier dependencies.
  */
-function getSmsProviderConfig() {
+function getSmsProviderConfig_() {
   return {
     provider: 'SIMULATED',
     isConfigured: true,
@@ -1442,8 +1612,8 @@ function getSmsProviderConfig() {
 /**
  * Returns phone number contacts for the 10 manufacturing departments.
  */
-function getDepartmentSmsRecipients() {
-  var map = getJsonProp(PROP_KEYS.DEPARTMENT_SMS_RECIPIENTS, {});
+function getDepartmentSmsRecipients_() {
+  var map = getJsonProp_(PROP_KEYS.DEPARTMENT_SMS_RECIPIENTS, {});
   var recipients = {};
   for (var i = 0; i < MANUFACTURING_SMS_DEPARTMENTS.length; i++) {
     var dept = MANUFACTURING_SMS_DEPARTMENTS[i];
@@ -1456,15 +1626,15 @@ function getDepartmentSmsRecipients() {
  * Retrieves the persistent, bounded history of sent utilization alerts.
  * Format: { "ORDER_REF:BUDGET_PERIOD:THRESHOLD": "ISO_TIMESTAMP", ... }
  */
-function getSentUtilizationAlertsRecord() {
-  return getJsonProp(PROP_KEYS.SENT_UTILIZATION_ALERTS, {});
+function getSentUtilizationAlertsRecord_() {
+  return getJsonProp_(PROP_KEYS.SENT_UTILIZATION_ALERTS, {});
 }
 
 /**
  * Saves the persistent sent-alert record with bounding to prevent exceeding
  * Google Apps Script's 9KB script property value limit.
  */
-function saveSentUtilizationAlertsRecord(record) {
+function saveSentUtilizationAlertsRecord_(record) {
   if (!record || typeof record !== 'object') record = {};
 
   // Prune bounded storage: Keep maximum 120 most recent alert records
@@ -1497,14 +1667,14 @@ function saveSentUtilizationAlertsRecord(record) {
  * Retrieves the persistent list of in-app budget alert events.
  * Format: [ { orderRef, department, budgetPeriod, utilizationPct, threshold, message, timestamp, financialStop }, ... ]
  */
-function getInAppAlertEvents() {
-  return getJsonProp(PROP_KEYS.IN_APP_ALERT_EVENTS, []);
+function getInAppAlertEvents_() {
+  return getJsonProp_(PROP_KEYS.IN_APP_ALERT_EVENTS, []);
 }
 
 /**
  * Saves in-app alert events with bounding to prevent exceeding Google Apps Script 9KB property limit.
  */
-function saveInAppAlertEvents(events) {
+function saveInAppAlertEvents_(events) {
   if (!Array.isArray(events)) events = [];
 
   // Bounded storage: keep maximum 60 most recent alert events
@@ -1529,12 +1699,12 @@ function saveInAppAlertEvents(events) {
  * Returns structured user assignments across all 11 plant divisions.
  * Divisions without a real person mapped are represented as inactive placeholders.
  */
-function getAllUserAssignments() {
-  var roleMap = getUserRoleMap();
-  var divisionMap = getUserDivisionMap();
-  var statusMap = getUserStatusMap();
-  var adminEmails = getAdminEmails();
-  var purchaseDeskEmails = getPurchaseDeskEmails();
+function getAllUserAssignments_() {
+  var roleMap = getUserRoleMap_();
+  var divisionMap = getUserDivisionMap_();
+  var statusMap = getUserStatusMap_();
+  var adminEmails = getAdminEmails_();
+  var purchaseDeskEmails = getPurchaseDeskEmails_();
 
   var divisionKeys = Object.keys(DIVISIONS);
   var assignments = [];
@@ -1615,7 +1785,7 @@ function getAllUserAssignments() {
 /**
  * Validates and saves a real person's user-to-division assignment in Script Properties.
  */
-function saveUserAssignmentConfig(email, divisionKey, roleKey, status, password, options) {
+function saveUserAssignmentConfig_(email, divisionKey, roleKey, status, password, options) {
   options = options || {};
   if (!email || typeof email !== 'string') {
     return { ok: false, error: { code: 'INVALID_INPUT', message: 'Valid email address is required.' } };
@@ -1643,10 +1813,10 @@ function saveUserAssignmentConfig(email, divisionKey, roleKey, status, password,
   status = (status === 'INACTIVE') ? 'INACTIVE' : 'ACTIVE';
 
   return withConfigScriptLock_(function() {
-    var roleMap = getUserRoleMap();
-    var divisionMap = getUserDivisionMap();
-    var statusMap = getUserStatusMap();
-    var pwdMap = getUserPasswordMap();
+    var roleMap = getUserRoleMap_();
+    var divisionMap = getUserDivisionMap_();
+    var statusMap = getUserStatusMap_();
+    var pwdMap = getUserPasswordMap_();
 
     var prevRole = roleMap[email] || '';
     var prevDiv = divisionMap[email] || '';
@@ -1664,15 +1834,21 @@ function saveUserAssignmentConfig(email, divisionKey, roleKey, status, password,
     var props = PropertiesService.getScriptProperties();
     var passwordUpdated = false;
 
-    // If a password was provided, validate minimum strength and store salted PBKDF2 hash
+    // If a password was provided, validate exact length bounds (8..128) without mutating spaces
     if (password && typeof password === 'string' && password.trim().length > 0) {
-      var trimmedPwd = password.trim();
-      if (trimmedPwd.length < 8) {
+      if (password.length < 8) {
         return { ok: false, error: { code: 'WEAK_PASSWORD', message: 'Password must be at least 8 characters long.' } };
       }
-      pwdMap[email] = hashPassword(trimmedPwd);
+      if (password.length > PASSWORD_MAX_LENGTH) {
+        return { ok: false, error: { code: 'INVALID_INPUT', message: 'Password must not exceed ' + PASSWORD_MAX_LENGTH + ' characters.' } };
+      }
+      pwdMap[email] = hashPassword_(password);
       props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
       passwordUpdated = true;
+    }
+
+    if (passwordUpdated || status === 'INACTIVE' || prevRole !== roleKey || prevDiv !== (divisionKey || '')) {
+      bumpUserSessionEpochUnlocked_(email, props);
     }
 
     // Persist to Script Properties
@@ -1723,7 +1899,7 @@ function saveUserAssignmentConfig(email, divisionKey, roleKey, status, password,
  * Removes a user's role and division assignment from Script Properties.
  * Account deletion is permanent; deleted accounts are never auto-recreated.
  */
-function deleteUserAssignmentConfig(email, options) {
+function deleteUserAssignmentConfig_(email, options) {
   options = options || {};
   if (!email || typeof email !== 'string') {
     return { ok: false, error: { code: 'INVALID_INPUT', message: 'Email address is required.' } };
@@ -1731,16 +1907,16 @@ function deleteUserAssignmentConfig(email, options) {
   email = email.toLowerCase().trim();
 
   // Super admin protection against configured ADMIN_EMAILS
-  var configuredAdmins = getAdminEmails();
+  var configuredAdmins = getAdminEmails_();
   if (configuredAdmins.indexOf(email) !== -1) {
     return { ok: false, error: { code: 'FORBIDDEN', message: 'Active super-admin accounts listed in ADMIN_EMAILS cannot be removed.' } };
   }
 
   return withConfigScriptLock_(function() {
-    var roleMap = getUserRoleMap();
-    var divisionMap = getUserDivisionMap();
-    var statusMap = getUserStatusMap();
-    var pwdMap = getUserPasswordMap();
+    var roleMap = getUserRoleMap_();
+    var divisionMap = getUserDivisionMap_();
+    var statusMap = getUserStatusMap_();
+    var pwdMap = getUserPasswordMap_();
 
     var prevRole = roleMap[email] || '';
     var prevDiv = divisionMap[email] || '';
@@ -1756,6 +1932,7 @@ function deleteUserAssignmentConfig(email, options) {
     props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(divisionMap));
     props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(statusMap));
     props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
+    bumpUserSessionEpochUnlocked_(email, props);
 
     Logger.log('Config: Removed user assignment for ' + email);
     if (typeof recordSecurityEvent_ === 'function') {
@@ -1790,7 +1967,7 @@ function deleteUserAssignmentConfig(email, options) {
  * Explicit bootstrap helper requiring caller-supplied configuration.
  * Contains zero hardcoded passwords or default account seeds.
  */
-function setupInitialScriptProperties(bootstrapConfig) {
+function setupInitialScriptProperties_(bootstrapConfig) {
   if (!bootstrapConfig || typeof bootstrapConfig !== 'object') {
     throw new Error('Explicit bootstrapConfig object is required. Default password seeding has been removed.');
   }
@@ -1813,7 +1990,7 @@ function setupInitialScriptProperties(bootstrapConfig) {
       var norm = String(em || '').toLowerCase().trim();
       var pw = String(bootstrapConfig.passwords[em] || '').trim();
       if (norm && pw) {
-        pwdMap[norm] = hashPassword(pw);
+        pwdMap[norm] = hashPassword_(pw);
       }
     }
   }
@@ -1838,11 +2015,11 @@ function setupInitialScriptProperties(bootstrapConfig) {
  * Normalizes existing stored Script Property keys without inserting default accounts or passwords,
  * and reports legacy unsalted password hashes requiring admin reset or Google Sign-In cutover.
  */
-function migrateDefaultUserAssignments() {
-  var existingRoles = getUserRoleMap();
-  var existingDivs = getUserDivisionMap();
-  var existingStatus = getUserStatusMap();
-  var formatAudit = inspectStoredPasswordFormats();
+function migrateDefaultUserAssignments_() {
+  var existingRoles = getUserRoleMap_();
+  var existingDivs = getUserDivisionMap_();
+  var existingStatus = getUserStatusMap_();
+  var formatAudit = inspectStoredPasswordFormats_();
 
   var props = PropertiesService.getScriptProperties();
   props.setProperties({
@@ -1868,44 +2045,44 @@ function migrateDefaultUserAssignments() {
  * Returns sanitized booleans, counts, collision warnings, and governance notes only;
  * never exposes secret values, hashes, OAuth secrets, or full Drive/Sheet IDs.
  */
-function getInfrastructureSecurityStatusForUser(userProfile, options) {
-  if (typeof enforceSuperAdmin === 'function') {
-    var adminErr = enforceSuperAdmin(userProfile);
+function getInfrastructureSecurityStatusForUser_(userProfile, options) {
+  if (typeof enforceSuperAdmin_ === 'function') {
+    var adminErr = enforceSuperAdmin_(userProfile);
     if (adminErr) return adminErr;
   } else if (!userProfile || !userProfile.authenticated || userProfile.isAdmin !== true) {
-    return errorResponse('FORBIDDEN', 'Super-admin authorization is strictly required.');
+    return errorResponse_('FORBIDDEN', 'Super-admin authorization is strictly required.');
   }
   options = options || {};
 
-  var envLabel = getEnvironmentLabel();
+  var envLabel = getEnvironmentLabel_();
   var envUpper = String(envLabel || '').toUpperCase().trim();
-  var stagingSafe = isStagingSafeMode();
-  var emailsDisabled = isExternalEmailsDisabled();
-  var allowNotif = getAllowedNotificationEmails();
+  var stagingSafe = isStagingSafeMode_();
+  var emailsDisabled = isExternalEmailsDisabled_();
+  var allowNotif = getAllowedNotificationEmails_();
 
-  var rawWb = String(getScriptProp(PROP_KEYS.WORKBOOK_ID) || '').trim();
-  var wbId = getWorkbookId();
-  var rawMouldWb = String(getScriptProp(PROP_KEYS.MOULD_WORKBOOK_ID) || '').trim();
-  var mouldWbId = getMouldWorkbookId();
-  var rawBomWb = String(getScriptProp('BOM_COSTING_WORKBOOK_ID') || '').trim();
+  var rawWb = String(getScriptProp_(PROP_KEYS.WORKBOOK_ID) || '').trim();
+  var wbId = getWorkbookId_();
+  var rawMouldWb = String(getScriptProp_(PROP_KEYS.MOULD_WORKBOOK_ID) || '').trim();
+  var mouldWbId = getMouldWorkbookId_();
+  var rawBomWb = String(getScriptProp_('BOM_COSTING_WORKBOOK_ID') || '').trim();
   var bomWbId = isValidDriveOrSheetId_(rawBomWb) ? rawBomWb : '';
-  var rawAuditWb = String(getScriptProp(PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID) || '').trim();
+  var rawAuditWb = String(getScriptProp_(PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID) || '').trim();
   var auditWbId = isValidDriveOrSheetId_(rawAuditWb) ? rawAuditWb : '';
 
-  var policyCfg = getJsonProp(PROP_KEYS.PURCHASE_POLICY_CONFIG, null);
+  var policyCfg = getJsonProp_(PROP_KEYS.PURCHASE_POLICY_CONFIG, null);
   var rawAttFolder = (policyCfg && policyCfg.attachmentsFolderId) ? String(policyCfg.attachmentsFolderId).trim() : '';
   var attFolderValid = Boolean(rawAttFolder && isValidDriveOrSheetId_(rawAttFolder));
 
-  var cid = getOAuthClientId();
+  var cid = getOAuthClientId_();
   var csec = getOAuthClientSecret_();
   var oauthClientIdConfigured = Boolean(cid && /^[\w.-]+\.apps\.googleusercontent\.com$/i.test(cid));
   var oauthClientSecretConfigured = Boolean(csec && csec.length >= 16);
 
-  var legacyShaDisabled = String(getScriptProp(PROP_KEYS.DISABLE_LEGACY_SHA256_LOGIN) || '').toLowerCase().trim() === 'true';
-  var allowedHds = getAllowedGoogleHostedDomains();
-  var allowedEmails = getAllowedGoogleEmails();
-  var adminEmails = getAdminEmails();
-  var fmt = inspectStoredPasswordFormats();
+  var legacyShaDisabled = String(getScriptProp_(PROP_KEYS.DISABLE_LEGACY_SHA256_LOGIN) || '').toLowerCase().trim() === 'true';
+  var allowedHds = getAllowedGoogleHostedDomains_();
+  var allowedEmails = getAllowedGoogleEmails_();
+  var adminEmails = getAdminEmails_();
+  var fmt = inspectStoredPasswordFormats_();
 
   var auditWorkbookCollision = Boolean(
     auditWbId && (

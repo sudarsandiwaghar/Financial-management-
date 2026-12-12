@@ -49,6 +49,37 @@ function checkSyntax() {
   return { gsCount: gsFiles.length, scriptCount, clientScriptBytes: innerJs.length };
 }
 
+function verifyGlobalRpcSurfaceAllowlist() {
+  const exactAllow = new Set([
+    'doGet', 'include', 'authOAuthCallback',
+    'getKtplLogoDataUri', 'getFinanceProcessImageDataUri', 'getKtplBuildingDataUri', 'getKtplWatermarkDataUri',
+    'reportStagingPasswordFormatAndPbkdf2Summary', 'runStagingPbkdf2IterationBenchmark',
+    'runAllAccessPolicyTests', 'runFullIntegrationTestSuiteForHarness', 'verifyLiveWorkbookConnection',
+    'runPhase2ASecurityTestSuite', 'runStagingLiveVerificationSuite', 'runProjectCostingConcurrencyTests',
+    'runPhase2APasswordReportingTests', 'runPhase2BRbacTests', 'runPhase2CFinancialProtectionTests',
+    'runPhase2DFrontendSecurityTests', 'runPhase2EDataIntegrityTests', 'runPhase2FSecurityAuditTests',
+    'runPhase2GInfrastructureConfigTests', 'runPhase3Module1SupplierTests', 'runPhase3Module2DesignBomTests',
+    'runPhase3Module3PoWorkflowTests', 'runPhase3Module4BillIntegrationTests', 'runPurchaseOrderEndToEndTests',
+    'runAutoSyncAndCachingTests', 'runQrHardeningAndPasswordMigrationTests', 'runOwaspAsvsSecurityTests',
+    'inspectOrCleanQrHardeningTestStagingRows', 'cleanExplicitStagingManualTestPo', 'runManualPoCleanupDryRun'
+  ]);
+  const gsFiles = fs.readdirSync(repoRoot).filter((f) => f.endsWith('.gs')).sort();
+  const unexpected = [];
+  for (const gsFile of gsFiles) {
+    const code = fs.readFileSync(path.join(repoRoot, gsFile), 'utf8');
+    for (const m of code.matchAll(/^function\s+([A-Za-z0-9_]+)\s*\(/gm)) {
+      const fn = m[1];
+      if (!fn.endsWith('_') && !fn.startsWith('api_') && !exactAllow.has(fn)) {
+        unexpected.push(`${gsFile}:${fn}`);
+      }
+    }
+  }
+  if (unexpected.length > 0) {
+    throw new Error('Unexpected non-underscore GAS global function(s) exposed to google.script.run: ' + unexpected.join(', '));
+  }
+  return { ok: true, gsCount: gsFiles.length, unallowlistedCount: 0 };
+}
+
 function runSuites() {
   const tmpDb = path.join(os.tmpdir(), `ktpl-ci-${Date.now()}-${process.pid}.json`);
   process.env.KTPL_LOCAL_DB_PATH = tmpDb;
@@ -90,7 +121,8 @@ function runSuites() {
       ['runPhase3Module4BillIntegrationTests', () => gas.runPhase3Module4BillIntegrationTests({ isIsolatedSandbox: true })],
       ['runPurchaseOrderEndToEndTests', () => gas.runPurchaseOrderEndToEndTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runAutoSyncAndCachingTests', () => gas.runAutoSyncAndCachingTests({ isIsolatedSandbox: true })],
-      ['runQrHardeningAndPasswordMigrationTests', () => gas.runQrHardeningAndPasswordMigrationTests({ isIsolatedSandbox: true })]
+      ['runQrHardeningAndPasswordMigrationTests', () => gas.runQrHardeningAndPasswordMigrationTests({ isIsolatedSandbox: true })],
+      ['runOwaspAsvsSecurityTests', () => gas.runOwaspAsvsSecurityTests({ isIsolatedSandbox: true })]
     ];
 
     const results = [];
@@ -211,10 +243,12 @@ function verifyPublicQrClientRendering() {
 
 if (require.main === module) {
   const syn = checkSyntax();
+  const rpcSurfaceCheck = verifyGlobalRpcSurfaceAllowlist();
   const scannerSafety = verifySecretScannerSafety();
   const qrRenderCheck = verifyPublicQrClientRendering();
   const suiteSummary = runSuites();
   console.log('SYNTAX_CHECK_PASS', JSON.stringify(syn));
+  console.log('RPC_SURFACE_CHECK_PASS', JSON.stringify(rpcSurfaceCheck));
   console.log('SECRET_SCANNER_SAFETY_PASS', JSON.stringify(scannerSafety));
   console.log('PUBLIC_QR_CLIENT_RENDER_PASS', JSON.stringify(qrRenderCheck));
   console.log('CI_SUITE_RESULTS', JSON.stringify(suiteSummary.results));
@@ -225,4 +259,4 @@ if (require.main === module) {
   console.log(`CI_CHECKS_PASS: ${suiteSummary.results.length} security & RBAC suites passed.`);
 }
 
-module.exports = { checkSyntax, verifySecretScannerSafety, verifyPublicQrClientRendering, runSuites };
+module.exports = { checkSyntax, verifyGlobalRpcSurfaceAllowlist, verifySecretScannerSafety, verifyPublicQrClientRendering, runSuites };

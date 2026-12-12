@@ -8,7 +8,7 @@
  * Frontend UI hiding is never treated as a security boundary.
  */
 
-function getAccessibleDivisions(roleKey, divisionKey, options) {
+function getAccessibleDivisions_(roleKey, divisionKey, options) {
   if (!roleKey || !ROLES[roleKey]) {
     return [];
   }
@@ -25,7 +25,7 @@ function getAccessibleDivisions(roleKey, divisionKey, options) {
   }
 
   if (roleKey === 'COO') {
-    var restricted = getCooRestrictedDivisions();
+    var restricted = getCooRestrictedDivisions_();
     if (!restricted || restricted.length === 0) {
       return allDivisionKeys.slice();
     }
@@ -44,7 +44,7 @@ function getAccessibleDivisions(roleKey, divisionKey, options) {
   return [];
 }
 
-function canAccessDivision(userProfile, divisionKey) {
+function canAccessDivision_(userProfile, divisionKey) {
   if (!userProfile || !userProfile.authenticated || !userProfile.role) {
     return false;
   }
@@ -59,7 +59,7 @@ function canAccessDivision(userProfile, divisionKey) {
   return false;
 }
 
-function getDivisionKeyForSheet(sheetName) {
+function getDivisionKeyForSheet_(sheetName) {
   if (!sheetName || typeof sheetName !== 'string') return null;
 
   var keys = Object.keys(DIVISIONS);
@@ -72,12 +72,12 @@ function getDivisionKeyForSheet(sheetName) {
   return null;
 }
 
-function canAccessSheet(userProfile, sheetName) {
-  var divisionKey = getDivisionKeyForSheet(sheetName);
+function canAccessSheet_(userProfile, sheetName) {
+  var divisionKey = getDivisionKeyForSheet_(sheetName);
   if (!divisionKey) {
     return false;
   }
-  return canAccessDivision(userProfile, divisionKey);
+  return canAccessDivision_(userProfile, divisionKey);
 }
 
 function emitRbacDeniedEvent_(eventType, userProfile, targetEntity, resourceId, summary, severity) {
@@ -98,7 +98,7 @@ function emitRbacDeniedEvent_(eventType, userProfile, targetEntity, resourceId, 
   });
 }
 
-function enforceAuth(userProfile) {
+function enforceAuth_(userProfile) {
   if (!userProfile || !userProfile.authenticated) {
     emitRbacDeniedEvent_('AUTH_REQUIRED_DENIED', userProfile, 'AUTH_SESSION', (userProfile && userProfile.status) || 'UNAUTHENTICATED',
       'Unauthenticated or inactive session attempted protected access.', 'WARN');
@@ -128,8 +128,8 @@ function enforceAuth(userProfile) {
   return null;
 }
 
-function enforceSuperAdmin(userProfile) {
-  var authErr = enforceAuth(userProfile);
+function enforceSuperAdmin_(userProfile) {
+  var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
 
   if (!userProfile.isAdmin) {
@@ -149,8 +149,8 @@ function enforceSuperAdmin(userProfile) {
 }
 
 
-function enforceDivisionAccess(userProfile, divisionKey) {
-  var authErr = enforceAuth(userProfile);
+function enforceDivisionAccess_(userProfile, divisionKey) {
+  var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
 
   if (!divisionKey || !DIVISIONS[divisionKey]) {
@@ -163,7 +163,7 @@ function enforceDivisionAccess(userProfile, divisionKey) {
     };
   }
 
-  if (!canAccessDivision(userProfile, divisionKey)) {
+  if (!canAccessDivision_(userProfile, divisionKey)) {
     Logger.log('Access Denied: User ' + userProfile.email + ' attempted unauthorized access to division ' + divisionKey);
     emitRbacDeniedEvent_('DIVISION_ACCESS_DENIED', userProfile, 'DIVISION', divisionKey,
       'Unauthorized access attempt to division ' + divisionKey + '.', 'WARN');
@@ -179,8 +179,8 @@ function enforceDivisionAccess(userProfile, divisionKey) {
   return null;
 }
 
-function enforceSheetAccess(userProfile, sheetName) {
-  var authErr = enforceAuth(userProfile);
+function enforceSheetAccess_(userProfile, sheetName) {
+  var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
 
   if (!sheetName || typeof sheetName !== 'string') {
@@ -193,7 +193,7 @@ function enforceSheetAccess(userProfile, sheetName) {
     };
   }
 
-  var divisionKey = getDivisionKeyForSheet(sheetName);
+  var divisionKey = getDivisionKeyForSheet_(sheetName);
   if (!divisionKey) {
     return {
       ok: false,
@@ -204,7 +204,7 @@ function enforceSheetAccess(userProfile, sheetName) {
     };
   }
 
-  if (!canAccessDivision(userProfile, divisionKey)) {
+  if (!canAccessDivision_(userProfile, divisionKey)) {
     Logger.log('Access Denied: User ' + userProfile.email + ' attempted unauthorized access to sheet ' + sheetName);
     emitRbacDeniedEvent_('SHEET_ACCESS_DENIED', userProfile, 'WORKSHEET', sheetName,
       'Unauthorized access attempt to sheet ' + sheetName + '.', 'WARN');
@@ -220,32 +220,32 @@ function enforceSheetAccess(userProfile, sheetName) {
   return null;
 }
 
-function isStrictPurchaseOnlyScope(userProfile) {
+function isStrictPurchaseOnlyScope_(userProfile) {
   return Boolean(userProfile && userProfile.authenticated &&
     userProfile.isPurchaseDesk === true && !userProfile.isAdmin &&
     userProfile.role === 'DEPARTMENT_HEAD');
 }
 
-function isStrictSalesOnlyScope(userProfile) {
+function isStrictSalesOnlyScope_(userProfile) {
   return Boolean(userProfile && userProfile.authenticated &&
     userProfile.isStrictSalesOnly === true && !userProfile.isAdmin &&
     userProfile.role === 'DEPARTMENT_HEAD');
 }
 
-function canAccessOverview(userProfile) {
+function canAccessOverview_(userProfile) {
   return Boolean(userProfile && userProfile.authenticated &&
-    !isStrictPurchaseOnlyScope(userProfile) && !isStrictSalesOnlyScope(userProfile));
+    !isStrictPurchaseOnlyScope_(userProfile) && !isStrictSalesOnlyScope_(userProfile));
 }
 
 var MOULD_COSTING_ALLOWED_DIVISIONS = [
   'FINANCE', 'PRODUCTION', 'SUPPLY_CHAIN', 'RND', 'MAINTENANCE', 'QAQC'
 ];
 
-function canAccessMouldCosting(userProfile) {
+function canAccessMouldCosting_(userProfile) {
   if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
     return false;
   }
-  if (isStrictPurchaseOnlyScope(userProfile) || isStrictSalesOnlyScope(userProfile)) {
+  if (isStrictPurchaseOnlyScope_(userProfile) || isStrictSalesOnlyScope_(userProfile)) {
     return false;
   }
   if (userProfile.isAdmin === true || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.role === 'COO') {
@@ -254,17 +254,17 @@ function canAccessMouldCosting(userProfile) {
   return MOULD_COSTING_ALLOWED_DIVISIONS.indexOf(userProfile.division) !== -1;
 }
 
-function canModifyMouldCosting(userProfile) {
-  return (typeof canViewFullMouldAmount === 'function')
-    ? canViewFullMouldAmount(userProfile)
+function canModifyMouldCosting_(userProfile) {
+  return (typeof canViewFullMouldAmount_ === 'function')
+    ? canViewFullMouldAmount_(userProfile)
     : Boolean(userProfile && userProfile.authenticated && (userProfile.isAdmin === true || userProfile.division === 'FINANCE'));
 }
 
-function canAccessSystemHealth(userProfile) {
+function canAccessSystemHealth_(userProfile) {
   if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
     return false;
   }
-  if (isStrictPurchaseOnlyScope(userProfile) || isStrictSalesOnlyScope(userProfile)) {
+  if (isStrictPurchaseOnlyScope_(userProfile) || isStrictSalesOnlyScope_(userProfile)) {
     return false;
   }
   return Boolean(
@@ -277,14 +277,14 @@ function canAccessSystemHealth(userProfile) {
   );
 }
 
-function canAccessPurchaseRequests(userProfile) {
-  return Boolean(userProfile && userProfile.authenticated && !isStrictSalesOnlyScope(userProfile));
+function canAccessPurchaseRequests_(userProfile) {
+  return Boolean(userProfile && userProfile.authenticated && !isStrictSalesOnlyScope_(userProfile));
 }
 
-function enforceOverviewAccess(userProfile) {
-  var authErr = enforceAuth(userProfile);
+function enforceOverviewAccess_(userProfile) {
+  var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
-  if (!canAccessOverview(userProfile)) {
+  if (!canAccessOverview_(userProfile)) {
     emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'OVERVIEW', '', 'Restricted account attempted Overview access.', 'WARN');
     return {
       ok: false,
@@ -297,10 +297,10 @@ function enforceOverviewAccess(userProfile) {
   return null;
 }
 
-function enforceMouldCostingAccess(userProfile) {
-  var authErr = enforceAuth(userProfile);
+function enforceMouldCostingAccess_(userProfile) {
+  var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
-  if (!canAccessMouldCosting(userProfile)) {
+  if (!canAccessMouldCosting_(userProfile)) {
     emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'MOULD_COSTING', '', 'Unauthorized account attempted Mould Costing read.', 'WARN');
     return {
       ok: false,
@@ -313,10 +313,10 @@ function enforceMouldCostingAccess(userProfile) {
   return null;
 }
 
-function enforceMouldCostingWriteAccess(userProfile) {
-  var authErr = enforceMouldCostingAccess(userProfile);
+function enforceMouldCostingWriteAccess_(userProfile) {
+  var authErr = enforceMouldCostingAccess_(userProfile);
   if (authErr) return authErr;
-  if (!canModifyMouldCosting(userProfile)) {
+  if (!canModifyMouldCosting_(userProfile)) {
     emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'MOULD_COSTING_WRITE', '', 'Non-Finance user attempted Mould PO/cost write.', 'WARN');
     return {
       ok: false,
@@ -329,10 +329,10 @@ function enforceMouldCostingWriteAccess(userProfile) {
   return null;
 }
 
-function enforceSystemHealthAccess(userProfile) {
-  var authErr = enforceAuth(userProfile);
+function enforceSystemHealthAccess_(userProfile) {
+  var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
-  if (!canAccessSystemHealth(userProfile)) {
+  if (!canAccessSystemHealth_(userProfile)) {
     emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'SYSTEM_HEALTH', '', 'Unauthorized account attempted System Health access.', 'WARN');
     return {
       ok: false,
@@ -345,10 +345,10 @@ function enforceSystemHealthAccess(userProfile) {
   return null;
 }
 
-function enforcePurchaseRequestsAccess(userProfile) {
-  var authErr = enforceAuth(userProfile);
+function enforcePurchaseRequestsAccess_(userProfile) {
+  var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
-  if (!canAccessPurchaseRequests(userProfile)) {
+  if (!canAccessPurchaseRequests_(userProfile)) {
     emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'PURCHASE_REQUESTS', '', 'Restricted account attempted Purchase Requests access.', 'WARN');
     return {
       ok: false,
@@ -361,27 +361,27 @@ function enforcePurchaseRequestsAccess(userProfile) {
   return null;
 }
 
-function canAccessPurchaseBills(userProfile) {
+function canAccessPurchaseBills_(userProfile) {
   if (!userProfile || !userProfile.authenticated) return false;
-  if (isStrictSalesOnlyScope(userProfile)) return false;
-  if (canAccessDivision(userProfile, 'FINANCE')) return true;
+  if (isStrictSalesOnlyScope_(userProfile)) return false;
+  if (canAccessDivision_(userProfile, 'FINANCE')) return true;
   if (userProfile.role === 'COO' || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.isAdmin === true) return true;
   if (userProfile.isPurchaseDesk === true) return true;
   return false;
 }
 
-function canAccessPurchaseApprovalQueues(userProfile) {
+function canAccessPurchaseApprovalQueues_(userProfile) {
   if (!userProfile || !userProfile.authenticated) return false;
-  if (isStrictSalesOnlyScope(userProfile) || isStrictPurchaseOnlyScope(userProfile)) return false;
-  if (canAccessDivision(userProfile, 'FINANCE')) return true;
+  if (isStrictSalesOnlyScope_(userProfile) || isStrictPurchaseOnlyScope_(userProfile)) return false;
+  if (canAccessDivision_(userProfile, 'FINANCE')) return true;
   return Boolean(userProfile.role === 'COO' || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.isAdmin === true);
 }
 
-function enforcePurchaseBillsAccess(userProfile) {
-  var authErr = enforceAuth(userProfile);
+function enforcePurchaseBillsAccess_(userProfile) {
+  var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
 
-  if (!canAccessPurchaseBills(userProfile)) {
+  if (!canAccessPurchaseBills_(userProfile)) {
     Logger.log('Access Denied: User ' + userProfile.email + ' attempted unauthorized access to Purchase Bills workspace.');
     emitRbacDeniedEvent_('PURCHASE_BILLS_ACCESS_DENIED', userProfile, 'PURCHASE_BILLS', '', 'Unauthorized user attempted Purchase Bills access.', 'WARN');
     return {
@@ -401,8 +401,8 @@ function enforcePurchaseBillsAccess(userProfile) {
  * Permits Finance Dept Head, Admin, CEO, and Board while blocking non-admin COO
  * and all other operational/department accounts.
  */
-function enforceFinancePolicyAdminAccess(userProfile, actionLabel) {
-  var authErr = enforceDivisionAccess(userProfile, 'FINANCE');
+function enforceFinancePolicyAdminAccess_(userProfile, actionLabel) {
+  var authErr = enforceDivisionAccess_(userProfile, 'FINANCE');
   if (authErr) return authErr;
   if (userProfile.role === 'COO' && userProfile.isAdmin !== true) {
     Logger.log('Access Denied: Non-admin COO ' + userProfile.email + ' attempted Finance admin action: ' + (actionLabel || 'policy update'));
@@ -422,11 +422,11 @@ function enforceFinancePolicyAdminAccess(userProfile, actionLabel) {
  * Purchase Order Management scope: permits Purchase Desk (cross-department PO creation),
  * Finance (verification), Plant Head / COO (stage 2 approval), and Directors (BOARD / CEO).
  */
-function canAccessPurchaseOrders(userProfile) {
+function canAccessPurchaseOrders_(userProfile) {
   if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
     return false;
   }
-  if (isStrictSalesOnlyScope(userProfile)) {
+  if (isStrictSalesOnlyScope_(userProfile)) {
     return false;
   }
   if (userProfile.isAdmin === true || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.role === 'COO') {
@@ -435,13 +435,13 @@ function canAccessPurchaseOrders(userProfile) {
   if (userProfile.isPurchaseDesk === true) {
     return true;
   }
-  return canAccessDivision(userProfile, 'FINANCE');
+  return canAccessDivision_(userProfile, 'FINANCE');
 }
 
-function enforcePurchaseOrdersAccess(userProfile) {
-  var authErr = enforceAuth(userProfile);
+function enforcePurchaseOrdersAccess_(userProfile) {
+  var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
-  if (!canAccessPurchaseOrders(userProfile)) {
+  if (!canAccessPurchaseOrders_(userProfile)) {
     emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'PURCHASE_ORDERS', '',
       'Unauthorized account attempted Purchase Order access.', 'WARN');
     return {
@@ -459,40 +459,40 @@ function enforcePurchaseOrdersAccess(userProfile) {
  * Identifies Design (R&D / Product Design) users who own technical BOM
  * entries and must NEVER view or edit confidential pricing/rate data.
  */
-function isDesignUser(userProfile) {
+function isDesignUser_(userProfile) {
   if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
     return false;
   }
   if (userProfile.isAdmin === true || userProfile.isPurchaseDesk === true) return false;
   if (userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.role === 'COO') return false;
-  if (canAccessDivision(userProfile, 'FINANCE')) return false;
-  return userProfile.division === 'RND' || canAccessDivision(userProfile, 'RND');
+  if (canAccessDivision_(userProfile, 'FINANCE')) return false;
+  return userProfile.division === 'RND' || canAccessDivision_(userProfile, 'RND');
 }
 
-function isAuthorizedRateEditor(userProfile) {
+function isAuthorizedRateEditor_(userProfile) {
   if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
     return false;
   }
-  if (userProfile.isAdmin === true || canAccessDivision(userProfile, 'FINANCE')) {
+  if (userProfile.isAdmin === true || canAccessDivision_(userProfile, 'FINANCE')) {
     return true;
   }
-  if (typeof getAuthorizedRateEditors === 'function') {
+  if (typeof getAuthorizedRateEditors_ === 'function') {
     var em = String(userProfile.email || '').trim().toLowerCase();
-    if (em && getAuthorizedRateEditors().indexOf(em) !== -1) return true;
+    if (em && getAuthorizedRateEditors_().indexOf(em) !== -1) return true;
   }
   return false;
 }
 
-function isCostingUser(userProfile) {
+function isCostingUser_(userProfile) {
   if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
     return false;
   }
-  if (userProfile.isAdmin === true || canAccessDivision(userProfile, 'FINANCE')) {
+  if (userProfile.isAdmin === true || canAccessDivision_(userProfile, 'FINANCE')) {
     return true;
   }
-  if (typeof getAuthorizedCostingEditors === 'function') {
+  if (typeof getAuthorizedCostingEditors_ === 'function') {
     var em = String(userProfile.email || '').trim().toLowerCase();
-    if (em && getAuthorizedCostingEditors().indexOf(em) !== -1) return true;
+    if (em && getAuthorizedCostingEditors_().indexOf(em) !== -1) return true;
   }
   return false;
 }
@@ -501,13 +501,13 @@ function isCostingUser(userProfile) {
  * Separates technical BOM (Design), Target Price (Costing), Actual Price (Purchase),
  * and Finance Rate (Finance / Authorized Rate Editor) strictly on the server.
  */
-function getBomWorkflowCapabilities(userProfile) {
+function getBomWorkflowCapabilities_(userProfile) {
   var auth = Boolean(userProfile && userProfile.authenticated && userProfile.role && ROLES[userProfile.role]);
-  var isFin = Boolean(auth && (userProfile.isAdmin === true || canAccessDivision(userProfile, 'FINANCE')));
+  var isFin = Boolean(auth && (userProfile.isAdmin === true || canAccessDivision_(userProfile, 'FINANCE')));
   var isPurch = Boolean(auth && userProfile.isPurchaseDesk === true && !isFin);
-  var isDesign = isDesignUser(userProfile);
-  var isRate = Boolean(auth && !isDesign && !isPurch && isAuthorizedRateEditor(userProfile));
-  var isCosting = Boolean(auth && !isDesign && isCostingUser(userProfile));
+  var isDesign = isDesignUser_(userProfile);
+  var isRate = Boolean(auth && !isDesign && !isPurch && isAuthorizedRateEditor_(userProfile));
+  var isCosting = Boolean(auth && !isDesign && isCostingUser_(userProfile));
 
   return {
     isDesign: isDesign,
@@ -533,14 +533,14 @@ function getBomWorkflowCapabilities(userProfile) {
   };
 }
 
-function canAccessBomWorkspace(userProfile) {
-  return getBomWorkflowCapabilities(userProfile).canAccessBomWorkspace;
+function canAccessBomWorkspace_(userProfile) {
+  return getBomWorkflowCapabilities_(userProfile).canAccessBomWorkspace;
 }
 
-function enforceBomWorkspaceAccess(userProfile) {
-  var authErr = enforceAuth(userProfile);
+function enforceBomWorkspaceAccess_(userProfile) {
+  var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
-  if (!canAccessBomWorkspace(userProfile)) {
+  if (!canAccessBomWorkspace_(userProfile)) {
     emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'BOM_WORKSPACE', '',
       'Unauthorized account attempted BOM workspace access.', 'WARN');
     return {
@@ -558,7 +558,7 @@ function enforceBomWorkspaceAccess(userProfile) {
  * Returns granular role-based capabilities across Sales Project Tracker,
  * ECN, Operational Milestones, and Finance Handover controls.
  */
-function getSalesAndProjectRoleCapabilities(userProfile) {
+function getSalesAndProjectRoleCapabilities_(userProfile) {
   var u = userProfile || {};
   if (!u.authenticated || !u.role || !ROLES[u.role]) {
     return {
@@ -582,10 +582,10 @@ function getSalesAndProjectRoleCapabilities(userProfile) {
   var isCeo = (u.role === 'CEO');
   var isBoardDirector = (u.role === 'BOARD' && !isAdmin);
   var isPlantHead = (u.role === 'COO');
-  var isSales = Boolean(canAccessDivision(u, 'SALES'));
-  var isFinance = Boolean(canAccessDivision(u, 'FINANCE'));
+  var isSales = Boolean(canAccessDivision_(u, 'SALES'));
+  var isFinance = Boolean(canAccessDivision_(u, 'FINANCE'));
   var isProjectTeam = Boolean(u.isProjectTeam === true);
-  var isPurchaseOnly = isStrictPurchaseOnlyScope(u);
+  var isPurchaseOnly = isStrictPurchaseOnlyScope_(u);
 
   var hasSalesWrite = Boolean((isAdmin || isCeo || (u.division === 'SALES' && !isBoardDirector)) && !isPurchaseOnly && !isProjectTeam);
   var hasFinanceWrite = Boolean((isAdmin || isCeo || (u.division === 'FINANCE' && !isBoardDirector)) && !isPurchaseOnly && !isProjectTeam);
@@ -609,14 +609,14 @@ function getSalesAndProjectRoleCapabilities(userProfile) {
   };
 }
 
-function canAccessSalesTracker(userProfile) {
-  return getSalesAndProjectRoleCapabilities(userProfile).canViewSalesTracker;
+function canAccessSalesTracker_(userProfile) {
+  return getSalesAndProjectRoleCapabilities_(userProfile).canViewSalesTracker;
 }
 
-function enforceSalesTrackerReadAccess(userProfile) {
-  var authErr = enforceAuth(userProfile);
+function enforceSalesTrackerReadAccess_(userProfile) {
+  var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
-  var caps = getSalesAndProjectRoleCapabilities(userProfile);
+  var caps = getSalesAndProjectRoleCapabilities_(userProfile);
   if (!caps.canViewSalesTracker) {
     emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'SALES_TRACKER', '',
       'Unauthorized account attempted Sales Project Tracker access.', 'WARN');
@@ -631,10 +631,10 @@ function enforceSalesTrackerReadAccess(userProfile) {
   return null;
 }
 
-function enforceSalesTrackerMilestoneWriteAccess(userProfile) {
-  var authErr = enforceAuth(userProfile);
+function enforceSalesTrackerMilestoneWriteAccess_(userProfile) {
+  var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
-  var caps = getSalesAndProjectRoleCapabilities(userProfile);
+  var caps = getSalesAndProjectRoleCapabilities_(userProfile);
   if (!caps.canUpdateOperationalMilestones) {
     emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'SALES_MILESTONE_WRITE', '',
       'Unauthorized account attempted operational milestone update.', 'WARN');
@@ -649,10 +649,10 @@ function enforceSalesTrackerMilestoneWriteAccess(userProfile) {
   return null;
 }
 
-function enforceSalesTrackerFinanceHandoverAccess(userProfile) {
-  var authErr = enforceAuth(userProfile);
+function enforceSalesTrackerFinanceHandoverAccess_(userProfile) {
+  var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
-  var caps = getSalesAndProjectRoleCapabilities(userProfile);
+  var caps = getSalesAndProjectRoleCapabilities_(userProfile);
   if (!caps.canEditFinanceHandover) {
     emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'SALES_FINANCE_HANDOVER', '',
       'Non-Finance user attempted Finance handover/GST update.', 'HIGH');

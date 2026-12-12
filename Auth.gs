@@ -69,7 +69,7 @@ function isValidSessionTokenFormat_(token) {
 }
 
 function getValidatedOAuthClientId_() {
-  var cid = (typeof getOAuthClientId === 'function') ? getOAuthClientId() : '';
+  var cid = (typeof getOAuthClientId_ === 'function') ? getOAuthClientId_() : '';
   if (!cid || typeof cid !== 'string') return '';
   cid = cid.trim();
   if (!/^[A-Za-z0-9._-]+\.apps\.googleusercontent\.com$/i.test(cid)) {
@@ -317,7 +317,7 @@ function clearAccountLoginFailures_(email) {
  * Generates a cryptographically random, single-use authentication challenge nonce.
  * Stored in CacheService with a 5-minute (300 seconds) expiration window.
  */
-function createAuthChallengeNonce() {
+function createAuthChallengeNonce_() {
   try {
     var nonce = Utilities.getUuid() + '-' + Utilities.getUuid();
     var cache = CacheService.getScriptCache();
@@ -343,7 +343,7 @@ function createAuthChallengeNonce() {
  * Validates and atomically consumes a single-use authentication nonce under ScriptLock.
  * Ensures simultaneous requests cannot consume the same nonce twice. Fails closed on errors/timeouts.
  */
-function verifyAndConsumeNonce(nonce) {
+function verifyAndConsumeNonce_(nonce) {
   if (!nonce || typeof nonce !== 'string') return false;
   nonce = nonce.trim();
   if (nonce.length < 20 || nonce.length > 160 || !/^[A-Za-z0-9-]+$/.test(nonce)) {
@@ -391,7 +391,7 @@ function verifyAndConsumeNonce(nonce) {
  * Revalidates active account status and current role/division assignments on every request.
  * Fails closed on missing, invalid, malformed, expired, revoked, or storage-errored sessions.
  */
-function resolveCurrentUser(sessionToken) {
+function resolveCurrentUser_(sessionToken) {
   if (!isValidSessionTokenFormat_(sessionToken)) {
     return unauthenticatedProfile_('UNAUTHENTICATED');
   }
@@ -434,15 +434,24 @@ function resolveCurrentUser(sessionToken) {
   }
 
   var email = sess.email.toLowerCase().trim();
+  if (typeof getUserSessionEpoch_ === 'function') {
+    var expectedEpoch = getUserSessionEpoch_(email);
+    var tokenEpoch = parseInt(sess.sessionEpoch, 10);
+    if (!isFinite(tokenEpoch) || tokenEpoch < 0) tokenEpoch = 0;
+    if (tokenEpoch !== expectedEpoch) {
+      try { cache.remove('sess_' + cleanToken); } catch (eRemEp) {}
+      return unauthenticatedProfile_('SESSION_EXPIRED', email);
+    }
+  }
 
   // Revalidate current account status, admin flags, roles, and divisions from Script Properties
-  var roleMap = getUserRoleMap();
-  var divisionMap = getUserDivisionMap();
-  var statusMap = getUserStatusMap();
-  var adminEmails = getAdminEmails();
-  var purchaseDeskEmails = (typeof getPurchaseDeskEmails === 'function') ? getPurchaseDeskEmails() : [];
-  var strictSalesEmails = (typeof getStrictSalesEmails === 'function') ? getStrictSalesEmails() : [];
-  var projectTeamEmails = (typeof getProjectTeamEmails === 'function') ? getProjectTeamEmails() : [];
+  var roleMap = getUserRoleMap_();
+  var divisionMap = getUserDivisionMap_();
+  var statusMap = getUserStatusMap_();
+  var adminEmails = getAdminEmails_();
+  var purchaseDeskEmails = (typeof getPurchaseDeskEmails_ === 'function') ? getPurchaseDeskEmails_() : [];
+  var strictSalesEmails = (typeof getStrictSalesEmails_ === 'function') ? getStrictSalesEmails_() : [];
+  var projectTeamEmails = (typeof getProjectTeamEmails_ === 'function') ? getProjectTeamEmails_() : [];
 
   var isAdmin = adminEmails.indexOf(email) !== -1;
   var roleKey = roleMap[email] || (isAdmin ? 'CEO' : null);
@@ -471,7 +480,7 @@ function resolveCurrentUser(sessionToken) {
 
   var roleObj = ROLES[roleKey];
   var divisionObj = divisionKey && DIVISIONS[divisionKey] ? DIVISIONS[divisionKey] : null;
-  var accessibleDivisions = getAccessibleDivisions(roleKey, divisionKey, { purchaseOnly: isPurchaseOnly });
+  var accessibleDivisions = getAccessibleDivisions_(roleKey, divisionKey, { purchaseOnly: isPurchaseOnly });
 
   return {
     authenticated: true,
@@ -497,9 +506,11 @@ function resolveCurrentUser(sessionToken) {
 function issueServerSession_(email, roleKey, extraMeta) {
   var sessionToken = Utilities.getUuid() + '-' + Utilities.getUuid().slice(0, 8);
   var now = new Date().getTime();
+  var sessionEpoch = (typeof getUserSessionEpoch_ === 'function') ? getUserSessionEpoch_(email) : 0;
   var sessionData = {
     email: email,
     role: roleKey,
+    sessionEpoch: sessionEpoch,
     issuedAt: now,
     expiresAt: now + SESSION_TTL_MS
   };
@@ -519,7 +530,7 @@ function issueServerSession_(email, roleKey, extraMeta) {
     return { ok: false, error: { code: 'AUTH_STORAGE_ERROR', message: 'Session storage unavailable. Please try again.' } };
   }
 
-  var userProfile = resolveCurrentUser(sessionToken);
+  var userProfile = resolveCurrentUser_(sessionToken);
   if (!userProfile || !userProfile.authenticated) {
     try { CacheService.getScriptCache().remove('sess_' + sessionToken); } catch (eClean) {}
     return {
@@ -553,7 +564,7 @@ function issueServerSession_(email, roleKey, extraMeta) {
   var resp = {
     ok: true,
     sessionToken: sessionToken,
-    data: formatUserProfileForClient(userProfile)
+    data: formatUserProfileForClient_(userProfile)
   };
   if (extraMeta && extraMeta.passwordRotationRequired) {
     resp.passwordRotationRequired = true;
@@ -568,7 +579,7 @@ function issueServerSession_(email, roleKey, extraMeta) {
  * Revokes a server-side session token immediately (Sign-Out).
  * Fails closed if CacheService throws during revocation.
  */
-function revokeSessionToken(sessionToken) {
+function revokeSessionToken_(sessionToken) {
   if (!isValidSessionTokenFormat_(sessionToken)) {
     return { ok: true, revoked: false, message: 'No active session token supplied.' };
   }
@@ -579,11 +590,34 @@ function revokeSessionToken(sessionToken) {
       return { ok: false, error: { code: 'AUTH_STORAGE_ERROR', message: 'Session storage unavailable during sign out.' } };
     }
     var key = 'sess_' + cleanToken;
-    var existed = Boolean(cache.get(key));
+    var existingRaw = cache.get(key);
+    var existed = Boolean(existingRaw);
+    var logoutEmail = '';
+    var logoutRole = '';
+    if (existingRaw) {
+      try {
+        var parsedSess = JSON.parse(existingRaw);
+        logoutEmail = parsedSess && parsedSess.email ? String(parsedSess.email).toLowerCase().trim() : '';
+        logoutRole = parsedSess && parsedSess.role ? String(parsedSess.role) : '';
+      } catch (eParseOut) {}
+    }
     cache.remove(key);
     var remaining = cache.get(key);
     if (remaining) {
       return { ok: false, error: { code: 'AUTH_STORAGE_ERROR', message: 'Failed to revoke session token.' } };
+    }
+    if (existed && typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'AUTH',
+        eventType: 'LOGOUT',
+        severity: 'INFO',
+        outcome: 'SUCCESS',
+        actor: logoutEmail || 'authenticated_session',
+        actorKnown: Boolean(logoutEmail),
+        actorRole: logoutRole,
+        targetEntity: 'SESSION',
+        summary: 'User signed out and server session was revoked.'
+      });
     }
     return { ok: true, revoked: existed, message: 'Signed out cleanly.' };
   } catch (e) {
@@ -870,7 +904,7 @@ function verifyGoogleIdTokenCore_(idToken, nonce) {
   }
 
   // 1. One-time login protection: verify and consume challenge nonce atomically
-  var nonceValid = verifyAndConsumeNonce(expectedNonce);
+  var nonceValid = verifyAndConsumeNonce_(expectedNonce);
   if (!nonceValid) {
     return { ok: false, error: { code: 'INVALID_CHALLENGE', message: 'Security challenge is invalid or has already been used. Please refresh and sign in again.' } };
   }
@@ -1005,8 +1039,8 @@ function verifyGoogleIdTokenCore_(idToken, nonce) {
   // Never enforce Workspace-only login unless ALLOWED_GOOGLE_HD is configured; when set,
   // explicitly allowlisted emails in ALLOWED_GOOGLE_EMAILS (e.g. authorized Gmail accounts)
   // are still permitted alongside matching Workspace domains.
-  var allowedHds = (typeof getAllowedGoogleHostedDomains === 'function') ? getAllowedGoogleHostedDomains() : [];
-  var allowedEmails = (typeof getAllowedGoogleEmails === 'function') ? getAllowedGoogleEmails() : [];
+  var allowedHds = (typeof getAllowedGoogleHostedDomains_ === 'function') ? getAllowedGoogleHostedDomains_() : [];
+  var allowedEmails = (typeof getAllowedGoogleEmails_ === 'function') ? getAllowedGoogleEmails_() : [];
   var emailAllowlisted = false;
   for (var ei = 0; ei < allowedEmails.length; ei++) {
     if (constantTimeEquals_(verifiedEmail, allowedEmails[ei])) {
@@ -1036,9 +1070,9 @@ function verifyGoogleIdTokenCore_(idToken, nonce) {
   }
 
   // 5. Validate Account Status and Role Assignment
-  var roleMap = getUserRoleMap();
-  var statusMap = getUserStatusMap();
-  var adminEmails = getAdminEmails();
+  var roleMap = getUserRoleMap_();
+  var statusMap = getUserStatusMap_();
+  var adminEmails = getAdminEmails_();
 
   var isAdmin = adminEmails.indexOf(verifiedEmail) !== -1;
   var roleKey = roleMap[verifiedEmail] || (isAdmin ? 'CEO' : null);
@@ -1060,7 +1094,7 @@ function verifyGoogleIdTokenCore_(idToken, nonce) {
  * Cryptographically verifies a Google ID Token using Google's RS256 JWKS certificates,
  * enforces single-use nonce consumption, and establishes a short-lived KTPL session.
  */
-function verifyGoogleIdToken(idToken, nonce) {
+function verifyGoogleIdToken_(idToken, nonce) {
   var core = verifyGoogleIdTokenCore_(idToken, nonce);
   if (!core || !core.ok) {
     if (typeof recordSecurityEvent_ === 'function') {
@@ -1352,7 +1386,7 @@ function checkAndRecordOAuthTxRateLimit_(safeParentOrigin, nowMs) {
  * Keeps code_verifier and client_secret strictly server-side and returns claimSecret
  * only to the initiating browser tab's memory.
  */
-function beginGoogleOAuthTransaction(clientOrigin) {
+function beginGoogleOAuthTransaction_(clientOrigin) {
   var clientId = getValidatedOAuthClientId_();
   var clientSecret = getValidatedOAuthClientSecret_();
   if (!clientId || !clientSecret) {
@@ -1381,7 +1415,7 @@ function beginGoogleOAuthTransaction(clientOrigin) {
     };
   }
 
-  var challenge = createAuthChallengeNonce();
+  var challenge = createAuthChallengeNonce_();
   if (!challenge || !challenge.ok || !challenge.nonce) {
     return challenge || { ok: false, error: { code: 'CHALLENGE_ERROR', message: 'Failed to create security challenge.' } };
   }
@@ -1434,8 +1468,8 @@ function beginGoogleOAuthTransaction(clientOrigin) {
       .createToken();
 
     var redirectUri = getGoogleOAuthRedirectUri_();
-    var allowedHds = (typeof getAllowedGoogleHostedDomains === 'function') ? getAllowedGoogleHostedDomains() : [];
-    var allowedEmails = (typeof getAllowedGoogleEmails === 'function') ? getAllowedGoogleEmails() : [];
+    var allowedHds = (typeof getAllowedGoogleHostedDomains_ === 'function') ? getAllowedGoogleHostedDomains_() : [];
+    var allowedEmails = (typeof getAllowedGoogleEmails_ === 'function') ? getAllowedGoogleEmails_() : [];
     var authParams = [
       'client_id=' + encodeURIComponent(clientId),
       'redirect_uri=' + encodeURIComponent(redirectUri),
@@ -1682,7 +1716,7 @@ function authOAuthCallback(request) {
  * Enforces both originating browser claimSecret and popup callbackCode,
  * and atomically deletes the transaction before issuing a session.
  */
-function claimGoogleOAuthSession(txId, claimSecret, callbackCode) {
+function claimGoogleOAuthSession_(txId, claimSecret, callbackCode) {
   if (!isValidOAuthTxId_(txId)) {
     return { ok: false, error: { code: 'INVALID_OAUTH_TX', message: 'Invalid Google sign-in transaction.' } };
   }
@@ -1803,7 +1837,7 @@ function claimGoogleOAuthSession(txId, claimSecret, callbackCode) {
  * Formats a raw user profile into client-ready structure, mapping accessible division keys
  * into full objects containing key, label, prefix, code, and icon.
  */
-function formatUserProfileForClient(user) {
+function formatUserProfileForClient_(user) {
   if (!user) return null;
   var rawDivs = user.accessibleDivisions || [];
   var mappedDivs = [];
@@ -1833,20 +1867,20 @@ function formatUserProfileForClient(user) {
     isPurchaseDesk: Boolean(user.isPurchaseDesk),
     isStrictSalesOnly: Boolean(user.isStrictSalesOnly),
     isProjectTeam: Boolean(user.isProjectTeam),
-    canAccessSalesTracker: (typeof canAccessSalesTracker === 'function') ? canAccessSalesTracker(user) : Boolean(user.authenticated && (user.isAdmin || user.division === 'SALES' || user.division === 'FINANCE' || user.role === 'COO' || user.role === 'CEO' || user.role === 'BOARD' || user.isProjectTeam)),
-    salesProjectCapabilities: (typeof getSalesAndProjectRoleCapabilities === 'function') ? getSalesAndProjectRoleCapabilities(user) : null,
-    canAccessPurchaseBills: (typeof canAccessPurchaseBills === 'function') ? canAccessPurchaseBills(user) : Boolean(user.isPurchaseDesk),
-    canAccessPurchaseApprovalQueues: (typeof canAccessPurchaseApprovalQueues === 'function') ? canAccessPurchaseApprovalQueues(user) : Boolean(user.isAdmin || user.role === 'COO' || user.role === 'BOARD' || user.role === 'CEO' || user.division === 'FINANCE'),
-    canAccessPurchaseRequests: (typeof canAccessPurchaseRequests === 'function') ? canAccessPurchaseRequests(user) : Boolean(user.authenticated && !user.isStrictSalesOnly),
-    canAccessPurchaseOrders: (typeof canAccessPurchaseOrders === 'function') ? canAccessPurchaseOrders(user) : Boolean(user.isAdmin || user.isPurchaseDesk || user.role === 'BOARD' || user.role === 'CEO' || user.role === 'COO' || user.division === 'FINANCE'),
-    canAccessBomWorkspace: (typeof canAccessBomWorkspace === 'function') ? canAccessBomWorkspace(user) : Boolean(user.isAdmin || user.role === 'BOARD' || user.role === 'CEO' || user.division === 'FINANCE' || user.division === 'RND'),
-    bomCapabilities: (typeof getBomWorkflowCapabilities === 'function') ? getBomWorkflowCapabilities(user) : null,
-    canAccessOverview: (typeof canAccessOverview === 'function') ? canAccessOverview(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),
-    canAccessMouldCosting: (typeof canAccessMouldCosting === 'function') ? canAccessMouldCosting(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),
-    canAccessSystemHealth: (typeof canAccessSystemHealth === 'function') ? canAccessSystemHealth(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),
-    canViewFullMouldAmount: canViewFullMouldAmount(user),
+    canAccessSalesTracker: (typeof canAccessSalesTracker_ === 'function') ? canAccessSalesTracker_(user) : Boolean(user.authenticated && (user.isAdmin || user.division === 'SALES' || user.division === 'FINANCE' || user.role === 'COO' || user.role === 'CEO' || user.role === 'BOARD' || user.isProjectTeam)),
+    salesProjectCapabilities: (typeof getSalesAndProjectRoleCapabilities_ === 'function') ? getSalesAndProjectRoleCapabilities_(user) : null,
+    canAccessPurchaseBills: (typeof canAccessPurchaseBills_ === 'function') ? canAccessPurchaseBills_(user) : Boolean(user.isPurchaseDesk),
+    canAccessPurchaseApprovalQueues: (typeof canAccessPurchaseApprovalQueues_ === 'function') ? canAccessPurchaseApprovalQueues_(user) : Boolean(user.isAdmin || user.role === 'COO' || user.role === 'BOARD' || user.role === 'CEO' || user.division === 'FINANCE'),
+    canAccessPurchaseRequests: (typeof canAccessPurchaseRequests_ === 'function') ? canAccessPurchaseRequests_(user) : Boolean(user.authenticated && !user.isStrictSalesOnly),
+    canAccessPurchaseOrders: (typeof canAccessPurchaseOrders_ === 'function') ? canAccessPurchaseOrders_(user) : Boolean(user.isAdmin || user.isPurchaseDesk || user.role === 'BOARD' || user.role === 'CEO' || user.role === 'COO' || user.division === 'FINANCE'),
+    canAccessBomWorkspace: (typeof canAccessBomWorkspace_ === 'function') ? canAccessBomWorkspace_(user) : Boolean(user.isAdmin || user.role === 'BOARD' || user.role === 'CEO' || user.division === 'FINANCE' || user.division === 'RND'),
+    bomCapabilities: (typeof getBomWorkflowCapabilities_ === 'function') ? getBomWorkflowCapabilities_(user) : null,
+    canAccessOverview: (typeof canAccessOverview_ === 'function') ? canAccessOverview_(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),
+    canAccessMouldCosting: (typeof canAccessMouldCosting_ === 'function') ? canAccessMouldCosting_(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),
+    canAccessSystemHealth: (typeof canAccessSystemHealth_ === 'function') ? canAccessSystemHealth_(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),
+    canViewFullMouldAmount: canViewFullMouldAmount_(user),
     status: user.status,
-    isWorkbookConfigured: isWorkbookConfigured()
+    isWorkbookConfigured: isWorkbookConfigured_()
   };
 }
 
@@ -1855,7 +1889,7 @@ function formatUserProfileForClient(user) {
  * Enforces rate limiting, constant-time PBKDF2 hash verification (rejecting legacy SHA-256),
  * uniform error responses, and fail-closed CacheService session storage.
  */
-function loginWithPassword(email, password) {
+function loginWithPassword_(email, password) {
   if (!email || typeof email !== 'string' || email.trim().length === 0) {
     return { ok: false, error: { code: 'INVALID_INPUT', message: 'Please enter your username.' } };
   }
@@ -1865,6 +1899,19 @@ function loginWithPassword(email, password) {
 
   email = email.toLowerCase().trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'AUTH',
+        eventType: 'LOGIN_FAILED',
+        severity: 'WARN',
+        outcome: 'FAILED',
+        actor: 'invalid_identifier',
+        actorKnown: false,
+        targetEntity: 'PASSWORD_LOGIN',
+        resourceId: 'MALFORMED_EMAIL',
+        summary: 'Rejected password login with malformed email syntax.'
+      });
+    }
     return { ok: false, error: { code: 'INVALID_CREDENTIALS', message: 'Incorrect username or password. Please verify and try again.' } };
   }
 
@@ -1878,7 +1925,7 @@ function loginWithPassword(email, password) {
         severity: 'WARN',
         outcome: 'LOCKED',
         actor: email,
-        actorKnown: Boolean(getUserRoleMap()[email] || getAdminEmails().indexOf(email) !== -1),
+        actorKnown: Boolean(getUserRoleMap_()[email] || getAdminEmails_().indexOf(email) !== -1),
         targetEntity: 'PASSWORD_LOGIN',
         resourceId: rlCheck.code,
         summary: 'Blocked password login attempt during rate-limit/lockout window (' + rlCheck.code + ').'
@@ -1887,13 +1934,17 @@ function loginWithPassword(email, password) {
     return { ok: false, error: { code: rlCheck.code, message: rlCheck.message, retryAfterSeconds: rlCheck.retryAfterSeconds } };
   }
 
-  var pwdMap = getUserPasswordMap();
+  var maxPwdLen = (typeof PASSWORD_MAX_LENGTH === 'number' && PASSWORD_MAX_LENGTH >= 64) ? PASSWORD_MAX_LENGTH : 128;
+  var pwdTooLong = password.length > maxPwdLen;
+  var pwdMap = getUserPasswordMap_();
   var expectedHash = pwdMap[email];
-  var verifyRes = verifyPasswordHash_(password.trim(), expectedHash);
+  var verifyRes = pwdTooLong
+    ? { valid: false, format: 'OVERSIZED', isLegacy: false, legacyDisabled: false, needsUpgrade: false }
+    : verifyPasswordHash_(password, expectedHash);
 
-  var roleMap = getUserRoleMap();
-  var statusMap = getUserStatusMap();
-  var adminEmails = getAdminEmails();
+  var roleMap = getUserRoleMap_();
+  var statusMap = getUserStatusMap_();
+  var adminEmails = getAdminEmails_();
 
   var isAdmin = adminEmails.indexOf(email) !== -1;
   var roleKey = roleMap[email] || (isAdmin ? 'CEO' : null);
@@ -1960,12 +2011,12 @@ function loginWithPassword(email, password) {
   var upgradedOnLogin = false;
   var rotationNeeded = Boolean(verifyRes.isLegacy || verifyRes.needsUpgrade);
   if (verifyRes.format === 'PBKDF2_SHA256' && verifyRes.needsUpgrade &&
-      typeof hashPassword === 'function' && typeof withConfigScriptLock_ === 'function') {
+      typeof hashPassword_ === 'function' && typeof withConfigScriptLock_ === 'function') {
     try {
-      var upgradedHash = hashPassword(password.trim(), { iterations: DEFAULT_PBKDF2_ITERATIONS });
+      var upgradedHash = hashPassword_(password, { iterations: DEFAULT_PBKDF2_ITERATIONS });
       if (upgradedHash) {
         var upRes = withConfigScriptLock_(function() {
-          var liveMap = getUserPasswordMap();
+          var liveMap = getUserPasswordMap_();
           if (liveMap[email] !== expectedHash) {
             return { ok: false, skipped: 'CONCURRENT_CHANGE' };
           }

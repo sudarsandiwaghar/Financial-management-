@@ -62,16 +62,16 @@ function withProjectCostingLock_(fn, timeoutMs, busyMessage) {
   try {
     lock = LockService.getScriptLock();
     if (!lock || typeof lock.tryLock !== 'function') {
-      return errorResponse('CONCURRENT_LOCKED', busyMessage || 'Lock service is unavailable. Please retry.');
+      return errorResponse_('CONCURRENT_LOCKED', busyMessage || 'Lock service is unavailable. Please retry.');
     }
     locked = Boolean(lock.tryLock(waitMs));
   } catch (eLock) {
     Logger.log('ProjectCosting: Lock acquisition error: ' + eLock.message);
-    return errorResponse('CONCURRENT_LOCKED', busyMessage || 'Another project costing operation is currently processing. Please retry.');
+    return errorResponse_('CONCURRENT_LOCKED', busyMessage || 'Another project costing operation is currently processing. Please retry.');
   }
 
   if (!locked) {
-    return errorResponse('CONCURRENT_LOCKED', busyMessage || 'Another project costing operation is currently processing. Please retry.');
+    return errorResponse_('CONCURRENT_LOCKED', busyMessage || 'Another project costing operation is currently processing. Please retry.');
   }
 
   projectCostingLockDepth_++;
@@ -108,7 +108,7 @@ function hasProjectSourcePoRefMatch_(existingSourcePoRef, targetPoRef) {
 /**
  * Ensures `Projects_Master` and `Project_Cost_Entries` tabs exist when workbook is writable.
  */
-function ensureProjectSheetTabs(wb) {
+function ensureProjectSheetTabs_(wb) {
   if (!wb) return { projectsSheet: null, entriesSheet: null };
   var pSheet = null;
   var eSheet = null;
@@ -134,11 +134,11 @@ function ensureProjectSheetTabs(wb) {
  * merged with `PROJECTS_MASTER_STORE` in Script Properties.
  * Returns [] when no real projects have been entered.
  */
-function loadAllRawProjects() {
+function loadAllRawProjects_() {
   var byId = {};
   var order = [];
 
-  var propList = getProjectsMasterStore();
+  var propList = getProjectsMasterStore_();
   for (var i = 0; i < propList.length; i++) {
     var p = propList[i];
     if (p && p.projectId) {
@@ -148,7 +148,7 @@ function loadAllRawProjects() {
         projectName: String(p.projectName || '').trim(),
         customer: String(p.customer || 'Unassigned').trim(),
         mouldNumber: String(p.mouldNumber || p.toolNumber || '').trim(),
-        fullBudget: Math.max(0, parseMouldNum(p.fullBudget)),
+        fullBudget: Math.max(0, parseMouldNum_(p.fullBudget)),
         status: String(p.status || 'Active').trim() || 'Active',
         notes: String(p.notes || '').trim(),
         sourcePoRef: String(p.sourcePoRef || '').trim(),
@@ -163,7 +163,7 @@ function loadAllRawProjects() {
     }
   }
 
-  var wb = openMouldWorkbook();
+  var wb = openMouldWorkbook_();
   if (wb) {
     // Auto-derive projects from dedicated live `Customer_POs` sheet tab if present
     try {
@@ -180,9 +180,9 @@ function loadAllRawProjects() {
           var poNo = String(pRowObj.Customer_PO_No || pRowObj.PO_No || pRowObj.PO_ID || pRowObj.Order_ID || '').trim();
           var cPid = String(pRowObj.Project_ID || '').trim() || (poNo ? ('PRJ-' + poNo) : '');
           if (!cPid) continue;
-          var amt = parseMouldNum(pRowObj.PO_Amount_INR || pRowObj.Order_Value_INR || pRowObj.Full_Budget_INR);
+          var amt = parseMouldNum_(pRowObj.PO_Amount_INR || pRowObj.Order_Value_INR || pRowObj.Full_Budget_INR);
           if (amt <= 0) {
-            amt = parseMouldNum(pRowObj.Quantity) * parseMouldNum(pRowObj.Unit_Price_INR);
+            amt = parseMouldNum_(pRowObj.Quantity) * parseMouldNum_(pRowObj.Unit_Price_INR);
           }
           if (!groupedByPid[cPid]) {
             groupedByPid[cPid] = {
@@ -195,7 +195,7 @@ function loadAllRawProjects() {
               sourcePoRefs: [],
               sourceSheet: PROJECT_SHEET_NAMES.CUSTOMER_POS,
               createdBy: 'Customer_POs Sheet',
-              createdAt: formatMouldDate(pRowObj.PO_Date || pRowObj.Order_Date),
+              createdAt: formatMouldDate_(pRowObj.PO_Date || pRowObj.Order_Date),
               updatedAt: ''
             };
           }
@@ -206,7 +206,7 @@ function loadAllRawProjects() {
         }
         for (var gPid in groupedByPid) {
           if (!groupedByPid.hasOwnProperty(gPid)) continue;
-          var deletedIds = getDeletedProjectIdsStore();
+          var deletedIds = getDeletedProjectIdsStore_();
           if (deletedIds.indexOf(gPid) !== -1 && !byId[gPid]) continue;
           var gp = groupedByPid[gPid];
           if (!byId[gPid]) order.push(gPid);
@@ -242,7 +242,7 @@ function loadAllRawProjects() {
           }
           var sPid = String(rowObj.Project_ID || '').trim();
           var sName = String(rowObj.Project_Name || '').trim();
-          var sBudget = parseMouldNum(rowObj.Full_Budget_INR);
+          var sBudget = parseMouldNum_(rowObj.Full_Budget_INR);
           if (!sPid && !sName) continue;
           if (!sPid) sPid = 'PRJ-' + String(r).padStart(3, '0');
 
@@ -261,8 +261,8 @@ function loadAllRawProjects() {
             sourceSheet: String(prevProp.sourceSheet || PROJECT_SHEET_NAMES.PROJECTS),
             linkedTrackerId: prevProp.linkedTrackerId || '',
             createdBy: String(rowObj.Created_By || '').trim(),
-            createdAt: formatMouldDate(rowObj.Created_At),
-            updatedAt: formatMouldDate(rowObj.Updated_At),
+            createdAt: formatMouldDate_(rowObj.Created_At),
+            updatedAt: formatMouldDate_(rowObj.Updated_At),
             source: prevProp.source || 'GOOGLE_SHEET'
           };
         }
@@ -279,11 +279,11 @@ function loadAllRawProjects() {
  * Reads all project cost entries from `Project_Cost_Entries` sheet merged with
  * `PROJECT_COST_ENTRIES_STORE` in Script Properties.
  */
-function loadAllRawProjectEntries() {
+function loadAllRawProjectEntries_() {
   var byId = {};
   var order = [];
 
-  var propEntries = getProjectCostEntriesStore();
+  var propEntries = getProjectCostEntriesStore_();
   for (var i = 0; i < propEntries.length; i++) {
     var pe = propEntries[i];
     if (pe && pe.entryId && !byId[pe.entryId]) {
@@ -292,7 +292,7 @@ function loadAllRawProjectEntries() {
     }
   }
 
-  var wb = openMouldWorkbook();
+  var wb = openMouldWorkbook_();
   if (wb) {
     try {
       var sh = wb.getSheetByName(PROJECT_SHEET_NAMES.ENTRIES);
@@ -318,9 +318,9 @@ function loadAllRawProjectEntries() {
             description: String(rowObj.Description || '').trim(),
             reason: String(rowObj.Reason || '').trim(),
             poNumber: String(rowObj.PO_Number || '').trim(),
-            poDate: formatMouldDate(rowObj.PO_Date),
-            poCost: parseMouldNum(rowObj.PO_Cost),
-            actualCost: parseMouldNum(rowObj.Actual_Cost),
+            poDate: formatMouldDate_(rowObj.PO_Date),
+            poCost: parseMouldNum_(rowObj.PO_Cost),
+            actualCost: parseMouldNum_(rowObj.Actual_Cost),
             remarks: String(rowObj.Remarks || '').trim(),
             enteredBy: String(rowObj.Entered_By || '').trim(),
             enteredAt: String(rowObj.Entered_At || '').trim()
@@ -340,13 +340,13 @@ function loadAllRawProjectEntries() {
  * Persists a project row into Script Properties AND `Projects_Master` sheet (update or append).
  * Protected by ScriptLock so concurrent writes do not overwrite each other.
  */
-function persistProjectRecord(projObj) {
+function persistProjectRecord_(projObj) {
   if (!projObj || typeof projObj !== 'object' || !String(projObj.projectId || '').trim()) {
-    return errorResponse('INVALID_INPUT', 'Project record with a valid projectId is required.');
+    return errorResponse_('INVALID_INPUT', 'Project record with a valid projectId is required.');
   }
 
   return withProjectCostingLock_(function() {
-    var list = getProjectsMasterStore();
+    var list = getProjectsMasterStore_();
     var foundIdx = -1;
     for (var i = 0; i < list.length; i++) {
       if (String(list[i].projectId) === String(projObj.projectId)) {
@@ -359,14 +359,14 @@ function persistProjectRecord(projObj) {
     } else {
       list.push(projObj);
     }
-    if (!saveProjectsMasterStore(list)) {
-      return errorResponse('PERSISTENCE_FAILED', 'Unable to save project record to Script Properties.');
+    if (!saveProjectsMasterStore_(list)) {
+      return errorResponse_('PERSISTENCE_FAILED', 'Unable to save project record to Script Properties.');
     }
 
-    var wb = openMouldWorkbook();
+    var wb = openMouldWorkbook_();
     if (wb) {
       try {
-        var tabs = ensureProjectSheetTabs(wb);
+        var tabs = ensureProjectSheetTabs_(wb);
         var sh = tabs.projectsSheet;
         if (sh) {
           var rowValues = [
@@ -410,26 +410,26 @@ function persistProjectRecord(projObj) {
  * Validates inputs, acquires ScriptLock, prevents duplicate submissions, rejects writes to
  * deleted projects, optionally enforces the 95% hard stop atomically, and returns updated totals.
  */
-function persistProjectCostEntry(entryObj, options) {
+function persistProjectCostEntry_(entryObj, options) {
   if (!entryObj || typeof entryObj !== 'object') {
-    return errorResponse('INVALID_INPUT', 'Project cost entry payload is required.');
+    return errorResponse_('INVALID_INPUT', 'Project cost entry payload is required.');
   }
 
   var projectId = String(entryObj.projectId || '').trim();
   if (!projectId) {
-    return errorResponse('INVALID_INPUT', 'Project ID is required for project cost entry.');
+    return errorResponse_('INVALID_INPUT', 'Project ID is required for project cost entry.');
   }
 
-  var poCost = Math.round(parseMouldNum(entryObj.poCost) * 100) / 100;
-  var actualCost = Math.round(parseMouldNum(entryObj.actualCost) * 100) / 100;
+  var poCost = Math.round(parseMouldNum_(entryObj.poCost) * 100) / 100;
+  var actualCost = Math.round(parseMouldNum_(entryObj.actualCost) * 100) / 100;
   if (!isFinite(poCost) || poCost < 0 || !isFinite(actualCost) || actualCost < 0) {
-    return errorResponse('INVALID_INPUT', 'PO cost and actual cost must be non-negative numbers.');
+    return errorResponse_('INVALID_INPUT', 'PO cost and actual cost must be non-negative numbers.');
   }
 
   options = options || {};
 
   return withProjectCostingLock_(function() {
-    var rawProjects = loadAllRawProjects();
+    var rawProjects = loadAllRawProjects_();
     var targetProject = null;
     for (var pi = 0; pi < rawProjects.length; pi++) {
       if (String(rawProjects[pi].projectId) === projectId) {
@@ -438,13 +438,13 @@ function persistProjectCostEntry(entryObj, options) {
       }
     }
 
-    var deletedIds = getDeletedProjectIdsStore();
+    var deletedIds = getDeletedProjectIdsStore_();
     if (!targetProject && deletedIds.indexOf(projectId) !== -1) {
-      return errorResponse('PROJECT_NOT_FOUND', 'Project "' + projectId + '" has been deleted.');
+      return errorResponse_('PROJECT_NOT_FOUND', 'Project "' + projectId + '" has been deleted.');
     }
 
-    var storeEntries = getProjectCostEntriesStore();
-    var allEntries = loadAllRawProjectEntries();
+    var storeEntries = getProjectCostEntriesStore_();
+    var allEntries = loadAllRawProjectEntries_();
     var existingById = {};
     for (var ei = 0; ei < storeEntries.length; ei++) {
       if (storeEntries[ei] && storeEntries[ei].entryId) {
@@ -460,7 +460,7 @@ function persistProjectCostEntry(entryObj, options) {
     var cleanEntryId = String(entryObj.entryId || '').trim();
     if (cleanEntryId) {
       if (existingById[cleanEntryId]) {
-        return errorResponse('DUPLICATE_ENTRY', 'Project cost entry "' + cleanEntryId + '" already exists.');
+        return errorResponse_('DUPLICATE_ENTRY', 'Project cost entry "' + cleanEntryId + '" already exists.');
       }
     } else {
       var seq = allEntries.length + 1;
@@ -475,7 +475,7 @@ function persistProjectCostEntry(entryObj, options) {
     var section = String(entryObj.section || 'PURCHASE_COST').trim().toUpperCase();
     var description = String(entryObj.description || '').trim();
     var poNumber = String(entryObj.poNumber || '').trim();
-    var poDate = formatMouldDate(entryObj.poDate);
+    var poDate = formatMouldDate_(entryObj.poDate);
 
     if (poNumber && !options.allowDuplicate) {
       var normPo = poNumber.toUpperCase();
@@ -487,26 +487,26 @@ function persistProjectCostEntry(entryObj, options) {
             String(ex.poNumber || '').trim().toUpperCase() === normPo &&
             String(ex.entryType || 'PO').trim().toUpperCase() === entryType &&
             String(ex.section || 'PURCHASE_COST').trim().toUpperCase() === section &&
-            String(formatMouldDate(ex.poDate) || '') === String(poDate || '') &&
-            Math.round(parseMouldNum(ex.poCost) * 100) / 100 === poCost &&
-            Math.round(parseMouldNum(ex.actualCost) * 100) / 100 === actualCost &&
+            String(formatMouldDate_(ex.poDate) || '') === String(poDate || '') &&
+            Math.round(parseMouldNum_(ex.poCost) * 100) / 100 === poCost &&
+            Math.round(parseMouldNum_(ex.actualCost) * 100) / 100 === actualCost &&
             String(ex.description || '').trim().toUpperCase() === normDesc) {
-          return errorResponse('DUPLICATE_ENTRY', 'Duplicate project cost entry detected for PO "' + poNumber + '".');
+          return errorResponse_('DUPLICATE_ENTRY', 'Duplicate project cost entry detected for PO "' + poNumber + '".');
         }
       }
     }
 
     if (options.enforceHardStop === true && poCost > 0) {
       if (!targetProject) {
-        return errorResponse('PROJECT_NOT_FOUND', 'Project "' + projectId + '" was not found.');
+        return errorResponse_('PROJECT_NOT_FOUND', 'Project "' + projectId + '" was not found.');
       }
-      var preComputed = computeInternalProjectRecord(targetProject, allEntries);
+      var preComputed = computeInternalProjectRecord_(targetProject, allEntries);
       var projectedPoCost = Math.round((preComputed.cumulativePoCost + poCost) * 100) / 100;
       var projectedPct = preComputed.operationalBudget > 0
         ? Number(((projectedPoCost / preComputed.operationalBudget) * 100).toFixed(2))
         : 100;
       if (preComputed.operationalBudget <= 0 || projectedPct >= MOULD_HARD_STOP_THRESHOLD || projectedPoCost >= preComputed.hardStopLimit) {
-        return errorResponse(
+        return errorResponse_(
           'PROJECT_HARD_STOP_95',
           '95% Hard Stop enforced for project "' + projectId + '": cumulative PO cost would reach ' + projectedPct + '% (limit Rs.' + preComputed.hardStopLimit.toLocaleString('en-IN') + ').'
         );
@@ -531,14 +531,14 @@ function persistProjectCostEntry(entryObj, options) {
     };
 
     storeEntries.push(normalizedEntry);
-    if (!saveProjectCostEntriesStore(storeEntries)) {
-      return errorResponse('PERSISTENCE_FAILED', 'Unable to save project cost entry to Script Properties.');
+    if (!saveProjectCostEntriesStore_(storeEntries)) {
+      return errorResponse_('PERSISTENCE_FAILED', 'Unable to save project cost entry to Script Properties.');
     }
 
-    var wb = openMouldWorkbook();
+    var wb = openMouldWorkbook_();
     if (wb) {
       try {
-        var tabs = ensureProjectSheetTabs(wb);
+        var tabs = ensureProjectSheetTabs_(wb);
         var sh = tabs.entriesSheet;
         if (sh) {
           var entryRowValues = [
@@ -557,8 +557,8 @@ function persistProjectCostEntry(entryObj, options) {
 
     var updatedSummary = null;
     if (targetProject) {
-      var refreshedEntries = loadAllRawProjectEntries();
-      updatedSummary = computeInternalProjectRecord(targetProject, refreshedEntries);
+      var refreshedEntries = loadAllRawProjectEntries_();
+      updatedSummary = computeInternalProjectRecord_(targetProject, refreshedEntries);
     }
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
     if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PROJ', 'OVERVIEW', 'SPT']);
@@ -575,8 +575,8 @@ function persistProjectCostEntry(entryObj, options) {
 
 // ─── 2. Operational Budget (40%) & Project Cost Computations ────────────────
 
-function computeInternalProjectRecord(rawProj, allEntries) {
-  var fullAmount = Math.max(0, parseMouldNum(rawProj.fullBudget));
+function computeInternalProjectRecord_(rawProj, allEntries) {
+  var fullAmount = Math.max(0, parseMouldNum_(rawProj.fullBudget));
   var operationalBudget = Math.round(fullAmount * MOULD_OPERATIONAL_BUDGET_RATIO * 100) / 100;
   var hardStopLimit = Math.round(operationalBudget * (MOULD_HARD_STOP_THRESHOLD / 100) * 100) / 100;
 
@@ -601,8 +601,8 @@ function computeInternalProjectRecord(rawProj, allEntries) {
     if (String(e.projectId) !== String(rawProj.projectId)) continue;
 
     var cloned = JSON.parse(JSON.stringify(e));
-    var poVal = parseMouldNum(cloned.poCost);
-    var actVal = parseMouldNum(cloned.actualCost);
+    var poVal = parseMouldNum_(cloned.poCost);
+    var actVal = parseMouldNum_(cloned.actualCost);
     var sec = String(cloned.section || 'PURCHASE_COST').toUpperCase();
 
     cumulativePoCost += poVal;
@@ -724,17 +724,17 @@ function computeInternalProjectRecord(rawProj, allEntries) {
   };
 }
 
-function getAllInternalProjectRecords() {
-  var projs = loadAllRawProjects();
-  var entries = loadAllRawProjectEntries();
+function getAllInternalProjectRecords_() {
+  var projs = loadAllRawProjects_();
+  var entries = loadAllRawProjectEntries_();
   return projs.map(function(p) {
-    return computeInternalProjectRecord(p, entries);
+    return computeInternalProjectRecord_(p, entries);
   });
 }
 
 // ─── 3. Strict Role-Based Sanitization ──────────────────────────────────────
 
-function sanitizeProjectSummaryForUser(p, canSeeFull, alertHistory) {
+function sanitizeProjectSummaryForUser_(p, canSeeFull, alertHistory) {
   alertHistory = alertHistory || {};
   var thresholdStatuses = p.crossedThresholds.map(function(th) {
     var key = 'PROJECT:' + p.projectId + ':' + th;
@@ -806,7 +806,7 @@ function sanitizeProjectSummaryForUser(p, canSeeFull, alertHistory) {
   return out;
 }
 
-function sanitizeProjectAlertsForUser(alerts, canSeeFull) {
+function sanitizeProjectAlertsForUser_(alerts, canSeeFull) {
   return (alerts || []).map(function(a) {
     var out = {
       id: a.id,
@@ -839,14 +839,14 @@ function sanitizeProjectAlertsForUser(alerts, canSeeFull) {
   });
 }
 
-function sanitizeProjectDetailForUser(p, canSeeFull, alertHistory, projectAlerts) {
-  var detail = sanitizeProjectSummaryForUser(p, canSeeFull, alertHistory);
+function sanitizeProjectDetailForUser_(p, canSeeFull, alertHistory, projectAlerts) {
+  var detail = sanitizeProjectSummaryForUser_(p, canSeeFull, alertHistory);
   detail.entries = (p.entries || []).slice().reverse();
   detail.actualEntries = (p.actualEntries || []).slice().reverse();
   detail.ecnEntries = (p.ecnEntries || []).slice().reverse();
   detail.revisionEntries = (p.revisionEntries || []).slice().reverse();
   detail.mouldRollups = (p.mouldRollups || []).slice();
-  detail.alerts = sanitizeProjectAlertsForUser(projectAlerts, canSeeFull);
+  detail.alerts = sanitizeProjectAlertsForUser_(projectAlerts, canSeeFull);
   return detail;
 }
 
@@ -929,8 +929,8 @@ function linkSalesTrackerRowToProjectId_(trackerId, mouldNumber, projectId) {
 
 function buildSalesMoldsCatalogForProjects_(allProjects, userProfile, canSeeFull) {
   if (typeof loadSalesProjectTrackerRowsReadOnly_ !== 'function') return [];
-  var caps = (typeof getSalesAndProjectRoleCapabilities === 'function')
-    ? getSalesAndProjectRoleCapabilities(userProfile)
+  var caps = (typeof getSalesAndProjectRoleCapabilities_ === 'function')
+    ? getSalesAndProjectRoleCapabilities_(userProfile)
     : null;
   if (!caps || !caps.canViewSalesTracker) return [];
 
@@ -1009,8 +1009,8 @@ function buildSalesMoldsCatalogForProjects_(allProjects, userProfile, canSeeFull
 function attachSalesTrackerSummariesToProjects_(items, userProfile) {
   if (!items || !items.length) return;
   if (typeof loadSalesProjectTrackerRowsReadOnly_ !== 'function') return;
-  var caps = (typeof getSalesAndProjectRoleCapabilities === 'function')
-    ? getSalesAndProjectRoleCapabilities(userProfile)
+  var caps = (typeof getSalesAndProjectRoleCapabilities_ === 'function')
+    ? getSalesAndProjectRoleCapabilities_(userProfile)
     : null;
   if (!caps || !caps.canViewSalesTracker) return;
 
@@ -1048,7 +1048,7 @@ function attachSalesTrackerSummariesToProjects_(items, userProfile) {
 
 // ─── 4. Project Dashboard Alert Formatter & Engine (No Email Sending) ────────
 
-function formatProjectThresholdAlertMessage(p, thresholdsList, poRef, includeFullAmount) {
+function formatProjectThresholdAlertMessage_(p, thresholdsList, poRef, includeFullAmount) {
   var sorted = (thresholdsList || []).slice().sort(function(a, b) { return a - b; });
   var thLabel = sorted.map(function(t) { return t + '%'; }).join(', ');
 
@@ -1078,7 +1078,7 @@ function formatProjectThresholdAlertMessage(p, thresholdsList, poRef, includeFul
   return lines.join('\n');
 }
 
-function formatManualProjectAlertMessage(p, customMessage, severity, poRef, includeFullAmount) {
+function formatManualProjectAlertMessage_(p, customMessage, severity, poRef, includeFullAmount) {
   var lines = [
     'Manual Project Dashboard Alert [' + severity + '] — ' + p.projectId + ' (' + p.projectName + ')',
     'Customer: ' + p.customer,
@@ -1098,14 +1098,14 @@ function formatManualProjectAlertMessage(p, customMessage, severity, poRef, incl
   return lines.join('\n');
 }
 
-function processNewlyCrossedProjectThresholds(p, poRef, triggeredByEmail, options) {
+function processNewlyCrossedProjectThresholds_(p, poRef, triggeredByEmail, options) {
   options = options || {};
   var origin = String(options.alertOrigin || 'AUTOMATIC').toUpperCase();
   var lockTimeout = (typeof options.lockTimeoutMs === 'number') ? options.lockTimeoutMs : PROJECT_COSTING_LOCK_TIMEOUT_MS;
 
   var lockRes = withProjectCostingLock_(function() {
-    var history = getProjectAlertHistory();
-    var inAppAlerts = getProjectInAppAlerts();
+    var history = getProjectAlertHistory_();
+    var inAppAlerts = getProjectInAppAlerts_();
 
     var crossed = (p.crossedThresholds || []).slice().sort(function(a, b) { return a - b; });
     var newlyCrossed = [];
@@ -1158,13 +1158,13 @@ function processNewlyCrossedProjectThresholds(p, poRef, triggeredByEmail, option
         emailStatus: 'DASHBOARD_ONLY',
         triggeredBy: triggeredByEmail || 'SYSTEM',
         timestamp: nowIso,
-        operationalMessage: formatProjectThresholdAlertMessage(p, [thVal], poRef, false),
-        financeMessage: formatProjectThresholdAlertMessage(p, [thVal], poRef, true)
+        operationalMessage: formatProjectThresholdAlertMessage_(p, [thVal], poRef, false),
+        financeMessage: formatProjectThresholdAlertMessage_(p, [thVal], poRef, true)
       });
     }
 
-    saveProjectAlertHistory(history);
-    saveProjectInAppAlerts(inAppAlerts);
+    saveProjectAlertHistory_(history);
+    saveProjectInAppAlerts_(inAppAlerts);
 
     return {
       ok: true,
@@ -1191,7 +1191,7 @@ function processNewlyCrossedProjectThresholds(p, poRef, triggeredByEmail, option
  */
 function ensureAutomaticProjectThresholdAlerts_(allProjects, actorEmail) {
   if (!allProjects || allProjects.length === 0) return 0;
-  var history = getProjectAlertHistory();
+  var history = getProjectAlertHistory_();
   var unalertedProjects = [];
 
   for (var i = 0; i < allProjects.length; i++) {
@@ -1216,7 +1216,7 @@ function ensureAutomaticProjectThresholdAlerts_(allProjects, actorEmail) {
     var count = 0;
     for (var u = 0; u < unalertedProjects.length; u++) {
       var proj = unalertedProjects[u];
-      var res = processNewlyCrossedProjectThresholds(
+      var res = processNewlyCrossedProjectThresholds_(
         proj,
         proj.sourcePoRef || 'AUTO_THRESHOLD_CHECK',
         actorEmail || 'SYSTEM',
@@ -1232,13 +1232,13 @@ function ensureAutomaticProjectThresholdAlerts_(allProjects, actorEmail) {
 
 // ─── 5. Public Project Costing Operations ───────────────────────────────────
 
-function getProjectsDashboardData(userProfile, filters) {
-  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
+function getProjectsDashboardData_(userProfile, filters) {
+  var authErr = (typeof enforceMouldCostingAccess_ === 'function') ? enforceMouldCostingAccess_(userProfile) : enforceAuth_(userProfile);
   if (authErr) return authErr;
 
   filters = filters || {};
   var projSyncTok = (typeof getCompositeSyncToken_ === 'function')
-    ? (getCompositeSyncToken_(['PROJ', 'SPT', 'PO', 'OVERVIEW']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getMouldWorkbookId === 'function' ? getMouldWorkbookId() : '') : '0'))
+    ? (getCompositeSyncToken_(['PROJ', 'SPT', 'PO', 'OVERVIEW']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getMouldWorkbookId_ === 'function' ? getMouldWorkbookId_() : '') : '0'))
     : '';
   var hasFilterSubset = Boolean(filters.search || filters.mouldNumber || filters.projectId || filters.projectName || filters.customer || filters.projectStatus || (filters.status && filters.status !== 'ALL'));
   if (!filters.forceRefresh && !hasFilterSubset && filters.syncToken && projSyncTok && String(filters.syncToken) === String(projSyncTok)) {
@@ -1249,11 +1249,11 @@ function getProjectsDashboardData(userProfile, filters) {
       serverTime: new Date().toISOString()
     };
   }
-  var canSeeFull = canViewFullMouldAmount(userProfile);
-  var allProjects = getAllInternalProjectRecords();
+  var canSeeFull = canViewFullMouldAmount_(userProfile);
+  var allProjects = getAllInternalProjectRecords_();
   ensureAutomaticProjectThresholdAlerts_(allProjects, userProfile.email);
-  var history = getProjectAlertHistory();
-  var rawAlerts = getProjectInAppAlerts();
+  var history = getProjectAlertHistory_();
+  var rawAlerts = getProjectInAppAlerts_();
 
   var totalFullBudget = 0;
   var totalOperationalBudget = 0;
@@ -1313,7 +1313,7 @@ function getProjectsDashboardData(userProfile, filters) {
     if (statusFilter === 'NORMAL' && (p.hardStopActive || p.crossedThresholds.length > 0)) continue;
     if (statusFilter === 'HAS_ECN' && p.ecnCount === 0 && p.revisionCount === 0 && !p.notes) continue;
 
-    sanitizedProjects.push(sanitizeProjectSummaryForUser(p, canSeeFull, history));
+    sanitizedProjects.push(sanitizeProjectSummaryForUser_(p, canSeeFull, history));
   }
 
   var availableMouldNumbers = Object.keys(mouldNumbersMap).sort();
@@ -1356,7 +1356,7 @@ function getProjectsDashboardData(userProfile, filters) {
     summary.operationalRatioPct = Math.round(MOULD_OPERATIONAL_BUDGET_RATIO * 100);
   }
 
-  var sanitizedAlerts = sanitizeProjectAlertsForUser(rawAlerts, canSeeFull);
+  var sanitizedAlerts = sanitizeProjectAlertsForUser_(rawAlerts, canSeeFull);
   sanitizedAlerts.sort(function(a, b) {
     return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
   });
@@ -1415,19 +1415,19 @@ function getProjectsDashboardData(userProfile, filters) {
   };
 }
 
-function getProjectDetailForUser(userProfile, projectId) {
-  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
+function getProjectDetailForUser_(userProfile, projectId) {
+  var authErr = (typeof enforceMouldCostingAccess_ === 'function') ? enforceMouldCostingAccess_(userProfile) : enforceAuth_(userProfile);
   if (authErr) return authErr;
 
   if (!projectId) {
-    return errorResponse('INVALID_INPUT', 'Project ID is required.');
+    return errorResponse_('INVALID_INPUT', 'Project ID is required.');
   }
 
-  var canSeeFull = canViewFullMouldAmount(userProfile);
-  var allProjects = getAllInternalProjectRecords();
+  var canSeeFull = canViewFullMouldAmount_(userProfile);
+  var allProjects = getAllInternalProjectRecords_();
   ensureAutomaticProjectThresholdAlerts_(allProjects, userProfile.email);
-  var history = getProjectAlertHistory();
-  var allAlerts = getProjectInAppAlerts();
+  var history = getProjectAlertHistory_();
+  var allAlerts = getProjectInAppAlerts_();
   var target = null;
 
   for (var i = 0; i < allProjects.length; i++) {
@@ -1437,7 +1437,7 @@ function getProjectDetailForUser(userProfile, projectId) {
     }
   }
   if (!target) {
-    return errorResponse('PROJECT_NOT_FOUND', 'Project "' + projectId + '" was not found.');
+    return errorResponse_('PROJECT_NOT_FOUND', 'Project "' + projectId + '" was not found.');
   }
 
   var projAlerts = allAlerts.filter(function(a) {
@@ -1462,7 +1462,7 @@ function getProjectDetailForUser(userProfile, projectId) {
     });
   }
 
-  var detailOut = sanitizeProjectDetailForUser(target, canSeeFull, history, projAlerts);
+  var detailOut = sanitizeProjectDetailForUser_(target, canSeeFull, history, projAlerts);
   attachSalesTrackerSummariesToProjects_([detailOut], userProfile);
 
   return {
@@ -1475,21 +1475,21 @@ function getProjectDetailForUser(userProfile, projectId) {
  * Creates or updates a real project and its Finance/Admin Full Budget.
  * Strictly restricted server-side to Finance & Admin users.
  */
-function saveProjectForUser(userProfile, payload, options) {
-  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
+function saveProjectForUser_(userProfile, payload, options) {
+  var authErr = (typeof enforceMouldCostingAccess_ === 'function') ? enforceMouldCostingAccess_(userProfile) : enforceAuth_(userProfile);
   if (authErr) return authErr;
 
-  if (!canViewFullMouldAmount(userProfile)) {
-    return errorResponse('FORBIDDEN', 'Only Finance or Admin users can create or edit project budgets.');
+  if (!canViewFullMouldAmount_(userProfile)) {
+    return errorResponse_('FORBIDDEN', 'Only Finance or Admin users can create or edit project budgets.');
   }
 
   if (!payload || typeof payload !== 'object') {
-    return errorResponse('INVALID_INPUT', 'Project payload is required.');
+    return errorResponse_('INVALID_INPUT', 'Project payload is required.');
   }
 
   var projectName = String(payload.projectName || '').trim();
   var customer = String(payload.customer || '').trim() || 'Unassigned';
-  var fullBudget = parseMouldNum(payload.fullBudget);
+  var fullBudget = parseMouldNum_(payload.fullBudget);
   var status = String(payload.status || 'Active').trim();
   if (status !== 'Closed') status = 'Active';
   var notes = String(payload.notes || '').trim();
@@ -1499,17 +1499,17 @@ function saveProjectForUser(userProfile, payload, options) {
   var mouldNumberInput = String(payload.mouldNumber || '').trim();
   var matchedSalesRow = findMatchingSalesTrackerRowForProject_(requestedTrackerId, mouldNumberInput);
   if (matchedSalesRow && payload.lockBudgetToSalesMould === true) {
-    var bdMouldCost = parseMouldNum(matchedSalesRow.mouldCost);
+    var bdMouldCost = parseMouldNum_(matchedSalesRow.mouldCost);
     if (isFinite(bdMouldCost) && bdMouldCost > 0) {
       fullBudget = Math.round(bdMouldCost * 100) / 100;
     }
   }
 
-  if (!projectName) return errorResponse('INVALID_INPUT', 'Project name is required.');
-  if (!isFinite(fullBudget) || fullBudget <= 0) return errorResponse('INVALID_INPUT', 'Full project budget must be greater than zero.');
+  if (!projectName) return errorResponse_('INVALID_INPUT', 'Project name is required.');
+  if (!isFinite(fullBudget) || fullBudget <= 0) return errorResponse_('INVALID_INPUT', 'Full project budget must be greater than zero.');
   var sourcePoRefInput = String(payload.sourcePoRef || '').trim();
   if (payload.requirePoNumber === true && !sourcePoRefInput) {
-    return errorResponse('INVALID_INPUT', 'PO Number is required.');
+    return errorResponse_('INVALID_INPUT', 'PO Number is required.');
   }
   if (typeof validateFreeTextFields_ === 'function') {
     var projTxtErr = validateFreeTextFields_([
@@ -1526,7 +1526,7 @@ function saveProjectForUser(userProfile, payload, options) {
   var expectedUpdatedAt = payload.expectedUpdatedAt ? String(payload.expectedUpdatedAt).trim() : '';
 
   return withProjectCostingLock_(function() {
-    var existing = loadAllRawProjects();
+    var existing = loadAllRawProjects_();
     var projectId = requestedProjectId;
     var existingRec = null;
 
@@ -1571,7 +1571,7 @@ function saveProjectForUser(userProfile, payload, options) {
       for (var d = 0; d < existing.length; d++) {
         if (projectId && String(existing[d].projectId) === projectId) continue;
         if (hasProjectSourcePoRefMatch_(existing[d].sourcePoRef, sourcePoRefInput)) {
-          return errorResponse(
+          return errorResponse_(
             'DUPLICATE_PROJECT',
             'Project "' + existing[d].projectId + '" already exists for PO "' + sourcePoRefInput + '".'
           );
@@ -1596,7 +1596,7 @@ function saveProjectForUser(userProfile, payload, options) {
         }
       }
       if (expectedUpdatedAt && existingRec && existingRec.updatedAt && String(existingRec.updatedAt) !== expectedUpdatedAt) {
-        return errorResponse(
+        return errorResponse_(
           'CONCURRENT_MODIFICATION',
           'Project "' + projectId + '" was updated by another user. Please refresh and retry.'
         );
@@ -1627,26 +1627,26 @@ function saveProjectForUser(userProfile, payload, options) {
       updatedAt: nowIso
     };
 
-    var persistRes = persistProjectRecord(projObj);
+    var persistRes = persistProjectRecord_(projObj);
     if (!persistRes || !persistRes.ok) {
-      return persistRes || errorResponse('PERSISTENCE_FAILED', 'Unable to persist project record.');
+      return persistRes || errorResponse_('PERSISTENCE_FAILED', 'Unable to persist project record.');
     }
 
     // Clear deleted marker if re-creating / re-extracting a previously deleted project ID
-    var delIds = getDeletedProjectIdsStore();
+    var delIds = getDeletedProjectIdsStore_();
     if (delIds.indexOf(projectId) !== -1) {
-      saveDeletedProjectIdsStore(delIds.filter(function(id) { return id !== projectId; }));
+      saveDeletedProjectIdsStore_(delIds.filter(function(id) { return id !== projectId; }));
     }
 
     if (resolvedTrackerId || resolvedMouldNo) {
       linkSalesTrackerRowToProjectId_(resolvedTrackerId, resolvedMouldNo, projectId);
     }
 
-    var allEntries = loadAllRawProjectEntries();
-    var computed = computeInternalProjectRecord(projObj, allEntries);
-    var alertRes = processNewlyCrossedProjectThresholds(computed, 'BUDGET_UPDATE', userProfile.email, options);
-    var history = getProjectAlertHistory();
-    var summaryOut = sanitizeProjectSummaryForUser(computed, true, history);
+    var allEntries = loadAllRawProjectEntries_();
+    var computed = computeInternalProjectRecord_(projObj, allEntries);
+    var alertRes = processNewlyCrossedProjectThresholds_(computed, 'BUDGET_UPDATE', userProfile.email, options);
+    var history = getProjectAlertHistory_();
+    var summaryOut = sanitizeProjectSummaryForUser_(computed, true, history);
     attachSalesTrackerSummariesToProjects_([summaryOut], userProfile);
 
     return {
@@ -1659,25 +1659,25 @@ function saveProjectForUser(userProfile, payload, options) {
   }, PROJECT_COSTING_LOCK_TIMEOUT_MS, 'Another project save is currently processing. Please retry.');
 }
 
-function runAllProjectThresholdChecksForUser(userProfile, options) {
-  var authErr = enforceAuth(userProfile);
+function runAllProjectThresholdChecksForUser_(userProfile, options) {
+  var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
-  if (!canViewFullMouldAmount(userProfile)) {
-    return errorResponse('FORBIDDEN', 'Only Finance or Admin users can generate manual threshold alerts.');
+  if (!canViewFullMouldAmount_(userProfile)) {
+    return errorResponse_('FORBIDDEN', 'Only Finance or Admin users can generate manual threshold alerts.');
   }
 
   options = options || {};
   options.alertOrigin = options.alertOrigin || 'MANUAL_SCAN';
 
   return withProjectCostingLock_(function() {
-    var allProjects = getAllInternalProjectRecords();
+    var allProjects = getAllInternalProjectRecords_();
     var totalNewlyTriggered = 0;
     var alertsGenerated = 0;
 
     for (var i = 0; i < allProjects.length; i++) {
       var p = allProjects[i];
       if (p.crossedThresholds.length === 0) continue;
-      var res = processNewlyCrossedProjectThresholds(p, 'MANUAL_THRESHOLD_SCAN', userProfile.email, options);
+      var res = processNewlyCrossedProjectThresholds_(p, 'MANUAL_THRESHOLD_SCAN', userProfile.email, options);
       totalNewlyTriggered += res.newlyCrossed.length;
       alertsGenerated += (res.alertResult && res.alertResult.count) || 0;
     }
@@ -1694,8 +1694,8 @@ function runAllProjectThresholdChecksForUser(userProfile, options) {
   }, PROJECT_COSTING_LOCK_TIMEOUT_MS, 'Another project threshold scan is currently processing. Please retry.');
 }
 
-function buildProjectCostCsvForUser(userProfile, projectId, exportMode) {
-  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
+function buildProjectCostCsvForUser_(userProfile, projectId, exportMode) {
+  var authErr = (typeof enforceMouldCostingAccess_ === 'function') ? enforceMouldCostingAccess_(userProfile) : enforceAuth_(userProfile);
   if (authErr) return authErr;
 
   var normalizedMode = String(exportMode || 'SHARE_SAFE').trim().toUpperCase();
@@ -1703,14 +1703,14 @@ function buildProjectCostCsvForUser(userProfile, projectId, exportMode) {
     normalizedMode = 'SHARE_SAFE';
   }
 
-  if (normalizedMode === 'FINANCE_INTERNAL' && !canViewFullMouldAmount(userProfile)) {
-    return errorResponse('FORBIDDEN', 'Only Finance or Admin users can export the internal full-budget report.');
+  if (normalizedMode === 'FINANCE_INTERNAL' && !canViewFullMouldAmount_(userProfile)) {
+    return errorResponse_('FORBIDDEN', 'Only Finance or Admin users can export the internal full-budget report.');
   }
 
   // Strictly FALSE for SHARE_SAFE even when triggered by Finance/Admin so exported sheet never reveals full PO budget
   var includeFull = normalizedMode === 'FINANCE_INTERNAL';
-  var allProjects = getAllInternalProjectRecords();
-  var history = getProjectAlertHistory();
+  var allProjects = getAllInternalProjectRecords_();
+  var history = getProjectAlertHistory_();
 
   var csvEscape = (typeof escapeCsvCell_ === 'function')
     ? escapeCsvCell_
@@ -1729,9 +1729,9 @@ function buildProjectCostCsvForUser(userProfile, projectId, exportMode) {
     for (var i = 0; i < allProjects.length; i++) {
       if (allProjects[i].projectId === String(projectId).trim()) { target = allProjects[i]; break; }
     }
-    if (!target) return errorResponse('PROJECT_NOT_FOUND', 'Project "' + projectId + '" not found.');
+    if (!target) return errorResponse_('PROJECT_NOT_FOUND', 'Project "' + projectId + '" not found.');
 
-    var detail = sanitizeProjectSummaryForUser(target, includeFull, history);
+    var detail = sanitizeProjectSummaryForUser_(target, includeFull, history);
     var pHeaders = ['Project ID', 'Project Name', 'Customer'];
     if (includeFull) {
       pHeaders.push('Finance/Admin Full Budget (INR)');
@@ -1805,7 +1805,7 @@ function buildProjectCostCsvForUser(userProfile, projectId, exportMode) {
   lines.push(sumHeaders.map(csvEscape).join(','));
 
   for (var k = 0; k < allProjects.length; k++) {
-    var s = sanitizeProjectSummaryForUser(allProjects[k], includeFull, history);
+    var s = sanitizeProjectSummaryForUser_(allProjects[k], includeFull, history);
     var r = [s.projectId, s.projectName, s.customer, s.status];
     if (includeFull) r.push(s.fullAmount);
     r = r.concat([
@@ -1853,7 +1853,7 @@ function buildProjectCostCsvForUser(userProfile, projectId, exportMode) {
  * a project's Full Budget directly from the PO without manual re-entry.
  */
 function buildPoSourceCatalog_() {
-  var existingProjects = loadAllRawProjects();
+  var existingProjects = loadAllRawProjects_();
   var linkedPoRefs = {};
   for (var i = 0; i < existingProjects.length; i++) {
     var refStr = String(existingProjects[i].sourcePoRef || '').trim();
@@ -1882,7 +1882,7 @@ function buildPoSourceCatalog_() {
   };
 
   // 1. Live `Customer_POs` sheet if present
-  var wb = openMouldWorkbook();
+  var wb = openMouldWorkbook_();
   if (wb) {
     try {
       var cpSh = wb.getSheetByName(PROJECT_SHEET_NAMES.CUSTOMER_POS);
@@ -1895,8 +1895,8 @@ function buildPoSourceCatalog_() {
             rowObj[cpHeaders[c]] = cpVals[r][c];
           }
           var poRef = String(rowObj.Customer_PO_No || rowObj.PO_No || rowObj.PO_ID || rowObj.Order_ID || '').trim();
-          var amt = parseMouldNum(rowObj.PO_Amount_INR || rowObj.Order_Value_INR || rowObj.Full_Budget_INR);
-          if (amt <= 0) amt = parseMouldNum(rowObj.Quantity) * parseMouldNum(rowObj.Unit_Price_INR);
+          var amt = parseMouldNum_(rowObj.PO_Amount_INR || rowObj.Order_Value_INR || rowObj.Full_Budget_INR);
+          if (amt <= 0) amt = parseMouldNum_(rowObj.Quantity) * parseMouldNum_(rowObj.Unit_Price_INR);
           pushSource({
             poRef: poRef,
             sourceSheet: PROJECT_SHEET_NAMES.CUSTOMER_POS,
@@ -1905,7 +1905,7 @@ function buildPoSourceCatalog_() {
             customer: String(rowObj.Customer || rowObj.Customer_ID || 'Unassigned').trim(),
             mouldNumber: String(rowObj.Mould_Number || rowObj.Mould_No || rowObj.Tool_Number || '').trim(),
             fullBudget: Math.round(amt * 100) / 100,
-            poDate: formatMouldDate(rowObj.PO_Date || rowObj.Order_Date),
+            poDate: formatMouldDate_(rowObj.PO_Date || rowObj.Order_Date),
             status: String(rowObj.Status || rowObj.Order_Status || 'Active').trim(),
             notes: String(rowObj.Notes || '').trim()
           });
@@ -1918,13 +1918,13 @@ function buildPoSourceCatalog_() {
 
   // 2. Customer Sales Orders (`SMCR_1_Sales Orders`) via WorkbookRepository
   try {
-    var soData = readSheetData('SMCR_1_Sales Orders');
+    var soData = readSheetData_('SMCR_1_Sales Orders');
     if (soData && Array.isArray(soData.rows)) {
       for (var si = 0; si < soData.rows.length; si++) {
         var sr = soData.rows[si];
         var sPoRef = String(sr.Order_ID || '').trim();
-        var sAmt = parseMouldNum(sr.Order_Value_INR);
-        if (sAmt <= 0) sAmt = parseMouldNum(sr.Quantity) * parseMouldNum(sr.Unit_Price_INR);
+        var sAmt = parseMouldNum_(sr.Order_Value_INR);
+        if (sAmt <= 0) sAmt = parseMouldNum_(sr.Quantity) * parseMouldNum_(sr.Unit_Price_INR);
         pushSource({
           poRef: sPoRef,
           sourceSheet: 'SMCR_1_Sales Orders',
@@ -1932,7 +1932,7 @@ function buildPoSourceCatalog_() {
           projectName: String(sr.Product || ('Order ' + sPoRef)).trim() + ' — ' + sPoRef,
           customer: String(sr.Customer_ID || 'Customer Order').trim(),
           fullBudget: Math.round(sAmt * 100) / 100,
-          poDate: formatMouldDate(sr.Order_Date),
+          poDate: formatMouldDate_(sr.Order_Date),
           status: String(sr.Order_Status || 'Open').trim(),
           notes: 'Extracted from SMCR_1_Sales Orders (' + sPoRef + ')'
         });
@@ -1944,13 +1944,13 @@ function buildPoSourceCatalog_() {
 
   // 3. Purchase Orders (`SCPS_3_Purchase Orders`) via WorkbookRepository
   try {
-    var poData = readSheetData('SCPS_3_Purchase Orders');
+    var poData = readSheetData_('SCPS_3_Purchase Orders');
     if (poData && Array.isArray(poData.rows)) {
       for (var pi = 0; pi < poData.rows.length; pi++) {
         var pr = poData.rows[pi];
         var pPoRef = String(pr.PO_ID || '').trim();
-        var pAmt = parseMouldNum(pr.PO_Amount_INR || pr.Order_Value_INR);
-        if (pAmt <= 0) pAmt = parseMouldNum(pr.Quantity) * parseMouldNum(pr.Unit_Price_INR);
+        var pAmt = parseMouldNum_(pr.PO_Amount_INR || pr.Order_Value_INR);
+        if (pAmt <= 0) pAmt = parseMouldNum_(pr.Quantity) * parseMouldNum_(pr.Unit_Price_INR);
         pushSource({
           poRef: pPoRef,
           sourceSheet: 'SCPS_3_Purchase Orders',
@@ -1958,7 +1958,7 @@ function buildPoSourceCatalog_() {
           projectName: String(pr.Item_Code || 'PO') + ' — ' + pPoRef,
           customer: String(pr.Supplier_ID || 'Supplier PO').trim(),
           fullBudget: Math.round(pAmt * 100) / 100,
-          poDate: formatMouldDate(pr.Order_Date),
+          poDate: formatMouldDate_(pr.Order_Date),
           status: String(pr.PO_Status || 'Issued').trim(),
           notes: 'Extracted from SCPS_3_Purchase Orders (' + pPoRef + ')'
         });
@@ -1974,12 +1974,12 @@ function buildPoSourceCatalog_() {
 /**
  * Lists available PO sources with full budgets for Finance/Admin to select and extract into Projects.
  */
-function getAvailablePoSourcesForUser(userProfile) {
-  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
+function getAvailablePoSourcesForUser_(userProfile) {
+  var authErr = (typeof enforceMouldCostingAccess_ === 'function') ? enforceMouldCostingAccess_(userProfile) : enforceAuth_(userProfile);
   if (authErr) return authErr;
 
-  if (!canViewFullMouldAmount(userProfile)) {
-    return errorResponse('FORBIDDEN', 'Only Finance or Admin users can inspect full PO budget sources.');
+  if (!canViewFullMouldAmount_(userProfile)) {
+    return errorResponse_('FORBIDDEN', 'Only Finance or Admin users can inspect full PO budget sources.');
   }
 
   var catalog = buildPoSourceCatalog_();
@@ -1996,21 +1996,21 @@ function getAvailablePoSourcesForUser(userProfile) {
  * Creates (or updates) a Project by automatically extracting Full Budget, Customer, and defaults from a PO.
  * Client never types Full Budget manually.
  */
-function createProjectFromPoSourceForUser(userProfile, payload, options) {
-  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
+function createProjectFromPoSourceForUser_(userProfile, payload, options) {
+  var authErr = (typeof enforceMouldCostingAccess_ === 'function') ? enforceMouldCostingAccess_(userProfile) : enforceAuth_(userProfile);
   if (authErr) return authErr;
 
-  if (!canViewFullMouldAmount(userProfile)) {
-    return errorResponse('FORBIDDEN', 'Only Finance or Admin users can extract projects from PO sources.');
+  if (!canViewFullMouldAmount_(userProfile)) {
+    return errorResponse_('FORBIDDEN', 'Only Finance or Admin users can extract projects from PO sources.');
   }
 
   if (!payload || typeof payload !== 'object') {
-    return errorResponse('INVALID_INPUT', 'PO extraction payload is required.');
+    return errorResponse_('INVALID_INPUT', 'PO extraction payload is required.');
   }
 
   var poRef = String(payload.poRef || '').trim();
   var sourceSheet = String(payload.sourceSheet || '').trim();
-  if (!poRef) return errorResponse('INVALID_INPUT', 'PO reference (poRef) is required.');
+  if (!poRef) return errorResponse_('INVALID_INPUT', 'PO reference (poRef) is required.');
 
   options = options || {};
 
@@ -2025,10 +2025,10 @@ function createProjectFromPoSourceForUser(userProfile, payload, options) {
     }
 
     if (!matched) {
-      return errorResponse('PO_NOT_FOUND', 'PO "' + poRef + '" was not found in available PO categories.');
+      return errorResponse_('PO_NOT_FOUND', 'PO "' + poRef + '" was not found in available PO categories.');
     }
     if (matched.fullBudget <= 0) {
-      return errorResponse('INVALID_PO_BUDGET', 'Selected PO "' + poRef + '" does not have a valid positive budget amount.');
+      return errorResponse_('INVALID_PO_BUDGET', 'Selected PO "' + poRef + '" does not have a valid positive budget amount.');
     }
 
     var customName = String(payload.projectName || '').trim();
@@ -2037,7 +2037,7 @@ function createProjectFromPoSourceForUser(userProfile, payload, options) {
 
     if (!explicitProjectId && !matched.suggestedProjectId && matched.alreadyLinked && matched.alreadyLinkedProjectId) {
       if (options.rejectDuplicate === true) {
-        return errorResponse(
+        return errorResponse_(
           'DUPLICATE_PROJECT',
           'PO "' + poRef + '" is already linked to project "' + matched.alreadyLinkedProjectId + '".'
         );
@@ -2047,7 +2047,7 @@ function createProjectFromPoSourceForUser(userProfile, payload, options) {
 
     var customProjectId = explicitProjectId || matched.suggestedProjectId || '';
 
-    return saveProjectForUser(userProfile, {
+    return saveProjectForUser_(userProfile, {
       projectId: customProjectId,
       projectName: customName || matched.projectName,
       customer: matched.customer,
@@ -2064,12 +2064,12 @@ function createProjectFromPoSourceForUser(userProfile, payload, options) {
  * Syncs projects from the `Customer_POs` Google Sheet tab (grouping by Project_ID or Customer_PO_No)
  * into `Projects_Master` and Script Properties.
  */
-function syncProjectsFromPoSheetForUser(userProfile, options) {
-  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
+function syncProjectsFromPoSheetForUser_(userProfile, options) {
+  var authErr = (typeof enforceMouldCostingAccess_ === 'function') ? enforceMouldCostingAccess_(userProfile) : enforceAuth_(userProfile);
   if (authErr) return authErr;
 
-  if (!canViewFullMouldAmount(userProfile)) {
-    return errorResponse('FORBIDDEN', 'Only Finance or Admin users can sync projects from PO sheets.');
+  if (!canViewFullMouldAmount_(userProfile)) {
+    return errorResponse_('FORBIDDEN', 'Only Finance or Admin users can sync projects from PO sheets.');
   }
 
   return withProjectCostingLock_(function() {
@@ -2087,11 +2087,11 @@ function syncProjectsFromPoSheetForUser(userProfile, options) {
     }
 
     var existingById = {};
-    var existingRaw = loadAllRawProjects();
+    var existingRaw = loadAllRawProjects_();
     for (var er = 0; er < existingRaw.length; er++) {
       existingById[existingRaw[er].projectId] = existingRaw[er];
     }
-    var deletedIds = getDeletedProjectIdsStore();
+    var deletedIds = getDeletedProjectIdsStore_();
 
     var syncedCount = 0;
     var updatedCount = 0;
@@ -2100,7 +2100,7 @@ function syncProjectsFromPoSheetForUser(userProfile, options) {
       if (src.alreadyLinked) {
         var linkedRec = existingById[src.alreadyLinkedProjectId];
         if (linkedRec && Math.abs(Number(linkedRec.fullBudget || 0) - Number(src.fullBudget || 0)) > 0.01) {
-          var updRes = createProjectFromPoSourceForUser(userProfile, {
+          var updRes = createProjectFromPoSourceForUser_(userProfile, {
             projectId: linkedRec.projectId,
             projectName: linkedRec.projectName,
             notes: linkedRec.notes,
@@ -2114,7 +2114,7 @@ function syncProjectsFromPoSheetForUser(userProfile, options) {
       if (src.suggestedProjectId && deletedIds.indexOf(src.suggestedProjectId) !== -1) {
         continue;
       }
-      var res = createProjectFromPoSourceForUser(userProfile, {
+      var res = createProjectFromPoSourceForUser_(userProfile, {
         poRef: src.poRef,
         sourceSheet: src.sourceSheet
       }, options);
@@ -2142,8 +2142,8 @@ function syncSalesTrackerMoldsToProjectCosting_(salesRows, actorEmail) {
   }
 
   return withProjectCostingLock_(function() {
-    var existing = loadAllRawProjects();
-    var deletedIds = getDeletedProjectIdsStore();
+    var existing = loadAllRawProjects_();
+    var deletedIds = getDeletedProjectIdsStore_();
     var byMouldNorm = {};
     var maxNum = 0;
 
@@ -2165,7 +2165,7 @@ function syncSalesTrackerMoldsToProjectCosting_(salesRows, actorEmail) {
       var sRow = rows[ri];
       if (!sRow) continue;
       var mouldNo = String(sRow.mouldNumber || sRow.toolNumber || '').trim();
-      var fullBudget = parseMouldNum(sRow.mouldCost);
+      var fullBudget = parseMouldNum_(sRow.mouldCost);
       if (!mouldNo || !isFinite(fullBudget) || fullBudget <= 0) continue;
 
       var normKey = mouldNo.toLowerCase();
@@ -2181,7 +2181,7 @@ function syncSalesTrackerMoldsToProjectCosting_(salesRows, actorEmail) {
         var nextProjName = hasAttachedPo ? (matched.projectName || projName) : projName;
         var nextCustName = hasAttachedPo ? (matched.customer || custName) : custName;
         if (isSalesOriginated &&
-            (Math.abs(parseMouldNum(matched.fullBudget) - fullBudget) > 0.01 ||
+            (Math.abs(parseMouldNum_(matched.fullBudget) - fullBudget) > 0.01 ||
              String(matched.customer || '') !== nextCustName ||
              String(matched.projectName || '') !== nextProjName ||
              String(matched.status || 'Active') !== nextStatus ||
@@ -2201,7 +2201,7 @@ function syncSalesTrackerMoldsToProjectCosting_(salesRows, actorEmail) {
             createdAt: matched.createdAt || nowIso,
             updatedAt: nowIso
           };
-          var updRes = persistProjectRecord(updObj);
+          var updRes = persistProjectRecord_(updObj);
           if (updRes && updRes.ok) {
             byMouldNorm[normKey] = updObj;
             updatedCount++;
@@ -2215,7 +2215,7 @@ function syncSalesTrackerMoldsToProjectCosting_(salesRows, actorEmail) {
       while (nextIdStr.length < 3) nextIdStr = '0' + nextIdStr;
       var newProjId = 'PRJ-' + nextIdStr;
       if (deletedIds.indexOf(newProjId) !== -1) {
-        saveDeletedProjectIdsStore(deletedIds.filter(function(id) { return id !== newProjId; }));
+        saveDeletedProjectIdsStore_(deletedIds.filter(function(id) { return id !== newProjId; }));
       }
 
       var newProj = {
@@ -2233,7 +2233,7 @@ function syncSalesTrackerMoldsToProjectCosting_(salesRows, actorEmail) {
         createdAt: nowIso,
         updatedAt: nowIso
       };
-      var creRes = persistProjectRecord(newProj);
+      var creRes = persistProjectRecord_(newProj);
       if (creRes && creRes.ok) {
         byMouldNorm[normKey] = newProj;
         linkedProjectMap[sRow.trackerId] = newProjId;
@@ -2255,21 +2255,21 @@ function syncSalesTrackerMoldsToProjectCosting_(salesRows, actorEmail) {
  * (`Projects_Master`, `Project_Cost_Entries`, alerts). Strictly Admin or Finance only.
  * Never alters source PO categories (`Customer_POs`, `SMCR_1_Sales Orders`, `SCPS_3_Purchase Orders`).
  */
-function deleteProjectForUser(userProfile, projectId) {
-  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
+function deleteProjectForUser_(userProfile, projectId) {
+  var authErr = (typeof enforceMouldCostingAccess_ === 'function') ? enforceMouldCostingAccess_(userProfile) : enforceAuth_(userProfile);
   if (authErr) return authErr;
 
-  if (!canViewFullMouldAmount(userProfile)) {
-    return errorResponse('FORBIDDEN', 'Only Finance or Admin users can delete projects.');
+  if (!canViewFullMouldAmount_(userProfile)) {
+    return errorResponse_('FORBIDDEN', 'Only Finance or Admin users can delete projects.');
   }
 
   var cleanId = String(projectId || '').trim();
   if (!cleanId) {
-    return errorResponse('INVALID_INPUT', 'Project ID is required to delete a project.');
+    return errorResponse_('INVALID_INPUT', 'Project ID is required to delete a project.');
   }
 
   return withProjectCostingLock_(function() {
-    var existing = loadAllRawProjects();
+    var existing = loadAllRawProjects_();
     var target = null;
     for (var i = 0; i < existing.length; i++) {
       if (String(existing[i].projectId) === cleanId) {
@@ -2278,15 +2278,15 @@ function deleteProjectForUser(userProfile, projectId) {
       }
     }
     if (!target) {
-      return errorResponse('PROJECT_NOT_FOUND', 'Project "' + cleanId + '" was not found.');
+      return errorResponse_('PROJECT_NOT_FOUND', 'Project "' + cleanId + '" was not found.');
     }
 
     // Snapshot stores in case a persistence write fails mid-delete
-    var origProjects = getProjectsMasterStore();
-    var origEntries = getProjectCostEntriesStore();
-    var origHistory = getProjectAlertHistory();
-    var origAlerts = getProjectInAppAlerts();
-    var origDelIds = getDeletedProjectIdsStore();
+    var origProjects = getProjectsMasterStore_();
+    var origEntries = getProjectCostEntriesStore_();
+    var origHistory = getProjectAlertHistory_();
+    var origAlerts = getProjectInAppAlerts_();
+    var origDelIds = getDeletedProjectIdsStore_();
 
     // 1. Remove from Script Properties stores
     var propProjects = origProjects.filter(function(p) {
@@ -2310,23 +2310,23 @@ function deleteProjectForUser(userProfile, projectId) {
       delIds.push(cleanId);
     }
 
-    var okProj = saveProjectsMasterStore(propProjects);
-    var okEnt = okProj && saveProjectCostEntriesStore(propEntries);
-    var okHist = okEnt && saveProjectAlertHistory(newHistory);
-    var okAlerts = okHist && saveProjectInAppAlerts(remainingAlerts);
-    var okDel = okAlerts && saveDeletedProjectIdsStore(delIds);
+    var okProj = saveProjectsMasterStore_(propProjects);
+    var okEnt = okProj && saveProjectCostEntriesStore_(propEntries);
+    var okHist = okEnt && saveProjectAlertHistory_(newHistory);
+    var okAlerts = okHist && saveProjectInAppAlerts_(remainingAlerts);
+    var okDel = okAlerts && saveDeletedProjectIdsStore_(delIds);
 
     if (!okDel) {
-      saveProjectsMasterStore(origProjects);
-      saveProjectCostEntriesStore(origEntries);
-      saveProjectAlertHistory(origHistory);
-      saveProjectInAppAlerts(origAlerts);
-      saveDeletedProjectIdsStore(origDelIds);
-      return errorResponse('PERSISTENCE_FAILED', 'Failed to delete project consistently from Script Properties.');
+      saveProjectsMasterStore_(origProjects);
+      saveProjectCostEntriesStore_(origEntries);
+      saveProjectAlertHistory_(origHistory);
+      saveProjectInAppAlerts_(origAlerts);
+      saveDeletedProjectIdsStore_(origDelIds);
+      return errorResponse_('PERSISTENCE_FAILED', 'Failed to delete project consistently from Script Properties.');
     }
 
     // 2. Remove rows from tracking Google Sheets tabs (`Projects_Master` & `Project_Cost_Entries`), never source PO sheets
-    var wb = openMouldWorkbook();
+    var wb = openMouldWorkbook_();
     if (wb) {
       try {
         var pSh = wb.getSheetByName(PROJECT_SHEET_NAMES.PROJECTS);
@@ -2386,16 +2386,16 @@ function deleteProjectForUser(userProfile, projectId) {
  * Creates a custom Manual Dashboard Alert on a project (Finance/Admin only, no emails sent).
  * Operational message is strictly role-sanitized (omits full project budget and 40%).
  */
-function createManualProjectAlertForUser(userProfile, payload) {
-  var authErr = (typeof enforceMouldCostingAccess === 'function') ? enforceMouldCostingAccess(userProfile) : enforceAuth(userProfile);
+function createManualProjectAlertForUser_(userProfile, payload) {
+  var authErr = (typeof enforceMouldCostingAccess_ === 'function') ? enforceMouldCostingAccess_(userProfile) : enforceAuth_(userProfile);
   if (authErr) return authErr;
 
-  if (!canViewFullMouldAmount(userProfile)) {
-    return errorResponse('FORBIDDEN', 'Only Finance or Admin users can create manual project alerts.');
+  if (!canViewFullMouldAmount_(userProfile)) {
+    return errorResponse_('FORBIDDEN', 'Only Finance or Admin users can create manual project alerts.');
   }
 
   if (!payload || typeof payload !== 'object') {
-    return errorResponse('INVALID_INPUT', 'Manual alert payload is required.');
+    return errorResponse_('INVALID_INPUT', 'Manual alert payload is required.');
   }
 
   var projectId = String(payload.projectId || '').trim();
@@ -2407,8 +2407,8 @@ function createManualProjectAlertForUser(userProfile, payload) {
     severity = 'WARNING';
   }
 
-  if (!projectId) return errorResponse('INVALID_INPUT', 'Project ID is required.');
-  if (!customMessage) return errorResponse('INVALID_INPUT', 'Alert message is required.');
+  if (!projectId) return errorResponse_('INVALID_INPUT', 'Project ID is required.');
+  if (!customMessage) return errorResponse_('INVALID_INPUT', 'Alert message is required.');
   if (typeof validateFreeTextFields_ === 'function') {
     var alertTxtErr = validateFreeTextFields_([
       [projectId, 'Project ID', 60, false],
@@ -2419,7 +2419,7 @@ function createManualProjectAlertForUser(userProfile, payload) {
   }
 
   return withProjectCostingLock_(function() {
-    var allProjects = getAllInternalProjectRecords();
+    var allProjects = getAllInternalProjectRecords_();
     var target = null;
     for (var i = 0; i < allProjects.length; i++) {
       if (allProjects[i].projectId === projectId) {
@@ -2428,11 +2428,11 @@ function createManualProjectAlertForUser(userProfile, payload) {
       }
     }
     if (!target) {
-      return errorResponse('PROJECT_NOT_FOUND', 'Project "' + projectId + '" not found.');
+      return errorResponse_('PROJECT_NOT_FOUND', 'Project "' + projectId + '" not found.');
     }
 
     var nowIso = new Date().toISOString();
-    var rawAlerts = getProjectInAppAlerts();
+    var rawAlerts = getProjectInAppAlerts_();
     var alertObj = {
       id: 'MA-' + new Date().getTime() + '-' + (rawAlerts.length + 1),
       projectId: target.projectId,
@@ -2455,18 +2455,18 @@ function createManualProjectAlertForUser(userProfile, payload) {
       emailStatus: 'DASHBOARD_ONLY',
       triggeredBy: userProfile.email,
       timestamp: nowIso,
-      operationalMessage: formatManualProjectAlertMessage(target, customMessage, severity, poNumber, false),
-      financeMessage: formatManualProjectAlertMessage(target, customMessage, severity, poNumber, true)
+      operationalMessage: formatManualProjectAlertMessage_(target, customMessage, severity, poNumber, false),
+      financeMessage: formatManualProjectAlertMessage_(target, customMessage, severity, poNumber, true)
     };
 
     rawAlerts.push(alertObj);
-    if (!saveProjectInAppAlerts(rawAlerts)) {
-      return errorResponse('PERSISTENCE_FAILED', 'Unable to save manual dashboard alert.');
+    if (!saveProjectInAppAlerts_(rawAlerts)) {
+      return errorResponse_('PERSISTENCE_FAILED', 'Unable to save manual dashboard alert.');
     }
 
     return {
       ok: true,
-      data: sanitizeProjectAlertsForUser([alertObj], true)[0],
+      data: sanitizeProjectAlertsForUser_([alertObj], true)[0],
       message: 'Manual dashboard alert posted for Project ' + target.projectId + '.'
     };
   }, PROJECT_COSTING_LOCK_TIMEOUT_MS, 'Another project alert operation is currently processing. Please retry.');
@@ -2475,18 +2475,18 @@ function createManualProjectAlertForUser(userProfile, payload) {
 /**
  * Clears project threshold alert history and in-app alerts under ScriptLock (Finance/Admin only).
  */
-function clearProjectAlertHistoryForUser(userProfile) {
-  var authErr = enforceAuth(userProfile);
+function clearProjectAlertHistoryForUser_(userProfile) {
+  var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
-  if (!canViewFullMouldAmount(userProfile)) {
-    return errorResponse('FORBIDDEN', 'Only Finance or Admin users can reset project alert history.');
+  if (!canViewFullMouldAmount_(userProfile)) {
+    return errorResponse_('FORBIDDEN', 'Only Finance or Admin users can reset project alert history.');
   }
 
   return withProjectCostingLock_(function() {
-    var okHist = saveProjectAlertHistory({});
-    var okAlerts = saveProjectInAppAlerts([]);
+    var okHist = saveProjectAlertHistory_({});
+    var okAlerts = saveProjectInAppAlerts_([]);
     if (!okHist || !okAlerts) {
-      return errorResponse('PERSISTENCE_FAILED', 'Failed to clear project threshold alert history.');
+      return errorResponse_('PERSISTENCE_FAILED', 'Failed to clear project threshold alert history.');
     }
     if (typeof recordSecurityEvent_ === 'function') {
       recordSecurityEvent_({

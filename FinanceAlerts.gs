@@ -37,7 +37,7 @@ function computeRawUtilizationPct_(approvedAmount, utilizedAmount) {
  * @param {number} pct - Raw utilization percentage
  * @returns {string} Formatted string with one decimal place (e.g., "49.3", "576.9", "0.0")
  */
-function formatUtilizationPctDisplay(pct) {
+function formatUtilizationPctDisplay_(pct) {
   var n = Number(pct);
   if (!isFinite(n) || n < 0) return '0.0';
   return n.toFixed(1);
@@ -70,7 +70,7 @@ function resolveUtilizationPct_(record) {
  * @param {number} utilizedAmount - Numerator (amount utilized / spent)
  * @returns {Object} Metric summary with crossed thresholds and financial stop status
  */
-function calculateUtilizationMetrics(approvedAmount, utilizedAmount) {
+function calculateUtilizationMetrics_(approvedAmount, utilizedAmount) {
   var parsedApproved = Number(approvedAmount);
   var parsedUtilized = Number(utilizedAmount);
   var approved = (isFinite(parsedApproved) && parsedApproved > 0) ? parsedApproved : 0;
@@ -87,7 +87,7 @@ function calculateUtilizationMetrics(approvedAmount, utilizedAmount) {
     utilizedAmount: utilized,
     remainingAmount: remaining,
     utilizationPct: rawPercentage,
-    utilizationPctDisplay: formatUtilizationPctDisplay(rawPercentage),
+    utilizationPctDisplay: formatUtilizationPctDisplay_(rawPercentage),
     overBudget: approved > 0 && rawPercentage >= 100,
     financialStop: rawPercentage >= FINANCIAL_STOP_THRESHOLD,
     crossedThresholds: crossedThresholds,
@@ -99,7 +99,7 @@ function calculateUtilizationMetrics(approvedAmount, utilizedAmount) {
  * Derives a normalized fiscal budget period string from a date value.
  * e.g., '2026-01-03' -> 'FY2025-26', '2026-05-15' -> 'FY2026-27'
  */
-function deriveFiscalBudgetPeriod(dateVal) {
+function deriveFiscalBudgetPeriod_(dateVal) {
   var d = (dateVal instanceof Date) ? dateVal : new Date(dateVal);
   if (isNaN(d.getTime())) return 'FY2026-27';
   var year = d.getFullYear();
@@ -119,7 +119,7 @@ function deriveFiscalBudgetPeriod(dateVal) {
 /**
  * Normalizes raw department names from workbook sheets into standard division keys.
  */
-function normalizeDepartmentName(deptRaw) {
+function normalizeDepartmentName_(deptRaw) {
   if (!deptRaw) return 'PRODUCTION';
   var s = String(deptRaw).trim().toUpperCase();
   if (s.indexOf('PROD') !== -1 || s.indexOf('MANUF') !== -1 || s.indexOf('ASSEMBLY') !== -1) return 'PRODUCTION';
@@ -145,7 +145,7 @@ function normalizeDepartmentName(deptRaw) {
  * 3. Direct single-pass read from FA_1_Department Budget
  * 4. Fallback Seed Records covering all 11 plant divisions
  */
-function getFinanceOrderUtilizationRecords() {
+function getFinanceOrderUtilizationRecords_() {
   // 1. Check CacheService first (< 5ms response time)
   var cache = CacheService.getScriptCache();
   var cacheKey = 'mfg_finance_order_records_v4';
@@ -166,7 +166,7 @@ function getFinanceOrderUtilizationRecords() {
   var records = [];
 
   try {
-    var wb = openWorkbook();
+    var wb = openWorkbook_();
 
     if (wb) {
       // 2. Direct Single-Pass Read from FA_1_Department Budget (present in connected workbook)
@@ -186,14 +186,14 @@ function getFinanceOrderUtilizationRecords() {
             var bDeptRaw = rowObj.Department || rowObj.Dept;
             if (!bDeptRaw) continue;
 
-            var dept = normalizeDepartmentName(bDeptRaw);
+            var dept = normalizeDepartmentName_(bDeptRaw);
             var bPeriod = rowObj.Financial_Year || 'FY2026-27';
             var bRef = rowObj.Budget_ID || ('PO-2026-' + (DIVISIONS[dept] ? DIVISIONS[dept].code : dept) + '-' + r);
             var bApproved = Number(rowObj.Budget_INR || rowObj.Approved_Amount_INR) || 0;
             var bUtilized = Number(rowObj.Actual_Spend_INR || rowObj.Utilized_Amount_INR) || 0;
 
             if (bApproved > 0) {
-              var m = calculateUtilizationMetrics(bApproved, bUtilized);
+              var m = calculateUtilizationMetrics_(bApproved, bUtilized);
               records.push({
                 orderRef: bRef,
                 department: dept,
@@ -219,7 +219,7 @@ function getFinanceOrderUtilizationRecords() {
             for (var cd = 0; cd < records.length; cd++) {
               coveredDepts[records[cd].department] = true;
             }
-            var samples = getSampleFinanceOrderUtilizationRecords();
+            var samples = getSampleFinanceOrderUtilizationRecords_();
             for (var s = 0; s < samples.length; s++) {
               if (!coveredDepts[samples[s].department]) {
                 records.push(samples[s]);
@@ -242,7 +242,7 @@ function getFinanceOrderUtilizationRecords() {
   }
 
   // 3. Fallback to comprehensive sample orders covering all 11 plant divisions
-  var fallback = getSampleFinanceOrderUtilizationRecords();
+  var fallback = getSampleFinanceOrderUtilizationRecords_();
   if (cache) {
     try {
       cache.put(cacheKey, JSON.stringify(fallback), CACHE_TTL.SHEET_METADATA);
@@ -254,7 +254,7 @@ function getFinanceOrderUtilizationRecords() {
 /**
  * Realistic fallback sample order utilization records demonstrating all threshold tiers.
  */
-function getSampleFinanceOrderUtilizationRecords() {
+function getSampleFinanceOrderUtilizationRecords_() {
   var sampleDefs = [
     { ref: 'PO-2026-PM-01',  dept: 'PRODUCTION',   period: 'FY2026-27', approved: 4500000, utilized: 1000000, desc: 'Core Cavity Hardening Steel Blocks' },       // 22.22% (reaches 20%)
     { ref: 'PO-2026-QA-02',  dept: 'QAQC',         period: 'FY2026-27', approved: 2000000, utilized: 850000,  desc: 'Optical Mould CMM Calibration Probes' },       // 42.50% (reaches 20%, 40%)
@@ -271,7 +271,7 @@ function getSampleFinanceOrderUtilizationRecords() {
   ];
 
   return sampleDefs.map(function(item) {
-    var calc = calculateUtilizationMetrics(item.approved, item.utilized);
+    var calc = calculateUtilizationMetrics_(item.approved, item.utilized);
     return {
       orderRef: item.ref,
       department: item.dept,
@@ -301,13 +301,13 @@ function getSampleFinanceOrderUtilizationRecords() {
  * @param {number} threshold - Specific threshold crossed (e.g., 20, 40, 60, 80, 90, 95)
  * @returns {string} Formatted in-app alert text
  */
-function formatInAppAlertMessage(order, threshold) {
+function formatInAppAlertMessage_(order, threshold) {
   var deptLabel = order.departmentLabel || order.department;
   var stopTag = threshold >= FINANCIAL_STOP_THRESHOLD ? ' [95% FINANCIAL STOP TRIGGERED]' : '';
   var approved = (isFinite(Number(order.approvedAmount)) && Number(order.approvedAmount) > 0) ? Number(order.approvedAmount) : 0;
   var utilized = (isFinite(Number(order.utilizedAmount)) && Number(order.utilizedAmount) > 0) ? Number(order.utilizedAmount) : 0;
   var remaining = (isFinite(Number(order.remainingAmount)) && Number(order.remainingAmount) >= 0) ? Number(order.remainingAmount) : Math.max(0, approved - utilized);
-  var pctDisplay = formatUtilizationPctDisplay(resolveUtilizationPct_(order));
+  var pctDisplay = formatUtilizationPctDisplay_(resolveUtilizationPct_(order));
 
   return '[AUTO-MOULD ALERT] [In-App Alert Simulation] Dept: ' + deptLabel +
     ' | Order: ' + order.orderRef +
@@ -329,7 +329,7 @@ function formatInAppAlertMessage(order, threshold) {
  * @param {Array<Object>} [orders] - Current order utilization records
  * @returns {Array<Object>} Normalized alert event objects
  */
-function normalizeInAppAlertEvents(alerts, orders) {
+function normalizeInAppAlertEvents_(alerts, orders) {
   if (!Array.isArray(alerts)) return [];
 
   var orderByFullKey = {};
@@ -365,7 +365,7 @@ function normalizeInAppAlertEvents(alerts, orders) {
     var approved = (isFinite(Number(rawAlert.approvedAmount)) && Number(rawAlert.approvedAmount) > 0) ? Number(rawAlert.approvedAmount) : 0;
     var utilized = (isFinite(Number(rawAlert.utilizedAmount)) && Number(rawAlert.utilizedAmount) > 0) ? Number(rawAlert.utilizedAmount) : 0;
     var eventPct = resolveUtilizationPct_(rawAlert);
-    var eventPctDisplay = formatUtilizationPctDisplay(eventPct);
+    var eventPctDisplay = formatUtilizationPctDisplay_(eventPct);
 
     var orderPct = matchedOrder ? resolveUtilizationPct_(matchedOrder) : eventPct;
     var isOverBudget = (orderPct >= 100) || (eventPct >= 100) ||
@@ -382,7 +382,7 @@ function normalizeInAppAlertEvents(alerts, orders) {
       );
       msgText = syncedMsg;
     } else {
-      msgText = formatInAppAlertMessage(rawAlert, rawAlert.threshold);
+      msgText = formatInAppAlertMessage_(rawAlert, rawAlert.threshold);
     }
 
     return {
@@ -397,7 +397,7 @@ function normalizeInAppAlertEvents(alerts, orders) {
       utilizationPct: eventPct,
       utilizationPctDisplay: eventPctDisplay,
       orderUtilizationPct: orderPct,
-      orderUtilizationPctDisplay: formatUtilizationPctDisplay(orderPct),
+      orderUtilizationPctDisplay: formatUtilizationPctDisplay_(orderPct),
       overBudget: isOverBudget,
       orderOverBudget: isOverBudget,
       threshold: rawAlert.threshold,
@@ -409,7 +409,7 @@ function normalizeInAppAlertEvents(alerts, orders) {
 }
 
 // Backward-compatible alias for unit test suite
-var formatUtilizationAlertSms = formatInAppAlertMessage;
+var formatUtilizationAlertSms = formatInAppAlertMessage_;
 
 // ─── 4. Alert Checker & Ascending Threshold Dispatcher ─────────────────────
 
@@ -423,7 +423,7 @@ var formatUtilizationAlertSms = formatInAppAlertMessage;
  * @param {Object} [options]
  * @returns {Object} Complete check results with simulated threshold status
  */
-function checkAndProcessUtilizationAlerts(options) {
+function checkAndProcessUtilizationAlerts_(options) {
   var lock = LockService.getScriptLock();
   var lockAcquired = false;
   try {
@@ -443,9 +443,9 @@ function checkAndProcessUtilizationAlerts(options) {
   }
 
   try {
-    var sentRecord = getSentUtilizationAlertsRecord();
-    var inAppEvents = getInAppAlertEvents();
-    var orders = getFinanceOrderUtilizationRecords();
+    var sentRecord = getSentUtilizationAlertsRecord_();
+    var inAppEvents = getInAppAlertEvents_();
+    var orders = getFinanceOrderUtilizationRecords_();
 
     var processedOrders = [];
     var totalNewlyTriggered = 0;
@@ -465,7 +465,7 @@ function checkAndProcessUtilizationAlerts(options) {
         // Unique deduplication key: DEPARTMENT:ORDER_REF:BUDGET_PERIOD:THRESHOLD
         var dedupKey = order.department + ':' + order.orderRef + ':' + order.budgetPeriod + ':' + threshold;
         var alreadySentTimestamp = sentRecord[dedupKey];
-        var alertText = formatInAppAlertMessage(order, threshold);
+        var alertText = formatInAppAlertMessage_(order, threshold);
 
         if (alreadySentTimestamp) {
           // Alert was already recorded previously in this budget period (deduplication)
@@ -496,7 +496,7 @@ function checkAndProcessUtilizationAlerts(options) {
             utilizedAmount: order.utilizedAmount,
             remainingAmount: order.remainingAmount,
             utilizationPct: orderUtilPct,
-            utilizationPctDisplay: formatUtilizationPctDisplay(orderUtilPct),
+            utilizationPctDisplay: formatUtilizationPctDisplay_(orderUtilPct),
             overBudget: isOrderOverBudget,
             orderOverBudget: isOrderOverBudget,
             threshold: threshold,
@@ -525,7 +525,7 @@ function checkAndProcessUtilizationAlerts(options) {
         utilizedAmount: order.utilizedAmount,
         remainingAmount: order.remainingAmount,
         utilizationPct: resolveUtilizationPct_(order),
-        utilizationPctDisplay: formatUtilizationPctDisplay(resolveUtilizationPct_(order)),
+        utilizationPctDisplay: formatUtilizationPctDisplay_(resolveUtilizationPct_(order)),
         overBudget: resolveUtilizationPct_(order) >= 100 || order.overBudget === true,
         financialStop: order.financialStop,
         thresholdsReached: crossed,
@@ -535,10 +535,10 @@ function checkAndProcessUtilizationAlerts(options) {
     }
 
     // Persist updated deduplication history and in-app alert events with size bounding
-    saveSentUtilizationAlertsRecord(sentRecord);
-    saveInAppAlertEvents(inAppEvents);
+    saveSentUtilizationAlertsRecord_(sentRecord);
+    saveInAppAlertEvents_(inAppEvents);
 
-    var normalizedAlerts = normalizeInAppAlertEvents(inAppEvents, processedOrders);
+    var normalizedAlerts = normalizeInAppAlertEvents_(inAppEvents, processedOrders);
 
     return {
       ok: true,
@@ -560,7 +560,7 @@ function checkAndProcessUtilizationAlerts(options) {
       ok: false,
       error: {
         code: 'ALERT_CHECK_FAILED',
-        message: 'Utilization check error: ' + err.message
+        message: 'Utilization check failed. Check server logs.'
       }
     };
   } finally {
@@ -579,14 +579,14 @@ function checkAndProcessUtilizationAlerts(options) {
  * @param {number} [threshold] - Threshold percentage (e.g. 20, 40, 60, 80, 90, 95)
  * @returns {Object} Preview data object
  */
-function getOrderInAppAlertPreview(orderRef, threshold) {
-  var orders = getFinanceOrderUtilizationRecords();
+function getOrderInAppAlertPreview_(orderRef, threshold) {
+  var orders = getFinanceOrderUtilizationRecords_();
   threshold = Number(threshold) || 20;
 
   for (var i = 0; i < orders.length; i++) {
     var o = orders[i];
     if (o.orderRef === orderRef) {
-      var text = formatInAppAlertMessage(o, threshold);
+      var text = formatInAppAlertMessage_(o, threshold);
       var utilPct = resolveUtilizationPct_(o);
       return {
         ok: true,
@@ -596,7 +596,7 @@ function getOrderInAppAlertPreview(orderRef, threshold) {
           departmentLabel: o.departmentLabel,
           budgetPeriod: o.budgetPeriod,
           utilizationPct: utilPct,
-          utilizationPctDisplay: formatUtilizationPctDisplay(utilPct),
+          utilizationPctDisplay: formatUtilizationPctDisplay_(utilPct),
           overBudget: utilPct >= 100 || o.overBudget === true,
           threshold: threshold,
           messageText: text,
@@ -606,11 +606,11 @@ function getOrderInAppAlertPreview(orderRef, threshold) {
     }
   }
 
-  return { ok: false, error: 'Order reference not found: ' + orderRef };
+  return { ok: false, error: { code: 'NOT_FOUND', message: 'Order reference was not found.' } };
 }
 
 // Backward-compatible alias
-var getOrderSmsAlertPreview = getOrderInAppAlertPreview;
+var getOrderSmsAlertPreview_ = getOrderInAppAlertPreview_;
 
 // ─── 6. Server-Side 95% Financial Stop Enforcement ──────────────────────────
 
@@ -629,8 +629,8 @@ var getOrderSmsAlertPreview = getOrderInAppAlertPreview;
  * @param {string} department - Department key
  * @returns {Object|null} Returns error response if stop active, or null if allowed
  */
-function enforceFinancialActionAllowed(orderRef, department) {
-  var orders = getFinanceOrderUtilizationRecords();
+function enforceFinancialActionAllowed_(orderRef, department) {
+  var orders = getFinanceOrderUtilizationRecords_();
 
   for (var i = 0; i < orders.length; i++) {
     var o = orders[i];
@@ -641,7 +641,7 @@ function enforceFinancialActionAllowed(orderRef, department) {
           error: {
             code: 'FINANCIAL_STOP_ACTIVE',
             message: 'FINANCIAL STOP ACTIVE: Order ' + o.orderRef +
-              ' (' + o.departmentLabel + ') has reached ' + formatUtilizationPctDisplay(resolveUtilizationPct_(o)) +
+              ' (' + o.departmentLabel + ') has reached ' + formatUtilizationPctDisplay_(resolveUtilizationPct_(o)) +
               '% utilization (>=95%). Further financial actions within this website are halted.'
           }
         };

@@ -694,7 +694,7 @@ var PURCHASE_SAMPLE_DEMO_BUNDLES = {
 };
 
 function getPurchaseDemoOverridesReadOnly_() {
-  var raw = (typeof getJsonProp === 'function') ? getJsonProp(PROP_KEYS.PURCHASE_DEMO_OVERRIDES, null) : null;
+  var raw = (typeof getJsonProp_ === 'function') ? getJsonProp_(PROP_KEYS.PURCHASE_DEMO_OVERRIDES, null) : null;
   if (!raw || typeof raw !== 'object') {
     return { billOverrides: {}, prOverrides: {}, auditLog: [] };
   }

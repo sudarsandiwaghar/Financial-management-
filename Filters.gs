@@ -8,7 +8,7 @@
  * to prevent unauthorized column probing or denial-of-service queries.
  */
 
-function errorResponse(code, message) {
+function errorResponse_(code, message) {
   return {
     ok: false,
     error: {
@@ -18,7 +18,7 @@ function errorResponse(code, message) {
   };
 }
 
-function validateColumnName(requestedCol, validHeaders) {
+function validateColumnName_(requestedCol, validHeaders) {
   if (!requestedCol || typeof requestedCol !== 'string') return null;
   var lowerReq = requestedCol.trim().toLowerCase();
 
@@ -30,10 +30,10 @@ function validateColumnName(requestedCol, validHeaders) {
   return null;
 }
 
-function querySheetData(sheetName, params) {
+function querySheetData_(sheetName, params) {
   params = params || {};
 
-  var dataResult = readSheetData(sheetName);
+  var dataResult = readSheetData_(sheetName);
   var headers = dataResult.headers;
   var unfilteredRows = dataResult.rows;
   var unfilteredTotalRows = unfilteredRows.length;
@@ -65,7 +65,7 @@ function querySheetData(sheetName, params) {
   var dateCandidates = ['date', 'order_date', 'dispatch_date', 'scheduled_date', 'completed_date', 'eta_date', 'received_date', 'start_date', 'request_date'];
   var detectedDateColumn = null;
   for (var dIdx = 0; dIdx < dateCandidates.length; dIdx++) {
-    var dCol = validateColumnName(dateCandidates[dIdx], headers);
+    var dCol = validateColumnName_(dateCandidates[dIdx], headers);
     if (dCol) {
       detectedDateColumn = dCol;
       break;
@@ -81,7 +81,7 @@ function querySheetData(sheetName, params) {
   var availableFilterOptions = {};
 
   for (var cIdx = 0; cIdx < categoryCandidates.length; cIdx++) {
-    var cCol = validateColumnName(categoryCandidates[cIdx], headers);
+    var cCol = validateColumnName_(categoryCandidates[cIdx], headers);
     if (cCol && !availableFilterOptions[cCol]) {
       var seenVals = {};
       var uniqueVals = [];
@@ -126,9 +126,9 @@ function querySheetData(sheetName, params) {
   if (params.filters && typeof params.filters === 'object') {
     var filterKeys = Object.keys(params.filters);
     for (var f = 0; f < filterKeys.length; f++) {
-      var canonicalCol = validateColumnName(filterKeys[f], headers);
+      var canonicalCol = validateColumnName_(filterKeys[f], headers);
       if (!canonicalCol) {
-        return errorResponse('INVALID_FILTER_COLUMN', 'Filter column "' + filterKeys[f] + '" does not exist.');
+        return errorResponse_('INVALID_FILTER_COLUMN', 'Filter column "' + filterKeys[f] + '" does not exist.');
       }
 
       var targetVal = String(params.filters[filterKeys[f]]).trim().toLowerCase();
@@ -144,9 +144,9 @@ function querySheetData(sheetName, params) {
 
   // 3. Date range filters
   if (params.dateColumn && (params.dateFrom || params.dateTo)) {
-    var canonicalDateCol = validateColumnName(params.dateColumn, headers);
+    var canonicalDateCol = validateColumnName_(params.dateColumn, headers);
     if (!canonicalDateCol) {
-      return errorResponse('INVALID_DATE_COLUMN', 'Date filter column "' + params.dateColumn + '" does not exist.');
+      return errorResponse_('INVALID_DATE_COLUMN', 'Date filter column "' + params.dateColumn + '" does not exist.');
     }
 
     var fromStr = params.dateFrom ? String(params.dateFrom).trim() : null;
@@ -166,9 +166,9 @@ function querySheetData(sheetName, params) {
   // 4. Sorting
   var sortBy = null;
   if (params.sortBy) {
-    sortBy = validateColumnName(params.sortBy, headers);
+    sortBy = validateColumnName_(params.sortBy, headers);
     if (!sortBy) {
-      return errorResponse('INVALID_SORT_COLUMN', 'Sort column "' + params.sortBy + '" does not exist.');
+      return errorResponse_('INVALID_SORT_COLUMN', 'Sort column "' + params.sortBy + '" does not exist.');
     }
 
     var sortDir = (params.sortDir === 'desc') ? -1 : 1;
