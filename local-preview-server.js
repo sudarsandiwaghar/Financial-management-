@@ -789,7 +789,7 @@ function seedLocalWorkbookIfMissing() {
   if (!dbState.scriptProperties['BOM_COSTING_WORKBOOK_ID']) {
     dbState.scriptProperties['BOM_COSTING_WORKBOOK_ID'] = 'local-wb-bom-0000001';
   }
-  const defaultWbId = gas.getWorkbookId() || dbState.scriptProperties['WORKBOOK_ID'];
+  const defaultWbId = gas.getWorkbookId_() || dbState.scriptProperties['WORKBOOK_ID'];
   if (dbState.workbooks[defaultWbId]) return;
 
   const wbData = {
@@ -877,10 +877,10 @@ function seedLocalWorkbookIfMissing() {
   }
 
   // 2. Ensure all 56 sample division sheets (including SMCR_6_Sales Project Tracker) exist
-  const sampleNames = gas.getSampleSheetNames();
+  const sampleNames = gas.getSampleSheetNames_();
   for (const sName of sampleNames) {
     if (wbData.sheets[sName]) continue;
-    const sample = gas.getSampleRows(sName);
+    const sample = gas.getSampleRows_(sName);
     const headers = sample.headers || [];
     const rows = [headers];
     for (const r of (sample.rows || [])) {
@@ -914,7 +914,7 @@ function seedLocalWorkbookIfMissing() {
           roleMap['local-admin@preview.invalid'] = 'CEO';
           props.setProperty('USER_ROLE_MAP', JSON.stringify(roleMap));
         }
-        const adminEmail = (gas.getAdminEmails && gas.getAdminEmails()[0]) || 'local-admin@preview.invalid';
+        const adminEmail = (gas.getAdminEmails_ && gas.getAdminEmails_()[0]) || 'local-admin@preview.invalid';
         const localSeedToken = 'local-seed-' + crypto.randomUUID();
         gas.CacheService.getScriptCache().put('sess_' + localSeedToken, JSON.stringify({
           email: adminEmail,
@@ -922,8 +922,8 @@ function seedLocalWorkbookIfMissing() {
           issuedAt: Date.now(),
           expiresAt: Date.now() + 60000
         }), 60);
-        gas.setupBomCostingWorkbook({ spreadsheetId: bomWbId, sessionToken: localSeedToken });
-        gas.migrateBomWorkbookTo3283ReferenceForUser({
+        gas.setupBomCostingWorkbook_({ spreadsheetId: bomWbId, sessionToken: localSeedToken });
+        gas.migrateBomWorkbookTo3283ReferenceForUser_({
           authenticated: true,
           email: adminEmail,
           role: 'CEO',
@@ -961,8 +961,8 @@ function ensureLocalPreviewAuth() {
   let localPreviewCredsNotice = null;
   if (envPass || !pwdMap[previewEmail]) {
     const localPass = envPass || ('Ktpl!' + crypto.randomBytes(6).toString('hex'));
-    if (typeof gas.hashPassword === 'function') {
-      pwdMap[previewEmail] = gas.hashPassword(localPass);
+    if (typeof gas.hashPassword_ === 'function') {
+      pwdMap[previewEmail] = gas.hashPassword_(localPass);
       props.setProperty('USER_PASSWORD_MAP', JSON.stringify(pwdMap));
       localPreviewCredsNotice = { email: previewEmail, password: localPass };
     }
@@ -1075,7 +1075,7 @@ const server = http.createServer((req, res) => {
     const authHdr = String(req.headers.authorization || '');
     const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
     const token = bearer || cookies.ktpl_preview_sess || reqUrl.searchParams.get('token') || '';
-    const user = token ? gas.resolveCurrentUser(token) : null;
+    const user = token ? gas.resolveCurrentUser_(token) : null;
     if (!user || !user.authenticated) {
       res.writeHead(401, getSecurityHeaders({
         'Content-Type': 'application/json; charset=utf-8',
@@ -1150,7 +1150,7 @@ const server = http.createServer((req, res) => {
 
 function startServer(port = PORT, host = HOST) {
   return server.listen(port, host, () => {
-    const wbId = gas.getWorkbookId();
+    const wbId = gas.getWorkbookId_();
     const wb = dbState.workbooks[wbId];
     const sheetCount = wb ? wb.sheetOrder.length : 0;
     console.log('Local full-stack server: http://' + host + ':' + port);

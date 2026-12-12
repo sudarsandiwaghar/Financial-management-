@@ -8,13 +8,13 @@
  * Every function strictly checks server-side authorization before returning data.
  */
 
-function getOverviewDashboard(userProfile, syncOpts) {
+function getOverviewDashboard_(userProfile, syncOpts) {
   syncOpts = syncOpts || {};
-  var authErr = (typeof enforceOverviewAccess === 'function') ? enforceOverviewAccess(userProfile) : enforceAuth(userProfile);
+  var authErr = (typeof enforceOverviewAccess_ === 'function') ? enforceOverviewAccess_(userProfile) : enforceAuth_(userProfile);
   if (authErr) return authErr;
 
   var ovSyncTok = (typeof getCompositeSyncToken_ === 'function')
-    ? (getCompositeSyncToken_(['OVERVIEW', 'PROJ', 'PO', 'PB', 'PR', 'SPT', 'BOM', 'ADMIN']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId === 'function' ? getWorkbookId() : '') : '0'))
+    ? (getCompositeSyncToken_(['OVERVIEW', 'PROJ', 'PO', 'PB', 'PR', 'SPT', 'BOM', 'ADMIN']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId_ === 'function' ? getWorkbookId_() : '') : '0'))
     : '';
   if (!syncOpts.forceRefresh && syncOpts.syncToken && ovSyncTok && String(syncOpts.syncToken) === String(ovSyncTok)) {
     return {
@@ -38,12 +38,12 @@ function getOverviewDashboard(userProfile, syncOpts) {
     var div = DIVISIONS[dk];
     if (!div) continue;
 
-    var sheetNames = getDivisionSheetNames(dk);
+    var sheetNames = getDivisionSheetNames_(dk);
     var divRecordCount = 0;
 
     for (var s = 0; s < sheetNames.length; s++) {
       try {
-        var sheetData = readSheetData(sheetNames[s], readOpts);
+        var sheetData = readSheetData_(sheetNames[s], readOpts);
         divRecordCount += sheetData.totalRows;
         if (sheetData.isSampleData) isSample = true;
       } catch (e) {
@@ -66,13 +66,13 @@ function getOverviewDashboard(userProfile, syncOpts) {
   }
 
   // Compute Automotive Mould Supplier Operational Metrics from actual workbook sheets
-  var mouldMetrics = computeMouldDomainMetrics(accessibleDivisions);
+  var mouldMetrics = computeMouldDomainMetrics_(accessibleDivisions);
 
   // Compute role-sanitized Real Project Cost Control Summary (40% operational budget basis; excludes legacy Excel archive)
   var projectCostSummary = null;
   try {
-    if (typeof canAccessMouldCosting !== 'function' || canAccessMouldCosting(userProfile)) {
-      var pcRes = getProjectsDashboardData(userProfile, {});
+    if (typeof canAccessMouldCosting_ !== 'function' || canAccessMouldCosting_(userProfile)) {
+      var pcRes = getProjectsDashboardData_(userProfile, {});
       if (pcRes && pcRes.ok && pcRes.data) {
         projectCostSummary = pcRes.data.summary;
       }
@@ -115,7 +115,7 @@ function getOverviewDashboard(userProfile, syncOpts) {
  * Computes verified domain metrics for automotive four-wheeler mould production
  * based strictly on actual workbook sheet columns.
  */
-function computeMouldDomainMetrics(accessibleDivisions) {
+function computeMouldDomainMetrics_(accessibleDivisions) {
   var divKeys = (accessibleDivisions || []).map(function(item) {
     return (typeof item === 'object' && item !== null && item.key) ? item.key : String(item);
   });
@@ -150,8 +150,8 @@ function computeMouldDomainMetrics(accessibleDivisions) {
   // 1. Production Progress (PM_1_Production Plan & PM_2_Daily Output)
   if (divKeys.indexOf('PRODUCTION') !== -1) {
     try {
-      var pm1 = readSheetData('PM_1_Production Plan');
-      var pm2 = readSheetData('PM_2_Daily Output');
+      var pm1 = readSheetData_('PM_1_Production Plan');
+      var pm2 = readSheetData_('PM_2_Daily Output');
       var totalPlanned = 0;
       var totalActual = 0;
 
@@ -192,9 +192,9 @@ function computeMouldDomainMetrics(accessibleDivisions) {
   // 2. Quality Inspections & Defects (QAQC_1, QAQC_3, QAQC_4)
   if (accessibleDivisions.indexOf('QAQC') !== -1) {
     try {
-      var q1 = readSheetData('QAQC_1_Incoming Inspectio');
-      var q3 = readSheetData('QAQC_3_Final Inspection');
-      var q4 = readSheetData('QAQC_4_Nonconformance Reg');
+      var q1 = readSheetData_('QAQC_1_Incoming Inspectio');
+      var q3 = readSheetData_('QAQC_3_Final Inspection');
+      var q4 = readSheetData_('QAQC_4_Nonconformance Reg');
 
       var incAccepted = 0, incRejected = 0;
       if (q1 && q1.rows) {
@@ -229,7 +229,7 @@ function computeMouldDomainMetrics(accessibleDivisions) {
   // 3. Mould Maintenance & Downtime (ME_2, PM_5)
   if (accessibleDivisions.indexOf('MAINTENANCE') !== -1) {
     try {
-      var me2 = readSheetData('ME_2_Breakdown Log');
+      var me2 = readSheetData_('ME_2_Breakdown Log');
       var totalDowntimeMinutes = 0;
       if (me2 && me2.rows) {
         for (var n = 0; n < me2.rows.length; n++) {
@@ -249,8 +249,8 @@ function computeMouldDomainMetrics(accessibleDivisions) {
   // 4. Material Procurement & Inventory (SCPS_2, SCPS_4)
   if (accessibleDivisions.indexOf('SUPPLY_CHAIN') !== -1) {
     try {
-      var sc2 = readSheetData('SCPS_2_Supplier Register');
-      var sc4 = readSheetData('SCPS_4_Inventory Stock');
+      var sc2 = readSheetData_('SCPS_2_Supplier Register');
+      var sc4 = readSheetData_('SCPS_4_Inventory Stock');
       kpis.supplyChain = {
         activeSuppliersCount: sc2 && sc2.rows ? sc2.rows.length : 0,
         inventoryItemCount: sc4 && sc4.rows ? sc4.rows.length : 0
@@ -263,8 +263,8 @@ function computeMouldDomainMetrics(accessibleDivisions) {
   // 5. Dispatch & Delivery (LDD_1, LDD_2)
   if (accessibleDivisions.indexOf('LOGISTICS') !== -1) {
     try {
-      var ld1 = readSheetData('LDD_1_Dispatch Register');
-      var ld2 = readSheetData('LDD_2_Shipment Tracking');
+      var ld1 = readSheetData_('LDD_1_Dispatch Register');
+      var ld2 = readSheetData_('LDD_2_Shipment Tracking');
       var totalDispatchedQty = 0;
       if (ld1 && ld1.rows) {
         for (var p = 0; p < ld1.rows.length; p++) {
@@ -284,8 +284,8 @@ function computeMouldDomainMetrics(accessibleDivisions) {
   // 6. Costs & Budget Utilization (FA_1, FA_4)
   if (accessibleDivisions.indexOf('FINANCE') !== -1) {
     try {
-      var fa1 = readSheetData('FA_1_Department Budget');
-      var fa4 = readSheetData('FA_4_Costing Register');
+      var fa1 = readSheetData_('FA_1_Department Budget');
+      var fa4 = readSheetData_('FA_4_Costing Register');
       var totalBudget = 0, totalSpend = 0;
       if (fa1 && fa1.rows) {
         for (var b = 0; b < fa1.rows.length; b++) {
@@ -316,8 +316,8 @@ function computeMouldDomainMetrics(accessibleDivisions) {
   // 7. Tooling Orders & Customers (SMCR_1, SMCR_2)
   if (accessibleDivisions.indexOf('SALES') !== -1) {
     try {
-      var sm1 = readSheetData('SMCR_1_Sales Orders');
-      var sm2 = readSheetData('SMCR_2_Customer Register');
+      var sm1 = readSheetData_('SMCR_1_Sales Orders');
+      var sm2 = readSheetData_('SMCR_2_Customer Register');
       var totalOrderValue = 0;
       if (sm1 && sm1.rows) {
         for (var s = 0; s < sm1.rows.length; s++) {
@@ -337,13 +337,13 @@ function computeMouldDomainMetrics(accessibleDivisions) {
   return kpis;
 }
 
-function getDivisionDashboard(userProfile, divisionKey, syncOpts) {
+function getDivisionDashboard_(userProfile, divisionKey, syncOpts) {
   syncOpts = syncOpts || {};
-  var authErr = enforceDivisionAccess(userProfile, divisionKey);
+  var authErr = enforceDivisionAccess_(userProfile, divisionKey);
   if (authErr) return authErr;
 
   var divSyncTok = (typeof getCompositeSyncToken_ === 'function')
-    ? ('DIV:' + String(divisionKey || '').toUpperCase() + ':' + getCompositeSyncToken_(['OVERVIEW']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId === 'function' ? getWorkbookId() : '') : '0'))
+    ? ('DIV:' + String(divisionKey || '').toUpperCase() + ':' + getCompositeSyncToken_(['OVERVIEW']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId_ === 'function' ? getWorkbookId_() : '') : '0'))
     : '';
   if (!syncOpts.forceRefresh && syncOpts.syncToken && divSyncTok && String(syncOpts.syncToken) === String(divSyncTok)) {
     return {
@@ -355,14 +355,14 @@ function getDivisionDashboard(userProfile, divisionKey, syncOpts) {
   }
 
   var div = DIVISIONS[divisionKey];
-  var sheetNames = getDivisionSheetNames(divisionKey);
+  var sheetNames = getDivisionSheetNames_(divisionKey);
   var sheets = [];
   var totalRecords = 0;
   var isSample = false;
 
   for (var i = 0; i < sheetNames.length; i++) {
     try {
-      var summary = getSheetSummary(sheetNames[i]);
+      var summary = getSheetSummary_(sheetNames[i]);
       sheets.push(summary);
       totalRecords += summary.rowCount;
       if (summary.isSampleData) isSample = true;
@@ -398,29 +398,29 @@ function getDivisionDashboard(userProfile, divisionKey, syncOpts) {
   };
 }
 
-function getSheetReport(userProfile, sheetName, queryParams) {
-  var authErr = enforceSheetAccess(userProfile, sheetName);
+function getSheetReport_(userProfile, sheetName, queryParams) {
+  var authErr = enforceSheetAccess_(userProfile, sheetName);
   if (authErr) return authErr;
 
-  var allSheets = getAllSheetNames();
+  var allSheets = getAllSheetNames_();
   if (allSheets.indexOf(sheetName) === -1) {
-    return errorResponse('SHEET_NOT_FOUND', 'Sheet "' + sheetName + '" does not exist in the workbook.');
+    return errorResponse_('SHEET_NOT_FOUND', 'Sheet "' + sheetName + '" does not exist in the workbook.');
   }
 
-  return querySheetData(sheetName, queryParams);
+  return querySheetData_(sheetName, queryParams);
 }
 
-function getSheetColumnsInfo(userProfile, sheetName) {
-  var authErr = enforceSheetAccess(userProfile, sheetName);
+function getSheetColumnsInfo_(userProfile, sheetName) {
+  var authErr = enforceSheetAccess_(userProfile, sheetName);
   if (authErr) return authErr;
 
-  var allSheets = getAllSheetNames();
+  var allSheets = getAllSheetNames_();
   if (allSheets.indexOf(sheetName) === -1) {
-    return errorResponse('SHEET_NOT_FOUND', 'Sheet "' + sheetName + '" does not exist.');
+    return errorResponse_('SHEET_NOT_FOUND', 'Sheet "' + sheetName + '" does not exist.');
   }
 
-  var summary = getSheetSummary(sheetName);
-  var headers = getSheetHeaders(sheetName);
+  var summary = getSheetSummary_(sheetName);
+  var headers = getSheetHeaders_(sheetName);
 
   return {
     ok: true,
@@ -462,10 +462,10 @@ function getOverviewFinancialAnalytics_(userProfile) {
   if (!userProfile || !userProfile.authenticated) {
     return null;
   }
-  var hasFinDiv = (typeof canAccessDivision === 'function') && canAccessDivision(userProfile, 'FINANCE');
-  var hasSalesDiv = (typeof canAccessDivision === 'function') && canAccessDivision(userProfile, 'SALES');
-  var hasSupplyDiv = (typeof canAccessDivision === 'function') && canAccessDivision(userProfile, 'SUPPLY_CHAIN');
-  var isStrictPurch = (typeof isStrictPurchaseOnlyScope === 'function') && isStrictPurchaseOnlyScope(userProfile);
+  var hasFinDiv = (typeof canAccessDivision_ === 'function') && canAccessDivision_(userProfile, 'FINANCE');
+  var hasSalesDiv = (typeof canAccessDivision_ === 'function') && canAccessDivision_(userProfile, 'SALES');
+  var hasSupplyDiv = (typeof canAccessDivision_ === 'function') && canAccessDivision_(userProfile, 'SUPPLY_CHAIN');
+  var isStrictPurch = (typeof isStrictPurchaseOnlyScope_ === 'function') && isStrictPurchaseOnlyScope_(userProfile);
 
   var isFullExecOrFinance = Boolean(
     userProfile.isAdmin === true ||
@@ -612,7 +612,7 @@ function getOverviewFinancialAnalytics_(userProfile) {
 
     if (scope === 'FULL') {
       try {
-        var fa3 = (typeof readSheetData === 'function') ? readSheetData('FA_3_Supplier Invoices') : null;
+        var fa3 = (typeof readSheetData_ === 'function') ? readSheetData_('FA_3_Supplier Invoices') : null;
         if (fa3 && Array.isArray(fa3.rows)) {
           for (var fi = 0; fi < fa3.rows.length; fi++) {
             var inv = fa3.rows[fi];
@@ -646,7 +646,7 @@ function getOverviewFinancialAnalytics_(userProfile) {
   var costingItems = [];
   if (includeCosting) {
     try {
-      var fa1Ov = (typeof readSheetData === 'function') ? readSheetData('FA_1_Department Budget') : null;
+      var fa1Ov = (typeof readSheetData_ === 'function') ? readSheetData_('FA_1_Department Budget') : null;
       if (fa1Ov && Array.isArray(fa1Ov.rows)) {
         for (var ci = 0; ci < fa1Ov.rows.length; ci++) {
           var cr = fa1Ov.rows[ci];

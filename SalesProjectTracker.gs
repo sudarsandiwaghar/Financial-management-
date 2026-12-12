@@ -750,7 +750,7 @@ function salesTrackerRowToSheetValues_(row) {
 }
 
 function readSalesTrackerFromWorksheetOnly_() {
-  var wb = (typeof openWorkbook === 'function') ? openWorkbook() : null;
+  var wb = (typeof openWorkbook_ === 'function') ? openWorkbook_() : null;
   if (!wb) return null;
   var sheet = wb.getSheetByName(SALES_PROJECT_TRACKER_SHEET_NAME);
   if (!sheet || typeof sheet.getLastRow !== 'function' || typeof sheet.getLastColumn !== 'function' || typeof sheet.getRange !== 'function') return null;
@@ -813,7 +813,7 @@ function getSalesTrackerMetaStore_() {
   var key = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.SALES_TRACKER_META_STORE)
     ? PROP_KEYS.SALES_TRACKER_META_STORE
     : 'SALES_TRACKER_META_STORE';
-  var obj = (typeof getJsonProp === 'function') ? getJsonProp(key, {}) : {};
+  var obj = (typeof getJsonProp_ === 'function') ? getJsonProp_(key, {}) : {};
   return (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : {};
 }
 
@@ -900,9 +900,9 @@ function loadSalesProjectTrackerRowsReadOnly_() {
     ? PROP_KEYS.SALES_TRACKER_SHEET_PRIMARY
     : 'SALES_TRACKER_SHEET_PRIMARY';
   var metaMap = getSalesTrackerMetaStore_();
-  var sheetPrimary = String((typeof getScriptProp === 'function' ? getScriptProp(sheetPrimaryKey) : '') || '') === 'true';
+  var sheetPrimary = String((typeof getScriptProp_ === 'function' ? getScriptProp_(sheetPrimaryKey) : '') || '') === 'true';
 
-  var stored = (!sheetPrimary && typeof getJsonProp === 'function') ? getJsonProp(propKey, null) : null;
+  var stored = (!sheetPrimary && typeof getJsonProp_ === 'function') ? getJsonProp_(propKey, null) : null;
   if (Array.isArray(stored) && stored.length > 0) {
     return {
       source: 'ScriptProperties + ' + SALES_PROJECT_TRACKER_SHEET_NAME,
@@ -925,7 +925,7 @@ function loadSalesProjectTrackerRowsReadOnly_() {
 }
 
 function syncSalesTrackerToWorksheet_(rows) {
-  var wb = (typeof openWorkbook === 'function') ? openWorkbook() : null;
+  var wb = (typeof openWorkbook_ === 'function') ? openWorkbook_() : null;
   if (!wb) return false;
 
   try {
@@ -994,15 +994,15 @@ function sanitizeSalesTrackerRowForCapabilities_(row, caps) {
   return copy;
 }
 
-function getSalesProjectTrackerForUser(userProfile, syncOpts) {
+function getSalesProjectTrackerForUser_(userProfile, syncOpts) {
   syncOpts = syncOpts || {};
-  var authErr = (typeof enforceSalesTrackerReadAccess === 'function')
-    ? enforceSalesTrackerReadAccess(userProfile)
-    : enforceDivisionAccess(userProfile, 'SALES');
+  var authErr = (typeof enforceSalesTrackerReadAccess_ === 'function')
+    ? enforceSalesTrackerReadAccess_(userProfile)
+    : enforceDivisionAccess_(userProfile, 'SALES');
   if (authErr) return authErr;
 
   var sptSyncTok = (typeof getCompositeSyncToken_ === 'function')
-    ? (getCompositeSyncToken_(['SPT', 'PROJ', 'OVERVIEW']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId === 'function' ? getWorkbookId() : '') : '0'))
+    ? (getCompositeSyncToken_(['SPT', 'PROJ', 'OVERVIEW']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId_ === 'function' ? getWorkbookId_() : '') : '0'))
     : '';
   if (!syncOpts.forceRefresh && syncOpts.syncToken && sptSyncTok && String(syncOpts.syncToken) === String(sptSyncTok)) {
     return {
@@ -1013,8 +1013,8 @@ function getSalesProjectTrackerForUser(userProfile, syncOpts) {
     };
   }
 
-  var caps = (typeof getSalesAndProjectRoleCapabilities === 'function')
-    ? getSalesAndProjectRoleCapabilities(userProfile)
+  var caps = (typeof getSalesAndProjectRoleCapabilities_ === 'function')
+    ? getSalesAndProjectRoleCapabilities_(userProfile)
     : {
         canViewSalesTracker: true,
         canViewFinancialAmounts: true,
@@ -1065,9 +1065,9 @@ function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowI
   if (!mouldNumber && toolNumber) mouldNumber = toolNumber;
   var projectName = String(payload.projectName || '').trim();
 
-  if (!customerName) return { ok: false, error: errorResponse('INVALID_INPUT', 'Customer Name is required.') };
-  if (!mouldNumber) return { ok: false, error: errorResponse('INVALID_INPUT', 'Mold Number is required.') };
-  if (!projectName) return { ok: false, error: errorResponse('INVALID_INPUT', 'Project Name / Description is required.') };
+  if (!customerName) return { ok: false, error: errorResponse_('INVALID_INPUT', 'Customer Name is required.') };
+  if (!mouldNumber) return { ok: false, error: errorResponse_('INVALID_INPUT', 'Mold Number is required.') };
+  if (!projectName) return { ok: false, error: errorResponse_('INVALID_INPUT', 'Project Name / Description is required.') };
   if (typeof validateFreeTextFields_ === 'function') {
     var sptTxtErr = validateFreeTextFields_([
       [customerName, 'Customer Name', 200, false],
@@ -1080,12 +1080,12 @@ function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowI
 
   var quantity = parseSalesTrackerNumber_(payload.quantity);
   if (!isFinite(quantity) || quantity <= 0 || quantity > 100000000) {
-    return { ok: false, error: errorResponse('INVALID_INPUT', 'Quantity must be between 1 and 100,000,000.') };
+    return { ok: false, error: errorResponse_('INVALID_INPUT', 'Quantity must be between 1 and 100,000,000.') };
   }
 
   var mouldCostRaw = parseSalesTrackerNumber_(payload.mouldCost);
   if (!isFinite(mouldCostRaw) || mouldCostRaw < 0 || mouldCostRaw > 1e12) {
-    return { ok: false, error: errorResponse('INVALID_INPUT', 'Mould Cost must be a finite number between 0 and 1e12.') };
+    return { ok: false, error: errorResponse_('INVALID_INPUT', 'Mould Cost must be a finite number between 0 and 1e12.') };
   }
   var mouldCost = salesTrackerRound2_(mouldCostRaw);
 
@@ -1094,7 +1094,7 @@ function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowI
   if (hasAddedReceived) {
     var addedReceivedRaw = parseSalesTrackerNumber_(payload.addedReceivedCost);
     if (!isFinite(addedReceivedRaw) || addedReceivedRaw < 0 || addedReceivedRaw > 1e12) {
-      return { ok: false, error: errorResponse('INVALID_INPUT', 'Added Payment Received must be a finite number zero or greater.') };
+      return { ok: false, error: errorResponse_('INVALID_INPUT', 'Added Payment Received must be a finite number zero or greater.') };
     }
     addedReceivedCost = salesTrackerRound2_(addedReceivedRaw);
   }
@@ -1107,7 +1107,7 @@ function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowI
       ? 0
       : parseSalesTrackerNumber_(payload.receivedCost);
     if (!isFinite(receivedCostRaw) || receivedCostRaw < 0 || receivedCostRaw > 1e12) {
-      return { ok: false, error: errorResponse('INVALID_INPUT', 'Received Cost must be a finite number zero or greater.') };
+      return { ok: false, error: errorResponse_('INVALID_INPUT', 'Received Cost must be a finite number zero or greater.') };
     }
     receivedCost = salesTrackerRound2_(receivedCostRaw);
   }
@@ -1118,7 +1118,7 @@ function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowI
   } else {
     var pendingCostRaw = parseSalesTrackerNumber_(payload.pendingCost);
     if (!isFinite(pendingCostRaw) || pendingCostRaw < 0 || pendingCostRaw > 1e12) {
-      return { ok: false, error: errorResponse('INVALID_INPUT', 'Pending Cost must be a finite number zero or greater.') };
+      return { ok: false, error: errorResponse_('INVALID_INPUT', 'Pending Cost must be a finite number zero or greater.') };
     }
     pendingCost = salesTrackerRound2_(pendingCostRaw);
     if (existingRow && addedReceivedCost > 0) {
@@ -1130,12 +1130,12 @@ function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowI
   }
 
   if (receivedCost > mouldCost + 0.05 || pendingCost > mouldCost + 0.05 || (receivedCost + pendingCost) > mouldCost + 0.05) {
-    return { ok: false, error: errorResponse('INVALID_INPUT', 'Received Cost + Pending Cost cannot exceed total Mould Cost (' + mouldCost + ').') };
+    return { ok: false, error: errorResponse_('INVALID_INPUT', 'Received Cost + Pending Cost cannot exceed total Mould Cost (' + mouldCost + ').') };
   }
 
   var mouldStatus = normalizeSalesTrackerMouldStatus_(payload.mouldStatus, '');
   if (SALES_TRACKER_MOULD_STATUS_OPTIONS.indexOf(mouldStatus) === -1) {
-    return { ok: false, error: errorResponse('INVALID_INPUT', 'Invalid Mould Status "' + mouldStatus + '".') };
+    return { ok: false, error: errorResponse_('INVALID_INPUT', 'Invalid Mould Status "' + mouldStatus + '".') };
   }
 
   var hasExplicitStages = (payload.advancePct !== undefined && payload.advancePct !== '') ||
@@ -1154,7 +1154,7 @@ function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowI
     beforeDispatchPct = normalizeSalesTrackerStagePctOption_(payload.beforeDispatchPct, '');
     sopPct = normalizeSalesTrackerStagePctOption_(payload.sopPct, '');
     if (!advancePct || !trialPct || !beforeDispatchPct || !sopPct) {
-      return { ok: false, error: errorResponse('INVALID_INPUT', 'Advance, Trial, Before Dispatch, and SOP must each be between 0% and 100% in 10% steps.') };
+      return { ok: false, error: errorResponse_('INVALID_INPUT', 'Advance, Trial, Before Dispatch, and SOP must each be between 0% and 100% in 10% steps.') };
     }
   } else if (payload.remarkPreset && findSalesTrackerRemarkPresetByKey_(payload.remarkPreset)) {
     var presetSel = findSalesTrackerRemarkPresetByKey_(payload.remarkPreset);
@@ -1173,41 +1173,41 @@ function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowI
     beforeDispatchPct = normalizeSalesTrackerStagePctOption_(payload.beforeDispatch, '');
     sopPct = normalizeSalesTrackerStagePctOption_(payload.sop, '');
     if (!trialPct || !beforeDispatchPct || !sopPct) {
-      return { ok: false, error: errorResponse('INVALID_INPUT', 'Trial, Before Dispatch, and SOP must be between 0% and 100% in 10% steps.') };
+      return { ok: false, error: errorResponse_('INVALID_INPUT', 'Trial, Before Dispatch, and SOP must be between 0% and 100% in 10% steps.') };
     }
     var legRem = 100 - (parseInt(trialPct, 10) + parseInt(beforeDispatchPct, 10) + parseInt(sopPct, 10));
     advancePct = normalizeSalesTrackerStagePctOption_(legRem + '%', '');
     if (!advancePct) {
-      return { ok: false, error: errorResponse('INVALID_INPUT', 'Remark payment split (Advance + Trial + Before Dispatch + SOP) must total 100%.') };
+      return { ok: false, error: errorResponse_('INVALID_INPUT', 'Remark payment split (Advance + Trial + Before Dispatch + SOP) must total 100%.') };
     }
   } else {
-    return { ok: false, error: errorResponse('INVALID_INPUT', 'Remark payment split (Advance, Trial, Before Dispatch, SOP) is required.') };
+    return { ok: false, error: errorResponse_('INVALID_INPUT', 'Remark payment split (Advance, Trial, Before Dispatch, SOP) is required.') };
   }
 
   var stageSum = parseInt(advancePct, 10) + parseInt(trialPct, 10) + parseInt(beforeDispatchPct, 10) + parseInt(sopPct, 10);
   if (stageSum !== 100) {
-    return { ok: false, error: errorResponse('INVALID_INPUT', 'Remark payment split (Advance + Trial + Before Dispatch + SOP) must total 100% (currently ' + stageSum + '%).') };
+    return { ok: false, error: errorResponse_('INVALID_INPUT', 'Remark payment split (Advance + Trial + Before Dispatch + SOP) must total 100% (currently ' + stageSum + '%).') };
   }
   var remarkPresetKey = findSalesTrackerRemarkPresetKey_(advancePct, trialPct, beforeDispatchPct, sopPct);
   var remarkText = formatSalesTrackerRemark_(advancePct, trialPct, beforeDispatchPct, sopPct);
 
   var advancePaymentProgress = String(payload.advancePaymentProgress || '').trim();
   if (SALES_TRACKER_ADVANCE_PROGRESS_OPTIONS.indexOf(advancePaymentProgress) === -1) {
-    return { ok: false, error: errorResponse('INVALID_INPUT', 'Invalid Advance Payment Progress stage.') };
+    return { ok: false, error: errorResponse_('INVALID_INPUT', 'Invalid Advance Payment Progress stage.') };
   }
 
   var currentStatus = String(payload.currentStatus || '').trim();
   if (SALES_TRACKER_CURRENT_STATUS_OPTIONS.indexOf(currentStatus) === -1) {
-    return { ok: false, error: errorResponse('INVALID_INPUT', 'Invalid Current Status "' + currentStatus + '".') };
+    return { ok: false, error: errorResponse_('INVALID_INPUT', 'Invalid Current Status "' + currentStatus + '".') };
   }
 
   var hasExplicitDate = (payload.projectDate !== undefined && payload.projectDate !== null && String(payload.projectDate).trim() !== '');
   var hasExplicitPeriod = (payload.period !== undefined && payload.period !== null && String(payload.period).trim() !== '');
   if (hasExplicitDate && !parseSalesTrackerDateValue_(payload.projectDate)) {
-    return { ok: false, error: errorResponse('INVALID_INPUT', 'Project Date must be a valid calendar date (YYYY-MM-DD).') };
+    return { ok: false, error: errorResponse_('INVALID_INPUT', 'Project Date must be a valid calendar date (YYYY-MM-DD).') };
   }
   if (!hasExplicitDate && hasExplicitPeriod && !parseSalesTrackerDateValue_(payload.period)) {
-    return { ok: false, error: errorResponse('INVALID_INPUT', 'Period must contain a valid date or financial period.') };
+    return { ok: false, error: errorResponse_('INVALID_INPUT', 'Period must contain a valid date or financial period.') };
   }
   var periodInfo = resolveSalesTrackerPeriodFields_({
     projectDate: hasExplicitDate ? payload.projectDate : (existingRow ? existingRow.projectDate : ''),
@@ -1363,7 +1363,7 @@ function persistSalesTrackerRows_(rows) {
       ok: false,
       propSaved: false,
       syncedToSheet: false,
-      error: errorResponse(
+      error: errorResponse_(
         'PERSISTENCE_FAILED',
         overflowed
           ? 'Sales Project Tracker exceeded the 8500-byte Script Property limit and worksheet sync is unavailable.'
@@ -1378,12 +1378,12 @@ function persistSalesTrackerRows_(rows) {
   };
 }
 
-function saveSalesProjectTrackerRowForUser(userProfile, payload) {
-  var authErr = enforceDivisionAccess(userProfile, 'SALES');
+function saveSalesProjectTrackerRowForUser_(userProfile, payload) {
+  var authErr = enforceDivisionAccess_(userProfile, 'SALES');
   if (authErr) return authErr;
 
-  var caps = (typeof getSalesAndProjectRoleCapabilities === 'function')
-    ? getSalesAndProjectRoleCapabilities(userProfile)
+  var caps = (typeof getSalesAndProjectRoleCapabilities_ === 'function')
+    ? getSalesAndProjectRoleCapabilities_(userProfile)
     : { isReadOnlyDirector: false, canCreateSalesProject: true, canEditPaymentTerms: true, canOverrideProtectedLocks: true };
 
   if (caps.isReadOnlyDirector) {
@@ -1391,15 +1391,15 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
       emitRbacDeniedEvent_('DIRECTOR_WRITE_DENIED', userProfile, 'SALES_TRACKER', (payload && payload.trackerId) || 'NEW',
         'View-only Director attempted to modify Sales Project Tracker row.', 'WARN');
     }
-    return errorResponse('FORBIDDEN', 'Directors have view-only oversight for project and payment statuses.');
+    return errorResponse_('FORBIDDEN', 'Directors have view-only oversight for project and payment statuses.');
   }
   payload = payload || {};
   var requestedEditId = String(payload.trackerId || '').trim();
   if (!requestedEditId && !caps.canCreateSalesProject) {
-    return errorResponse('FORBIDDEN', 'Only Sales, CEO, or Admin can create new Sales Project Tracker records.');
+    return errorResponse_('FORBIDDEN', 'Only Sales, CEO, or Admin can create new Sales Project Tracker records.');
   }
   if (requestedEditId && !caps.canEditSalesMasterFields && !caps.canEditPaymentTerms && !caps.canUpdateOperationalMilestones) {
-    return errorResponse('FORBIDDEN', 'Your account role cannot edit Sales Project Tracker records.');
+    return errorResponse_('FORBIDDEN', 'Your account role cannot edit Sales Project Tracker records.');
   }
   var lock = LockService.getScriptLock();
   var locked = false;
@@ -1409,7 +1409,7 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
     locked = false;
   }
   if (!locked) {
-    return errorResponse('CONCURRENT_LOCKED', 'Another Sales Project Tracker update is currently processing. Please retry.');
+    return errorResponse_('CONCURRENT_LOCKED', 'Another Sales Project Tracker update is currently processing. Please retry.');
   }
   try {
     var loaded = loadSalesProjectTrackerRowsReadOnly_();
@@ -1426,11 +1426,11 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
         }
       }
       if (existingIdx === -1) {
-        return errorResponse('NOT_FOUND', 'Sales Project Tracker row "' + editId + '" was not found.');
+        return errorResponse_('NOT_FOUND', 'Sales Project Tracker row "' + editId + '" was not found.');
       }
       var expectedUpdatedAt = payload.expectedUpdatedAt ? String(payload.expectedUpdatedAt).trim() : '';
       if (expectedUpdatedAt && rows[existingIdx].updatedAt && String(rows[existingIdx].updatedAt) !== expectedUpdatedAt) {
-        return errorResponse('CONCURRENT_MODIFICATION', 'Sales Project Tracker row "' + editId + '" was updated by another user. Please refresh and retry.');
+        return errorResponse_('CONCURRENT_MODIFICATION', 'Sales Project Tracker row "' + editId + '" was updated by another user. Please refresh and retry.');
       }
     }
 
@@ -1453,7 +1453,7 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
             emitRbacDeniedEvent_('FIELD_TAMPERING_DENIED', userProfile, 'SALES_MASTER_FIELDS', prevRow.toolNumber || prevRow.trackerId,
               'Blocked non-Sales attempt to alter Customer/Tool/Project/Mold Cost on ' + prevRow.toolNumber + '.', 'HIGH');
           }
-          return errorResponse('FORBIDDEN',
+          return errorResponse_('FORBIDDEN',
             'Only Sales/BD or Admin can modify Customer Name, Mold Number, Project Name, Quantity, or Mold Cost.');
         }
       }
@@ -1462,7 +1462,7 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
           emitRbacDeniedEvent_('FIELD_TAMPERING_DENIED', userProfile, 'SALES_MOULD_COST', prevRow.toolNumber || prevRow.trackerId,
             'Blocked unauthorized modification of locked Mold Cost on ' + prevRow.toolNumber + '.', 'HIGH');
         }
-        return errorResponse('PROTECTED_FIELD_LOCKED',
+        return errorResponse_('PROTECTED_FIELD_LOCKED',
           'Mold Cost for "' + prevRow.toolNumber + '" is locked once active budgets/handover begin. Contact Admin or CEO to revise.');
       }
       var termsChanged = (built.row.advancePct !== prevRow.advancePct || built.row.trialPct !== prevRow.trialPct ||
@@ -1472,7 +1472,7 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
           emitRbacDeniedEvent_('FIELD_TAMPERING_DENIED', userProfile, 'SALES_PAYMENT_TERMS', prevRow.toolNumber || prevRow.trackerId,
             'Blocked unauthorized modification of locked Payment Terms on ' + prevRow.toolNumber + '.', 'HIGH');
         }
-        return errorResponse('PROTECTED_FIELD_LOCKED',
+        return errorResponse_('PROTECTED_FIELD_LOCKED',
           'Payment Terms for "' + prevRow.toolNumber + '" are locked. Only Plant Head (COO) or Admin can authorize changes.');
       }
       if (termsChanged && userProfile.role === 'COO' && typeof recordSecurityEvent_ === 'function') {
@@ -1497,7 +1497,7 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
       for (var di = 0; di < rows.length; di++) {
         if (String(rows[di].mouldNumber || rows[di].toolNumber || '').toLowerCase().trim() === normTool &&
             String(rows[di].projectName || '').toLowerCase().trim() === normProj) {
-          return errorResponse('DUPLICATE_TRACKER_ROW',
+          return errorResponse_('DUPLICATE_TRACKER_ROW',
             'Sales Project Tracker row "' + rows[di].trackerId + '" already exists for Mold "' + (built.row.mouldNumber || built.row.toolNumber) + '" and Project "' + built.row.projectName + '".');
         }
       }
@@ -1511,7 +1511,7 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
 
     var persistRes = persistSalesTrackerRows_(rows);
     if (!persistRes || !persistRes.ok) {
-      return (persistRes && persistRes.error) || errorResponse('PERSISTENCE_FAILED', 'Unable to save Sales Project Tracker row.');
+      return (persistRes && persistRes.error) || errorResponse_('PERSISTENCE_FAILED', 'Unable to save Sales Project Tracker row.');
     }
 
     var budgetSyncRes = null;
@@ -1549,15 +1549,15 @@ function saveSalesProjectTrackerRowForUser(userProfile, payload) {
   }
 }
 
-function updateSalesProjectTrackerMilestoneForUser(userProfile, payload) {
-  var authErr = (typeof enforceSalesTrackerMilestoneWriteAccess === 'function')
-    ? enforceSalesTrackerMilestoneWriteAccess(userProfile)
-    : enforceDivisionAccess(userProfile, 'SALES');
+function updateSalesProjectTrackerMilestoneForUser_(userProfile, payload) {
+  var authErr = (typeof enforceSalesTrackerMilestoneWriteAccess_ === 'function')
+    ? enforceSalesTrackerMilestoneWriteAccess_(userProfile)
+    : enforceDivisionAccess_(userProfile, 'SALES');
   if (authErr) return authErr;
 
   payload = payload || {};
-  var caps = (typeof getSalesAndProjectRoleCapabilities === 'function')
-    ? getSalesAndProjectRoleCapabilities(userProfile)
+  var caps = (typeof getSalesAndProjectRoleCapabilities_ === 'function')
+    ? getSalesAndProjectRoleCapabilities_(userProfile)
     : {};
   var forbiddenFields = ['mouldCost', 'receivedCost', 'pendingCost', 'addedReceivedCost', 'remark', 'remarkPreset', 'advancePct', 'trialPct', 'beforeDispatchPct', 'sopPct', 'customerName', 'toolNumber', 'projectName', 'handoverPct', 'gstRatePct', 'financeInvoiceNo', 'financeHandoverReceived'];
   var attempted = forbiddenFields.filter(function(k) {
@@ -1568,16 +1568,16 @@ function updateSalesProjectTrackerMilestoneForUser(userProfile, payload) {
       emitRbacDeniedEvent_('FIELD_TAMPERING_DENIED', userProfile, 'SALES_MILESTONE_WRITE', payload.trackerId || '',
         'Blocked non-Sales/Project Team attempt to modify protected fields: ' + attempted.join(', '), 'HIGH');
     }
-    return errorResponse('FORBIDDEN',
+    return errorResponse_('FORBIDDEN',
       'Designated Project Team accounts can only update Trial & Operational Milestone fields. Unauthorized fields: ' + attempted.join(', '));
   }
 
   var trackerId = String(payload.trackerId || '').trim();
-  if (!trackerId) return errorResponse('INVALID_INPUT', 'trackerId is required.');
+  if (!trackerId) return errorResponse_('INVALID_INPUT', 'trackerId is required.');
 
   var lock = LockService.getScriptLock();
   if (!lock || !lock.tryLock(10000)) {
-    return errorResponse('CONCURRENT_LOCKED', 'Sales Project Tracker is busy. Please retry.');
+    return errorResponse_('CONCURRENT_LOCKED', 'Sales Project Tracker is busy. Please retry.');
   }
   try {
     var rows = loadSalesProjectTrackerRowsReadOnly_().rows.slice();
@@ -1585,21 +1585,21 @@ function updateSalesProjectTrackerMilestoneForUser(userProfile, payload) {
     for (var i = 0; i < rows.length; i++) {
       if (rows[i] && rows[i].trackerId === trackerId) { idx = i; break; }
     }
-    if (idx === -1) return errorResponse('NOT_FOUND', 'Sales Project Tracker row "' + trackerId + '" was not found.');
+    if (idx === -1) return errorResponse_('NOT_FOUND', 'Sales Project Tracker row "' + trackerId + '" was not found.');
 
     var prev = rows[idx];
     var nowIso = new Date().toISOString();
     var nextTrial = payload.trialStatus !== undefined ? String(payload.trialStatus || '').trim() : prev.trialStatus;
     if (SALES_TRACKER_TRIAL_STATUS_OPTIONS.indexOf(nextTrial) === -1) {
-      return errorResponse('INVALID_INPUT', 'Invalid Trial Status "' + nextTrial + '".');
+      return errorResponse_('INVALID_INPUT', 'Invalid Trial Status "' + nextTrial + '".');
     }
     var nextMile = payload.operationalMilestone !== undefined ? String(payload.operationalMilestone || '').trim() : prev.operationalMilestone;
     if (SALES_TRACKER_MILESTONE_OPTIONS.indexOf(nextMile) === -1) {
-      return errorResponse('INVALID_INPUT', 'Invalid Operational Milestone "' + nextMile + '".');
+      return errorResponse_('INVALID_INPUT', 'Invalid Operational Milestone "' + nextMile + '".');
     }
     var nextMouldStatus = payload.mouldStatus !== undefined ? normalizeSalesTrackerMouldStatus_(payload.mouldStatus, prev.mouldStatus) : prev.mouldStatus;
     if (SALES_TRACKER_MOULD_STATUS_OPTIONS.indexOf(nextMouldStatus) === -1) {
-      return errorResponse('INVALID_INPUT', 'Invalid Mould Status "' + nextMouldStatus + '".');
+      return errorResponse_('INVALID_INPUT', 'Invalid Mould Status "' + nextMouldStatus + '".');
     }
 
     var merged = JSON.parse(JSON.stringify(prev));
@@ -1616,7 +1616,7 @@ function updateSalesProjectTrackerMilestoneForUser(userProfile, payload) {
 
     var persistRes = persistSalesTrackerRows_(rows);
     if (!persistRes || !persistRes.ok) {
-      return (persistRes && persistRes.error) || errorResponse('PERSISTENCE_FAILED', 'Unable to save milestone update.');
+      return (persistRes && persistRes.error) || errorResponse_('PERSISTENCE_FAILED', 'Unable to save milestone update.');
     }
     if (typeof recordSecurityEvent_ === 'function') {
       recordSecurityEvent_({
@@ -1647,19 +1647,19 @@ function updateSalesProjectTrackerMilestoneForUser(userProfile, payload) {
   }
 }
 
-function updateSalesTrackerFinanceHandoverForUser(userProfile, payload) {
-  var authErr = (typeof enforceSalesTrackerFinanceHandoverAccess === 'function')
-    ? enforceSalesTrackerFinanceHandoverAccess(userProfile)
-    : errorResponse('FORBIDDEN', 'Finance access required.');
+function updateSalesTrackerFinanceHandoverForUser_(userProfile, payload) {
+  var authErr = (typeof enforceSalesTrackerFinanceHandoverAccess_ === 'function')
+    ? enforceSalesTrackerFinanceHandoverAccess_(userProfile)
+    : errorResponse_('FORBIDDEN', 'Finance access required.');
   if (authErr) return authErr;
 
   payload = payload || {};
   var trackerId = String(payload.trackerId || '').trim();
-  if (!trackerId) return errorResponse('INVALID_INPUT', 'trackerId is required.');
+  if (!trackerId) return errorResponse_('INVALID_INPUT', 'trackerId is required.');
 
   var lock = LockService.getScriptLock();
   if (!lock || !lock.tryLock(10000)) {
-    return errorResponse('CONCURRENT_LOCKED', 'Sales Project Tracker is busy. Please retry.');
+    return errorResponse_('CONCURRENT_LOCKED', 'Sales Project Tracker is busy. Please retry.');
   }
   try {
     var rows = loadSalesProjectTrackerRowsReadOnly_().rows.slice();
@@ -1667,31 +1667,31 @@ function updateSalesTrackerFinanceHandoverForUser(userProfile, payload) {
     for (var i = 0; i < rows.length; i++) {
       if (rows[i] && rows[i].trackerId === trackerId) { idx = i; break; }
     }
-    if (idx === -1) return errorResponse('NOT_FOUND', 'Sales Project Tracker row "' + trackerId + '" was not found.');
+    if (idx === -1) return errorResponse_('NOT_FOUND', 'Sales Project Tracker row "' + trackerId + '" was not found.');
 
     var prev = rows[idx];
     var nowIso = new Date().toISOString();
     var merged = JSON.parse(JSON.stringify(prev));
     if (payload.handoverPct !== undefined && payload.handoverPct !== '') {
       var hp = Number(payload.handoverPct);
-      if (!isFinite(hp) || hp < 0 || hp > 100) return errorResponse('INVALID_INPUT', 'Handover percentage must be between 0 and 100.');
+      if (!isFinite(hp) || hp < 0 || hp > 100) return errorResponse_('INVALID_INPUT', 'Handover percentage must be between 0 and 100.');
       merged.handoverPct = salesTrackerRound2_(hp);
     }
     if (payload.gstRatePct !== undefined && payload.gstRatePct !== '') {
       var gp = Number(payload.gstRatePct);
-      if (!isFinite(gp) || gp < 0 || gp > 50) return errorResponse('INVALID_INPUT', 'GST rate must be between 0% and 50%.');
+      if (!isFinite(gp) || gp < 0 || gp > 50) return errorResponse_('INVALID_INPUT', 'GST rate must be between 0% and 50%.');
       merged.gstRatePct = salesTrackerRound2_(gp);
     }
     if (payload.financeHandoverReceived !== undefined && payload.financeHandoverReceived !== '') {
       var fr = Number(payload.financeHandoverReceived);
-      if (!isFinite(fr) || fr < 0) return errorResponse('INVALID_INPUT', 'Finance received amount must be non-negative.');
+      if (!isFinite(fr) || fr < 0) return errorResponse_('INVALID_INPUT', 'Finance received amount must be non-negative.');
       merged.financeHandoverReceived = salesTrackerRound2_(fr);
     }
     if (payload.financeInvoiceNo !== undefined) merged.financeInvoiceNo = String(payload.financeInvoiceNo || '').trim().slice(0, 80);
     if (payload.financeInvoiceStatus !== undefined) {
       var fis = String(payload.financeInvoiceStatus || '').trim();
       if (SALES_TRACKER_FINANCE_INVOICE_STATUS_OPTIONS.indexOf(fis) === -1) {
-        return errorResponse('INVALID_INPUT', 'Invalid Finance Invoice Status "' + fis + '".');
+        return errorResponse_('INVALID_INPUT', 'Invalid Finance Invoice Status "' + fis + '".');
       }
       merged.financeInvoiceStatus = fis;
       if (fis === 'Settled' && !merged.financeSettledAt) merged.financeSettledAt = nowIso;
@@ -1704,7 +1704,7 @@ function updateSalesTrackerFinanceHandoverForUser(userProfile, payload) {
     rows[idx] = normalizeSalesTrackerRow_(merged, idx);
     var persistRes = persistSalesTrackerRows_(rows);
     if (!persistRes || !persistRes.ok) {
-      return (persistRes && persistRes.error) || errorResponse('PERSISTENCE_FAILED', 'Unable to persist Finance handover update.');
+      return (persistRes && persistRes.error) || errorResponse_('PERSISTENCE_FAILED', 'Unable to persist Finance handover update.');
     }
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_(SALES_PROJECT_TRACKER_SHEET_NAME);
     if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['SPT', 'PROJ', 'OVERVIEW']);
@@ -1718,20 +1718,20 @@ function updateSalesTrackerFinanceHandoverForUser(userProfile, payload) {
   }
 }
 
-function syncApprovedMilestonesFromWorkbookForUser(userProfile, options) {
-  var authErr = (typeof enforceSalesTrackerReadAccess === 'function')
-    ? enforceSalesTrackerReadAccess(userProfile)
-    : enforceDivisionAccess(userProfile, 'SALES');
+function syncApprovedMilestonesFromWorkbookForUser_(userProfile, options) {
+  var authErr = (typeof enforceSalesTrackerReadAccess_ === 'function')
+    ? enforceSalesTrackerReadAccess_(userProfile)
+    : enforceDivisionAccess_(userProfile, 'SALES');
   if (authErr) return authErr;
 
-  var caps = (typeof getSalesAndProjectRoleCapabilities === 'function')
-    ? getSalesAndProjectRoleCapabilities(userProfile)
+  var caps = (typeof getSalesAndProjectRoleCapabilities_ === 'function')
+    ? getSalesAndProjectRoleCapabilities_(userProfile)
     : { canSyncDepartmentMilestones: false };
   if (!caps.canSyncDepartmentMilestones) {
-    return errorResponse('FORBIDDEN', 'You do not have permission to synchronize departmental project milestones.');
+    return errorResponse_('FORBIDDEN', 'You do not have permission to synchronize departmental project milestones.');
   }
 
-  var wb = (typeof openWorkbook === 'function') ? openWorkbook() : null;
+  var wb = (typeof openWorkbook_ === 'function') ? openWorkbook_() : null;
   var sourcePrefixes = ['PROD_', 'PM_', 'RND_', 'RDPD_', 'QAQC_', 'MAINT_', 'ME_'];
   var approvedByTool = {};
   var scannedSheets = [];
@@ -1789,7 +1789,7 @@ function syncApprovedMilestonesFromWorkbookForUser(userProfile, options) {
 
   var lock = LockService.getScriptLock();
   if (!lock || !lock.tryLock(10000)) {
-    return errorResponse('CONCURRENT_LOCKED', 'Sales Project Tracker is busy. Please retry.');
+    return errorResponse_('CONCURRENT_LOCKED', 'Sales Project Tracker is busy. Please retry.');
   }
   try {
     var rows = loadSalesProjectTrackerRowsReadOnly_().rows.slice();
@@ -2063,30 +2063,93 @@ function extractSalesTrackerPdfTextViaDrive_(base64Data, fileName) {
     return { ok: false, text: '', reason: 'PDF OCR service is unavailable in this environment.' };
   }
   var tempPdfId = '';
+  var tempFile = null;
   try {
-    var bytes = Utilities.base64Decode(String(base64Data));
+    var bytes = null;
+    if (typeof validateUploadedFileContent_ === 'function') {
+      var pdfCheck = validateUploadedFileContent_({
+        fileName: fileName || 'sales_upload.pdf',
+        mimeType: 'application/pdf',
+        fileKind: 'PDF',
+        base64Data: base64Data,
+        allowedKinds: ['PDF'],
+        requireBase64: true
+      });
+      if (!pdfCheck.ok) {
+        return { ok: false, text: '', reason: pdfCheck.error.error.message || 'Invalid PDF upload.' };
+      }
+      bytes = pdfCheck.bytes;
+    } else {
+      var rawB64 = String(base64Data || '').trim();
+      if (!rawB64 || rawB64.length > 7000000) {
+        return { ok: false, text: '', reason: 'Uploaded PDF exceeds 5 MB limit or is empty.' };
+      }
+      bytes = Utilities.base64Decode(rawB64);
+      if (bytes.length > 5 * 1024 * 1024) {
+        return { ok: false, text: '', reason: 'Uploaded PDF exceeds 5 MB limit.' };
+      }
+    }
     var safeName = String(fileName || 'sales_upload.pdf').replace(/[\\/:*?"<>|]+/g, '_');
     var blob = Utilities.newBlob(bytes, 'application/pdf', '__TEMP_SPT_' + safeName);
-    var tempFile = DriveApp.createFile(blob);
-    tempPdfId = tempFile.getId();
+    tempFile = DriveApp.createFile(blob);
+    tempPdfId = tempFile ? String(tempFile.getId() || '') : '';
+    if (tempFile && typeof tempFile.setSharing === 'function' && DriveApp.Access && DriveApp.Permission) {
+      try {
+        tempFile.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+      } catch (eAcl) {
+        return { ok: false, text: '', reason: 'Failed to enforce private permissions on temporary PDF.' };
+      }
+    }
     return extractPurchasePdfTextViaDriveOcr_(tempPdfId);
   } catch (e) {
-    return { ok: false, text: '', reason: e && e.message ? e.message : 'PDF upload OCR error.' };
+    Logger.log('SalesProjectTracker: extractSalesTrackerPdfTextViaDrive_ error: ' + (e && e.message ? e.message : e));
+    return { ok: false, text: '', reason: 'PDF upload OCR error. Enter rows manually or retry with CSV/Excel.' };
   } finally {
     if (tempPdfId) {
-      try { DriveApp.getFileById(tempPdfId).setTrashed(true); } catch (eDel) {}
+      var removed = false;
+      try {
+        if (typeof Drive !== 'undefined' && Drive && Drive.Files) {
+          if (typeof Drive.Files.remove === 'function') { Drive.Files.remove(tempPdfId); removed = true; }
+          else if (typeof Drive.Files.delete === 'function') { Drive.Files.delete(tempPdfId); removed = true; }
+        }
+      } catch (eRem) {}
+      if (!removed) {
+        try { DriveApp.getFileById(tempPdfId).setTrashed(true); } catch (eDel) {}
+      }
     }
   }
 }
 
-function previewSalesTrackerImportForUser(userProfile, payload) {
-  var authErr = enforceDivisionAccess(userProfile, 'SALES');
+function previewSalesTrackerImportForUser_(userProfile, payload) {
+  var authErr = enforceDivisionAccess_(userProfile, 'SALES');
   if (authErr) return authErr;
+  var caps = getSalesAndProjectRoleCapabilities_(userProfile);
+  if (!caps.canCreateSalesProject || !caps.canEditSalesMasterFields || caps.isReadOnlyDirector) {
+    if (typeof emitRbacDeniedEvent_ === 'function') {
+      emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'SALES_TRACKER_IMPORT', '',
+        'Blocked read-only or unauthorized user from previewing Sales Tracker import.', 'WARN');
+    }
+    return errorResponse_('FORBIDDEN', 'Only Sales/BD, CEO, or Admin can import Sales Project Tracker records.');
+  }
 
   payload = payload || {};
   var fileName = String(payload.fileName || '').trim();
   var mimeType = String(payload.mimeType || '').trim().toLowerCase();
   var fileKind = String(payload.fileKind || '').trim().toUpperCase();
+  if (!Array.isArray(payload.matrix) && payload.base64Data && typeof validateUploadedFileContent_ === 'function') {
+    var sptVal = validateUploadedFileContent_({
+      fileName: fileName,
+      mimeType: mimeType,
+      fileKind: fileKind,
+      base64Data: payload.base64Data,
+      allowedKinds: ['PDF', 'CSV', 'XLSX'],
+      requireExtension: Boolean(fileName)
+    });
+    if (!sptVal.ok) {
+      return sptVal.error;
+    }
+    fileKind = sptVal.fileKind;
+  }
   if (!fileKind) {
     if (/\.pdf$/i.test(fileName) || mimeType === 'application/pdf') fileKind = 'PDF';
     else if (/\.csv$/i.test(fileName) || mimeType === 'text/csv') fileKind = 'CSV';
@@ -2152,7 +2215,7 @@ function previewSalesTrackerImportForUser(userProfile, payload) {
   }
 
   if (fileKind !== 'CSV' && fileKind !== 'XLSX') {
-    return errorResponse('INVALID_INPUT', 'Unsupported upload format. Upload Excel (.xlsx), CSV (.csv), or PDF (.pdf).');
+    return errorResponse_('INVALID_INPUT', 'Unsupported upload format. Upload Excel (.xlsx), CSV (.csv), or PDF (.pdf).');
   }
 
   var matrix = Array.isArray(payload.matrix) ? payload.matrix : null;
@@ -2163,22 +2226,23 @@ function previewSalesTrackerImportForUser(userProfile, payload) {
       } else if (payload.base64Data) {
         var b64Str = String(payload.base64Data);
         if (b64Str.length > 7000000) {
-          return errorResponse('FILE_TOO_LARGE', 'Uploaded file exceeds 5 MB limit.');
+          return errorResponse_('FILE_TOO_LARGE', 'Uploaded file exceeds 5 MB limit.');
         }
         var bytes = Utilities.base64Decode(b64Str);
         if (bytes.length > 5 * 1024 * 1024) {
-          return errorResponse('FILE_TOO_LARGE', 'Uploaded file exceeds 5 MB limit.');
+          return errorResponse_('FILE_TOO_LARGE', 'Uploaded file exceeds 5 MB limit.');
         }
         var blob = Utilities.newBlob(bytes, mimeType || (fileKind === 'CSV' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), fileName || ('sales_upload.' + fileKind.toLowerCase()));
         matrix = (fileKind === 'CSV') ? parseCsvToMatrix_(blob.getDataAsString('UTF-8')) : parseXlsxBlobToMatrix_(blob);
       }
     } catch (eSptParse) {
-      return errorResponse('MALFORMED_IMPORT_FILE', (eSptParse && eSptParse.message) ? eSptParse.message : 'Unable to parse uploaded CSV or Excel file.');
+      Logger.log('SalesProjectTracker: previewSalesTrackerImportForUser parse error: ' + (eSptParse && eSptParse.message ? eSptParse.message : eSptParse));
+      return errorResponse_('MALFORMED_IMPORT_FILE', 'Unable to parse uploaded CSV or Excel file.');
     }
   }
 
   if (!matrix || matrix.length < 2) {
-    return errorResponse('EMPTY_IMPORT', 'Uploaded file must contain a header row and at least one data row.');
+    return errorResponse_('EMPTY_IMPORT', 'Uploaded file must contain a header row and at least one data row.');
   }
 
   var headers = matrix[0].map(function(h) { return String(h || '').trim(); });
@@ -2235,22 +2299,36 @@ function previewSalesTrackerImportForUser(userProfile, payload) {
   };
 }
 
-function confirmSalesTrackerImportForUser(userProfile, payload) {
-  var authErr = enforceDivisionAccess(userProfile, 'SALES');
+function confirmSalesTrackerImportForUser_(userProfile, payload) {
+  var authErr = enforceDivisionAccess_(userProfile, 'SALES');
   if (authErr) return authErr;
+  var caps = getSalesAndProjectRoleCapabilities_(userProfile);
+  if (!caps.canCreateSalesProject || !caps.canEditSalesMasterFields || caps.isReadOnlyDirector) {
+    if (typeof emitRbacDeniedEvent_ === 'function') {
+      emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'SALES_TRACKER_IMPORT_CONFIRM', '',
+        'Blocked read-only or unauthorized user from confirming Sales Tracker import.', 'HIGH');
+    }
+    return errorResponse_('FORBIDDEN', 'Only Sales/BD, CEO, or Admin can import Sales Project Tracker records.');
+  }
 
   payload = payload || {};
   if (payload.confirmImport !== true) {
-    return errorResponse('CONFIRMATION_REQUIRED', 'Preview confirmation is required before importing Sales Project Tracker rows.');
+    return errorResponse_('CONFIRMATION_REQUIRED', 'Preview confirmation is required before importing Sales Project Tracker rows.');
   }
 
   var incoming = Array.isArray(payload.rows) ? payload.rows : [];
   if (incoming.length === 0) {
-    return errorResponse('INVALID_INPUT', 'No rows were submitted for import.');
+    return errorResponse_('INVALID_INPUT', 'No rows were submitted for import.');
   }
 
   var lock = LockService.getScriptLock();
-  lock.waitLock(10000);
+  var locked = false;
+  try {
+    locked = lock.tryLock(10000);
+  } catch (eLk) {}
+  if (!locked) {
+    return errorResponse_('CONCURRENT_LOCKED', 'Another Sales Project Tracker import is in progress. Please retry.');
+  }
   try {
     var rows = loadSalesProjectTrackerRowsReadOnly_().rows.slice();
     var nowIso = new Date().toISOString();
@@ -2280,11 +2358,26 @@ function confirmSalesTrackerImportForUser(userProfile, payload) {
         }
       }
 
-      var built = validateAndBuildSalesTrackerRow_(rec, matchIdx !== -1 ? rows[matchIdx] : null, userProfile.email, nowIso);
+      var prevMatchRow = matchIdx !== -1 ? rows[matchIdx] : null;
+      var built = validateAndBuildSalesTrackerRow_(rec, prevMatchRow, userProfile.email, nowIso);
       if (!built.ok) {
         failedCount++;
         results.push({ rowNumber: rowNum, status: 'FAILED', message: (built.error && built.error.error) ? built.error.error.message : 'Validation failed.' });
         continue;
+      }
+      if (prevMatchRow && !caps.canOverrideProtectedLocks) {
+        if (prevMatchRow.mouldCostLocked && Math.abs((built.row.mouldCost || 0) - (prevMatchRow.mouldCost || 0)) > 0.01) {
+          failedCount++;
+          results.push({ rowNumber: rowNum, status: 'FAILED', message: 'Mold Cost is locked on this existing tracker row.' });
+          continue;
+        }
+        var impTermsChg = (built.row.advancePct !== prevMatchRow.advancePct || built.row.trialPct !== prevMatchRow.trialPct ||
+          built.row.beforeDispatchPct !== prevMatchRow.beforeDispatchPct || built.row.sopPct !== prevMatchRow.sopPct);
+        if (prevMatchRow.termsLocked && impTermsChg && userProfile.role !== 'COO') {
+          failedCount++;
+          results.push({ rowNumber: rowNum, status: 'FAILED', message: 'Payment Terms are locked on this existing tracker row.' });
+          continue;
+        }
       }
 
       if (matchIdx !== -1) {
@@ -2303,7 +2396,7 @@ function confirmSalesTrackerImportForUser(userProfile, payload) {
     if (importedCount > 0 || updatedCount > 0) {
       var impPersistRes = persistSalesTrackerRows_(rows);
       if (!impPersistRes || !impPersistRes.ok) {
-        return (impPersistRes && impPersistRes.error) || errorResponse('PERSISTENCE_FAILED', 'Unable to persist imported Sales Project Tracker rows.');
+        return (impPersistRes && impPersistRes.error) || errorResponse_('PERSISTENCE_FAILED', 'Unable to persist imported Sales Project Tracker rows.');
       }
       syncedToSheet = Boolean(impPersistRes.syncedToSheet);
       if (typeof syncSalesTrackerMoldsToProjectCosting_ === 'function') {

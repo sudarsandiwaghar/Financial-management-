@@ -44,8 +44,8 @@ function getWorkbookRefVersion_(wbId) {
 
 function invalidateWorkbookReadCache_(sheetNameOpt, wbIdOpt) {
   clearAllExecutionReadCaches_();
-  var id = wbIdOpt ? String(wbIdOpt).trim() : (typeof getWorkbookId === 'function' ? String(getWorkbookId() || '').trim() : '');
-  var mouldId = (typeof getMouldWorkbookId === 'function') ? String(getMouldWorkbookId() || '').trim() : '';
+  var id = wbIdOpt ? String(wbIdOpt).trim() : (typeof getWorkbookId_ === 'function' ? String(getWorkbookId_() || '').trim() : '');
+  var mouldId = (typeof getMouldWorkbookId_ === 'function') ? String(getMouldWorkbookId_() || '').trim() : '';
   var ids = [];
   if (id) ids.push(id);
   if (mouldId && ids.indexOf(mouldId) === -1) ids.push(mouldId);
@@ -126,14 +126,14 @@ function bumpPortalSyncToken_(domains) {
   return nextTok;
 }
 
-function isWorkbookConfigured() {
-  var id = getWorkbookId();
+function isWorkbookConfigured_() {
+  var id = getWorkbookId_();
   return !!(id && id.trim().length > 0);
 }
 
-function openWorkbook(opts) {
+function openWorkbook_(opts) {
   opts = opts || {};
-  var id = getWorkbookId();
+  var id = getWorkbookId_();
   if (!id) {
     return null;
   }
@@ -151,8 +151,8 @@ function openWorkbook(opts) {
   }
 }
 
-function getAllSheetNames() {
-  var wbId = getWorkbookId();
+function getAllSheetNames_() {
+  var wbId = getWorkbookId_();
   if (!wbId) {
     Logger.log('WorkbookRepository: WORKBOOK_ID missing/invalid in getAllSheetNames() (fail-closed).');
     return [];
@@ -168,7 +168,7 @@ function getAllSheetNames() {
     }
   }
 
-  var wb = openWorkbook();
+  var wb = openWorkbook_();
   if (!wb) {
     Logger.log('WorkbookRepository: Workbook unavailable in getAllSheetNames() (fail-closed).');
     return [];
@@ -189,17 +189,17 @@ function getAllSheetNames() {
   return names;
 }
 
-function getDivisionSheetNames(divisionKey) {
+function getDivisionSheetNames_(divisionKey) {
   if (!DIVISIONS[divisionKey]) return [];
   var prefix = DIVISIONS[divisionKey].prefix;
-  var allSheets = getAllSheetNames();
+  var allSheets = getAllSheetNames_();
 
   return allSheets.filter(function(name) {
     return name.indexOf(prefix) === 0;
   });
 }
 
-function getAccessibleSheetMetadata(userProfile) {
+function getAccessibleSheetMetadata_(userProfile) {
   var result = [];
   var accessibleDivisions = userProfile.accessibleDivisions || [];
 
@@ -208,7 +208,7 @@ function getAccessibleSheetMetadata(userProfile) {
     var div = DIVISIONS[dk];
     if (!div) continue;
 
-    var sheetNames = getDivisionSheetNames(dk);
+    var sheetNames = getDivisionSheetNames_(dk);
     result.push({
       divisionKey: dk,
       divisionLabel: div.label,
@@ -224,9 +224,9 @@ function getAccessibleSheetMetadata(userProfile) {
   return result;
 }
 
-function getSheetHeaders(sheetName) {
+function getSheetHeaders_(sheetName) {
   if (!sheetName || typeof sheetName !== 'string') return [];
-  var wbId = getWorkbookId();
+  var wbId = getWorkbookId_();
   if (!wbId) {
     Logger.log('WorkbookRepository: WORKBOOK_ID missing/invalid in getSheetHeaders() (fail-closed).');
     return [];
@@ -242,7 +242,7 @@ function getSheetHeaders(sheetName) {
     }
   }
 
-  var wb = openWorkbook();
+  var wb = openWorkbook_();
   if (!wb) {
     Logger.log('WorkbookRepository: Workbook unavailable in getSheetHeaders("' + sheetName + '") (fail-closed).');
     return [];
@@ -272,12 +272,12 @@ function getSheetHeaders(sheetName) {
   return headers;
 }
 
-function readSheetData(sheetName, opts) {
+function readSheetData_(sheetName, opts) {
   opts = opts || {};
   if (!sheetName || typeof sheetName !== 'string') {
     return { headers: [], rows: [], totalRows: 0, isSampleData: false, workbookMissing: false };
   }
-  var wbId = (typeof getWorkbookId === 'function') ? String(getWorkbookId() || '').trim() : '';
+  var wbId = (typeof getWorkbookId_ === 'function') ? String(getWorkbookId_() || '').trim() : '';
   var forceRefresh = Boolean(opts.forceRefresh);
   var nowMs = new Date().getTime();
   var execKey = wbId + '::' + sheetName;
@@ -302,7 +302,7 @@ function readSheetData(sheetName, opts) {
     } catch (eParse) {}
   }
 
-  var wb = openWorkbook({ forceRefresh: forceRefresh });
+  var wb = openWorkbook_({ forceRefresh: forceRefresh });
   if (!wb) {
     Logger.log('WorkbookRepository: Workbook unavailable in readSheetData("' + sheetName + '") (fail-closed, sample data disabled).');
     return {
@@ -321,7 +321,7 @@ function readSheetData(sheetName, opts) {
     return missingRes;
   }
 
-  var headers = getSheetHeaders(sheetName);
+  var headers = getSheetHeaders_(sheetName);
   if (headers.length === 0) {
     var emptyHdrRes = { headers: [], rows: [], totalRows: 0, isSampleData: false };
     _ktplExecSheetDataMap[execKey] = { ts: nowMs, val: emptyHdrRes };
@@ -378,8 +378,8 @@ function readSheetData(sheetName, opts) {
   return out;
 }
 
-function getSheetSummary(sheetName) {
-  var dataResult = readSheetData(sheetName);
+function getSheetSummary_(sheetName) {
+  var dataResult = readSheetData_(sheetName);
   var headers = dataResult.headers;
   var rows = dataResult.rows;
 
@@ -452,7 +452,7 @@ function getSheetSummary(sheetName) {
 
 // ─── Stage 1 Realistic Sample Data Fallback ─────────────────────────────────
 
-function getSampleSheetNames() {
+function getSampleSheetNames_() {
   return [
     'PM_1_Production Plan', 'PM_2_Daily Output', 'PM_3_Machine Utilizatio', 'PM_4_Workforce Allocati', 'PM_5_Production Downtim',
     'QAQC_1_Incoming Inspectio', 'QAQC_2_In-Process Inspect', 'QAQC_3_Final Inspection', 'QAQC_4_Nonconformance Reg', 'QAQC_5_Calibration Regist',
@@ -468,7 +468,7 @@ function getSampleSheetNames() {
   ];
 }
 
-function getSampleHeaders(sheetName) {
+function getSampleHeaders_(sheetName) {
   if (sheetName.indexOf('PM_1') === 0) return ['Plan_ID', 'Product', 'Line', 'Planned_Units', 'Actual_Units', 'Shift', 'Supervisor', 'Status'];
   if (sheetName.indexOf('QAQC_1') === 0) return ['Inspection_ID', 'Date', 'Supplier', 'Material_Code', 'Lot_Number', 'Sample_Size', 'Accepted_Units', 'Rejected_Units'];
   if (sheetName.indexOf('ME_1') === 0) return ['PM_ID', 'Machine_ID', 'Machine_Type', 'Department', 'Scheduled_Date', 'Completed_Date', 'Technician', 'Status'];
@@ -486,8 +486,8 @@ function getSampleHeaders(sheetName) {
   return ['Record_ID', 'Date', 'Department', 'Item_Name', 'Quantity', 'Status', 'Supervisor'];
 }
 
-function getSampleRows(sheetName) {
-  var headers = getSampleHeaders(sheetName);
+function getSampleRows_(sheetName) {
+  var headers = getSampleHeaders_(sheetName);
   var rows = [];
 
   if (sheetName.indexOf('PM_1') === 0) {

@@ -224,7 +224,7 @@ var IMPORT_LOG_HEADERS = [
 
 // ─── 1. Public Entry Points & Setup ─────────────────────────────────────────
 
-function setupBomCostingWorkbook(options) {
+function setupBomCostingWorkbook_(options) {
   options = options || {};
   var authResult = enforceBomFinanceAccess_(options.sessionToken);
   if (!authResult.ok) return authResult;
@@ -241,9 +241,9 @@ function setupBomCostingWorkbook(options) {
     seedAndMergeValidationLists_(sheets.validationLists, []);
     ensureEditableBlankRows_(sheets.bomItems, BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS);
     applyBomItemFormulaTemplates_(sheets.bomItems);
-    recalculateBomFinanceSummary(ss);
-    setupBomDropdownValidations(ss, sheets.validationLists, sheets.bomItems);
-    formatBomCostingWorkbook(ss);
+    recalculateBomFinanceSummary_(ss);
+    setupBomDropdownValidations_(ss, sheets.validationLists, sheets.bomItems);
+    formatBomCostingWorkbook_(ss);
     SpreadsheetApp.flush();
 
     return {
@@ -270,7 +270,7 @@ function setupBomCostingWorkbook(options) {
   }
 }
 
-function configureBomSourceProperties(pdfFileId, workbookId, sessionToken) {
+function configureBomSourceProperties_(pdfFileId, workbookId, sessionToken) {
   var authResult = enforceBomFinanceAccess_(sessionToken);
   if (!authResult.ok) return authResult;
 
@@ -395,14 +395,14 @@ function createBomBackupSnapshot_(ss, bomSheet, runTag) {
  * column mapping, Validation Lists populated from verified BOM rows, and no
  * metadata leaks), and exports a fresh .xlsx only after all checks pass.
  */
-function runFullBomImportAndExport(pdfFileId, options) {
+function runFullBomImportAndExport_(pdfFileId, options) {
   options = options || {};
-  var importRes = importScannedBomPdfToWorkbook(pdfFileId, options);
+  var importRes = importScannedBomPdfToWorkbook_(pdfFileId, options);
   if (!importRes || !importRes.ok) {
     return importRes;
   }
 
-  var completionRes = verifyBomWorkbookCompletion({
+  var completionRes = verifyBomWorkbookCompletion_({
     spreadsheetId: importRes.data.spreadsheetId,
     expectedPages: Number(options.expectedPages) || BOM_COSTING_CONFIG.EXPECTED_PDF_PAGES,
     sessionToken: options.sessionToken,
@@ -421,7 +421,7 @@ function runFullBomImportAndExport(pdfFileId, options) {
     );
   }
 
-  var exportRes = exportBomCostingWorkbookToExcel({
+  var exportRes = exportBomCostingWorkbookToExcel_({
     spreadsheetId: importRes.data.spreadsheetId,
     targetFolderId: options.targetFolderId,
     exportFileName: options.exportFileName,
@@ -490,7 +490,7 @@ function runFullBomImportAndExport(pdfFileId, options) {
  * (via verified BOM rows only), Finance Summary, formatting, protections,
  * completion checks, and Import Log. Logs every stage and rethrows failures.
  */
-function importScannedBomPdfToWorkbook(pdfFileId, options) {
+function importScannedBomPdfToWorkbook_(pdfFileId, options) {
   options = options || {};
   var overallStartMs = new Date().getTime();
   var authResult = enforceBomFinanceAccess_(options.sessionToken);
@@ -574,9 +574,9 @@ function importScannedBomPdfToWorkbook(pdfFileId, options) {
     logBomProgress_('BOM Import', currentPhase, 'START', p5Start, '', ss.getId());
     var postMergeAnalysis = extractBomSheetAnalysis_(sheets.bomItems);
     var seedSummary = seedAndMergeValidationLists_(sheets.validationLists, parsed.records, sheets.bomItems, postMergeAnalysis);
-    recalculateBomFinanceSummary(ss);
-    setupBomDropdownValidations(ss, sheets.validationLists, sheets.bomItems, postMergeAnalysis, seedSummary.lists);
-    formatBomCostingWorkbook(ss);
+    recalculateBomFinanceSummary_(ss);
+    setupBomDropdownValidations_(ss, sheets.validationLists, sheets.bomItems, postMergeAnalysis, seedSummary.lists);
+    formatBomCostingWorkbook_(ss);
     SpreadsheetApp.flush();
     logBomProgress_('BOM Import', currentPhase, 'END', p5Start,
       'materials=' + (seedSummary.lists.Materials || []).length +
@@ -587,7 +587,7 @@ function importScannedBomPdfToWorkbook(pdfFileId, options) {
     currentPhase = 'Phase 6: VerifyAndLogImport';
     var p6Start = new Date().getTime();
     logBomProgress_('BOM Import', currentPhase, 'START', p6Start, '', ss.getId());
-    var dropdownVerification = verifyBomValidationListsAndDropdowns(ss, seedSummary.financeConfirmed, postMergeAnalysis);
+    var dropdownVerification = verifyBomValidationListsAndDropdowns_(ss, seedSummary.financeConfirmed, postMergeAnalysis);
     var completionCheck = evaluateBomWorkbookCompletion_(ss, expectedPages, postMergeAnalysis, dropdownVerification);
 
     var logStatus = (mergeResult.rowsRequiringReview > 0 || parsed.warnings.length > 0)
@@ -599,7 +599,7 @@ function importScannedBomPdfToWorkbook(pdfFileId, options) {
 
     var combinedErrors = parsed.warnings.concat(completionCheck.errors || []);
 
-    recordBomImportLog(ss, {
+    recordBomImportLog_(ss, {
       runId: runId,
       pdfFileId: pdfMeta.id,
       pdfName: pdfMeta.name,
@@ -671,7 +671,7 @@ function importScannedBomPdfToWorkbook(pdfFileId, options) {
   } catch (err) {
     if (ss && sheets && sheets.importLog) {
       try {
-        recordBomImportLog(ss, {
+        recordBomImportLog_(ss, {
           runId: runId,
           pdfFileId: resolvedPdfId || '',
           pdfName: pdfMeta ? pdfMeta.name : '',
@@ -4406,7 +4406,7 @@ function seedAndMergeValidationLists_(validationSheet, importedRecords, bomSheet
   return summary;
 }
 
-function setupBomDropdownValidations(spreadsheet, validationSheet, bomSheet, precomputedBomAnalysis, precomputedListsMap) {
+function setupBomDropdownValidations_(spreadsheet, validationSheet, bomSheet, precomputedBomAnalysis, precomputedListsMap) {
   var ss = spreadsheet || resolveOrCreateBomSpreadsheet_({}, false);
   var vSheet = validationSheet || ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS);
   var bSheet = bomSheet || ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS);
@@ -4557,7 +4557,7 @@ function setupBomDropdownValidations(spreadsheet, validationSheet, bomSheet, pre
  * formulas, Import Log, or Nivetha's alert thresholds.
  * Logs start/end timestamps for every phase and final counts.
  */
-function repairBomValidationListsAndDropdowns(options) {
+function repairBomValidationListsAndDropdowns_(options) {
   options = options || {};
   var authResult = enforceBomFinanceAccess_(options.sessionToken);
   if (!authResult.ok) return authResult;
@@ -4612,13 +4612,13 @@ function repairBomValidationListsAndDropdowns(options) {
 
     var p4Start = new Date().getTime();
     logPhase('Phase 4: ApplyDropdownValidations', 'START', p4Start);
-    var dropdownStatus = setupBomDropdownValidations(ss, vSheet, bSheet, bomAnalysis, seedSummary.lists);
+    var dropdownStatus = setupBomDropdownValidations_(ss, vSheet, bSheet, bomAnalysis, seedSummary.lists);
     SpreadsheetApp.flush();
     logPhase('Phase 4: ApplyDropdownValidations', 'END', p4Start, 'targetEndRow=' + Math.max(bomAnalysis.activeEndRow + BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS, 1 + BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS));
 
     var p5Start = new Date().getTime();
     logPhase('Phase 5: VerifyListsAndDropdowns', 'START', p5Start);
-    var verification = verifyBomValidationListsAndDropdowns(ss, seedSummary.financeConfirmed, bomAnalysis);
+    var verification = verifyBomValidationListsAndDropdowns_(ss, seedSummary.financeConfirmed, bomAnalysis);
     logPhase('Phase 5: VerifyListsAndDropdowns', 'END', p5Start, 'ok=' + verification.ok + ', errors=' + verification.errors.length);
 
     Logger.log('[BOM Validation Repair] TOTAL elapsedMs=' + (new Date().getTime() - overallStartMs) + ' | verification=' + JSON.stringify(verification));
@@ -4651,8 +4651,8 @@ function repairBomValidationListsAndDropdowns(options) {
   }
 }
 
-function refreshBomDropdownValidations(options) {
-  return repairBomValidationListsAndDropdowns(options);
+function refreshBomDropdownValidations_(options) {
+  return repairBomValidationListsAndDropdowns_(options);
 }
 
 /**
@@ -4660,7 +4660,7 @@ function refreshBomDropdownValidations(options) {
  * read of Validation Lists and boundary-row validation checks (row 2, last active
  * BOM row, and last editable append row) instead of scanning all sheet rows cell-by-cell.
  */
-function verifyBomValidationListsAndDropdowns(spreadsheet, expectedFinanceConfirmedMap, precomputedBomAnalysis) {
+function verifyBomValidationListsAndDropdowns_(spreadsheet, expectedFinanceConfirmedMap, precomputedBomAnalysis) {
   var ss = spreadsheet || resolveOrCreateBomSpreadsheet_({}, false);
   var vSheet = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS);
   var bSheet = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS);
@@ -5052,7 +5052,7 @@ function verifyFinishedSizeColumnAndDropdown_(vSheet, bSheet, vData, valColIdx, 
  * notes). Otherwise performs a targeted Finished Size repair without altering
  * unrelated columns, Finance formulas, approvals, or Nivetha's alert logic.
  */
-function repairBomFinishedSizesFromPdf(pdfFileId, options) {
+function repairBomFinishedSizesFromPdf_(pdfFileId, options) {
   options = options || {};
   var authResult = enforceBomFinanceAccess_(options.sessionToken);
   if (!authResult.ok) {
@@ -5242,11 +5242,11 @@ function repairBomFinishedSizesFromPdf(pdfFileId, options) {
       postAnalysis = extractBomSheetAnalysis_(bSheet);
       activeEndRow = postAnalysis.activeEndRow;
       seedSummary = seedAndMergeValidationLists_(vSheet, parsed.records, bSheet, postAnalysis);
-      recalculateBomFinanceSummary(ss);
-      var dropdownMap = setupBomDropdownValidations(ss, vSheet, bSheet, postAnalysis, seedSummary.lists);
+      recalculateBomFinanceSummary_(ss);
+      var dropdownMap = setupBomDropdownValidations_(ss, vSheet, bSheet, postAnalysis, seedSummary.lists);
       dropdownStatus = dropdownMap['Finished Size (Editable)'] || dropdownMap['Finished Size (Future Entries)'] || dropdownMap;
-      formatBomCostingWorkbook(ss);
-      recordBomImportLog(ss, {
+      formatBomCostingWorkbook_(ss);
+      recordBomImportLog_(ss, {
         runId: runId,
         pdfFileId: pdfMeta.id,
         pdfName: pdfMeta.name,
@@ -5421,7 +5421,7 @@ function repairBomFinishedSizesFromPdf(pdfFileId, options) {
       {}
     );
     var allListVerify = needsFullRebuild
-      ? verifyBomValidationListsAndDropdowns(ss, seedSummary ? seedSummary.financeConfirmed : null, postAnalysis)
+      ? verifyBomValidationListsAndDropdowns_(ss, seedSummary ? seedSummary.financeConfirmed : null, postAnalysis)
       : null;
 
     var allErrors = [].concat(verifyRes.errors || []);
@@ -5536,7 +5536,7 @@ function writeFinishedSizeOptionsColumn_(vSheet, valColIdx, valuesList, notesByR
   }
 }
 
-function verifyBomFinishedSizeRepair(options) {
+function verifyBomFinishedSizeRepair_(options) {
   options = options || {};
   var authResult = enforceBomFinanceAccess_(options.sessionToken);
   if (!authResult.ok) {
@@ -5591,7 +5591,7 @@ function verifyBomFinishedSizeRepair(options) {
 
 // ─── 6. Finance Summary Calculations (Excludes Section Headings) ─────────────
 
-function recalculateBomFinanceSummary(spreadsheet) {
+function recalculateBomFinanceSummary_(spreadsheet) {
   var ss = spreadsheet || resolveOrCreateBomSpreadsheet_({}, false);
   var fSheet = ensureSheetWithHeaders_(ss, BOM_COSTING_CONFIG.SHEETS.FINANCE_SUMMARY, FINANCE_SUMMARY_HEADERS, false);
 
@@ -5609,8 +5609,8 @@ function recalculateBomFinanceSummary(spreadsheet) {
     }
   }
 
-  var defaultPeriod = typeof deriveFiscalBudgetPeriod === 'function'
-    ? deriveFiscalBudgetPeriod(new Date())
+  var defaultPeriod = typeof deriveFiscalBudgetPeriod_ === 'function'
+    ? deriveFiscalBudgetPeriod_(new Date())
     : 'FY2026-27';
 
   function getPreservedVal(key, fallback) {
@@ -5837,7 +5837,7 @@ function recalculateBomFinanceSummary(spreadsheet) {
 
 // ─── 7. Formatting, Conditional Formatting & Range Protection ───────────────
 
-function formatBomCostingWorkbook(spreadsheet) {
+function formatBomCostingWorkbook_(spreadsheet) {
   var ss = spreadsheet || resolveOrCreateBomSpreadsheet_({}, false);
   var bomSheet = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS);
   var sumSheet = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.FINANCE_SUMMARY);
@@ -6115,7 +6115,7 @@ function applySheetProtectionWithEditableRanges_(sheet, description, unprotected
 
 // ─── 8. Import Logging ──────────────────────────────────────────────────────
 
-function recordBomImportLog(spreadsheet, entry) {
+function recordBomImportLog_(spreadsheet, entry) {
   var ss = spreadsheet || resolveOrCreateBomSpreadsheet_({}, false);
   var logSheet = ensureSheetWithHeaders_(ss, BOM_COSTING_CONFIG.SHEETS.IMPORT_LOG, IMPORT_LOG_HEADERS, true);
 
@@ -6141,7 +6141,7 @@ function recordBomImportLog(spreadsheet, entry) {
 
 // ─── 9. Excel (.xlsx) Export via Drive Export API ───────────────────────────
 
-function exportBomCostingWorkbookToExcel(options) {
+function exportBomCostingWorkbookToExcel_(options) {
   options = options || {};
   var authResult = enforceBomFinanceAccess_(options.sessionToken);
   if (!authResult.ok) return authResult;
@@ -6199,7 +6199,7 @@ function exportBomCostingWorkbookToExcel(options) {
 
 // ─── 9B. Completion Check & Representative Row Audit ────────────────────────
 
-function verifyBomWorkbookCompletion(options) {
+function verifyBomWorkbookCompletion_(options) {
   options = options || {};
   var authResult = enforceBomFinanceAccess_(options.sessionToken);
   if (!authResult.ok) return authResult;
@@ -6213,7 +6213,7 @@ function verifyBomWorkbookCompletion(options) {
     }
 
     var analysis = extractBomSheetAnalysis_(bomSheet);
-    var dropdownCheck = verifyBomValidationListsAndDropdowns(ss, null, analysis);
+    var dropdownCheck = verifyBomValidationListsAndDropdowns_(ss, null, analysis);
     var result = evaluateBomWorkbookCompletion_(ss, expectedPages, analysis, dropdownCheck);
     logRepresentativeSamplesByPage_(result.representativeSamplesByPage);
 
@@ -6244,7 +6244,7 @@ function evaluateBomWorkbookCompletion_(ss, expectedPages, precomputedAnalysis, 
   }
 
   var analysis = precomputedAnalysis || extractBomSheetAnalysis_(bSheet);
-  var dropdownVerification = precomputedDropdownVerification || verifyBomValidationListsAndDropdowns(ss, null, analysis);
+  var dropdownVerification = precomputedDropdownVerification || verifyBomValidationListsAndDropdowns_(ss, null, analysis);
 
   if (!dropdownVerification.ok) {
     errors = errors.concat(dropdownVerification.errors || ['Validation Lists verification failed.']);
@@ -6393,7 +6393,7 @@ function logRepresentativeSamplesByPage_(samplesByPage) {
 
 // ─── 10. Alert Handoff Adapter for Nivetha's FinanceAlerts Module ───────────
 
-function getBomFinanceAlertHandoffPayload(options) {
+function getBomFinanceAlertHandoffPayload_(options) {
   options = options || {};
   var authResult = enforceBomFinanceAccess_(options.sessionToken);
   if (!authResult.ok) return authResult;
@@ -6459,8 +6459,8 @@ function getBomFinanceAlertHandoffPayload(options) {
     var approvedTotals = aggregateApprovedBomFinanceTotals_(bomSheet);
     var utilizedAmount = approvedTotals.actualSpend;
 
-    var metrics = (typeof calculateUtilizationMetrics === 'function')
-      ? calculateUtilizationMetrics(approvedBudget, utilizedAmount)
+    var metrics = (typeof calculateUtilizationMetrics_ === 'function')
+      ? calculateUtilizationMetrics_(approvedBudget, utilizedAmount)
       : {
           approvedAmount: approvedBudget,
           utilizedAmount: utilizedAmount,
@@ -6583,11 +6583,11 @@ function aggregateApprovedBomFinanceTotals_(bomSheet) {
 // ─── 11. Authorization & Error Helpers ──────────────────────────────────────
 
 function enforceBomFinanceAccess_(sessionToken) {
-  if (typeof resolveCurrentUser !== 'function' || typeof enforceDivisionAccess !== 'function') {
+  if (typeof resolveCurrentUser_ !== 'function' || typeof enforceDivisionAccess_ !== 'function') {
     return bomError_('AUTH_MODULE_MISSING', 'Server-side authorization module (Auth.gs / Authorization.gs) is required.');
   }
-  var user = resolveCurrentUser(sessionToken);
-  var authErr = enforceDivisionAccess(user, 'FINANCE');
+  var user = resolveCurrentUser_(sessionToken);
+  var authErr = enforceDivisionAccess_(user, 'FINANCE');
   if (authErr) {
     return authErr;
   }
@@ -6711,8 +6711,8 @@ function sanitizeBomRowForCapabilities_(row, caps) {
 }
 
 function bomError_(code, message) {
-  if (typeof errorResponse === 'function') {
-    return errorResponse(code, message);
+  if (typeof errorResponse_ === 'function') {
+    return errorResponse_(code, message);
   }
   return {
     ok: false,
@@ -6829,10 +6829,10 @@ function buildBomProjectComparisonReadOnly_(jobNumber, bomSummary, mappingStore)
   var availableProjects = [];
   var linkedProject = null;
 
-  if (typeof loadAllRawProjects === 'function' && typeof loadAllRawProjectEntries === 'function' &&
-      typeof computeInternalProjectRecord === 'function') {
-    var rawProjects = loadAllRawProjects() || [];
-    var allEntries = loadAllRawProjectEntries() || [];
+  if (typeof loadAllRawProjects_ === 'function' && typeof loadAllRawProjectEntries_ === 'function' &&
+      typeof computeInternalProjectRecord_ === 'function') {
+    var rawProjects = loadAllRawProjects_() || [];
+    var allEntries = loadAllRawProjectEntries_() || [];
     for (var i = 0; i < rawProjects.length; i++) {
       var rp = rawProjects[i];
       if (!rp || !rp.projectId) continue;
@@ -6843,7 +6843,7 @@ function buildBomProjectComparisonReadOnly_(jobNumber, bomSummary, mappingStore)
         status: String(rp.status || 'Active')
       });
       if (mapEntry && String(rp.projectId) === String(mapEntry.projectId)) {
-        linkedProject = computeInternalProjectRecord(rp, allEntries);
+        linkedProject = computeInternalProjectRecord_(rp, allEntries);
       }
     }
   }
@@ -7135,20 +7135,20 @@ function buildBomProcurementLinksIndexSafe_(jobNumber, mappingStore) {
   };
 }
 
-function getBomCostingWorkspaceData(options) {
+function getBomCostingWorkspaceData_(options) {
   options = options || {};
-  if (typeof resolveCurrentUser !== 'function' || typeof enforceBomWorkspaceAccess !== 'function' || typeof getBomWorkflowCapabilities !== 'function') {
+  if (typeof resolveCurrentUser_ !== 'function' || typeof enforceBomWorkspaceAccess_ !== 'function' || typeof getBomWorkflowCapabilities_ !== 'function') {
     return bomError_('AUTH_MODULE_MISSING', 'Server-side authorization module (Auth.gs / Authorization.gs) is required.');
   }
-  var user = (options && options.userProfile && options.userProfile.authenticated)
+  var user = (options && options._trustedServerCall === true && options.userProfile && options.userProfile.authenticated)
     ? options.userProfile
-    : resolveCurrentUser(options.sessionToken);
-  var wsErr = enforceBomWorkspaceAccess(user);
+    : resolveCurrentUser_(options.sessionToken);
+  var wsErr = enforceBomWorkspaceAccess_(user);
   if (wsErr) return wsErr;
   var authResult = { ok: true, user: user };
-  var caps = getBomWorkflowCapabilities(user);
+  var caps = getBomWorkflowCapabilities_(user);
   var bomSyncTok = (typeof getCompositeSyncToken_ === 'function')
-    ? (getCompositeSyncToken_(['BOM', 'PO', 'PB', 'PROJ']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId === 'function' ? getWorkbookId() : '') : '0'))
+    ? (getCompositeSyncToken_(['BOM', 'PO', 'PB', 'PROJ']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId_ === 'function' ? getWorkbookId_() : '') : '0'))
     : '';
   if (!options.forceRefresh && options.syncToken && bomSyncTok && String(options.syncToken) === String(bomSyncTok)) {
     return {
@@ -7178,7 +7178,7 @@ function getBomCostingWorkspaceData(options) {
     var sheetIdx = readLegacyOrSavedBomSheetIndexSafe_(bomSheet);
     var designFallbackCount = 0;
     try {
-      var mouldWb = (typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null;
+      var mouldWb = (typeof openMouldWorkbook_ === 'function') ? openMouldWorkbook_() : null;
       var fbSh = mouldWb ? mouldWb.getSheetByName('Design_BOM_Items') : null;
       if (fbSh && fbSh.getLastRow() > 1) {
         designFallbackCount = fbSh.getLastRow() - 1;
@@ -7589,7 +7589,7 @@ function getBomCostingWorkspaceData(options) {
     };
   } catch (err) {
     Logger.log('BomCostingWorkbook: getBomCostingWorkspaceData error: ' + err.message);
-    return bomError_('BOM_LOAD_FAILED', 'Unable to load BOM Costing workbook: ' + err.message);
+    return bomError_('BOM_LOAD_FAILED', 'Unable to load BOM Costing workbook. Check server logs.');
   } finally {
     if (typeof recordSecurityEvent_ === 'function' && authResult && authResult.user) {
       recordSecurityEvent_({
@@ -7636,11 +7636,11 @@ function ensureBomHeaderColumnsSafe_(bomSheet, colNames) {
  * Creates or updates ONLY technical BOM fields and strictly rejects confidential
  * Target Price, Actual Price, Finance Rate, and Finance Approval inputs.
  */
-function saveBomTechnicalItemForUser(userProfile, payload, options) {
+function saveBomTechnicalItemForUser_(userProfile, payload, options) {
   options = options || {};
-  var authErr = (typeof enforceAuth === 'function') ? enforceAuth(userProfile) : null;
+  var authErr = (typeof enforceAuth_ === 'function') ? enforceAuth_(userProfile) : null;
   if (authErr) return authErr;
-  var caps = (typeof getBomWorkflowCapabilities === 'function') ? getBomWorkflowCapabilities(userProfile) : null;
+  var caps = (typeof getBomWorkflowCapabilities_ === 'function') ? getBomWorkflowCapabilities_(userProfile) : null;
   if (!caps || !caps.canEditTechnicalBom) {
     if (typeof emitRbacDeniedEvent_ === 'function') {
       emitRbacDeniedEvent_('BOM_TECHNICAL_WRITE_DENIED', userProfile, 'BOM_TECHNICAL', '', 'Unauthorized user attempted technical BOM edit.', 'WARN');
@@ -7899,7 +7899,7 @@ function saveBomTechnicalItemForUser(userProfile, payload, options) {
     };
   } catch (err) {
     Logger.log('BomCostingWorkbook: saveBomTechnicalItemForUser error: ' + err.message);
-    return bomError_('BOM_TECH_SAVE_FAILED', 'Failed to save technical BOM item: ' + err.message);
+    return bomError_('BOM_TECH_SAVE_FAILED', 'Failed to save technical BOM item. Check server logs.');
   } finally {
     try { lock.releaseLock(); } catch (eRelT) {}
   }
@@ -7909,11 +7909,11 @@ function saveBomTechnicalItemForUser(userProfile, payload, options) {
  * Allows authorized Purchase Desk or Finance users to record Actual Price on a BOM item.
  * Strictly blocks Design users and blocks modifying Target Price or Finance Rate.
  */
-function saveBomActualPriceForUser(userProfile, payload, options) {
+function saveBomActualPriceForUser_(userProfile, payload, options) {
   options = options || {};
-  var authErr = (typeof enforceAuth === 'function') ? enforceAuth(userProfile) : null;
+  var authErr = (typeof enforceAuth_ === 'function') ? enforceAuth_(userProfile) : null;
   if (authErr) return authErr;
-  var caps = (typeof getBomWorkflowCapabilities === 'function') ? getBomWorkflowCapabilities(userProfile) : null;
+  var caps = (typeof getBomWorkflowCapabilities_ === 'function') ? getBomWorkflowCapabilities_(userProfile) : null;
   if (!caps || !caps.canEditActualPrice) {
     if (typeof emitRbacDeniedEvent_ === 'function') {
       emitRbacDeniedEvent_('BOM_ACTUAL_PRICE_DENIED', userProfile, 'BOM_ACTUAL_PRICE', '', 'Unauthorized user attempted Actual Price write.', 'WARN');
@@ -7982,15 +7982,15 @@ function saveBomActualPriceForUser(userProfile, payload, options) {
  * - Actual Price: Purchase / Finance only.
  * - Finance Rate & Finance Approval: Finance / authorized rate editor only.
  */
-function saveBomItemCostingFields(payload, options) {
+function saveBomItemCostingFields_(payload, options) {
   options = options || {};
-  if (typeof resolveCurrentUser !== 'function' || typeof getBomWorkflowCapabilities !== 'function') {
+  if (typeof resolveCurrentUser_ !== 'function' || typeof getBomWorkflowCapabilities_ !== 'function') {
     return bomError_('AUTH_MODULE_MISSING', 'Server-side authorization module (Auth.gs / Authorization.gs) is required.');
   }
-  var user = resolveCurrentUser(options.sessionToken || (payload && payload.sessionToken));
-  var authErr = (typeof enforceAuth === 'function') ? enforceAuth(user) : null;
+  var user = resolveCurrentUser_(options.sessionToken || (payload && payload.sessionToken));
+  var authErr = (typeof enforceAuth_ === 'function') ? enforceAuth_(user) : null;
   if (authErr) return authErr;
-  var caps = getBomWorkflowCapabilities(user);
+  var caps = getBomWorkflowCapabilities_(user);
   if (caps.isDesign || (!caps.canEditTargetPrice && !caps.canEditFinanceRate && !caps.canEditActualPrice)) {
     if (typeof emitRbacDeniedEvent_ === 'function') {
       emitRbacDeniedEvent_('BOM_COSTING_WRITE_DENIED', user, 'BOM_COSTING', '', 'Unauthorized role attempted BOM costing/rate update.', 'HIGH');
@@ -8266,7 +8266,7 @@ function saveBomItemCostingFields(payload, options) {
     };
   } catch (err) {
     Logger.log('BomCostingWorkbook: saveBomItemCostingFields error: ' + err.message);
-    return bomError_('BOM_SAVE_FAILED', 'Failed to save BOM item costing: ' + err.message);
+    return bomError_('BOM_SAVE_FAILED', 'Failed to save BOM item costing. Check server logs.');
   } finally {
     try {
       lock.releaseLock();
@@ -8279,7 +8279,7 @@ function saveBomItemCostingFields(payload, options) {
  * Validation Lists column (and Finance-Confirmed provenance when applicable).
  * Refuses duplicates, formulas, and unverified OCR promotions.
  */
-function addApprovedBomValidationOption(categoryKey, optionValue, options) {
+function addApprovedBomValidationOption_(categoryKey, optionValue, options) {
   options = options || {};
   var authResult = enforceBomFinanceAccess_(options.sessionToken);
   if (!authResult.ok) return authResult;
@@ -8347,14 +8347,14 @@ function addApprovedBomValidationOption(categoryKey, optionValue, options) {
         vSheet.getRange(finTargetRow, cfg.financeCol).setNumberFormat('@').setValue(asLiteralSheetText_(cleanVal));
       }
       var seedRes = seedAndMergeValidationLists_(vSheet, [], bomSheet);
-      setupBomDropdownValidations(ss, vSheet, bomSheet, null, seedRes.lists);
+      setupBomDropdownValidations_(ss, vSheet, bomSheet, null, seedRes.lists);
     } else {
       var nextRow = 2 + currentList.length;
       if (vSheet.getMaxRows() < nextRow) {
         vSheet.insertRowsAfter(vSheet.getMaxRows(), nextRow - vSheet.getMaxRows());
       }
       vSheet.getRange(nextRow, cfg.activeCol).setNumberFormat('@').setValue(asLiteralSheetText_(cleanVal));
-      setupBomDropdownValidations(ss, vSheet, bomSheet);
+      setupBomDropdownValidations_(ss, vSheet, bomSheet);
     }
 
     SpreadsheetApp.flush();
@@ -8372,7 +8372,7 @@ function addApprovedBomValidationOption(categoryKey, optionValue, options) {
     };
   } catch (err) {
     Logger.log('BomCostingWorkbook: addApprovedBomValidationOption error: ' + err.message);
-    return bomError_('VALIDATION_ADD_FAILED', 'Could not add approved option: ' + err.message);
+    return bomError_('VALIDATION_ADD_FAILED', 'Could not add approved option. Check server logs.');
   } finally {
     try {
       lock.releaseLock();
@@ -8384,7 +8384,7 @@ function addApprovedBomValidationOption(categoryKey, optionValue, options) {
  * Persists an explicit Finance-approved mapping between a BOM Job Number and a
  * real ProjectCosting Project ID (never guessed automatically).
  */
-function saveExplicitBomJobProjectMapping(jobNumber, projectId, note, options) {
+function saveExplicitBomJobProjectMapping_(jobNumber, projectId, note, options) {
   options = options || {};
   var authResult = enforceBomFinanceAccess_(options.sessionToken);
   if (!authResult.ok) return authResult;
@@ -8429,8 +8429,8 @@ function saveExplicitBomJobProjectMapping(jobNumber, projectId, note, options) {
       };
     }
 
-    if (typeof loadAllRawProjects === 'function') {
-      var projects = loadAllRawProjects() || [];
+    if (typeof loadAllRawProjects_ === 'function') {
+      var projects = loadAllRawProjects_() || [];
       var exists = projects.some(function(p) { return p && String(p.projectId) === cleanProjectId; });
       if (!exists) {
         return bomError_('PROJECT_NOT_FOUND', 'Project ID "' + cleanProjectId + '" was not found in Projects_Master or Customer_POs.');
@@ -8761,10 +8761,10 @@ function seed3283BomIntoSheet_(ss, bomSheet, vSheet, fSheet, logSheet, options) 
  * Requires confirmBackupAndReplace === true; preserves existing Finance costing fields
  * and leaves all unrelated Purchase Orders, Purchase Bills, PRs, and division sheets untouched.
  */
-function migrateBomWorkbookTo3283ReferenceForUser(userProfile, options) {
+function migrateBomWorkbookTo3283ReferenceForUser_(userProfile, options) {
   options = options || {};
-  var authErr = (typeof enforceDivisionAccess === 'function')
-    ? enforceDivisionAccess(userProfile, 'FINANCE')
+  var authErr = (typeof enforceDivisionAccess_ === 'function')
+    ? enforceDivisionAccess_(userProfile, 'FINANCE')
     : null;
   if (authErr) return authErr;
 
@@ -8797,7 +8797,7 @@ function migrateBomWorkbookTo3283ReferenceForUser(userProfile, options) {
     var backupBomSheetName = copySheetToTimestampedBackup_(ss, bomSheet, 'BOM_Items_Backup');
     var backupDesignSheetName = null;
     try {
-      var mouldWb = (typeof openMouldWorkbook === 'function') ? openMouldWorkbook() : null;
+      var mouldWb = (typeof openMouldWorkbook_ === 'function') ? openMouldWorkbook_() : null;
       var fbSheet = mouldWb ? mouldWb.getSheetByName('Design_BOM_Items') : null;
       if (fbSheet && fbSheet.getLastRow() > 1) {
         backupDesignSheetName = copySheetToTimestampedBackup_(mouldWb, fbSheet, 'Design_BOM_Items_Backup');
@@ -8838,7 +8838,7 @@ function migrateBomWorkbookTo3283ReferenceForUser(userProfile, options) {
     };
   } catch (err) {
     Logger.log('BomCostingWorkbook: migrateBomWorkbookTo3283ReferenceForUser error: ' + err.message);
-    return bomError_('MIGRATION_FAILED', 'Failed to migrate BOM workbook: ' + err.message);
+    return bomError_('MIGRATION_FAILED', 'Failed to migrate BOM workbook. Check server logs.');
   } finally {
     try { lock.releaseLock(); } catch (eRelM) {}
   }
@@ -9176,10 +9176,10 @@ function isConfidentialPriceHeaderName_(hdr) {
   return /\b(target[\s_]?price|target[\s_]?cost|actual[\s_]?price|actual[\s_]?rate|actual[\s_]?spend|finance[\s_]?(unit[\s_]?)?rate|unit[\s_]?(rate|price)|extended[\s_]?cost|committed[\s_]?amount|pricing[\s_]?uom|conversion[\s_]?factor|supplier[\s_]?ref|costing[\s_]?status|finance[\s_]?notes|price|rate|cost)\b/i.test(s);
 }
 
-function previewBomImportForUser(userProfile, payload) {
-  var authErr = (typeof enforceAuth === 'function') ? enforceAuth(userProfile) : null;
+function previewBomImportForUser_(userProfile, payload) {
+  var authErr = (typeof enforceAuth_ === 'function') ? enforceAuth_(userProfile) : null;
   if (authErr) return authErr;
-  var caps = (typeof getBomWorkflowCapabilities === 'function') ? getBomWorkflowCapabilities(userProfile) : null;
+  var caps = (typeof getBomWorkflowCapabilities_ === 'function') ? getBomWorkflowCapabilities_(userProfile) : null;
   if (!caps || !caps.canImportTechnicalBom) {
     if (typeof emitRbacDeniedEvent_ === 'function') {
       emitRbacDeniedEvent_('BOM_IMPORT_DENIED', userProfile, 'BOM_IMPORT', '', 'Unauthorized role attempted BOM upload preview.', 'WARN');
@@ -9206,6 +9206,25 @@ function previewBomImportForUser(userProfile, payload) {
   var fileName = outerTrim_(payload.fileName);
   var mimeType = outerTrim_(payload.mimeType).toLowerCase();
   var fileKind = outerTrim_(payload.fileKind).toUpperCase();
+  if (!fileKind && !payload.base64Data && payload.csvText) {
+    fileKind = 'CSV';
+  }
+  if (!Array.isArray(payload.matrix) && !(fileKind === 'CSV' && payload.csvText !== undefined && payload.csvText !== null && String(payload.csvText) !== '')) {
+    if (typeof validateUploadedFileContent_ === 'function' && payload.base64Data) {
+      var bomVal = validateUploadedFileContent_({
+        fileName: fileName,
+        mimeType: mimeType,
+        fileKind: fileKind,
+        base64Data: payload.base64Data,
+        allowedKinds: ['CSV', 'XLSX'],
+        requireExtension: Boolean(fileName)
+      });
+      if (!bomVal.ok) {
+        return bomError_(bomVal.error.error.code, bomVal.error.error.message);
+      }
+      fileKind = bomVal.fileKind;
+    }
+  }
   if (!fileKind) {
     if (/\.csv$/i.test(fileName) || mimeType === 'text/csv' || (payload.csvText && !payload.base64Data)) fileKind = 'CSV';
     else if (/\.xlsx$/i.test(fileName) || mimeType.indexOf('spreadsheetml') !== -1) fileKind = 'XLSX';
@@ -9251,7 +9270,8 @@ function previewBomImportForUser(userProfile, payload) {
         return bomError_('EMPTY_IMPORT', 'No BOM file content was uploaded.');
       }
     } catch (eParse) {
-      return bomError_('MALFORMED_IMPORT_FILE', (eParse && eParse.message) ? eParse.message : 'Unable to parse uploaded CSV or Excel workbook.');
+      Logger.log('BomCostingWorkbook: previewBomImportForUser parse error: ' + (eParse && eParse.message ? eParse.message : eParse));
+      return bomError_('MALFORMED_IMPORT_FILE', 'Unable to parse uploaded CSV or Excel workbook.');
     }
   }
 
@@ -9470,10 +9490,10 @@ function previewBomImportForUser(userProfile, payload) {
   };
 }
 
-function confirmBomImportForUser(userProfile, payload) {
-  var authErr = (typeof enforceAuth === 'function') ? enforceAuth(userProfile) : null;
+function confirmBomImportForUser_(userProfile, payload) {
+  var authErr = (typeof enforceAuth_ === 'function') ? enforceAuth_(userProfile) : null;
   if (authErr) return authErr;
-  var caps = (typeof getBomWorkflowCapabilities === 'function') ? getBomWorkflowCapabilities(userProfile) : null;
+  var caps = (typeof getBomWorkflowCapabilities_ === 'function') ? getBomWorkflowCapabilities_(userProfile) : null;
   if (!caps || !caps.canImportTechnicalBom) {
     if (typeof emitRbacDeniedEvent_ === 'function') {
       emitRbacDeniedEvent_('BOM_IMPORT_DENIED', userProfile, 'BOM_IMPORT', '', 'Unauthorized role attempted BOM import confirmation.', 'WARN');
@@ -9725,10 +9745,13 @@ function confirmBomImportForUser(userProfile, payload) {
         importLog.getRange(1, 1, 1, IMPORT_LOG_HEADERS.length).setValues([IMPORT_LOG_HEADERS]);
       }
       var runId = 'BOM-UP-' + nowIso.slice(0, 10).replace(/-/g, '') + '-' + Math.floor(1000 + Math.random() * 9000);
+      var safeLogFileName = (typeof asLiteralSheetText_ === 'function')
+        ? asLiteralSheetText_(outerTrim_(payload.fileName) || 'uploaded_bom')
+        : (typeof sanitizeSpreadsheetCell_ === 'function' ? sanitizeSpreadsheetCell_(outerTrim_(payload.fileName) || 'uploaded_bom') : (outerTrim_(payload.fileName) || 'uploaded_bom'));
       importLog.appendRow([
         runId,
-        outerTrim_(payload.fileName) || 'uploaded_bom',
-        outerTrim_(payload.fileName) || 'uploaded_bom',
+        safeLogFileName,
+        safeLogFileName,
         nowIso,
         (userProfile && userProfile.email) || 'system',
         'UPLOAD_IMPORTED',
@@ -9777,7 +9800,7 @@ function confirmBomImportForUser(userProfile, payload) {
     };
   } catch (err) {
     Logger.log('BomCostingWorkbook: confirmBomImportForUser error: ' + err.message);
-    return bomError_('BOM_IMPORT_FAILED', 'Failed to apply BOM import: ' + err.message);
+    return bomError_('BOM_IMPORT_FAILED', 'Failed to apply BOM import. Check server logs.');
   } finally {
     try { lock.releaseLock(); } catch (eRelImp) {}
   }
@@ -9801,11 +9824,11 @@ function escapeBomCsvCell_(val) {
  * - Design users export ONLY technical BOM columns and are blocked if requesting pricing.
  * - Finance / authorized costing / rate users can export full costing & price columns.
  */
-function buildBomCsvForUser(userProfile, options) {
+function buildBomCsvForUser_(userProfile, options) {
   options = options || {};
-  var authErr = (typeof enforceAuth === 'function') ? enforceAuth(userProfile) : null;
+  var authErr = (typeof enforceAuth_ === 'function') ? enforceAuth_(userProfile) : null;
   if (authErr) return authErr;
-  var caps = (typeof getBomWorkflowCapabilities === 'function') ? getBomWorkflowCapabilities(userProfile) : null;
+  var caps = (typeof getBomWorkflowCapabilities_ === 'function') ? getBomWorkflowCapabilities_(userProfile) : null;
   if (!caps || !caps.canExportTechnicalBom) {
     return bomError_('FORBIDDEN', 'Only Design (R&D) or authorized Finance users can export BOM CSV.');
   }
@@ -9820,9 +9843,10 @@ function buildBomCsvForUser(userProfile, options) {
     return bomError_('FORBIDDEN', 'Design users cannot export confidential Target Price, Actual Price, or Finance Rate data.');
   }
 
-  var wsRes = getBomCostingWorkspaceData({
+  var wsRes = getBomCostingWorkspaceData_({
     sessionToken: options.sessionToken,
-    userProfile: userProfile
+    userProfile: userProfile,
+    _trustedServerCall: true
   });
   if (!wsRes || !wsRes.ok || !wsRes.data) return wsRes;
 
