@@ -947,28 +947,48 @@ function ensureLocalPreviewAuth() {
     props.setProperty('ADMIN_EMAILS', previewEmail);
   }
   const roleMap = JSON.parse(props.getProperty('USER_ROLE_MAP') || '{}');
-  if (!roleMap[previewEmail]) {
-    roleMap[previewEmail] = 'CEO';
-    props.setProperty('USER_ROLE_MAP', JSON.stringify(roleMap));
-  }
+  const divMap = JSON.parse(props.getProperty('USER_DIVISION_MAP') || '{}');
   const statusMap = JSON.parse(props.getProperty('USER_STATUS_MAP') || '{}');
-  if (statusMap[previewEmail] !== 'ACTIVE') {
-    statusMap[previewEmail] = 'ACTIVE';
-    props.setProperty('USER_STATUS_MAP', JSON.stringify(statusMap));
-  }
   const pwdMap = JSON.parse(props.getProperty('USER_PASSWORD_MAP') || '{}');
+
+  if (!roleMap[previewEmail]) roleMap[previewEmail] = 'CEO';
+  if (statusMap[previewEmail] !== 'ACTIVE') statusMap[previewEmail] = 'ACTIVE';
+
+  const seededEmployees = [
+    { email: 'employee1@karthigeya.com', envVar: 'KTPL_EMPLOYEE1_PASSWORD', prefix: 'Emp1!' },
+    { email: 'employee2@karthigeya.com', envVar: 'KTPL_EMPLOYEE2_PASSWORD', prefix: 'Emp2!' }
+  ];
+
+  const createdCreds = [];
   const envPass = String(process.env.KTPL_LOCAL_PREVIEW_PASSWORD || '').trim();
-  let localPreviewCredsNotice = null;
   if (envPass || !pwdMap[previewEmail]) {
     const localPass = envPass || ('Ktpl!' + crypto.randomBytes(6).toString('hex'));
     if (typeof gas.hashPassword_ === 'function') {
       pwdMap[previewEmail] = gas.hashPassword_(localPass);
-      props.setProperty('USER_PASSWORD_MAP', JSON.stringify(pwdMap));
-      localPreviewCredsNotice = { email: previewEmail, password: localPass };
+      createdCreds.push({ label: 'Admin', email: previewEmail, password: localPass });
     }
   }
+
+  for (const emp of seededEmployees) {
+    if (!roleMap[emp.email]) roleMap[emp.email] = 'EMPLOYEE';
+    if (!divMap[emp.email]) divMap[emp.email] = 'SALES';
+    if (!statusMap[emp.email]) statusMap[emp.email] = 'ACTIVE';
+    const empEnvPass = String(process.env[emp.envVar] || '').trim();
+    if (empEnvPass || !pwdMap[emp.email]) {
+      const empPass = empEnvPass || (emp.prefix + crypto.randomBytes(5).toString('hex'));
+      if (typeof gas.hashPassword_ === 'function') {
+        pwdMap[emp.email] = gas.hashPassword_(empPass);
+        createdCreds.push({ label: 'Employee', email: emp.email, password: empPass });
+      }
+    }
+  }
+
+  props.setProperty('USER_ROLE_MAP', JSON.stringify(roleMap));
+  props.setProperty('USER_DIVISION_MAP', JSON.stringify(divMap));
+  props.setProperty('USER_STATUS_MAP', JSON.stringify(statusMap));
+  props.setProperty('USER_PASSWORD_MAP', JSON.stringify(pwdMap));
   persistDbNow();
-  return localPreviewCredsNotice;
+  return createdCreds;
 }
 
 seedLocalWorkbookIfMissing();
@@ -1019,6 +1039,8 @@ function buildRenderedIndexHtml() {
   page = replaceTemplate(page, '<?!= getKtplLogoDataUri(); ?>', gas.getKtplLogoDataUri());
   page = replaceTemplate(page, '<?!= getKtplBuildingDataUri(); ?>', gas.getKtplBuildingDataUri());
   page = replaceTemplate(page, '<?!= getKtplWatermarkDataUri(); ?>', gas.getKtplWatermarkDataUri());
+  page = replaceTemplate(page, '<?!= getKtplTeamDataUri(); ?>', gas.getKtplTeamDataUri());
+  page = replaceTemplate(page, '<?!= getKtplQualityTeamDataUri(); ?>', gas.getKtplQualityTeamDataUri());
   for (let index = 1; index <= 6; index += 1) {
     const step = 'step' + index;
     page = replaceTemplate(page, "<?!= getFinanceProcessImageDataUri('" + step + "'); ?>", gas.getFinanceProcessImageDataUri(step));
@@ -1155,8 +1177,10 @@ function startServer(port = PORT, host = HOST) {
     const sheetCount = wb ? wb.sheetOrder.length : 0;
     console.log('Local full-stack server: http://' + host + ':' + port);
     console.log('Loaded ' + GS_LOAD_ORDER.length + ' Apps Script (.gs) modules | Workbook sheets: ' + sheetCount + ' | DB: ' + DB_PATH);
-    if (seededLocalPreviewCreds) {
-      console.log('Local preview account ready: ' + seededLocalPreviewCreds.email + ' | Temporary password: ' + seededLocalPreviewCreds.password);
+    if (Array.isArray(seededLocalPreviewCreds) && seededLocalPreviewCreds.length > 0) {
+      seededLocalPreviewCreds.forEach(function(cred) {
+        console.log('Local preview account ready [' + cred.label + ']: ' + cred.email + ' | Temporary password: ' + cred.password);
+      });
     }
   });
 }

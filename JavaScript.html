@@ -807,13 +807,18 @@ function applyInstantAdminAssignmentUpsert_(payload) {
       break;
     }
   }
+  var isEmpUpsert = Boolean(payload.roleKey === 'EMPLOYEE');
   var nextItem = shallowMergeRecord_(idx !== -1 ? list[idx] : {}, {
     email: cleanEmail,
-    divisionKey: payload.divisionKey || '',
-    divisionLabel: payload.divisionKey || 'All Authorized Divisions',
+    divisionKey: isEmpUpsert ? 'SALES' : (payload.divisionKey || ''),
+    divisionLabel: isEmpUpsert ? 'Sales — Milestone (Read-Only)' : (payload.divisionKey || 'All Authorized Divisions'),
     role: payload.roleKey || 'DEPARTMENT_HEAD',
-    roleLabel: payload.roleKey || 'DEPARTMENT_HEAD',
+    roleLabel: isEmpUpsert ? 'Employee' : (payload.roleKey || 'DEPARTMENT_HEAD'),
     status: payload.status || 'ACTIVE',
+    isEmployee: isEmpUpsert,
+    isSalesMilestoneOnly: isEmpUpsert,
+    salesMilestoneView: isEmpUpsert,
+    salesMilestoneEdit: false,
     isPlaceholder: false
   });
   if (idx !== -1) list[idx] = nextItem;
@@ -1453,6 +1458,75 @@ if (typeof document !== 'undefined') {
   }
 }
 
+var KTPL_LANDING_PHOTO_REVEAL_INITED_ = false;
+
+function initLandingPhotoReveal_() {
+  if (typeof document === 'undefined') return;
+  if (KTPL_LANDING_PHOTO_REVEAL_INITED_) return;
+  KTPL_LANDING_PHOTO_REVEAL_INITED_ = true;
+
+  var photos = document.querySelectorAll('.landing-hero-photo, .landing-quality-photo');
+  if (!photos || photos.length === 0) return;
+
+  var reduceMotion = Boolean(
+    typeof window !== 'undefined' &&
+    window.matchMedia &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+
+  var settleImmediately = function(imgEl) {
+    if (!imgEl || !imgEl.classList) return;
+    imgEl.dataset.ktplRevealed = '1';
+    imgEl.classList.remove('landing-photo-pending');
+    imgEl.classList.add('is-revealed', 'is-settled');
+  };
+
+  if (reduceMotion || typeof IntersectionObserver !== 'function') {
+    for (var ri = 0; ri < photos.length; ri++) {
+      settleImmediately(photos[ri]);
+    }
+    return;
+  }
+
+  var triggerReveal = function(imgEl) {
+    if (!imgEl || imgEl.dataset.ktplRevealed === '1') return;
+    imgEl.dataset.ktplRevealed = '1';
+    var markSettled = function() {
+      if (imgEl && imgEl.classList) imgEl.classList.add('is-settled');
+    };
+    imgEl.addEventListener('transitionend', function onTe(ev) {
+      if (ev && ev.target === imgEl && (ev.propertyName === 'transform' || ev.propertyName === '--ktpl-q-s4')) {
+        imgEl.removeEventListener('transitionend', onTe);
+        markSettled();
+      }
+    });
+    var schedule = (typeof requestAnimationFrame === 'function') ? requestAnimationFrame : function(fn) { return setTimeout(fn, 16); };
+    schedule(function() {
+      schedule(function() {
+        imgEl.classList.add('is-revealed');
+        imgEl.classList.remove('landing-photo-pending');
+      });
+    });
+    setTimeout(markSettled, 1150);
+  };
+
+  var observer = new IntersectionObserver(function(entries, obs) {
+    entries.forEach(function(entry) {
+      if (!entry || (!entry.isIntersecting && entry.intersectionRatio <= 0)) return;
+      var target = entry.target;
+      obs.unobserve(target);
+      triggerReveal(target);
+    });
+  }, { threshold: 0.15 });
+
+  for (var i = 0; i < photos.length; i++) {
+    var img = photos[i];
+    if (!img || img.dataset.ktplRevealed === '1') continue;
+    img.classList.add('landing-photo-pending');
+    observer.observe(img);
+  }
+}
+
 function navigateToLanding() {
   AppState.currentView = 'landing';
   var loading = document.getElementById('loading-screen');
@@ -1461,6 +1535,8 @@ function navigateToLanding() {
   var errorSc = document.getElementById('error-screen');
   var landing = document.getElementById('view-public-landing');
   var pubVerify = document.getElementById('view-public-po-verify');
+
+  initLandingPhotoReveal_();
 
   if (loading) loading.style.display = 'none';
   if (signin) signin.style.display = 'none';
@@ -2255,12 +2331,16 @@ function onProfileLoaded(response) {
   }
 
   var authDivs = AppState.user.accessibleDivisions || [];
+  var isMsOnlyUser = isUserSalesMilestoneOnly_();
   var divTitleEl = document.getElementById('sidebar-divisions-title');
   var divListEl = document.getElementById('sidebar-divisions-list');
-  if (divTitleEl) divTitleEl.style.display = authDivs.length > 0 ? 'block' : 'none';
-  if (divListEl) divListEl.style.display = authDivs.length > 0 ? 'block' : 'none';
+  if (divTitleEl) {
+    divTitleEl.textContent = isMsOnlyUser ? 'Sales' : 'Divisions';
+    divTitleEl.style.display = (isMsOnlyUser || authDivs.length > 0) ? 'block' : 'none';
+  }
+  if (divListEl) divListEl.style.display = (isMsOnlyUser || authDivs.length > 0) ? 'block' : 'none';
 
-  // Render Left Sidebar Navigation (Filtered strictly by user's authorized divisions)
+  // Render Left Sidebar Navigation (Filtered strictly by user's authorized scope)
   renderSidebarNav(authDivs);
 
   // Display Main Application Shell
@@ -2272,7 +2352,29 @@ function onProfileLoaded(response) {
   if (signin) signin.style.display = 'none';
   if (shell) shell.style.display = 'flex';
 
-  // Load permitted default landing view
+  // Load permitted default landing view (and block URL-driven deep navigation for Employee accounts)
+  if (isMsOnlyUser && typeof window !== 'undefined') {
+    var hasDisallowedUrlTarget = Boolean(
+      (window.location.hash && window.location.hash !== '#' && window.location.hash !== '#overview' && window.location.hash !== '#sales-milestones') ||
+      (window.location.search && window.location.search.indexOf('view=') !== -1) ||
+      (window.location.search && window.location.search.indexOf('division=') !== -1)
+    );
+    if (hasDisallowedUrlTarget && window.history && typeof window.history.replaceState === 'function') {
+      try { window.history.replaceState(null, '', window.location.pathname); } catch (eHist) {}
+    }
+    if (!AppState.employeeRouteGuardBound && typeof window.addEventListener === 'function') {
+      AppState.employeeRouteGuardBound = true;
+      window.addEventListener('hashchange', function() {
+        if (isUserSalesMilestoneOnly_()) {
+          if (window.location.hash === '#sales-milestones') {
+            navigateToDivision('SALES');
+          } else {
+            navigateToDefaultHome();
+          }
+        }
+      });
+    }
+  }
   navigateToDefaultHome();
   if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.pendingQrVerifyRef && typeof openPoQrVerifyModal === 'function') {
     var pendingRef = PurchaseOrdersState.pendingQrVerifyRef;
@@ -2390,6 +2492,14 @@ function signOutToLanding() {
   if (dprNav) dprNav.style.display = 'none';
   var ecnNav = document.getElementById('nav-item-ecn');
   if (ecnNav) ecnNav.style.display = 'none';
+  if (typeof SalesTrackerState !== 'undefined') {
+    SalesTrackerState.data = null;
+    SalesTrackerState.rows = [];
+    SalesTrackerState.rowById = {};
+    SalesTrackerState.filters = { customerName: 'ALL', toolNumber: '', currentStatus: 'ALL', financialYear: 'ALL', month: 'ALL' };
+    SalesTrackerState.pagination = { currentPage: 1, pageSize: 10 };
+    SalesTrackerState.downloadConfig = null;
+  }
   if (typeof EcnTrackerState !== 'undefined') {
     EcnTrackerState.data = null;
   }
@@ -2674,6 +2784,15 @@ function renderSidebarNav(accessibleDivisions) {
     badgeOverview.textContent = accessibleDivisions ? accessibleDivisions.length : 0;
   }
 
+  if (isUserSalesMilestoneOnly_()) {
+    listContainer.innerHTML =
+      '<div class="sidebar-link active" id="nav-item-SALES" ' + ktplDataActionAttrs('nav-division', 'SALES') + ' title="Sales · Milestones (Read-Only)">' +
+      '  <span class="sidebar-link-icon">' + getDivisionSvgIcon('SALES') + '</span>' +
+      '  <span class="sidebar-link-text">Milestone</span>' +
+      '</div>';
+    return;
+  }
+
   if (!accessibleDivisions || accessibleDivisions.length === 0) {
     listContainer.innerHTML = '<div style="padding:10px 14px;color:#64748b;font-size:12px;">No divisions assigned.</div>';
     return;
@@ -2718,6 +2837,10 @@ function renderSidebarNav(accessibleDivisions) {
     var rawFullLabel = (typeof item === 'object' && item !== null && item.label) ? item.label : (meta.label || divKey);
     var fullLabel = stripDivisionOrdinal(rawFullLabel);
     var displayLabel = stripDivisionOrdinal(SIDEBAR_DIVISION_LABELS[divKey] || fullLabel);
+    if (isUserSalesMilestoneOnly_() && divKey === 'SALES') {
+      displayLabel = 'Sales Milestones';
+      fullLabel = 'Sales Milestones Section';
+    }
 
     html += '<div class="sidebar-link" id="nav-item-' + escapeHtml(divKey) + '" ' + ktplDataActionAttrs('nav-division', divKey) + ' title="' + escapeHtml(fullLabel) + '">';
     html += '  <span class="sidebar-link-icon">' + iconSvg + '</span>';
@@ -2813,6 +2936,9 @@ function computeUserAccessSummary(user) {
     accessLevel = 'Unrestricted Global Access';
   } else if (user.role === 'COO') {
     accessLevel = count >= 11 ? 'Multi-Division Executive Access' : 'Scoped Multi-Division Access';
+  } else if (isUserSalesMilestoneOnly_()) {
+    plantScope = 'Sales — Milestone (Read-Only)';
+    accessLevel = 'Read-Only Milestone Access';
   } else if (user.isPurchaseDesk && !user.isAdmin && count === 0) {
     plantScope = 'Purchase Bills & Purchase Requests';
     accessLevel = 'Purchase Desk Scoped Access';
@@ -2827,6 +2953,8 @@ function computeUserAccessSummary(user) {
     authLevel = 'Executive Oversight & Audit';
   } else if (user.role === 'COO') {
     authLevel = 'Operations Oversight (Scoped)';
+  } else if (isUserSalesMilestoneOnly_()) {
+    authLevel = 'Sales → Milestone (Read-Only)';
   } else if (user.role === 'DEPARTMENT_HEAD' && user.division === 'FINANCE') {
     authLevel = 'Finance Ledger, BOM & Approvals';
   } else if (user.isPurchaseDesk && !user.isAdmin && count === 0) {
@@ -3065,11 +3193,125 @@ function loadOverview(loadOpts) {
     .api_getOverviewDashboard(AppState.sessionToken, syncOpts);
 }
 
+function setOverviewProofCard_(valueId, val, labelText) {
+  var el = document.getElementById(valueId);
+  if (!el) return;
+  el.textContent = val;
+  if (labelText && el.parentElement) {
+    var lbl = el.parentElement.querySelector('span');
+    if (lbl) lbl.textContent = labelText;
+  }
+}
+
+function renderEmployeeMilestoneOverview_(data) {
+  var ovSection = document.getElementById('view-overview');
+  var titleEl = ovSection ? ovSection.querySelector('.view-header-title') : null;
+  var descEl = ovSection ? ovSection.querySelector('.view-header-desc') : null;
+  if (titleEl) titleEl.textContent = 'Sales Milestone Overview';
+  if (descEl) descEl.textContent = 'Read-only overview and milestone status across Sales \u2192 Milestone records.';
+
+  var ms = (data && data.milestoneSummary) || {};
+  var recent = Array.isArray(ms.recentMilestones) ? ms.recentMilestones : [];
+  var stageCounts = (ms.stageCounts && typeof ms.stageCounts === 'object') ? ms.stageCounts : {};
+  var totalProjects = Number(ms.totalProjects !== undefined ? ms.totalProjects : (data && data.totalRecords)) || 0;
+  var trialApprovedCount = Number(ms.trialApprovedCount) || 0;
+  var paymentEligibleCount = Number(ms.paymentEligibleCount) || 0;
+
+  setOverviewProofCard_('stat-divisions', totalProjects.toLocaleString(), 'Tracked Molds');
+  setOverviewProofCard_('stat-sheets', trialApprovedCount.toLocaleString(), 'Trials Approved');
+  setOverviewProofCard_('stat-records', paymentEligibleCount.toLocaleString(), 'Payment Eligible');
+
+  ['overview-overall-cashflow-section', 'overview-mould-cost-summary', 'overview-financial-pie-section', 'overview-category-pills'].forEach(function(id) {
+    var el = document.getElementById(id);
+    if (el) el.style.display = 'none';
+  });
+
+  var divSection = document.getElementById('overview-divisions-section');
+  var secH2 = divSection ? divSection.querySelector('h2') : null;
+  var secP = divSection ? divSection.querySelector('.overview-divisions-header p') : null;
+  var countPill = document.getElementById('overview-divisions-count-pill');
+  if (secH2) secH2.textContent = 'Sales \u2192 Milestone';
+  if (secP) secP.textContent = 'Read-only milestone tracking, stage counts, and Excel / CSV / PDF export';
+  if (countPill) countPill.textContent = 'Read-Only';
+
+  var stageKeys = Object.keys(stageCounts).sort();
+  var html = '<div style="grid-column:1/-1;display:flex;flex-direction:column;gap:16px;">';
+  html += '<div class="table-card" style="padding:18px 20px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;">';
+  html += '  <div>';
+  html += '    <div style="font-size:15px;font-weight:700;color:var(--navy);">Sales \u2192 Milestone Workspace (Read-Only)</div>';
+  html += '    <div style="font-size:12.5px;color:var(--slate);margin-top:4px;">Open the full filterable milestone table or download non-financial reports in Excel, CSV, or PDF format.</div>';
+  html += '  </div>';
+  html += '  <div style="display:flex;gap:10px;flex-wrap:wrap;">';
+  html += '    <button type="button" class="button button-secondary button-sm" id="btn-overview-open-milestones" ' + ktplDataActionAttrs('nav-division', 'SALES') + '>Open Sales \u2192 Milestone</button>';
+  html += '    <button type="button" class="button button-primary button-sm" id="btn-overview-download-milestones" ' + ktplDataActionAttrs('open-sales-milestone-download') + '>Download Excel / CSV / PDF</button>';
+  html += '  </div>';
+  html += '</div>';
+
+  if (stageKeys.length > 0) {
+    html += '<div class="table-card" style="padding:14px 18px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">';
+    html += '  <span style="font-size:12px;font-weight:700;color:var(--navy);margin-right:4px;">Work Stage Breakdown:</span>';
+    stageKeys.forEach(function(stKey) {
+      html += '<span class="bom-status-pill bom-pill-costed" style="font-size:12px;">' + escapeHtml(stKey) + ': <strong>' + Number(stageCounts[stKey] || 0) + '</strong></span>';
+    });
+    html += '</div>';
+  }
+
+  html += '<div class="table-card">';
+  html += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line);">';
+  html += '    <strong style="font-size:14px;color:var(--navy);">Recent Project Milestones</strong>';
+  html += '    <span style="font-size:12px;color:var(--slate);">Showing ' + recent.length + ' of ' + totalProjects + ' tracked mold(s)</span>';
+  html += '  </div>';
+  if (recent.length === 0) {
+    html += '  <div style="padding:24px;text-align:center;color:var(--slate);font-size:13px;">No project milestones available yet.</div>';
+  } else {
+    html += '  <div class="util-table-wrap"><table class="util-table" id="employee-overview-milestones-table"><thead><tr>';
+    html += '    <th>Customer Name</th><th>Mold Number</th><th>Project Name / Description</th><th style="text-align:center;">Mould Work Stage</th><th style="text-align:center;">Trial Approval Status</th><th style="text-align:center;">Payment Eligibility Stage</th><th>Milestone Remarks</th><th style="text-align:center;">Period</th>';
+    html += '  </tr></thead><tbody>';
+    recent.forEach(function(r) {
+      html += '  <tr>';
+      html += '    <td><strong>' + escapeHtml(r.customerName || '\u2014') + '</strong></td>';
+      html += '    <td><code>' + escapeHtml(r.mouldNumber || r.toolNumber || '\u2014') + '</code></td>';
+      html += '    <td>' + escapeHtml(r.projectName || '\u2014') + '</td>';
+      html += '    <td style="text-align:center;"><span class="bom-status-pill ' + (r.mouldStatus === 'Hold' ? 'bom-pill-uncosted' : 'bom-pill-costed') + '">' + escapeHtml(r.mouldStatus || 'Pending') + '</span></td>';
+      html += '    <td style="text-align:center;"><strong>' + escapeHtml(r.trialStatus || 'Pending') + '</strong></td>';
+      html += '    <td style="text-align:center;"><span class="bom-status-pill ' + (r.paymentEligible ? 'bom-pill-verified' : 'bom-pill-costed') + '">' + escapeHtml(r.operationalMilestone || r.eligibleStage || 'Advance Eligible') + '</span></td>';
+      html += '    <td style="font-size:12px;color:var(--slate);">' + escapeHtml(r.milestoneNote || '\u2014') + '</td>';
+      html += '    <td style="text-align:center;white-space:nowrap;font-size:12px;">' + escapeHtml(r.period || r.projectDate || '\u2014') + '</td>';
+      html += '  </tr>';
+    });
+    html += '  </tbody></table></div>';
+  }
+  html += '</div></div>';
+
+  var grid = document.getElementById('divisions-grid');
+  if (grid) grid.innerHTML = html;
+}
+
 function renderOverview(data) {
+  if ((data && data.milestoneOverviewOnly === true) || isUserSalesMilestoneOnly_()) {
+    renderEmployeeMilestoneOverview_(data);
+    return;
+  }
+
+  var ovSection = document.getElementById('view-overview');
+  var titleEl = ovSection ? ovSection.querySelector('.view-header-title') : null;
+  var descEl = ovSection ? ovSection.querySelector('.view-header-desc') : null;
+  if (titleEl) titleEl.textContent = 'Operations Overview';
+  if (descEl) descEl.textContent = 'Live metrics across all 11 plant manufacturing divisions.';
+  ['overview-mould-cost-summary', 'overview-category-pills'].forEach(function(id) {
+    var el = document.getElementById(id);
+    if (el) el.style.display = '';
+  });
+  var divSection = document.getElementById('overview-divisions-section');
+  var secH2 = divSection ? divSection.querySelector('h2') : null;
+  var secP = divSection ? divSection.querySelector('.overview-divisions-header p') : null;
+  if (secH2) secH2.textContent = 'Plant Divisions';
+  if (secP) secP.textContent = 'Manufacturing, engineering and commercial work units';
+
   // Update Proof Counters
-  document.getElementById('stat-divisions').textContent = data.accessibleDivisionCount;
-  document.getElementById('stat-sheets').textContent = data.totalSheets;
-  document.getElementById('stat-records').textContent = Number(data.totalRecords).toLocaleString();
+  setOverviewProofCard_('stat-divisions', data.accessibleDivisionCount, 'Plant Divisions');
+  setOverviewProofCard_('stat-sheets', data.totalSheets, 'Worksheets');
+  setOverviewProofCard_('stat-records', Number(data.totalRecords).toLocaleString(), 'Operational Records');
 
   // Guard optional legacy hero progress anchors
   var hpText = document.getElementById('hero-progress-text');
@@ -3598,11 +3840,20 @@ function renderMouldSupplierKpis() {
 
 // ─── View 2: Dedicated Division Landing View ────────────────────────────────
 
+function isUserSalesMilestoneOnly_() {
+  var u = (typeof AppState !== 'undefined' && AppState && AppState.user) ? AppState.user : null;
+  return Boolean(u && u.authenticated && !u.isAdmin && (u.role === 'EMPLOYEE' || u.isSalesMilestoneOnly === true));
+}
+
 function navigateToDivision(divisionKey) {
   if (!divisionKey || divisionKey === 'undefined' || divisionKey === 'null') {
     console.warn('navigateToDivision called with invalid key:', divisionKey);
     navigateToDefaultHome();
     return;
+  }
+  if (isUserSalesMilestoneOnly_() && divisionKey !== 'SALES') {
+    showToast('Employee accounts have read-only access strictly to Sales → Milestone.', 'error');
+    divisionKey = 'SALES';
   }
 
   AppState.currentView = 'division';
@@ -3622,6 +3873,12 @@ function navigateToDivision(divisionKey) {
 function loadDivisionViewData(divisionKey, loadOpts) {
   divisionKey = divisionKey || AppState.currentDivisionKey;
   if (!divisionKey) return;
+  if (isUserSalesMilestoneOnly_()) {
+    AppState.loadedDivisionKey = 'SALES';
+    AppState.loadedDivisionData = { divisionKey: 'SALES', divisionLabel: 'Sales — Milestone', milestoneOnly: true };
+    renderDivisionLandingView(AppState.loadedDivisionData);
+    return;
+  }
   var container = document.getElementById('division-view-content');
   if (!container) return;
 
@@ -3680,9 +3937,10 @@ function loadDivisionViewData(divisionKey, loadOpts) {
 }
 
 function renderDivisionLandingView(data) {
+  var milestoneOnlyMode = Boolean(data && data.divisionKey === 'SALES' && (data.milestoneOnly === true || isUserSalesMilestoneOnly_()));
   var cleanDivLabel = stripDivisionOrdinal(data.divisionLabel || data.label || data.divisionKey);
-  var divisionHeaderTitle = formatDivisionHeaderTitle(cleanDivLabel, data.fiscalYear || '2026–27');
-  updateTopbarBreadcrumb(cleanDivLabel || data.divisionKey);
+  var divisionHeaderTitle = milestoneOnlyMode ? 'Sales Milestones' : formatDivisionHeaderTitle(cleanDivLabel, data.fiscalYear || '2026–27');
+  updateTopbarBreadcrumb(milestoneOnlyMode ? 'Sales · Milestones' : (cleanDivLabel || data.divisionKey));
 
   var container = document.getElementById('division-view-content');
   var html = '';
@@ -3694,6 +3952,9 @@ function renderDivisionLandingView(data) {
   html += '    <div class="service-icon" style="width:48px;height:48px;border-radius:12px;background:var(--surface-low);border:1px solid var(--primary-border);display:grid;place-items:center;color:var(--primary);flex-shrink:0;">' + iconSvg + '</div>';
   html += '    <div>';
   html += '      <h1 class="view-header-title" style="margin:0;font-size:22px;">' + escapeHtml(divisionHeaderTitle) + '</h1>';
+  if (milestoneOnlyMode && AppState && AppState.user) {
+    html += '      <div style="font-size:12px;color:var(--slate);margin-top:3px;">Employee · Read-Only Sales Milestone Access</div>';
+  }
   html += '    </div>';
   html += '  </div>';
   html += '  <div class="view-header-actions">';
@@ -3704,6 +3965,20 @@ function renderDivisionLandingView(data) {
   }
   html += '  </div>';
   html += '</div>';
+
+  if (milestoneOnlyMode) {
+    html += '<div id="sales-project-tracker-container" style="margin-bottom:24px;">';
+    html += '  <div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading Sales Milestones…</span></div>';
+    html += '</div>';
+    container.innerHTML = html;
+    if (typeof loadSalesProjectTracker === 'function') {
+      if (SalesTrackerState && SalesTrackerState.data && typeof renderSalesProjectTracker === 'function') {
+        renderSalesProjectTracker(SalesTrackerState.data);
+      }
+      loadSalesProjectTracker();
+    }
+    return;
+  }
 
   // Division Specific KPI Cards (Compact 3-Card Row)
   html += '<div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:14px;margin-bottom:20px;">';
@@ -3860,6 +4135,10 @@ var SalesTrackerState = {
     currentStatus: 'ALL',
     financialYear: 'ALL',
     month: 'ALL'
+  },
+  pagination: {
+    currentPage: 1,
+    pageSize: 10
   },
   importPreview: null,
   importInclude: {},
@@ -4042,6 +4321,7 @@ function onSalesTrackerFilterChange(scope) {
   stateObj.filters.currentStatus = sEl ? sEl.value : 'ALL';
   stateObj.filters.financialYear = fyEl ? fyEl.value : 'ALL';
   stateObj.filters.month = moEl ? moEl.value : 'ALL';
+  if (!isEcn && stateObj.pagination) stateObj.pagination.currentPage = 1;
   if (isEcn) renderEcnView(stateObj.data);
   else renderSalesProjectTracker(stateObj.data);
   var activeId = document.activeElement && document.activeElement.id;
@@ -4058,6 +4338,7 @@ function resetSalesTrackerFilters(scope) {
   var isEcn = (scope === 'ecn');
   var stateObj = isEcn ? EcnTrackerState : SalesTrackerState;
   stateObj.filters = { customerName: 'ALL', toolNumber: '', currentStatus: 'ALL', financialYear: 'ALL', month: 'ALL' };
+  if (!isEcn && stateObj.pagination) stateObj.pagination.currentPage = 1;
   if (isEcn) renderEcnView(stateObj.data);
   else renderSalesProjectTracker(stateObj.data);
 }
@@ -4131,9 +4412,111 @@ function getSalesTrackerClientCaps_() {
     canSyncDepartmentMilestones: true,
     canEditFinanceHandover: Boolean(u && (u.isAdmin || u.role === 'CEO' || u.division === 'FINANCE')),
     canOverrideProtectedLocks: Boolean(u && (u.isAdmin || u.role === 'CEO')),
-    isReadOnlyDirector: Boolean(u && u.role === 'BOARD' && !u.isAdmin),
-    isDesignatedProjectTeam: Boolean(u && u.isProjectTeam && !u.isAdmin && u.division !== 'SALES' && u.division !== 'FINANCE')
+    isReadOnlyDirector: Boolean(u && ((u.role === 'BOARD' && !u.isAdmin) || (u.isSalesMilestoneOnly && !u.salesMilestoneEdit))),
+    isDesignatedProjectTeam: Boolean(u && (u.isProjectTeam || u.isSalesMilestoneOnly) && !u.isAdmin && u.division !== 'SALES' && u.division !== 'FINANCE'),
+    isSalesMilestoneOnly: Boolean(u && u.isSalesMilestoneOnly && !u.isAdmin),
+    salesMilestoneView: Boolean(u && u.salesMilestoneView),
+    salesMilestoneEdit: Boolean(u && u.salesMilestoneEdit)
   };
+}
+
+function paginateSimpleTableRows_(rows, requestedPage, requestedPageSize, defaultPageSize) {
+  rows = Array.isArray(rows) ? rows : [];
+  var fallbackSize = Math.max(1, parseInt(defaultPageSize, 10) || 10);
+  var pageSize = Math.max(1, parseInt(requestedPageSize, 10) || fallbackSize);
+  var totalItems = rows.length;
+  var totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  var page = Math.min(totalPages, Math.max(1, parseInt(requestedPage, 10) || 1));
+  if (totalItems === 0) {
+    return {
+      rows: [],
+      page: 1,
+      pageSize: pageSize,
+      totalItems: 0,
+      totalPages: 1,
+      startItem: 0,
+      endItem: 0
+    };
+  }
+  var startIdx = (page - 1) * pageSize;
+  var endIdx = Math.min(totalItems, startIdx + pageSize);
+  return {
+    rows: rows.slice(startIdx, endIdx),
+    page: page,
+    pageSize: pageSize,
+    totalItems: totalItems,
+    totalPages: totalPages,
+    startItem: startIdx + 1,
+    endItem: endIdx
+  };
+}
+
+function renderSalesMilestonePaginationBarHtml_(paged) {
+  if (!paged || paged.totalItems === 0) return '';
+  var cur = paged.page;
+  var total = paged.totalPages;
+  var pagesToShow = [];
+  if (total <= 7) {
+    for (var p = 1; p <= total; p++) pagesToShow.push(p);
+  } else {
+    pagesToShow.push(1);
+    if (cur > 3) pagesToShow.push('...');
+    var winStart = Math.max(2, cur - 1);
+    var winEnd = Math.min(total - 1, cur + 1);
+    for (var wp = winStart; wp <= winEnd; wp++) pagesToShow.push(wp);
+    if (cur < total - 2) pagesToShow.push('...');
+    pagesToShow.push(total);
+  }
+
+  var h = '<div class="table-pagination" id="sales-milestone-pagination-bar" style="flex-wrap:wrap;gap:10px;">';
+  h += '  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">';
+  h += '    <span>Page <strong>' + cur + '</strong> of <strong>' + total + '</strong> (' + paged.startItem + '–' + paged.endItem + ' of ' + paged.totalItems + ' milestones)</span>';
+  h += '    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--slate);">Rows / page';
+  h += '      <select id="sales-milestone-page-size-select" class="form-control" style="width:auto;padding:3px 8px;font-size:12px;height:28px;" ' + ktplDataEventAttrs('change', 'ms-page-size') + '>';
+  [10, 25, 50, 100].forEach(function(sz) {
+    h += '        <option value="' + sz + '"' + (paged.pageSize === sz ? ' selected' : '') + '>' + sz + '</option>';
+  });
+  h += '      </select>';
+  h += '    </label>';
+  h += '  </div>';
+  h += '  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">';
+  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('ms-change-page', cur - 1) + (cur <= 1 ? ' disabled' : '') + '>← Previous</button>';
+  pagesToShow.forEach(function(item) {
+    if (item === '...') {
+      h += '    <span style="padding:0 4px;color:var(--slate);">…</span>';
+    } else {
+      var cls = item === cur ? 'button button-primary button-sm' : 'button button-secondary button-sm';
+      h += '    <button type="button" class="' + cls + '" style="min-width:32px;padding:4px 8px;" ' + ktplDataActionAttrs('ms-change-page', item) + (item === cur ? ' aria-current="page"' : '') + '>' + item + '</button>';
+    }
+  });
+  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('ms-change-page', cur + 1) + (cur >= total ? ' disabled' : '') + '>Next →</button>';
+  h += '  </div>';
+  h += '</div>';
+  return h;
+}
+
+function changeSalesMilestonePage(nextPage) {
+  var pg = SalesTrackerState.pagination || (SalesTrackerState.pagination = { currentPage: 1, pageSize: 10 });
+  var target = parseInt(nextPage, 10);
+  if (!isFinite(target) || target < 1) target = 1;
+  pg.currentPage = target;
+  if (SalesTrackerState.data) {
+    renderSalesProjectTrackerTableShell_(SalesTrackerState.data, false);
+    var tbl = document.getElementById('sales-project-tracker-card');
+    if (tbl && typeof tbl.scrollIntoView === 'function') {
+      tbl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+}
+
+function onSalesMilestonePageSizeChange(newSize) {
+  var pg = SalesTrackerState.pagination || (SalesTrackerState.pagination = { currentPage: 1, pageSize: 10 });
+  var sz = parseInt(newSize, 10);
+  pg.pageSize = (sz === 10 || sz === 25 || sz === 50 || sz === 100) ? sz : 10;
+  pg.currentPage = 1;
+  if (SalesTrackerState.data) {
+    renderSalesProjectTrackerTableShell_(SalesTrackerState.data, false);
+  }
 }
 
 function renderSalesProjectTrackerTableShell_(data, isEcn) {
@@ -4178,6 +4561,77 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
   }
 
   html += '<div class="table-card" id="' + (isEcn ? 'ecn-tracker-card' : 'sales-project-tracker-card') + '">';
+  if (!isEcn && caps.isSalesMilestoneOnly) {
+    var msPg = SalesTrackerState.pagination || (SalesTrackerState.pagination = { currentPage: 1, pageSize: 10 });
+    var msPaged = paginateSimpleTableRows_(filteredRows, msPg.currentPage, msPg.pageSize, 10);
+    msPg.currentPage = msPaged.page;
+    var msCountText = msPaged.totalItems > 0
+      ? ('Showing <strong>' + msPaged.startItem + '–' + msPaged.endItem + '</strong> of <strong>' + msPaged.totalItems + '</strong> milestones' + (filteredRows.length !== allRows.length ? (' (of ' + allRows.length + ' total)') : ''))
+      : ('Showing <strong>0</strong> of <strong>' + allRows.length + '</strong> rows');
+
+    html += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line);">';
+    html += '    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">';
+    html += '      <h2 style="font-size:16px;font-weight:700;color:var(--navy);margin:0;">Sales Milestones</h2>';
+    html += '      <span class="bom-status-pill ' + (caps.canUpdateOperationalMilestones ? 'bom-pill-verified' : 'bom-pill-costed') + '">' + (caps.canUpdateOperationalMilestones ? 'View &amp; Edit' : 'Read-Only') + '</span>';
+    html += '      <span style="font-size:12px;color:var(--slate);">Showing Sales \u2192 Milestone tracking records (Read-Only)</span>';
+    html += '    </div>';
+    html += '    <button type="button" class="button button-primary button-sm" id="btn-download-sales-milestones" ' + ktplDataActionAttrs('open-sales-milestone-download') + '>Download Excel / CSV / PDF</button>';
+    html += '  </div>';
+
+    html += '  <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--surface-muted);">';
+    html += '    <div style="min-width:150px;"><label for="' + prefix + '-filter-customer" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Customer Name</label><select id="' + prefix + '-filter-customer" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Customers</option>' + customerList.map(function(c) { return '<option value="' + escapeHtml(c) + '"' + (f.customerName === c ? ' selected' : '') + '>' + escapeHtml(c) + '</option>'; }).join('') + '</select></div>';
+    html += '    <div style="min-width:140px;"><label for="' + prefix + '-filter-tool" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Mold Number</label><input id="' + prefix + '-filter-tool" type="text" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Filter mold no…" value="' + escapeHtml(f.toolNumber || '') + '" ' + ktplDataEventAttrs('input', filterAction) + '></div>';
+    html += '    <div style="min-width:140px;"><label for="' + prefix + '-filter-fy" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Period (Apr–Mar FY)</label><select id="' + prefix + '-filter-fy" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Periods</option>' + fyList.map(function(fy) { return '<option value="' + escapeHtml(fy) + '"' + (f.financialYear === fy ? ' selected' : '') + '>' + escapeHtml(fy) + '</option>'; }).join('') + '</select></div>';
+    html += '    <div style="min-width:130px;"><label for="' + prefix + '-filter-month" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Month</label><select id="' + prefix + '-filter-month" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Months</option>' + SALES_TRACKER_MONTH_FILTER_OPTIONS.map(function(mo) { return '<option value="' + escapeHtml(mo.val) + '"' + (f.month === mo.val ? ' selected' : '') + '>' + escapeHtml(mo.label) + '</option>'; }).join('') + '</select></div>';
+    html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs(resetAction) + '>Reset</button>';
+    html += '    <span id="' + prefix + '-filter-count" style="font-size:12px;color:var(--slate);margin-left:auto;">' + msCountText + '</span>';
+    html += '  </div>';
+
+    var showMsEditCol = Boolean(caps.canUpdateOperationalMilestones);
+    html += '  <div class="util-table-wrap"><table class="util-table" id="sales-milestone-table"><thead><tr>';
+    html += '    <th>Customer Name</th>';
+    html += '    <th>Mold Number</th>';
+    html += '    <th>Project Name / Description</th>';
+    html += '    <th style="text-align:center;">Mould Work Stage</th>';
+    html += '    <th style="text-align:center;">Trial Approval Status</th>';
+    html += '    <th style="text-align:center;">Payment Eligibility Stage</th>';
+    html += '    <th>Milestone Remarks</th>';
+    html += '    <th style="text-align:center;">Period</th>';
+    if (showMsEditCol) {
+      html += '    <th style="text-align:right;">Action</th>';
+    }
+    html += '  </tr></thead><tbody>';
+
+    if (msPaged.rows.length === 0) {
+      html += '<tr><td colspan="' + (showMsEditCol ? 9 : 8) + '" style="padding:24px;text-align:center;color:var(--slate);">' + (allRows.length === 0 ? 'No project milestones available yet.' : 'No project milestones match the selected filters.') + '</td></tr>';
+    } else {
+      msPaged.rows.forEach(function(r) {
+        var rowIsoDate = parseSalesTrackerIsoClient(r.projectDate) || '';
+        var rowShortDate = rowIsoDate ? getSalesTrackerShortDateClient(rowIsoDate) : (r.period || '—');
+        var rowFyLabel = r.financialYear || (rowIsoDate ? getSalesTrackerFyForDateClient(rowIsoDate) : '');
+        html += '<tr>';
+        html += '  <td><strong>' + escapeHtml(r.customerName) + '</strong></td>';
+        html += '  <td><code>' + escapeHtml(r.mouldNumber || r.toolNumber || '—') + '</code></td>';
+        html += '  <td>' + escapeHtml(r.projectName) + '</td>';
+        html += '  <td style="text-align:center;"><span class="bom-status-pill ' + (r.mouldStatus === 'Hold' ? 'bom-pill-uncosted' : 'bom-pill-costed') + '">' + escapeHtml(r.mouldStatus || 'Pending') + '</span></td>';
+        html += '  <td style="text-align:center;"><strong>' + escapeHtml(r.trialStatus || 'Pending') + '</strong></td>';
+        html += '  <td style="text-align:center;"><span class="bom-status-pill ' + (r.paymentEligible ? 'bom-pill-verified' : 'bom-pill-costed') + '">' + escapeHtml(r.operationalMilestone || r.eligibleStage || 'Advance Eligible') + '</span></td>';
+        html += '  <td style="font-size:12px;color:var(--slate);">' + escapeHtml(r.milestoneNote || '—') + (r.milestoneUpdatedAt ? '<div style="font-size:10px;color:var(--muted);">Updated: ' + escapeHtml(String(r.milestoneUpdatedAt).slice(0, 10)) + '</div>' : '') + '</td>';
+        html += '  <td style="text-align:center;white-space:nowrap;font-size:12px;" title="' + escapeHtml(r.period || '') + '"><div style="font-weight:600;color:var(--ink);">' + escapeHtml(rowShortDate) + '</div>' + (rowFyLabel ? '<div style="font-size:10.5px;color:var(--slate);">' + escapeHtml(rowFyLabel) + '</div>' : '') + '</td>';
+        if (showMsEditCol) {
+          html += '  <td style="text-align:right;white-space:nowrap;"><button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-spt-milestone', r.trackerId) + '>Update Milestone</button></td>';
+        }
+        html += '</tr>';
+      });
+    }
+
+    html += '  </tbody></table></div>';
+    html += renderSalesMilestonePaginationBarHtml_(msPaged);
+    html += '</div>';
+    container.innerHTML = html;
+    return;
+  }
+
   if (!isEcn) {
     html += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line);">';
     html += '    <div>';
@@ -4294,6 +4748,7 @@ function renderEcnView(data) {
 }
 
 function canUserAccessEcn() {
+  if (isUserSalesMilestoneOnly_()) return false;
   var u = AppState && AppState.user;
   if (!u || !u.authenticated) return false;
   if (u.salesProjectCapabilities && typeof u.salesProjectCapabilities.canViewEcn === 'boolean') {
@@ -4619,6 +5074,10 @@ function onSalesTrackerRemarkStageChange() {
 }
 
 function openSalesTrackerRemarkModal(trackerId) {
+  if (isUserSalesMilestoneOnly_()) {
+    showToast('Read-only Employee accounts cannot inspect payment terms or financial details.', 'error');
+    return;
+  }
   var row = trackerId ? (SalesTrackerState.rowById[trackerId] || null) : null;
   if (!row) return;
   var mc = Number(row.mouldCost) || 0;
@@ -4677,6 +5136,11 @@ function openSalesTrackerRemarkModal(trackerId) {
 }
 
 function openSalesProjectTrackerModal(trackerId) {
+  var sptCaps = getSalesTrackerClientCaps_();
+  if (sptCaps.isSalesMilestoneOnly || (trackerId ? (!sptCaps.canEditSalesMasterFields && !sptCaps.canEditPaymentTerms) : !sptCaps.canCreateSalesProject)) {
+    showToast('Your account is restricted to operational Sales Milestones only.', 'error');
+    return;
+  }
   var existing = trackerId ? (SalesTrackerState.rowById[trackerId] || null) : null;
   var opts = (SalesTrackerState.data && SalesTrackerState.data.options) || {};
   var stagePctOptions = Array.isArray(opts.stagePercentOptions) && opts.stagePercentOptions.length ? opts.stagePercentOptions : SALES_TRACKER_STAGE_PCT_CHOICES;
@@ -4932,6 +5396,11 @@ function submitSalesProjectTrackerForm() {
 }
 
 function openSalesTrackerMilestoneModal(trackerId) {
+  var caps = getSalesTrackerClientCaps_();
+  if (!caps.canUpdateOperationalMilestones) {
+    showToast('You have view-only access to Sales Milestones.', 'error');
+    return;
+  }
   var row = trackerId ? (SalesTrackerState.rowById[trackerId] || null) : null;
   if (!row) return;
   var opts = (SalesTrackerState.data && SalesTrackerState.data.options) || {};
@@ -5022,6 +5491,11 @@ function syncSalesTrackerHandoverCalc_() {
 }
 
 function openSalesTrackerHandoverModal(trackerId) {
+  var caps = getSalesTrackerClientCaps_();
+  if (!caps.canEditFinanceHandover || caps.isSalesMilestoneOnly) {
+    showToast('Only Finance or Admin users can edit Finance handover details.', 'error');
+    return;
+  }
   var row = trackerId ? (SalesTrackerState.rowById[trackerId] || null) : null;
   if (!row) return;
   var opts = (SalesTrackerState.data && SalesTrackerState.data.options) || {};
@@ -5102,6 +5576,10 @@ function submitSalesTrackerHandoverModal() {
 }
 
 function syncDepartmentMilestonesUi() {
+  if (isUserSalesMilestoneOnly_()) {
+    showToast('Read-only Employee accounts cannot modify or sync milestones.', 'error');
+    return;
+  }
   google.script.run
     .withSuccessHandler(function(res) {
       if (!res || !res.ok || !res.data) {
@@ -5420,8 +5898,12 @@ function getSalesTrackerDownloadBoundsFromUi(cfg) {
   return { mode: 'custom', from: cf, to: ct, label: customLbl };
 }
 
+function isSalesMilestoneDownloadScope_(cfg) {
+  return Boolean((cfg && cfg.scope === 'milestones') || isUserSalesMilestoneOnly_());
+}
+
 function getSalesTrackerRowsForDownloadScope_(cfg) {
-  var isEcn = Boolean(cfg && cfg.scope === 'ecn');
+  var isEcn = Boolean(cfg && cfg.scope === 'ecn') && !isUserSalesMilestoneOnly_();
   if (isEcn && EcnTrackerState.data && Array.isArray(EcnTrackerState.data.rows)) {
     return EcnTrackerState.data.rows;
   }
@@ -5461,8 +5943,27 @@ function filterSalesTrackerRowsForDownload(rows, cfg) {
 }
 
 function openSalesTrackerDownloadModal(scope) {
-  var activeScope = (scope === 'ecn') ? 'ecn' : 'sales';
+  var isMsOnly = isUserSalesMilestoneOnly_() || scope === 'milestones';
+  var activeScope = isMsOnly ? 'milestones' : ((scope === 'ecn') ? 'ecn' : 'sales');
   var isEcn = activeScope === 'ecn';
+  if (activeScope === 'milestones' && (!SalesTrackerState.data || !Array.isArray(SalesTrackerState.data.rows))) {
+    showToast('Loading Sales Milestones for export…', 'info');
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res || !res.ok || !res.data) {
+          showToast((res && res.error && res.error.message) || 'Unable to load Sales Milestones.', 'error');
+          return;
+        }
+        SalesTrackerState.data = res.data;
+        SalesTrackerState.rows = Array.isArray(res.data.rows) ? res.data.rows : [];
+        openSalesTrackerDownloadModal('milestones');
+      })
+      .withFailureHandler(function(err) {
+        showToast((err && err.message) || 'Unable to load Sales Milestones.', 'error');
+      })
+      .api_getSalesProjectTracker(AppState.sessionToken, { forceRefresh: false });
+    return;
+  }
   var allRows = getSalesTrackerRowsForDownloadScope_({ scope: activeScope });
   var stateFilters = isEcn ? EcnTrackerState.filters : SalesTrackerState.filters;
   var todayIso = getSalesTrackerTodayIsoClient();
@@ -5495,8 +5996,18 @@ function openSalesTrackerDownloadModal(scope) {
   });
   var yearList = Object.keys(yearOptionsMap).map(Number).sort(function(a, b) { return b - a; });
 
+  var modalTitle = isMsOnly
+    ? 'Download Sales Milestone Report'
+    : (isEcn ? 'Download ECN Report' : 'Download Sales Project Tracker Report');
+  var allModeLabel = isMsOnly
+    ? 'All Data (Full Sales Milestones)'
+    : 'All Data (Full Sales Project Tracker)';
+  var filterBoxLabel = isMsOnly
+    ? 'Also apply active table filters (Customer / Mold Number)'
+    : 'Also apply active table filters (Customer / Tool / Current Status)';
+
   var html = '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px;">';
-  html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">' + (isEcn ? 'Download ECN Report' : 'Download Sales Project Tracker Report') + '</h3>';
+  html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">' + modalTitle + '</h3>';
   html += '  <button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   html += '</div>';
   html += '<div id="spt-dl-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
@@ -5512,7 +6023,7 @@ function openSalesTrackerDownloadModal(scope) {
   html += '    <option value="fy" selected>Financial Year (Apr – Mar, Year-by-Year)</option>';
   html += '    <option value="month">Month-by-Month</option>';
   html += '    <option value="custom">Custom Calendar Range (From – To)</option>';
-  html += '    <option value="all">All Data (Full Sales Project Tracker)</option>';
+  html += '    <option value="all">' + allModeLabel + '</option>';
   html += '  </select></div>';
 
   html += '  <div class="form-group" id="spt-dl-fy-wrap"><label for="spt-dl-fy">Select Financial Year (Apr 1 – Mar 31)</label><select id="spt-dl-fy" class="form-control" ' + ktplDataEventAttrs('change', 'spt-dl-fy') + '>';
@@ -5540,7 +6051,7 @@ function openSalesTrackerDownloadModal(scope) {
   html += '</div>';
 
   html += '<label style="display:inline-flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--slate);cursor:pointer;">';
-  html += '  <input type="checkbox" id="spt-dl-apply-filters" ' + ktplDataEventAttrs('change', 'spt-dl-filter-toggle') + '> Also apply active table filters (Customer / Tool / Current Status)';
+  html += '  <input type="checkbox" id="spt-dl-apply-filters" ' + ktplDataEventAttrs('change', 'spt-dl-filter-toggle') + '> ' + filterBoxLabel;
   html += '</label>';
 
   html += '<div id="spt-dl-preview-box" style="margin-top:12px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--surface-muted);font-size:12.5px;"></div>';
@@ -5614,13 +6125,24 @@ function updateSalesTrackerDownloadUi(source) {
   var summary = filterSalesTrackerRowsForDownload(allRows, cfg);
 
   if (previewEl) {
-    previewEl.innerHTML =
-      '<div><strong>Matching Projects:</strong> ' + summary.rows.length + ' &nbsp;|&nbsp; <strong>Range:</strong> ' + escapeHtml(summary.bounds.label) + '</div>' +
-      '<div style="margin-top:4px;color:var(--slate);font-size:12px;">' +
-        'Mould Cost: <strong>' + escapeHtml(formatSalesTrackerAmount(summary.totalMouldCost)) + '</strong> &nbsp;·&nbsp; ' +
-        'Received: <strong>' + escapeHtml(formatSalesTrackerAmount(summary.totalReceivedCost)) + '</strong> &nbsp;·&nbsp; ' +
-        'Pending: <strong>' + escapeHtml(formatSalesTrackerAmount(summary.totalPendingCost)) + '</strong>' +
-      '</div>';
+    if (isSalesMilestoneDownloadScope_(cfg)) {
+      var msStats = computeMilestoneExportCounts_(summary.rows);
+      previewEl.innerHTML =
+        '<div><strong>Matching Milestones:</strong> ' + summary.rows.length + ' &nbsp;|&nbsp; <strong>Range:</strong> ' + escapeHtml(summary.bounds.label) + '</div>' +
+        '<div style="margin-top:4px;color:var(--slate);font-size:12px;">' +
+          'Trials Approved: <strong>' + msStats.trialApprovedCount + '</strong> &nbsp;\u00b7&nbsp; ' +
+          'Payment Eligible: <strong>' + msStats.paymentEligibleCount + '</strong> &nbsp;\u00b7&nbsp; ' +
+          'On Hold: <strong>' + msStats.holdCount + '</strong>' +
+        '</div>';
+    } else {
+      previewEl.innerHTML =
+        '<div><strong>Matching Projects:</strong> ' + summary.rows.length + ' &nbsp;|&nbsp; <strong>Range:</strong> ' + escapeHtml(summary.bounds.label) + '</div>' +
+        '<div style="margin-top:4px;color:var(--slate);font-size:12px;">' +
+          'Mould Cost: <strong>' + escapeHtml(formatSalesTrackerAmount(summary.totalMouldCost)) + '</strong> &nbsp;\u00b7&nbsp; ' +
+          'Received: <strong>' + escapeHtml(formatSalesTrackerAmount(summary.totalReceivedCost)) + '</strong> &nbsp;\u00b7&nbsp; ' +
+          'Pending: <strong>' + escapeHtml(formatSalesTrackerAmount(summary.totalPendingCost)) + '</strong>' +
+        '</div>';
+    }
   }
   if (dlBtn) {
     var fmtLabel = cfg.format === 'csv' ? 'CSV' : (cfg.format === 'pdf' ? 'PDF' : 'Excel');
@@ -5726,41 +6248,72 @@ function getSalesTrackerStatusMeta_(row) {
   };
 }
 
+function computeMilestoneExportCounts_(rows) {
+  var trialApprovedCount = 0;
+  var paymentEligibleCount = 0;
+  var holdCount = 0;
+  (Array.isArray(rows) ? rows : []).forEach(function(r) {
+    if (!r) return;
+    if (/approved/i.test(String(r.trialStatus || ''))) trialApprovedCount++;
+    if (r.paymentEligible) paymentEligibleCount++;
+    if (/hold/i.test(String(r.mouldStatus || ''))) holdCount++;
+  });
+  return {
+    trialApprovedCount: trialApprovedCount,
+    paymentEligibleCount: paymentEligibleCount,
+    holdCount: holdCount
+  };
+}
+
 function buildSalesTrackerDocMeta_(summary, cfg) {
-  var isEcn = Boolean(cfg && cfg.scope === 'ecn');
+  var isMilestonesOnly = isSalesMilestoneDownloadScope_(cfg);
+  var isEcn = !isMilestonesOnly && Boolean(cfg && cfg.scope === 'ecn');
   var todayIso = getSalesTrackerTodayIsoClient();
-  var docPrefix = isEcn ? 'KTPL-ECN' : 'KTPL-BD';
+  var docPrefix = isMilestonesOnly ? 'KTPL-MS' : (isEcn ? 'KTPL-ECN' : 'KTPL-BD');
   var docRef = docPrefix + '-' + todayIso.replace(/-/g, '') + '-' + String(summary.rows.length).padStart(3, '0');
-  var collectionRatio = summary.totalMouldCost > 0
+  var collectionRatio = (!isMilestonesOnly && summary.totalMouldCost > 0)
     ? ((summary.totalReceivedCost / summary.totalMouldCost) * 100).toFixed(1) + '%'
     : '0.0%';
   var paidCount = 0;
   var partialCount = 0;
   var holdCount = 0;
   (summary.rows || []).forEach(function(r) {
+    if (isMilestonesOnly) {
+      if (/hold/i.test(String((r && r.mouldStatus) || ''))) holdCount++;
+      return;
+    }
     var m = getSalesTrackerStatusMeta_(r);
     if (m.key === 'paid') paidCount++;
     else if (m.key === 'hold') holdCount++;
     else if (m.key === 'partial') partialCount++;
   });
+  var msCounts = computeMilestoneExportCounts_(summary.rows);
   var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   var isoParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayIso);
   var generatedDisplay = isoParts
     ? (isoParts[3] + ' ' + (months[parseInt(isoParts[2], 10) - 1] || isoParts[2]) + ' ' + isoParts[1])
     : todayIso;
   return {
+    isMilestonesOnly: isMilestonesOnly,
     isEcn: isEcn,
     companyName: 'KARTHIGEYA TOOLROOM PRIVATE LIMITED (KTPL)',
-    department: isEcn ? 'ECN & Sales Supervision Commercial Control' : 'Business Development — Sales Project Tracker',
-    reportTitle: isEcn ? 'KTPL — ECN Report' : 'KTPL — Business Development Sales Project Tracker',
-    shortTitle: isEcn ? 'ECN' : 'Sales Project Tracker',
+    department: isMilestonesOnly
+      ? 'Sales \u2192 Milestone Tracking (Read-Only)'
+      : (isEcn ? 'ECN & Sales Supervision Commercial Control' : 'Business Development — Sales Project Tracker'),
+    reportTitle: isMilestonesOnly
+      ? 'KTPL — Sales Milestone Tracking Report'
+      : (isEcn ? 'KTPL — ECN Report' : 'KTPL — Business Development Sales Project Tracker'),
+    shortTitle: isMilestonesOnly ? 'Sales Milestones' : (isEcn ? 'ECN' : 'Sales Project Tracker'),
     docRef: docRef,
     generatedOn: todayIso,
     generatedDisplay: generatedDisplay,
     collectionRatio: collectionRatio,
     paidCount: paidCount,
     partialCount: partialCount,
-    holdCount: holdCount
+    holdCount: holdCount,
+    trialApprovedCount: msCounts.trialApprovedCount,
+    paymentEligibleCount: msCounts.paymentEligibleCount,
+    milestoneHoldCount: msCounts.holdCount
   };
 }
 
@@ -5845,8 +6398,56 @@ function triggerClientFileDownload(blob, fileName) {
   }, 1500);
 }
 
+function buildSalesMilestoneExportMatrix(summary) {
+  var headers = [
+    'S.No.',
+    'Customer Name',
+    'Mold Number',
+    'Project Name / Description',
+    'Mould Work Stage',
+    'Trial Approval Status',
+    'Payment Eligibility Stage',
+    'Milestone Remarks',
+    'Period'
+  ];
+  var rows = [headers];
+  (summary.rows || []).forEach(function(r, idx) {
+    rows.push([
+      idx + 1,
+      sanitizeSalesTrackerExportCell(r.customerName || ''),
+      sanitizeSalesTrackerExportCell(r.mouldNumber || r.toolNumber || ''),
+      sanitizeSalesTrackerExportCell(r.projectName || ''),
+      sanitizeSalesTrackerExportCell(r.mouldStatus || 'Pending'),
+      sanitizeSalesTrackerExportCell(r.trialStatus || 'Pending'),
+      sanitizeSalesTrackerExportCell(r.operationalMilestone || r.eligibleStage || 'Advance Eligible'),
+      sanitizeSalesTrackerExportCell(r.milestoneNote || '\u2014'),
+      sanitizeSalesTrackerExportCell(r.period || formatSalesTrackerPeriodClient(r.projectDate) || '')
+    ]);
+  });
+  return rows;
+}
+
 function buildSalesTrackerCsvText(summary, cfg) {
   var meta = buildSalesTrackerDocMeta_(summary, cfg);
+  var escCsv = function(v) {
+    var s = String(v === null || v === undefined ? '' : v);
+    return (s.indexOf('"') !== -1 || s.indexOf(',') !== -1 || s.indexOf('\n') !== -1)
+      ? ('"' + s.replace(/"/g, '""') + '"')
+      : s;
+  };
+  if (meta.isMilestonesOnly) {
+    var msMatrix = buildSalesMilestoneExportMatrix(summary);
+    var msPreRows = [
+      [meta.companyName, '', '', '', '', '', '', 'DOC REF:', meta.docRef],
+      ['Report Title', '', meta.reportTitle, '', '', '', '', 'Generated:', meta.generatedDisplay],
+      ['Department', '', meta.department, '', '', '', '', 'Milestones:', summary.rows.length + ' Projects'],
+      ['Period Range', '', summary.bounds.label],
+      [],
+      ['MILESTONE SUMMARY', '', 'Tracked: ' + summary.rows.length, '', 'Trials Approved: ' + meta.trialApprovedCount, '', 'Payment Eligible: ' + meta.paymentEligibleCount, 'On Hold: ' + meta.milestoneHoldCount],
+      []
+    ];
+    return msPreRows.concat(msMatrix).map(function(row) { return row.map(escCsv).join(','); }).join('\r\n');
+  }
   var matrix = buildSalesTrackerExportMatrix(summary, cfg);
   // Make CSV headers compact so they read cleanly at Excel's default CSV column width
   matrix[0] = [
@@ -5868,12 +6469,6 @@ function buildSalesTrackerCsvText(summary, cfg) {
     'Remark'
   ];
 
-  var escCsv = function(v) {
-    var s = String(v === null || v === undefined ? '' : v);
-    return (s.indexOf('"') !== -1 || s.indexOf(',') !== -1 || s.indexOf('\n') !== -1)
-      ? ('"' + s.replace(/"/g, '""') + '"')
-      : s;
-  };
   var preRows = [
     ['★ ' + meta.companyName, '', '', '', '', '', '', '', '', '', 'DOC REF:', '', meta.docRef],
     ['Report Title', '', meta.reportTitle, '', '', '', '', '', '', '', 'Generated:', '', meta.generatedDisplay],
@@ -6188,7 +6783,114 @@ function packageKtplBrandedXlsxBytes_(opts) {
   return buildStoredZipUint8Array_(entries);
 }
 
+function buildMilestoneOnlyXlsxBytes(summary, cfg, logoAsset) {
+  var meta = buildSalesTrackerDocMeta_(summary, cfg);
+  var logoBytes = (logoAsset && logoAsset.base64) ? decodeBase64ToUint8Array_(logoAsset.base64) : null;
+  var hasLogo = Boolean(logoBytes && logoBytes.length > 0);
+  var totalCols = 9;
+  var lastCol = xlsxColLetters_(totalCols - 1); // I
+  var colWidths = [8, 20, 15, 30, 18, 22, 22, 34, 22];
+  var colsXml = '<cols>' + colWidths.map(function(w, i) {
+    return '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>';
+  }).join('') + '</cols>';
+
+  var xmlCell = function(rIdx, cIdx, val, styleIdx, isNum) {
+    var ref = xlsxColLetters_(cIdx) + rIdx;
+    if (isNum) {
+      return '<c r="' + ref + '" s="' + styleIdx + '"><v>' + (Number(val) || 0) + '</v></c>';
+    }
+    return '<c r="' + ref + '" t="inlineStr" s="' + styleIdx + '"><is><t xml:space="preserve">' + escapeXmlText_(val) + '</t></is></c>';
+  };
+  var fillSpanRow = function(rIdx, styleIdx, startCol, endCol, valAtStart) {
+    var cells = [];
+    for (var c = startCol; c <= endCol; c++) {
+      cells.push(xmlCell(rIdx, c, c === startCol ? valAtStart : '', styleIdx, false));
+    }
+    return cells.join('');
+  };
+
+  var merges = [];
+  var rowsXml = [];
+  var bannerTextCol = hasLogo ? 2 : 0;
+  var bannerMidEnd = totalCols - 3;
+  var rightMetaStart = totalCols - 2;
+  rowsXml.push('<row r="1" ht="26" customHeight="1">' +
+    (hasLogo ? fillSpanRow(1, 1, 0, 1, '') : '') +
+    fillSpanRow(1, 1, bannerTextCol, bannerMidEnd, meta.companyName) +
+    fillSpanRow(1, 2, rightMetaStart, totalCols - 1, 'DOC REF: ' + meta.docRef) +
+  '</row>');
+  rowsXml.push('<row r="2" ht="22" customHeight="1">' +
+    (hasLogo ? fillSpanRow(2, 1, 0, 1, '') : '') +
+    fillSpanRow(2, 2, bannerTextCol, bannerMidEnd, meta.reportTitle + '  |  ' + meta.department) +
+    fillSpanRow(2, 2, rightMetaStart, totalCols - 1, 'Generated: ' + meta.generatedOn) +
+  '</row>');
+  if (hasLogo) merges.push('A1:B2');
+  merges.push(xlsxColLetters_(bannerTextCol) + '1:' + xlsxColLetters_(bannerMidEnd) + '1');
+  merges.push(xlsxColLetters_(rightMetaStart) + '1:' + lastCol + '1');
+  merges.push(xlsxColLetters_(bannerTextCol) + '2:' + xlsxColLetters_(bannerMidEnd) + '2');
+  merges.push(xlsxColLetters_(rightMetaStart) + '2:' + lastCol + '2');
+
+  rowsXml.push('<row r="3" ht="22" customHeight="1">' + fillSpanRow(3, 3, 0, totalCols - 1, 'Period: ' + summary.bounds.label + '   |   Read-Only Sales \u2192 Milestone Summary (Non-Financial Copy)') + '</row>');
+  merges.push('A3:' + lastCol + '3');
+
+  rowsXml.push('<row r="4" ht="24" customHeight="1">' +
+    fillSpanRow(4, 4, 0, 1, 'TRACKED MOLDS: ' + summary.rows.length) +
+    fillSpanRow(4, 4, 2, 3, 'TRIALS APPROVED: ' + meta.trialApprovedCount) +
+    fillSpanRow(4, 4, 4, 6, 'PAYMENT ELIGIBLE: ' + meta.paymentEligibleCount) +
+    fillSpanRow(4, 4, 7, 8, 'ON HOLD: ' + meta.milestoneHoldCount) +
+  '</row>');
+  merges.push('A4:B4', 'C4:D4', 'E4:G4', 'H4:I4');
+  rowsXml.push('<row r="5" ht="8" customHeight="1"/>');
+
+  var matrix = buildSalesMilestoneExportMatrix(summary);
+  rowsXml.push('<row r="6" ht="30" customHeight="1">' +
+    matrix[0].map(function(h, cIdx) { return xmlCell(6, cIdx, h, 5, false); }).join('') +
+  '</row>');
+
+  var dataRowCount = summary.rows.length;
+  for (var i = 1; i <= dataRowCount; i++) {
+    var rowIdx = 6 + i;
+    var vals = matrix[i];
+    var rowObj = summary.rows[i - 1] || {};
+    var isOdd = (i % 2 === 0);
+    var cells = vals.map(function(val, cIdx) {
+      if (cIdx === 0) return xmlCell(rowIdx, cIdx, val, isOdd ? 15 : 14, true);
+      if (cIdx === 4) return xmlCell(rowIdx, cIdx, val, /hold/i.test(String(rowObj.mouldStatus || '')) ? 10 : 11, false);
+      if (cIdx === 6) return xmlCell(rowIdx, cIdx, val, rowObj.paymentEligible ? 8 : 9, false);
+      if (cIdx === 2 || cIdx === 8) return xmlCell(rowIdx, cIdx, val, isOdd ? 15 : 14, false);
+      return xmlCell(rowIdx, cIdx, val, isOdd ? 7 : 6, false);
+    });
+    rowsXml.push('<row r="' + rowIdx + '" ht="24" customHeight="1">' + cells.join('') + '</row>');
+  }
+
+  var totRowIdx = 7 + dataRowCount;
+  rowsXml.push('<row r="' + totRowIdx + '" ht="22" customHeight="1">' +
+    xmlCell(totRowIdx, 0, '\u2211', 18, false) +
+    xmlCell(totRowIdx, 1, 'TOTAL (' + dataRowCount + ' Milestones)', 16, false) +
+    xmlCell(totRowIdx, 2, '', 16, false) +
+    xmlCell(totRowIdx, 3, '', 16, false) +
+    xmlCell(totRowIdx, 4, 'Hold: ' + meta.milestoneHoldCount, 18, false) +
+    xmlCell(totRowIdx, 5, 'Approved: ' + meta.trialApprovedCount, 18, false) +
+    xmlCell(totRowIdx, 6, 'Eligible: ' + meta.paymentEligibleCount, 18, false) +
+    xmlCell(totRowIdx, 7, '', 16, false) +
+    xmlCell(totRowIdx, 8, sanitizeSalesTrackerExportCell(summary.bounds.label), 18, false) +
+  '</row>');
+
+  return packageKtplBrandedXlsxBytes_({
+    logoAsset: logoAsset,
+    colsXml: colsXml,
+    rowsXml: rowsXml,
+    autoFilterRef: 'A6:' + lastCol + (6 + dataRowCount),
+    merges: merges,
+    freezeRow: 6,
+    sheetName: 'Sales Milestones'
+  });
+}
+
 function buildKtplStyledXlsxBytes(summary, cfg, logoAsset) {
+  if (isSalesMilestoneDownloadScope_(cfg)) {
+    return buildMilestoneOnlyXlsxBytes(summary, cfg, logoAsset);
+  }
   var meta = buildSalesTrackerDocMeta_(summary, cfg);
   var isEcn = meta.isEcn;
   var logoBytes = (logoAsset && logoAsset.base64) ? decodeBase64ToUint8Array_(logoAsset.base64) : null;
@@ -6465,7 +7167,10 @@ function executeSalesTrackerDownload() {
   var btn = document.getElementById('spt-dl-submit-btn');
   if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
 
-  var cfg = SalesTrackerState.downloadConfig || {};
+  var cfg = Object.assign({}, SalesTrackerState.downloadConfig || {});
+  if (isSalesMilestoneDownloadScope_(cfg)) {
+    cfg.scope = 'milestones';
+  }
   if (cfg.mode === 'custom' && cfg.fromDate && cfg.toDate && cfg.fromDate > cfg.toDate) {
     if (errEl) {
       errEl.textContent = 'From Date cannot be later than To Date.';
@@ -6486,10 +7191,11 @@ function executeSalesTrackerDownload() {
 
   var meta = buildSalesTrackerDocMeta_(summary, cfg);
   var isEcn = meta.isEcn;
+  var isMilestonesOnly = Boolean(meta.isMilestonesOnly);
   var slug = (cfg.mode === 'fy' && cfg.fyLabel)
     ? cfg.fyLabel.replace(/[^A-Za-z0-9]+/g, '_')
     : ((summary.bounds.from && summary.bounds.to) ? (summary.bounds.from + '_to_' + summary.bounds.to) : 'All_Periods');
-  var baseName = (isEcn ? 'KTPL_ECN_Report_' : 'KTPL_Sales_Project_Tracker_') + slug;
+  var baseName = (isMilestonesOnly ? 'KTPL_Sales_Milestones_' : (isEcn ? 'KTPL_ECN_Report_' : 'KTPL_Sales_Project_Tracker_')) + slug;
   var logoAsset = getKtplBrandLogoAsset_();
 
   if (cfg.format === 'csv') {
@@ -6572,7 +7278,13 @@ function executeSalesTrackerDownload() {
 
       doc.setFontSize(13.5);
       doc.setTextColor(15, 23, 42);
-      doc.text(isEcn ? 'ECN COMMERCIAL & PAYMENT TRACKER REPORT' : 'BUSINESS DEVELOPMENT — SALES PROJECT TRACKER', tx, y0 + 40);
+      doc.text(
+        isMilestonesOnly
+          ? 'SALES DEPARTMENT \u2014 SALES MILESTONE REPORT'
+          : (isEcn ? 'ECN COMMERCIAL & PAYMENT TRACKER REPORT' : 'BUSINESS DEVELOPMENT \u2014 SALES PROJECT TRACKER'),
+        tx,
+        y0 + 40
+      );
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
@@ -6598,7 +7310,12 @@ function executeSalesTrackerDownload() {
       var ky = y0 + bh + 8;
       var gap = 10;
       var cardW = (usableW - gap * 3) / 4;
-      var cards = [
+      var cards = isMilestonesOnly ? [
+        { label: 'TOTAL TRACKED MOLDS', val: String(summary.rows.length), accent: [12, 97, 34], sub: 'Sales \u2192 Milestone', mark: 'active' },
+        { label: 'TRIALS APPROVED', val: String(meta.trialApprovedCount), accent: [21, 128, 61], sub: 'Verified Trial Status', mark: 'paid' },
+        { label: 'PAYMENT ELIGIBLE', val: String(meta.paymentEligibleCount), accent: [3, 105, 161], sub: 'Eligibility Confirmed', mark: 'paid' },
+        { label: 'ON HOLD MOLDS', val: String(meta.milestoneHoldCount), accent: [180, 83, 9], sub: summary.bounds.label, mark: meta.milestoneHoldCount > 0 ? 'hold' : 'active' }
+      ] : [
         { label: 'TOTAL MOULD COST', val: 'Rs. ' + formatSalesTrackerAmount(summary.totalMouldCost), accent: [12, 97, 34], sub: summary.rows.length + ' Tracked Molds', mark: 'paid' },
         { label: 'TOTAL RECEIVED COST', val: 'Rs. ' + formatSalesTrackerAmount(summary.totalReceivedCost), accent: [21, 128, 61], sub: 'Ratio: ' + meta.collectionRatio, mark: 'paid' },
         { label: 'TOTAL PENDING COST', val: 'Rs. ' + formatSalesTrackerAmount(summary.totalPendingCost), accent: [180, 83, 9], sub: 'Partial: ' + meta.partialCount + '  |  Hold: ' + meta.holdCount, mark: 'partial' },
@@ -6617,7 +7334,7 @@ function executeSalesTrackerDownload() {
         doc.setFontSize(6.8);
         doc.setTextColor(100, 116, 139);
         doc.text(cd.label, cx + 8, ky + 15);
-        doc.setFontSize(idx === 3 ? 8.2 : 10.2);
+        doc.setFontSize((!isMilestonesOnly && idx === 3) ? 8.2 : 10.2);
         doc.setTextColor(15, 23, 42);
         doc.text(cd.val, cx + 8, ky + 29);
         doc.setFont('helvetica', 'normal');
@@ -6635,9 +7352,11 @@ function executeSalesTrackerDownload() {
       doc.setFontSize(7.5);
       doc.setTextColor(12, 97, 34);
       doc.text(
-        isEcn
-          ? ('ECN REMARK (APPLIED TO ALL ROWS): ' + ECN_FIXED_TERMS_TEXT)
-          : 'STATUS MARKS GUIDE:   [Green Check] Paid / Completed     [Amber Ring] Partial Payment     [Blue Dot] Open / Active     [Red !] On Hold',
+        isMilestonesOnly
+          ? 'SCOPE: Read-Only Sales Milestone Tracking Report (Customer, Mold No., Work Stage, Trial Status, Payment Eligibility & Remarks)'
+          : (isEcn
+              ? ('ECN REMARK (APPLIED TO ALL ROWS): ' + ECN_FIXED_TERMS_TEXT)
+              : 'STATUS MARKS GUIDE:   [Green Check] Paid / Completed     [Amber Ring] Partial Payment     [Blue Dot] Open / Active     [Red !] On Hold'),
         margin + 21,
         stripY + 11.5
       );
@@ -6656,7 +7375,17 @@ function executeSalesTrackerDownload() {
       return cy + 26;
     };
 
-    var cols = [
+    var cols = isMilestonesOnly ? [
+      { title: '#', w: 22, align: 'center' },
+      { title: 'Customer', w: 80, align: 'left' },
+      { title: 'Mold No.', w: 56, align: 'center' },
+      { title: 'Project Name / Description', w: 154, align: 'left' },
+      { title: 'Work Stage', w: 72, align: 'center' },
+      { title: 'Trial Approval', w: 92, align: 'center' },
+      { title: 'Payment Eligibility', w: 92, align: 'center' },
+      { title: 'Milestone Remarks', w: 154, align: 'left' },
+      { title: 'Period', w: 80, align: 'center' }
+    ] : [
       { title: '#', w: 18, align: 'center' },
       { title: 'Customer', w: 50, align: 'left' },
       { title: 'Mold', w: 34, align: 'center' },
@@ -6699,6 +7428,59 @@ function executeSalesTrackerDownload() {
     };
 
     summary.rows.forEach(function(r, idx) {
+      if (isMilestonesOnly) {
+        var msPeriod = String(r.period || r.projectDate || '').replace(' (FY ', '\n(FY ');
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.5);
+        var msCustLines = splitCell(r.customerName || '', cols[1].w).slice(0, 2);
+        var msProjLines = splitCell(r.projectName || '', cols[3].w).slice(0, 3);
+        var msTrialLines = splitCell(r.trialStatus || 'Pending', cols[5].w).slice(0, 2);
+        var msEligLines = splitCell(r.operationalMilestone || r.eligibleStage || 'Advance Eligible', cols[6].w).slice(0, 2);
+        var msNoteLines = splitCell(r.milestoneNote || '\u2014', cols[7].w).slice(0, 3);
+        var msPerLines = splitCell(msPeriod, cols[8].w).slice(0, 2);
+        var msMaxLines = Math.max(1, msCustLines.length, msProjLines.length, msTrialLines.length, msEligLines.length, msNoteLines.length, msPerLines.length);
+        var msRowH = Math.max(18, msMaxLines * 8.5 + 6);
+
+        if (y + msRowH > pageH - 34) {
+          doc.addPage();
+          y = drawTableHeader(drawContinuationHeader());
+        }
+        if (idx % 2 === 1) doc.setFillColor(244, 250, 245);
+        else doc.setFillColor(255, 255, 255);
+        doc.rect(margin, y, usableW, msRowH, 'F');
+        doc.setDrawColor(226, 232, 240);
+        if (typeof doc.setLineWidth === 'function') doc.setLineWidth(0.4);
+        doc.rect(margin, y, usableW, msRowH, 'D');
+
+        var msCells = [
+          [String(idx + 1)],
+          msCustLines,
+          [String(r.mouldNumber || r.toolNumber || '\u2014')],
+          msProjLines,
+          splitCell(r.mouldStatus || 'Pending', cols[4].w).slice(0, 2),
+          msTrialLines,
+          msEligLines,
+          msNoteLines,
+          msPerLines
+        ];
+        var msCx = margin;
+        for (var mci = 0; mci < cols.length; mci++) {
+          var mcol = cols[mci];
+          doc.setFont('helvetica', (mci === 1 || mci === 5) ? 'bold' : 'normal');
+          doc.setFontSize(6.5);
+          doc.setTextColor(30, 41, 59);
+          var mLines = msCells[mci] || [''];
+          var mBlockTop = y + (msRowH - mLines.length * 8) / 2 + 6;
+          var mtx = mcol.align === 'right' ? (msCx + mcol.w - 3) : (mcol.align === 'center' ? (msCx + mcol.w / 2) : (msCx + 3));
+          mLines.forEach(function(ln, li) {
+            doc.text(String(ln), mtx, mBlockTop + li * 8, mcol.align === 'left' ? undefined : { align: mcol.align });
+          });
+          msCx += mcol.w;
+        }
+        y += msRowH;
+        return;
+      }
+
       var stMeta = getSalesTrackerStatusMeta_(r);
       var remShort = 'Adv ' + (r.advancePct || '40%') + ' | Trl ' + (r.trialPct || '30%') + ' | BD ' + (r.beforeDispatchPct || '20%') + ' | SOP ' + (r.sopPct || '10%');
       var periodShort = String(r.period || r.projectDate || '').replace(' (FY ', '\n(FY ');
@@ -6793,69 +7575,80 @@ function executeSalesTrackerDownload() {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7);
     doc.setTextColor(20, 83, 45);
-    var totPct = summary.totalMouldCost > 0 ? computeSalesTrackerPctClient(summary.totalMouldCost, summary.totalReceivedCost) : '0%';
-    var balPct = summary.totalMouldCost > 0 ? computeSalesTrackerPctClient(summary.totalMouldCost, summary.totalPendingCost) : '0%';
-    var gCx = margin;
-    cols.forEach(function(col, ci) {
-      var val = '';
-      if (ci === 1) val = 'TOTAL (' + summary.rows.length + ')';
-      else if (ci === 5) val = 'Rs. ' + formatSalesTrackerAmount(summary.totalMouldCost);
-      else if (ci === 7) val = 'Rs. ' + formatSalesTrackerAmount(summary.totalReceivedCost);
-      else if (ci === 8) val = 'Rs. ' + formatSalesTrackerAmount(summary.totalPendingCost);
-      else if (ci === 11) val = totPct;
-      else if (ci === 12) val = balPct;
-      else if (ci === 13) val = summary.bounds.label.slice(0, 16);
-      if (val) {
-        var tx = col.align === 'right' ? (gCx + col.w - 3) : (col.align === 'center' ? (gCx + col.w / 2) : (gCx + 3));
-        doc.text(val, tx, y + 13, col.align === 'left' ? undefined : { align: col.align });
-      }
-      gCx += col.w;
-    });
-    y += 28;
-
-    // Sign-off & Official Stamp Block
-    if (y + 84 > pageH - 30) {
-      doc.addPage();
-      y = drawContinuationHeader();
-    }
-    doc.setFillColor(12, 97, 34);
-    doc.rect(margin, y, usableW, 16, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
-    doc.setTextColor(255, 255, 255);
-    doc.text('AUTHORIZED SIGN-OFF & OFFICIAL KTPL COMPANY SEAL', margin + 8, y + 11);
-    y += 16;
-
-    var sigBoxW = usableW / 4;
-    var sigBoxes = [
-      { title: 'Prepared By (Sales / BD)', role: 'Name / Signature / Date' },
-      { title: 'Reviewed By (Sales Supervision)', role: 'Name / Signature / Date' },
-      { title: 'Verified By (Finance & Accounts)', role: 'Name / Signature / Date' },
-      { title: 'Authorized Signatory & Company Seal', role: '', seal: true }
-    ];
-    sigBoxes.forEach(function(sb, sIdx) {
-      var bx = margin + sIdx * sigBoxW;
-      doc.setFillColor(sb.seal ? 240 : 255, sb.seal ? 253 : 255, sb.seal ? 244 : 255);
-      doc.setDrawColor(187, 247, 208);
-      if (typeof doc.setLineWidth === 'function') doc.setLineWidth(0.7);
-      doc.rect(bx, y, sigBoxW, 60, 'FD');
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7);
-      doc.setTextColor(12, 97, 34);
-      doc.text(sb.title, bx + sigBoxW / 2, y + 12, { align: 'center' });
-      if (sb.seal) {
-        drawKtplVectorSeal_(doc, bx + sigBoxW / 2, y + 38, 19);
-      } else {
-        if (typeof doc.line === 'function') {
-          doc.setDrawColor(148, 163, 184);
-          doc.line(bx + 18, y + 42, bx + sigBoxW - 18, y + 42);
+    if (isMilestonesOnly) {
+      doc.text('TOTAL TRACKED MILESTONES: ' + summary.rows.length, margin + 8, y + 13);
+      doc.text(
+        'Trials Approved: ' + meta.trialApprovedCount + '   |   Payment Eligible: ' + meta.paymentEligibleCount + '   |   On Hold: ' + meta.milestoneHoldCount,
+        margin + usableW - 8,
+        y + 13,
+        { align: 'right' }
+      );
+      y += 28;
+    } else {
+      var totPct = summary.totalMouldCost > 0 ? computeSalesTrackerPctClient(summary.totalMouldCost, summary.totalReceivedCost) : '0%';
+      var balPct = summary.totalMouldCost > 0 ? computeSalesTrackerPctClient(summary.totalMouldCost, summary.totalPendingCost) : '0%';
+      var gCx = margin;
+      cols.forEach(function(col, ci) {
+        var val = '';
+        if (ci === 1) val = 'TOTAL (' + summary.rows.length + ')';
+        else if (ci === 5) val = 'Rs. ' + formatSalesTrackerAmount(summary.totalMouldCost);
+        else if (ci === 7) val = 'Rs. ' + formatSalesTrackerAmount(summary.totalReceivedCost);
+        else if (ci === 8) val = 'Rs. ' + formatSalesTrackerAmount(summary.totalPendingCost);
+        else if (ci === 11) val = totPct;
+        else if (ci === 12) val = balPct;
+        else if (ci === 13) val = summary.bounds.label.slice(0, 16);
+        if (val) {
+          var tx = col.align === 'right' ? (gCx + col.w - 3) : (col.align === 'center' ? (gCx + col.w / 2) : (gCx + 3));
+          doc.text(val, tx, y + 13, col.align === 'left' ? undefined : { align: col.align });
         }
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(6.5);
-        doc.setTextColor(100, 116, 139);
-        doc.text(sb.role, bx + sigBoxW / 2, y + 52, { align: 'center' });
+        gCx += col.w;
+      });
+      y += 28;
+
+      // Sign-off & Official Stamp Block
+      if (y + 84 > pageH - 30) {
+        doc.addPage();
+        y = drawContinuationHeader();
       }
-    });
+      doc.setFillColor(12, 97, 34);
+      doc.rect(margin, y, usableW, 16, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(255, 255, 255);
+      doc.text('AUTHORIZED SIGN-OFF & OFFICIAL KTPL COMPANY SEAL', margin + 8, y + 11);
+      y += 16;
+
+      var sigBoxW = usableW / 4;
+      var sigBoxes = [
+        { title: 'Prepared By (Sales / BD)', role: 'Name / Signature / Date' },
+        { title: 'Reviewed By (Sales Supervision)', role: 'Name / Signature / Date' },
+        { title: 'Verified By (Finance & Accounts)', role: 'Name / Signature / Date' },
+        { title: 'Authorized Signatory & Company Seal', role: '', seal: true }
+      ];
+      sigBoxes.forEach(function(sb, sIdx) {
+        var bx = margin + sIdx * sigBoxW;
+        doc.setFillColor(sb.seal ? 240 : 255, sb.seal ? 253 : 255, sb.seal ? 244 : 255);
+        doc.setDrawColor(187, 247, 208);
+        if (typeof doc.setLineWidth === 'function') doc.setLineWidth(0.7);
+        doc.rect(bx, y, sigBoxW, 60, 'FD');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7);
+        doc.setTextColor(12, 97, 34);
+        doc.text(sb.title, bx + sigBoxW / 2, y + 12, { align: 'center' });
+        if (sb.seal) {
+          drawKtplVectorSeal_(doc, bx + sigBoxW / 2, y + 38, 19);
+        } else {
+          if (typeof doc.line === 'function') {
+            doc.setDrawColor(148, 163, 184);
+            doc.line(bx + 18, y + 42, bx + sigBoxW - 18, y + 42);
+          }
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.5);
+          doc.setTextColor(100, 116, 139);
+          doc.text(sb.role, bx + sigBoxW / 2, y + 52, { align: 'center' });
+        }
+      });
+    }
 
     // Footers across all pages (Page X of Y)
     var totalPages = (doc.internal && typeof doc.internal.getNumberOfPages === 'function')
@@ -7470,6 +8263,11 @@ function closeSmsPreviewModal() {
 // ─── View 3: Sheet Records Inspection View ─────────────────────────────────
 
 function navigateToSheet(sheetName) {
+  if (typeof isUserSalesMilestoneOnly_ === 'function' && isUserSalesMilestoneOnly_()) {
+    showToast('Sales Milestone-only accounts cannot open division worksheets.', 'error');
+    navigateToDivision('SALES');
+    return;
+  }
   AppState.currentView = 'sheet';
   AppState.currentSheetName = sheetName;
   AppState.tableParams.page = 1;
@@ -8281,9 +9079,14 @@ function renderAdminUserAssignments(response) {
     var isPlaceholder = u.isPlaceholder === true;
     var isSuperAdmin = (u.isAdmin === true);
 
-    var emailDisplay = isPlaceholder 
-      ? '<span class="status-pill status-pill-placeholder">[Unassigned - Inactive Placeholder]</span>' 
+    var emailDisplay = isPlaceholder
+      ? '<span class="status-pill status-pill-placeholder">[Unassigned - Inactive Placeholder]</span>'
       : '<strong style="color:var(--navy);font-family:var(--font-mono);font-size:13px;">' + escapeHtml(u.email) + '</strong>';
+
+    var roleDisplayText = u.roleLabel || u.role || 'User';
+    if (!isPlaceholder && u.role === 'EMPLOYEE') {
+      roleDisplayText = 'Employee';
+    }
 
     var statusDisplay = isPlaceholder
       ? '<span class="status-pill status-pill-inactive">Inactive</span>'
@@ -8294,11 +9097,12 @@ function renderAdminUserAssignments(response) {
     html += '<tr>';
     html += '  <td><div style="display:flex;align-items:center;gap:8px;"><span class="sidebar-link-icon" style="display:inline-flex;width:18px;height:18px;color:var(--accent-blue);">' + iconSvg + '</span><span style="font-weight:600;color:var(--navy);">' + escapeHtml(divLabel) + '</span></div></td>';
     html += '  <td>' + emailDisplay + '</td>';
-    html += '  <td><span style="font-weight:600;font-size:12.5px;color:var(--neutral);">' + escapeHtml(u.roleLabel || u.role) + '</span></td>';
+    html += '  <td><span style="font-weight:600;font-size:12.5px;color:var(--neutral);">' + escapeHtml(roleDisplayText) + '</span></td>';
     html += '  <td>' + statusDisplay + '</td>';
     html += '  <td style="text-align:right;white-space:nowrap;">';
     if (!isPlaceholder) {
       html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;margin-right:6px;" ' + ktplDataActionAttrs('edit-admin-user', u.email, u.divisionKey || '', u.role || 'DEPARTMENT_HEAD', u.status || 'ACTIVE') + '>Edit</button>';
+      html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;margin-right:6px;" ' + ktplDataActionAttrs('reset-admin-password', u.email, u.divisionKey || '', u.role || 'DEPARTMENT_HEAD', u.status || 'ACTIVE') + '>Reset Password</button>';
       if (!isSuperAdmin) {
         html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;color:var(--crimson);border-color:var(--red-border);" ' + ktplDataActionAttrs('delete-admin-user', u.email) + '>✕ Remove</button>';
       }
@@ -8310,6 +9114,128 @@ function renderAdminUserAssignments(response) {
   }
 
   tbody.innerHTML = html;
+}
+
+function onAdminUserRoleChange_() {
+  var roleSel = document.getElementById('admin-user-role');
+  var divSel = document.getElementById('admin-user-division');
+  var noteEl = document.getElementById('admin-role-scope-note');
+  if (!roleSel || !divSel) return;
+  var roleVal = String(roleSel.value || '').trim().toUpperCase();
+  if (roleVal === 'EMPLOYEE') {
+    divSel.value = 'SALES';
+    divSel.disabled = true;
+    if (noteEl) noteEl.style.display = 'block';
+  } else if (roleVal === 'CEO' || roleVal === 'COO' || roleVal === 'BOARD') {
+    divSel.value = '';
+    divSel.disabled = false;
+    if (noteEl) noteEl.style.display = 'none';
+  } else {
+    if (!divSel.value) divSel.value = 'PRODUCTION';
+    divSel.disabled = false;
+    if (noteEl) noteEl.style.display = 'none';
+  }
+}
+
+function resetAdminUserPassword(email, divisionKey, roleKey, status) {
+  editAdminUser(email, divisionKey, roleKey, status);
+  var pwdInput = document.getElementById('admin-user-password');
+  var heading = document.getElementById('admin-form-heading');
+  if (heading) heading.textContent = 'Set / Reset Password: ' + email;
+  if (pwdInput) {
+    pwdInput.value = '';
+    pwdInput.focus();
+  }
+}
+
+function populateMilestoneEmployeeSelect_(list) {
+  var sel = document.getElementById('milestone-grant-emp-id');
+  if (!sel) return;
+  var prevVal = sel.value || '';
+  var withIds = (Array.isArray(list) ? list : []).filter(function(u) {
+    return u && !u.isPlaceholder && u.employeeId;
+  });
+  var html = '<option value="">-- Select Employee ID --</option>';
+  withIds.forEach(function(u) {
+    html += '<option value="' + escapeHtml(u.employeeId) + '">' + escapeHtml(u.employeeId) + ' — ' + escapeHtml(u.email) + '</option>';
+  });
+  sel.innerHTML = html;
+  if (prevVal && withIds.some(function(u) { return u.employeeId === prevVal; })) {
+    sel.value = prevVal;
+    onAdminMilestonePanelSelect_();
+  }
+}
+
+function onAdminMilestoneFormPermSync_(kind) {
+  var viewCb = document.getElementById('admin-user-milestone-view');
+  var editCb = document.getElementById('admin-user-milestone-edit');
+  if (!viewCb || !editCb) return;
+  if (kind === 'edit' && editCb.checked) {
+    viewCb.checked = true;
+  } else if (kind === 'view' && !viewCb.checked) {
+    editCb.checked = false;
+  }
+}
+
+function onAdminMilestonePanelSelect_() {
+  var sel = document.getElementById('milestone-grant-emp-id');
+  var viewCb = document.getElementById('milestone-grant-view');
+  var editCb = document.getElementById('milestone-grant-edit');
+  if (!sel || !viewCb || !editCb) return;
+  var empId = String(sel.value || '').trim().toUpperCase();
+  var matched = null;
+  var list = Array.isArray(AppState.adminAssignmentsData) ? AppState.adminAssignmentsData : [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && String(list[i].employeeId || '').toUpperCase() === empId) {
+      matched = list[i];
+      break;
+    }
+  }
+  editCb.checked = Boolean(matched && matched.salesMilestoneEdit);
+  viewCb.checked = Boolean(matched && (matched.salesMilestoneView || matched.salesMilestoneEdit));
+}
+
+function onAdminMilestonePanelPermSync_(kind) {
+  var viewCb = document.getElementById('milestone-grant-view');
+  var editCb = document.getElementById('milestone-grant-edit');
+  if (!viewCb || !editCb) return;
+  if (kind === 'edit' && editCb.checked) {
+    viewCb.checked = true;
+  } else if (kind === 'view' && !viewCb.checked) {
+    editCb.checked = false;
+  }
+}
+
+function submitSalesMilestoneGrant() {
+  var sel = document.getElementById('milestone-grant-emp-id');
+  var viewCb = document.getElementById('milestone-grant-view');
+  var editCb = document.getElementById('milestone-grant-edit');
+  var empId = sel ? String(sel.value || '').trim().toUpperCase() : '';
+  if (!empId) {
+    showToast('Select an assigned Employee ID first.', 'error');
+    return;
+  }
+  var canEdit = Boolean(editCb && editCb.checked);
+  var canView = Boolean((viewCb && viewCb.checked) || canEdit);
+
+  var btn = document.getElementById('btn-save-milestone-grant');
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+
+  google.script.run
+    .withSuccessHandler(function(response) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save Milestone Permission'; }
+      if (!response || !response.ok) {
+        showToast('Error saving permission: ' + ((response && response.error && response.error.message) || 'Unknown error'), 'error');
+        return;
+      }
+      showToast(response.message || ('Updated Sales Milestones access for ' + empId), 'info');
+      loadAdminUserAssignments({ forceRefresh: true });
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save Milestone Permission'; }
+      showToast('Server error: ' + (err && err.message ? err.message : 'Unknown error'), 'error');
+    })
+    .api_saveSalesMilestoneAccess({ employeeId: empId, view: canView, edit: canEdit }, AppState.sessionToken);
 }
 
 function assignPlaceholderDivision(divisionKey) {
@@ -8334,9 +9260,10 @@ function editAdminUser(email, divisionKey, roleKey, status) {
   var heading = document.getElementById('admin-form-heading');
 
   if (emailInput) emailInput.value = email;
-  if (divSel) divSel.value = divisionKey || '';
   if (roleSel) roleSel.value = roleKey || 'DEPARTMENT_HEAD';
+  if (divSel) divSel.value = divisionKey || '';
   if (statusSel) statusSel.value = status || 'ACTIVE';
+  onAdminUserRoleChange_();
   if (heading) heading.textContent = 'Update Assignment: ' + email;
 
   var panel = document.getElementById('admin-form-panel');
@@ -8348,6 +9275,7 @@ function resetAdminUserForm() {
   if (form) form.reset();
   var pwdInput = document.getElementById('admin-user-password');
   if (pwdInput) pwdInput.value = '';
+  onAdminUserRoleChange_();
   var heading = document.getElementById('admin-form-heading');
   if (heading) heading.textContent = 'Assign Real Google Account to Plant Division';
 }
@@ -8360,7 +9288,14 @@ function submitAdminUserAssignment() {
   var password = document.getElementById('admin-user-password') ? document.getElementById('admin-user-password').value : '';
 
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    showToast('Please enter a valid Google email address.', 'error');
+    showToast('Please enter a valid username/email address.', 'error');
+    return;
+  }
+  if (roleKey === 'EMPLOYEE') {
+    divisionKey = 'SALES';
+  }
+  if (password && password.trim().length > 0 && password.trim().length < 8) {
+    showToast('Password must be at least 8 characters long.', 'error');
     return;
   }
 
@@ -11029,7 +11964,10 @@ function closeMouldModal() {
     PurchaseOrdersState.returnToPoModal = false;
   }
   var modal = document.getElementById('mould-cost-modal');
-  if (modal) modal.style.display = 'none';
+  if (modal) {
+    modal.style.display = 'none';
+    modal.innerHTML = '';
+  }
 }
 
 var CachedPoSourcesList = [];
@@ -11339,6 +12277,7 @@ function isUserDesignRole() {
 }
 
 function canUserAccessBomWorkspace() {
+  if (isUserSalesMilestoneOnly_()) return false;
   if (canUserAccessFinanceBom()) return true;
   var u = AppState && AppState.user;
   if (!u || !u.authenticated) return false;
@@ -11347,6 +12286,7 @@ function canUserAccessBomWorkspace() {
 }
 
 function canUserAccessFinanceBom() {
+  if (isUserSalesMilestoneOnly_()) return false;
   var u = AppState && AppState.user;
   if (!u || !u.authenticated) return false;
   if (u.role === 'BOARD' || u.role === 'CEO' || u.division === 'FINANCE') return true;
@@ -11359,12 +12299,14 @@ function canUserAccessFinanceBom() {
 }
 
 function canUserAccessPurchaseBills() {
+  if (isUserSalesMilestoneOnly_()) return false;
   if (canUserAccessFinanceBom()) return true;
   var u = AppState && AppState.user;
   return Boolean(u && u.authenticated && (u.isPurchaseDesk === true || u.role === 'COO' || u.canAccessPurchaseBills === true));
 }
 
 function canUserAccessFinanceApprovalQueues() {
+  if (isUserSalesMilestoneOnly_()) return false;
   var u = AppState && AppState.user;
   if (!u || !u.authenticated) return false;
   if (typeof u.canAccessPurchaseApprovalQueues === 'boolean') return u.canAccessPurchaseApprovalQueues;
@@ -11372,6 +12314,7 @@ function canUserAccessFinanceApprovalQueues() {
 }
 
 function canUserAccessPurchaseOrders() {
+  if (isUserSalesMilestoneOnly_()) return false;
   var u = AppState && AppState.user;
   if (!u || !u.authenticated) return false;
   if (typeof u.canAccessPurchaseOrders === 'boolean') return u.canAccessPurchaseOrders;
@@ -11381,11 +12324,13 @@ function canUserAccessPurchaseOrders() {
 function canUserAccessOverview() {
   var u = AppState && AppState.user;
   if (!u || !u.authenticated) return false;
+  if (isUserSalesMilestoneOnly_()) return Boolean(u.canAccessOverview !== false);
   if (typeof u.canAccessOverview === 'boolean') return u.canAccessOverview;
   return !((u.isPurchaseDesk && !u.isAdmin && u.role === 'DEPARTMENT_HEAD') || (u.isStrictSalesOnly && !u.isAdmin && u.role === 'DEPARTMENT_HEAD'));
 }
 
 function canUserAccessMouldCosting() {
+  if (isUserSalesMilestoneOnly_()) return false;
   var u = AppState && AppState.user;
   if (!u || !u.authenticated) return false;
   if (typeof u.canAccessMouldCosting === 'boolean') return u.canAccessMouldCosting;
@@ -11393,6 +12338,7 @@ function canUserAccessMouldCosting() {
 }
 
 function canUserAccessDeptPr() {
+  if (isUserSalesMilestoneOnly_()) return false;
   var u = AppState && AppState.user;
   if (!u || !u.authenticated) return false;
   if (typeof u.canAccessPurchaseRequests === 'boolean') return u.canAccessPurchaseRequests;
@@ -11400,6 +12346,7 @@ function canUserAccessDeptPr() {
 }
 
 function canUserAccessSystemHealth() {
+  if (isUserSalesMilestoneOnly_()) return false;
   var u = AppState && AppState.user;
   if (!u || !u.authenticated) return false;
   if (typeof u.canAccessSystemHealth === 'boolean') return u.canAccessSystemHealth;
@@ -11409,6 +12356,10 @@ function canUserAccessSystemHealth() {
 function navigateToDefaultHome() {
   if (canUserAccessOverview()) {
     navigateToOverview();
+    return;
+  }
+  if (isUserSalesMilestoneOnly_()) {
+    navigateToDivision('SALES');
     return;
   }
   if (canUserAccessPurchaseBills()) {
@@ -20494,6 +21445,7 @@ function createFreshPoDraft(existingPo, opts) {
 function navigateToPurchaseOrdersView() {
   if (!canUserAccessPurchaseOrders()) {
     showToast('Purchase Desk, Finance, Plant Head, or Executive access is required.', 'error');
+    navigateToDefaultHome();
     return;
   }
   AppState.currentView = 'purchase-orders';
@@ -24750,6 +25702,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'bom-send-single-to-po': sendSelectedBomItemsToPoDraft(a0); break;
       case 'bom-confirm-import': confirmBomUploadImportUi(); break;
       case 'bom-change-page': changeBomPage(Number(a0)); break;
+      case 'ms-change-page': changeSalesMilestonePage(Number(a0)); break;
       case 'load-po-view': loadPurchaseOrdersView(); break;
       case 'po-set-tab': PurchaseOrdersState.activeTab = a0 || 'dashboard'; renderPurchaseOrdersWorkspace(); break;
       case 'po-new-draft': openPoFormModal({ preserveDraft: false }); break;
@@ -24928,6 +25881,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'open-spt-handover': closePccActionMenu(); openSalesTrackerHandoverModal(a0); break;
       case 'sync-dept-milestones': syncDepartmentMilestonesUi(); break;
       case 'open-sales-tracker-download': openSalesTrackerDownloadModal('sales'); break;
+      case 'open-sales-milestone-download': openSalesTrackerDownloadModal('milestones'); break;
       case 'open-ecn-download': openSalesTrackerDownloadModal('ecn'); break;
       case 'spt-dl-submit': executeSalesTrackerDownload(); break;
       case 'spt-reset-auto-cost': syncSalesTrackerFinancialFields('reset-auto'); break;
@@ -24936,6 +25890,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'remove-category-filter': removeCategoryFilter(a0); break;
       case 'sort-col': handleSort(a0); break;
       case 'edit-admin-user': editAdminUser(a0, a1, a2, a3); break;
+      case 'reset-admin-password': resetAdminUserPassword(a0, a1, a2, a3); break;
       case 'delete-admin-user': deleteAdminUser(a0); break;
       case 'assign-placeholder-div': assignPlaceholderDivision(a0); break;
       case 'set-project-status': setProjectStatusFilter(a0); break;
@@ -25023,6 +25978,10 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
     var a1 = el.dataset.arg1;
     switch (act) {
       case 'sync-file-display': syncKtplFileControlDisplay(el); break;
+      case 'admin-role-change': onAdminUserRoleChange_(); break;
+      case 'admin-ms-perm-sync': onAdminMilestoneFormPermSync_(a0); break;
+      case 'admin-ms-panel-select': onAdminMilestonePanelSelect_(); break;
+      case 'admin-ms-panel-perm': onAdminMilestonePanelPermSync_(a0); break;
       case 'proj-upload-select': syncKtplFileControlDisplay(el); handleProjectFileSelected({ target: el }); break;
       case 'pr-attachment-select': syncKtplFileControlDisplay(el); handlePrAttachmentSelect(el); break;
       case 'register-bill-cert-upload': handleRegisterBillCertUpload(el, a0, a1); break;
@@ -25032,6 +25991,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'ov-fin-month': setOverviewFinancialMonth(el.value); break;
       case 'bom-cost-preview': updateBomEditModalCostPreview(a0); break;
       case 'bom-page-size': onBomPageSizeChange(el.value); break;
+      case 'ms-page-size': onSalesMilestonePageSizeChange(el.value); break;
       case 'spt-filter': onSalesTrackerFilterChange('sales'); break;
       case 'ecn-filter': onSalesTrackerFilterChange('ecn'); break;
       case 'spt-calc-date': onSalesTrackerDateChange(); break;
@@ -25319,6 +26279,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
     switch (act) {
       case 'submit-password-login': submitPasswordLogin(); break;
       case 'submit-admin-user-assignment': submitAdminUserAssignment(); break;
+      case 'submit-admin-milestone-grant': submitSalesMilestoneGrant(); break;
       case 'submit-spt-form': submitSalesProjectTrackerForm(); break;
       case 'submit-spt-milestone': submitSalesTrackerMilestoneModal(); break;
       case 'submit-spt-handover': submitSalesTrackerHandoverModal(); break;

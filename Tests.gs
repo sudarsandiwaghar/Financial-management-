@@ -9582,6 +9582,255 @@ function runOwaspAsvsSecurityTests(options) {
     if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
   }
 
+  var ovTotal = results.length;
+  var ovPassed = results.filter(function(r) { return r.passed; }).length;
+  var ovFailed = ovTotal - ovPassed;
+  return {
+    ok: ovFailed === 0,
+    data: {
+      total: ovTotal,
+      passed: ovPassed,
+      failed: ovFailed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+/**
+ * Verifies dual read-only Employee accounts scoped strictly to Sales -> Milestone.
+ */
+function runEmployeeMilestoneReadOnlyTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runEmployeeMilestoneReadOnlyTests must execute in an isolated sandbox.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  };
+
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.ADMIN_EMAILS,
+    PROP_KEYS.USER_ROLE_MAP,
+    PROP_KEYS.USER_DIVISION_MAP,
+    PROP_KEYS.USER_STATUS_MAP,
+    PROP_KEYS.USER_PASSWORD_MAP,
+    PROP_KEYS.SALES_PROJECT_TRACKER_STORE
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+
+  try {
+    var adminUser = 'sandbox.admin.emp@example.invalid';
+    var emp1User = 'sandbox.emp1@example.invalid';
+    var emp2User = 'sandbox.emp2@example.invalid';
+    var adminPass = 'AdminSandbox#9102';
+    var emp1Pass = 'EmpOneSand#4481';
+    var emp2Pass = 'EmpTwoSand#7739';
+    var emp1NewPass = 'EmpOneReset#8824';
+
+    var roleMap = {};
+    roleMap[adminUser] = 'CEO';
+    props.setProperty(PROP_KEYS.ADMIN_EMAILS, adminUser);
+    props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(roleMap));
+    props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify({}));
+    props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify((function() { var m = {}; m[adminUser] = 'ACTIVE'; return m; })()));
+    var seedPwdMap = {};
+    seedPwdMap[adminUser] = hashPassword_(adminPass);
+    props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(seedPwdMap));
+
+    props.setProperty(PROP_KEYS.SALES_PROJECT_TRACKER_STORE, JSON.stringify([{
+      trackerId: 'SPT-EMP-TEST-1',
+      customerName: 'Apex Auto Ltd',
+      mouldNumber: 'MLD-EMP-901',
+      toolNumber: 'MLD-EMP-901',
+      projectName: 'Bumper Fascia Mould',
+      quantity: 2,
+      mouldCost: 1450000,
+      mouldStatus: 'WIP',
+      receivedCost: 580000,
+      pendingCost: 870000,
+      advancePaymentProgress: 'First Advance Paid',
+      currentStatus: 'In Progress',
+      receivedInAdvancePct: '40%',
+      balancePct: '60%',
+      period: '2026-12',
+      financialYear: 'FY 2026-27',
+      projectDate: '2026-12-01',
+      trialStatus: 'T1 Trial Submitted',
+      operationalMilestone: 'Trial Eligible',
+      eligibleStage: 'Trial Eligible',
+      paymentEligible: true,
+      milestoneNote: 'T1 samples submitted for dimensional inspection',
+      milestoneUpdatedAt: '2026-12-10T10:00:00Z',
+      milestoneUpdatedBy: 'sales.head@example.invalid',
+      remark: '40% / 30% / 20% / 10%'
+    }]));
+
+    // 1. Provision two separate Employee accounts via helper & inspect PBKDF2 storage
+    var setupRes = setupSalesMilestoneEmployees_([
+      { email: emp1User, password: emp1Pass },
+      { email: emp2User, password: emp2Pass }
+    ]);
+    var storedPwdMap = getUserPasswordMap_();
+    var p1Meta = inspectPasswordHashFormat_(storedPwdMap[emp1User]);
+    var p2Meta = inspectPasswordHashFormat_(storedPwdMap[emp2User]);
+    var provisionedOk = Boolean(
+      setupRes && setupRes.ok &&
+      p1Meta && p1Meta.format === 'PBKDF2_SHA256' &&
+      p2Meta && p2Meta.format === 'PBKDF2_SHA256' &&
+      storedPwdMap[emp1User] !== storedPwdMap[emp2User]
+    );
+    record('1. Dual Employee accounts store separate PBKDF2-HMAC-SHA256 hashes', provisionedOk,
+      'p1Fmt=' + (p1Meta && p1Meta.format) + ', p2Fmt=' + (p2Meta && p2Meta.format));
+
+    // 2. Both Employees authenticate independently & carry Employee label
+    var login1 = api_login(emp1User, emp1Pass);
+    var login2 = api_login(emp2User, emp2Pass);
+    var crossLoginBlocked = api_login(emp1User, emp2Pass);
+    var tok1 = login1 && login1.sessionToken;
+    var tok2 = login2 && login2.sessionToken;
+    var authOk = Boolean(
+      login1 && login1.ok && tok1 &&
+      login2 && login2.ok && tok2 &&
+      tok1 !== tok2 &&
+      crossLoginBlocked && !crossLoginBlocked.ok &&
+      login1.data.role === 'EMPLOYEE' && login1.data.roleLabel === 'Employee' &&
+      login2.data.role === 'EMPLOYEE' && login2.data.roleLabel === 'Employee' &&
+      login1.data.isSalesMilestoneOnly === true && login1.data.salesMilestoneEdit === false &&
+      Array.isArray(login1.data.accessibleDivisions) && login1.data.accessibleDivisions.length === 0
+    );
+    record('2. Both Employee accounts sign in independently with Employee role label', authOk,
+      'role1=' + (login1 && login1.data && login1.data.roleLabel) + ', role2=' + (login2 && login2.data && login2.data.roleLabel));
+
+    // 3. Read Sales -> Milestone succeeds and redacts all financial/non-milestone data
+    var msRes1 = api_getSalesProjectTracker(tok1, { forceRefresh: true });
+    var msRow1 = msRes1 && msRes1.ok && msRes1.data && msRes1.data.rows && msRes1.data.rows[0];
+    var caps1 = msRes1 && msRes1.data && msRes1.data.capabilities;
+    var milestoneReadOk = Boolean(
+      msRes1 && msRes1.ok && msRow1 &&
+      msRow1.customerName === 'Apex Auto Ltd' &&
+      msRow1.mouldNumber === 'MLD-EMP-901' &&
+      msRow1.trialStatus === 'T1 Trial Submitted' &&
+      msRow1.operationalMilestone === 'Trial Eligible' &&
+      msRow1.mouldCost === undefined &&
+      msRow1.receivedCost === undefined &&
+      msRow1.pendingCost === undefined &&
+      msRow1.quantity === undefined &&
+      msRow1.remark === undefined &&
+      msRow1.milestoneUpdatedBy === undefined &&
+      msRes1.data.headers.length === 0 &&
+      caps1 && caps1.canViewMilestonesOnly === true &&
+      caps1.canUpdateOperationalMilestones === false &&
+      caps1.canCreateSalesProject === false &&
+      caps1.canEditSalesMasterFields === false
+    );
+    record('3. Employee can read sanitized Sales -> Milestone rows with zero financial leakage', milestoneReadOk,
+      'hasRow=' + Boolean(msRow1) + ', costHidden=' + (msRow1 && msRow1.mouldCost === undefined));
+
+    // 3b. Employee Overview succeeds in strictly non-financial Sales -> Milestone scope
+    var ovRes1 = api_getOverviewDashboard(tok1, { forceRefresh: true });
+    var ovMs = ovRes1 && ovRes1.data && ovRes1.data.milestoneSummary;
+    var ovFirst = ovMs && Array.isArray(ovMs.recentMilestones) && ovMs.recentMilestones[0];
+    var milestoneOverviewOk = Boolean(
+      ovRes1 && ovRes1.ok && ovRes1.data &&
+      ovRes1.data.milestoneOverviewOnly === true &&
+      Array.isArray(ovRes1.data.divisions) && ovRes1.data.divisions.length === 0 &&
+      ovRes1.data.mouldSupplierKpis === null &&
+      ovRes1.data.projectCostSummary === null &&
+      ovRes1.data.financialOverview === null &&
+      ovMs && ovMs.totalProjects === 1 &&
+      ovMs.trialApprovedCount === 0 &&
+      ovMs.paymentEligibleCount === 1 &&
+      ovFirst && ovFirst.mouldNumber === 'MLD-EMP-901' &&
+      ovFirst.mouldCost === undefined &&
+      ovFirst.receivedCost === undefined &&
+      ovFirst.pendingCost === undefined &&
+      ovFirst.quantity === undefined &&
+      ovFirst.remark === undefined
+    );
+    record('3b. Employee Overview returns milestone-only summary without financials or other divisions', milestoneOverviewOk,
+      'ovOk=' + Boolean(ovRes1 && ovRes1.ok) + ', msOnly=' + Boolean(ovRes1 && ovRes1.data && ovRes1.data.milestoneOverviewOnly));
+
+    // 4. Direct server calls to ALL other pages, sheets, modules, and write actions fail closed
+    var blockedCalls = [
+      api_getDivisionDashboard('SALES', tok1),
+      api_getDivisionFullView('SALES', tok1),
+      api_getDivisionDashboard('FINANCE', tok1),
+      api_getSheetData('SMCR_1_Customer Inquiries', {}, tok1),
+      api_getSheetColumns('SMCR_1_Customer Inquiries', tok1),
+      api_getFinanceUtilizationAlerts(tok1, 'SALES'),
+      api_getDivisionAlerts(tok1, 'SALES'),
+      api_getMouldCostDashboard(tok1, {}),
+      api_getProjectsDashboard(tok1, {}),
+      api_getBomCostingData(tok1, {}),
+      api_getPurchaseOrdersWorkspace(tok1, {}),
+      api_getPurchaseBillsWorkspace(tok1, {}),
+      api_getDepartmentPurchaseRequests('SALES', tok1, {}),
+      api_getUserAssignments(tok1, {}),
+      api_healthCheck(tok1),
+      api_getSecurityAuditLog({}, tok1),
+      api_saveSalesProjectTrackerRow({ trackerId: 'SPT-EMP-TEST-1', mouldNumber: 'MLD-EMP-901', customerName: 'X', projectName: 'Y' }, tok1),
+      api_updateSalesTrackerMilestone({ trackerId: 'SPT-EMP-TEST-1', trialStatus: 'Final Trial Approved' }, tok1),
+      api_syncProjectMilestonesFromSheet({}, tok1),
+      api_updateSalesTrackerFinanceHandover({ trackerId: 'SPT-EMP-TEST-1', handoverPct: 20 }, tok1),
+      api_previewSalesTrackerImport({}, tok1),
+      api_confirmSalesTrackerImport({ confirmImport: true, rows: [] }, tok1),
+      api_resetUserPassword({ email: emp2User, password: 'Hijacked#9999' }, tok1)
+    ];
+    var allBlocked = blockedCalls.every(function(res) { return Boolean(res && res.ok === false); });
+    record('4. Server blocks Employee direct calls to all other modules, sheets, exports, admin, and writes', allBlocked,
+      'blockedCount=' + blockedCalls.filter(function(r) { return r && r.ok === false; }).length + '/' + blockedCalls.length);
+
+    // 5. Admin password reset updates Employee hash & invalidates old password
+    var admLogin = api_login(adminUser, adminPass);
+    var admTok = admLogin && admLogin.sessionToken;
+    var resetRes = api_resetUserPassword({ email: emp1User, password: emp1NewPass }, admTok);
+    var oldPassFails = api_login(emp1User, emp1Pass);
+    var newPassWorks = api_login(emp1User, emp1NewPass);
+    var resetOk = Boolean(
+      resetRes && resetRes.ok &&
+      oldPassFails && !oldPassFails.ok &&
+      newPassWorks && newPassWorks.ok && newPassWorks.data.role === 'EMPLOYEE'
+    );
+    record('5. Admin password reset rotates Employee password cleanly via PBKDF2', resetOk,
+      'resetOk=' + Boolean(resetRes && resetRes.ok) + ', newLogin=' + Boolean(newPassWorks && newPassWorks.ok));
+
+    // 6. Client rendered HTML contains no hardcoded employee passwords
+    var rHtml = typeof options.renderedHtml === 'string' ? options.renderedHtml : '';
+    var noClientPwdLeak = !rHtml || (
+      rHtml.indexOf(emp1Pass) === -1 &&
+      rHtml.indexOf(emp2Pass) === -1 &&
+      rHtml.indexOf('Emp1!') === -1 &&
+      rHtml.indexOf('Emp2!') === -1
+    );
+    record('6. Client rendered HTML contains zero hardcoded plain-text Employee passwords', noClientPwdLeak,
+      'htmlChecked=' + Boolean(rHtml));
+
+    if (tok1) api_logout(tok1);
+    if (tok2) api_logout(tok2);
+    if (admTok) api_logout(admTok);
+    if (newPassWorks && newPassWorks.sessionToken) api_logout(newPassWorks.sessionToken);
+  } finally {
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
   var total = results.length;
   var passed = results.filter(function(r) { return r.passed; }).length;
   var failed = total - passed;

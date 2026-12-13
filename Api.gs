@@ -374,6 +374,22 @@ function api_deleteUserAssignment(email, sessionToken) {
   }
 }
 
+function api_resetUserPassword(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    var adminErr = enforceSuperAdmin_(user);
+    if (adminErr) return adminErr;
+
+    if (!payload || typeof payload !== 'object') {
+      return errorResponse_('INVALID_INPUT', 'Password reset payload is required.');
+    }
+    return resetUserPasswordConfig_(payload.email, payload.password, { actorEmail: user.email });
+  } catch (e) {
+    Logger.log('API: api_resetUserPassword error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to reset user password.');
+  }
+}
+
 // ─── Finance Order Utilization Alerts Endpoints ─────────────────────────────
 
 /**

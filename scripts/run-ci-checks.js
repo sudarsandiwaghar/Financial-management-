@@ -25,7 +25,9 @@ function checkSyntax() {
     .replace("<?!= include('Stylesheet'); ?>", () => cssHtml)
     .replace("<?!= include('JavaScript'); ?>", () => jsHtml)
     .replace('<?!= getKtplLogoDataUri(); ?>', () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=')
-    .replace('<?!= getKtplWatermarkDataUri(); ?>', () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=');
+    .replace('<?!= getKtplWatermarkDataUri(); ?>', () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=')
+    .replace('<?!= getKtplTeamDataUri(); ?>', () => 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/')
+    .replace('<?!= getKtplQualityTeamDataUri(); ?>', () => 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/');
 
   const scriptRe = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
   let match;
@@ -53,6 +55,7 @@ function verifyGlobalRpcSurfaceAllowlist() {
   const exactAllow = new Set([
     'doGet', 'include', 'authOAuthCallback',
     'getKtplLogoDataUri', 'getFinanceProcessImageDataUri', 'getKtplBuildingDataUri', 'getKtplWatermarkDataUri',
+    'getKtplTeamDataUri', 'getKtplQualityTeamDataUri',
     'reportStagingPasswordFormatAndPbkdf2Summary', 'runStagingPbkdf2IterationBenchmark',
     'runAllAccessPolicyTests', 'runFullIntegrationTestSuiteForHarness', 'verifyLiveWorkbookConnection',
     'runPhase2ASecurityTestSuite', 'runStagingLiveVerificationSuite', 'runProjectCostingConcurrencyTests',
@@ -61,6 +64,7 @@ function verifyGlobalRpcSurfaceAllowlist() {
     'runPhase2GInfrastructureConfigTests', 'runPhase3Module1SupplierTests', 'runPhase3Module2DesignBomTests',
     'runPhase3Module3PoWorkflowTests', 'runPhase3Module4BillIntegrationTests', 'runPurchaseOrderEndToEndTests',
     'runAutoSyncAndCachingTests', 'runQrHardeningAndPasswordMigrationTests', 'runOwaspAsvsSecurityTests',
+    'runEmployeeMilestoneReadOnlyTests',
     'inspectOrCleanQrHardeningTestStagingRows', 'cleanExplicitStagingManualTestPo', 'runManualPoCleanupDryRun'
   ]);
   const gsFiles = fs.readdirSync(repoRoot).filter((f) => f.endsWith('.gs')).sort();
@@ -92,7 +96,9 @@ function runSuites() {
     const renderedHtml = fs.readFileSync(path.join(repoRoot, 'Index.html'), 'utf8')
       .replace("<?!= include('Stylesheet'); ?>", () => `<style>\n${cssHtml}\n</style>`)
       .replace("<?!= include('JavaScript'); ?>", () => `<script>\n${jsHtml}\n</script>`)
-      .replace('<?!= getKtplLogoDataUri(); ?>', () => gas.getKtplLogoDataUri());
+      .replace('<?!= getKtplLogoDataUri(); ?>', () => gas.getKtplLogoDataUri())
+      .replace('<?!= getKtplTeamDataUri(); ?>', () => gas.getKtplTeamDataUri())
+      .replace('<?!= getKtplQualityTeamDataUri(); ?>', () => gas.getKtplQualityTeamDataUri());
     const manifestJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'appsscript.json'), 'utf8'));
     const claspJson = JSON.parse(fs.readFileSync(path.join(repoRoot, '.clasp.json'), 'utf8'));
     const claspStagingExampleJson = JSON.parse(fs.readFileSync(path.join(repoRoot, '.clasp.staging.example.json'), 'utf8'));
@@ -122,7 +128,8 @@ function runSuites() {
       ['runPurchaseOrderEndToEndTests', () => gas.runPurchaseOrderEndToEndTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runAutoSyncAndCachingTests', () => gas.runAutoSyncAndCachingTests({ isIsolatedSandbox: true })],
       ['runQrHardeningAndPasswordMigrationTests', () => gas.runQrHardeningAndPasswordMigrationTests({ isIsolatedSandbox: true })],
-      ['runOwaspAsvsSecurityTests', () => gas.runOwaspAsvsSecurityTests({ isIsolatedSandbox: true })]
+      ['runOwaspAsvsSecurityTests', () => gas.runOwaspAsvsSecurityTests({ isIsolatedSandbox: true })],
+      ['runEmployeeMilestoneReadOnlyTests', () => gas.runEmployeeMilestoneReadOnlyTests({ isIsolatedSandbox: true, renderedHtml })]
     ];
 
     const results = [];

@@ -976,7 +976,29 @@ function getSalesProjectTrackerSampleRowsForSheet_() {
 }
 
 function sanitizeSalesTrackerRowForCapabilities_(row, caps) {
-  if (!row || !caps || caps.canViewFinancialAmounts !== false) return row;
+  if (!row || !caps) return row;
+  if (caps.canViewMilestonesOnly === true) {
+    return {
+      trackerId: row.trackerId || '',
+      customerName: row.customerName || '',
+      mouldNumber: row.mouldNumber || row.toolNumber || '',
+      toolNumber: row.toolNumber || row.mouldNumber || '',
+      projectName: row.projectName || '',
+      mouldStatus: row.mouldStatus || 'Pending',
+      trialStatus: row.trialStatus || 'Pending',
+      eligibleStage: row.eligibleStage || row.operationalMilestone || '',
+      operationalMilestone: row.operationalMilestone || row.eligibleStage || '',
+      paymentEligible: Boolean(row.paymentEligible),
+      milestoneNote: row.milestoneNote || '',
+      milestoneUpdatedAt: row.milestoneUpdatedAt || '',
+      period: row.period || '',
+      financialYear: row.financialYear || '',
+      projectDate: row.projectDate || '',
+      financialRedacted: true,
+      milestoneOnlyRow: true
+    };
+  }
+  if (caps.canViewFinancialAmounts !== false) return row;
   var copy = JSON.parse(JSON.stringify(row));
   copy.mouldCost = null;
   copy.receivedCost = null;
@@ -1001,18 +1023,6 @@ function getSalesProjectTrackerForUser_(userProfile, syncOpts) {
     : enforceDivisionAccess_(userProfile, 'SALES');
   if (authErr) return authErr;
 
-  var sptSyncTok = (typeof getCompositeSyncToken_ === 'function')
-    ? (getCompositeSyncToken_(['SPT', 'PROJ', 'OVERVIEW']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId_ === 'function' ? getWorkbookId_() : '') : '0'))
-    : '';
-  if (!syncOpts.forceRefresh && syncOpts.syncToken && sptSyncTok && String(syncOpts.syncToken) === String(sptSyncTok)) {
-    return {
-      ok: true,
-      notModified: true,
-      syncToken: sptSyncTok,
-      serverTime: new Date().toISOString()
-    };
-  }
-
   var caps = (typeof getSalesAndProjectRoleCapabilities_ === 'function')
     ? getSalesAndProjectRoleCapabilities_(userProfile)
     : {
@@ -1027,21 +1037,38 @@ function getSalesProjectTrackerForUser_(userProfile, syncOpts) {
         canEditFinanceHandover: true
       };
 
+  var sptSyncTok = (typeof getCompositeSyncToken_ === 'function')
+    ? (getCompositeSyncToken_(['SPT', 'PROJ', 'OVERVIEW']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId_ === 'function' ? getWorkbookId_() : '') : '0') + (caps.canViewMilestonesOnly ? ':MS_ONLY' : ''))
+    : '';
+  if (!syncOpts.forceRefresh && syncOpts.syncToken && sptSyncTok && String(syncOpts.syncToken) === String(sptSyncTok)) {
+    return {
+      ok: true,
+      notModified: true,
+      syncToken: sptSyncTok,
+      serverTime: new Date().toISOString()
+    };
+  }
+
   var loaded = loadSalesProjectTrackerRowsReadOnly_();
   var visibleRows = (loaded.rows || []).map(function(r) {
     return sanitizeSalesTrackerRowForCapabilities_(r, caps);
   });
+  var isMsOnly = Boolean(caps.canViewMilestonesOnly === true);
   return {
     ok: true,
     syncToken: sptSyncTok,
     serverTime: new Date().toISOString(),
     data: {
-      worksheetName: SALES_PROJECT_TRACKER_SHEET_NAME,
-      dataSource: loaded.source,
-      headers: SALES_PROJECT_TRACKER_HEADERS.slice(),
+      worksheetName: isMsOnly ? 'Sales · Milestones' : SALES_PROJECT_TRACKER_SHEET_NAME,
+      dataSource: isMsOnly ? 'MILESTONE_VIEW' : loaded.source,
+      headers: isMsOnly ? [] : SALES_PROJECT_TRACKER_HEADERS.slice(),
       rows: visibleRows,
       capabilities: caps,
-      options: {
+      options: isMsOnly ? {
+        mouldStatusOptions: SALES_TRACKER_MOULD_STATUS_OPTIONS.slice(),
+        trialStatusOptions: SALES_TRACKER_TRIAL_STATUS_OPTIONS.slice(),
+        milestoneOptions: SALES_TRACKER_MILESTONE_OPTIONS.slice()
+      } : {
         percentOptions: SALES_TRACKER_PERCENT_OPTIONS.slice(),
         stagePercentOptions: SALES_TRACKER_STAGE_PERCENT_OPTIONS.slice(),
         remarkPresets: SALES_TRACKER_REMARK_PRESETS.slice(),

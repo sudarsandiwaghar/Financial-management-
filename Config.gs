@@ -39,14 +39,16 @@ var ROLES = {
   BOARD:           { tier: 4, label: 'Board of Directors / Owner' },
   CEO:             { tier: 3, label: 'CEO / Managing Director' },
   COO:             { tier: 2, label: 'COO / Plant Head / General Manager' },
-  DEPARTMENT_HEAD: { tier: 1, label: 'Department Director / Head' }
+  DEPARTMENT_HEAD: { tier: 1, label: 'Department Director / Head' },
+  EMPLOYEE:        { tier: 0, label: 'Employee' }
 };
 
 // ─── 3. Access Policy Configuration ─────────────────────────────────────────
 
 var ACCESS_POLICY = {
   ALL_DIVISIONS_ROLES: ['BOARD', 'CEO', 'COO'], // COO subject to restrictions
-  SINGLE_DIVISION_ROLES: ['DEPARTMENT_HEAD']
+  SINGLE_DIVISION_ROLES: ['DEPARTMENT_HEAD'],
+  SCOPED_MILESTONE_ROLES: ['EMPLOYEE']
 };
 
 // ─── 4. Query & Pagination Bounds ───────────────────────────────────────────
@@ -1727,17 +1729,22 @@ function getAllUserAssignments_() {
         mappedEmails[matchedEmail] = true;
         var roleKey = roleMap[matchedEmail] || 'DEPARTMENT_HEAD';
         var status = statusMap[matchedEmail] || 'ACTIVE';
+        var isEmpRole = (roleKey === 'EMPLOYEE' && adminEmails.indexOf(matchedEmail) === -1);
         assignments.push({
           email: matchedEmail,
-          divisionKey: dKey,
-          divisionLabel: divObj.label,
+          divisionKey: isEmpRole ? 'SALES' : dKey,
+          divisionLabel: isEmpRole ? 'Sales — Milestone (Read-Only)' : divObj.label,
           divisionCode: divObj.code,
           divisionIcon: divObj.icon,
           role: roleKey,
           roleLabel: ROLES[roleKey] ? ROLES[roleKey].label : roleKey,
           status: status,
           isAdmin: adminEmails.indexOf(matchedEmail) !== -1,
-          isPurchaseDesk: purchaseDeskEmails.indexOf(matchedEmail) !== -1,
+          isPurchaseDesk: isEmpRole ? false : (purchaseDeskEmails.indexOf(matchedEmail) !== -1),
+          isEmployee: isEmpRole,
+          isSalesMilestoneOnly: isEmpRole,
+          salesMilestoneView: isEmpRole,
+          salesMilestoneEdit: false,
           isPlaceholder: false
         });
       }
@@ -1759,21 +1766,26 @@ function getAllUserAssignments_() {
     }
   }
 
-  // 2. Add executive users (CEO, Board, COO) not tied to a single division
+  // 2. Add executive users (CEO, Board, COO) or unmapped Employee accounts not tied to a division
   for (var em in roleMap) {
     if (!mappedEmails[em] && divisionMap[em] === undefined) {
       var rKey = roleMap[em];
+      var isEmpUnmapped = (rKey === 'EMPLOYEE' && adminEmails.indexOf(em) === -1);
       assignments.push({
         email: em,
-        divisionKey: null,
-        divisionLabel: 'All Authorized Divisions (Executive Scope)',
-        divisionCode: 'EXEC',
+        divisionKey: isEmpUnmapped ? 'SALES' : null,
+        divisionLabel: isEmpUnmapped ? 'Sales — Milestone (Read-Only)' : 'All Authorized Divisions (Executive Scope)',
+        divisionCode: isEmpUnmapped ? 'SMCR' : 'EXEC',
         divisionIcon: '',
         role: rKey,
         roleLabel: ROLES[rKey] ? ROLES[rKey].label : rKey,
         status: statusMap[em] || 'ACTIVE',
         isAdmin: adminEmails.indexOf(em) !== -1,
-        isPurchaseDesk: purchaseDeskEmails.indexOf(em) !== -1,
+        isPurchaseDesk: isEmpUnmapped ? false : (purchaseDeskEmails.indexOf(em) !== -1),
+        isEmployee: isEmpUnmapped,
+        isSalesMilestoneOnly: isEmpUnmapped,
+        salesMilestoneView: isEmpUnmapped,
+        salesMilestoneEdit: false,
         isPlaceholder: false
       });
     }
@@ -1805,6 +1817,9 @@ function saveUserAssignmentConfig_(email, divisionKey, roleKey, status, password
     if (!divisionKey || !DIVISIONS[divisionKey]) {
       return { ok: false, error: { code: 'INVALID_INPUT', message: 'Department Head must be assigned to one of the 11 valid divisions.' } };
     }
+  } else if (roleKey === 'EMPLOYEE') {
+    // Employee accounts are strictly locked to read-only Sales -> Milestone access
+    divisionKey = 'SALES';
   } else {
     // Executive roles do not have a single division
     divisionKey = null;
@@ -1961,6 +1976,95 @@ function deleteUserAssignmentConfig_(email, options) {
       message: 'User assignment removed successfully.'
     };
   }, 'Another user assignment update is in progress. Please retry.');
+}
+
+/**
+ * Resets an existing user's password via PBKDF2-HMAC-SHA256 under ScriptLock.
+ */
+function resetUserPasswordConfig_(email, newPassword, options) {
+  options = options || {};
+  if (!email || typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.toLowerCase().trim())) {
+    return { ok: false, error: { code: 'INVALID_INPUT', message: 'Valid username/email address is required.' } };
+  }
+  email = email.toLowerCase().trim();
+
+  if (!newPassword || typeof newPassword !== 'string' || newPassword.trim().length === 0 || newPassword.length < 8) {
+    return { ok: false, error: { code: 'WEAK_PASSWORD', message: 'Password must be at least 8 characters long.' } };
+  }
+  if (newPassword.length > PASSWORD_MAX_LENGTH) {
+    return { ok: false, error: { code: 'INVALID_INPUT', message: 'Password must not exceed ' + PASSWORD_MAX_LENGTH + ' characters.' } };
+  }
+
+  return withConfigScriptLock_(function() {
+    var roleMap = getUserRoleMap_();
+    var adminEmails = getAdminEmails_();
+    var roleKey = roleMap[email] || (adminEmails.indexOf(email) !== -1 ? 'CEO' : null);
+    if (!roleKey || !ROLES[roleKey]) {
+      return { ok: false, error: { code: 'NOT_FOUND', message: 'Account "' + email + '" is not registered.' } };
+    }
+
+    var props = PropertiesService.getScriptProperties();
+    var pwdMap = getUserPasswordMap_();
+    pwdMap[email] = hashPassword_(newPassword);
+    props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
+    bumpUserSessionEpochUnlocked_(email, props);
+
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'ADMIN',
+        eventType: 'PASSWORD_RESET_BY_ADMIN',
+        severity: 'HIGH',
+        outcome: 'SUCCESS',
+        actor: options.actorEmail || 'admin',
+        actorKnown: Boolean(options.actorEmail),
+        targetEntity: 'USER_PASSWORD_MAP',
+        resourceId: email,
+        summary: 'Administrator reset password for ' + email + ' (' + roleKey + ').'
+      });
+    }
+    return {
+      ok: true,
+      data: { email: email, role: roleKey },
+      message: 'Password updated successfully for ' + email + '.'
+    };
+  }, 'Another password update is in progress. Please retry.');
+}
+
+/**
+ * Explicit Apps Script helper to provision or update Employee accounts
+ * (read-only Sales -> Milestone scope) with caller-supplied passwords.
+ * Usage in Apps Script Editor:
+ *   setupSalesMilestoneEmployees_([
+ *     { email: 'employee1@karthigeya.com', password: '<strong-unique-password-1>' },
+ *     { email: 'employee2@karthigeya.com', password: '<strong-unique-password-2>' }
+ *   ]);
+ */
+function setupSalesMilestoneEmployees_(employeeAccounts) {
+  if (!Array.isArray(employeeAccounts) || employeeAccounts.length === 0) {
+    throw new Error('Provide an array of { email, password } objects for Employee accounts.');
+  }
+  var results = [];
+  for (var i = 0; i < employeeAccounts.length; i++) {
+    var item = employeeAccounts[i] || {};
+    var pwd = typeof item.password === 'string' ? item.password : '';
+    if (pwd.trim().length === 0 || pwd.length < 8) {
+      throw new Error('Each employee account requires an explicit password of at least 8 characters.');
+    }
+    var res = saveUserAssignmentConfig_(
+      item.email,
+      'SALES',
+      'EMPLOYEE',
+      item.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
+      pwd,
+      { actorEmail: 'apps-script-setup' }
+    );
+    if (!res || !res.ok) {
+      throw new Error('Failed to save employee account ' + (item.email || '') + ': ' + ((res && res.error && res.error.message) || 'Unknown error'));
+    }
+    results.push({ email: res.data.email, role: 'Employee', status: res.data.status });
+  }
+  Logger.log('Configured ' + results.length + ' read-only Sales -> Milestone Employee account(s).');
+  return { ok: true, accounts: results };
 }
 
 /**

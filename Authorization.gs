@@ -41,11 +41,18 @@ function getAccessibleDivisions_(roleKey, divisionKey, options) {
     return [];
   }
 
+  if (roleKey === 'EMPLOYEE') {
+    return [];
+  }
+
   return [];
 }
 
 function canAccessDivision_(userProfile, divisionKey) {
   if (!userProfile || !userProfile.authenticated || !userProfile.role) {
+    return false;
+  }
+  if (isEmployeeMilestoneOnlyScope_(userProfile)) {
     return false;
   }
   if (!divisionKey || !DIVISIONS[divisionKey]) {
@@ -232,6 +239,15 @@ function isStrictSalesOnlyScope_(userProfile) {
     userProfile.role === 'DEPARTMENT_HEAD');
 }
 
+function isEmployeeMilestoneOnlyScope_(userProfile) {
+  return Boolean(
+    userProfile &&
+    userProfile.authenticated &&
+    !userProfile.isAdmin &&
+    (userProfile.role === 'EMPLOYEE' || userProfile.isSalesMilestoneOnly === true)
+  );
+}
+
 function canAccessOverview_(userProfile) {
   return Boolean(userProfile && userProfile.authenticated &&
     !isStrictPurchaseOnlyScope_(userProfile) && !isStrictSalesOnlyScope_(userProfile));
@@ -245,7 +261,7 @@ function canAccessMouldCosting_(userProfile) {
   if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
     return false;
   }
-  if (isStrictPurchaseOnlyScope_(userProfile) || isStrictSalesOnlyScope_(userProfile)) {
+  if (isStrictPurchaseOnlyScope_(userProfile) || isStrictSalesOnlyScope_(userProfile) || isEmployeeMilestoneOnlyScope_(userProfile)) {
     return false;
   }
   if (userProfile.isAdmin === true || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.role === 'COO') {
@@ -264,7 +280,7 @@ function canAccessSystemHealth_(userProfile) {
   if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
     return false;
   }
-  if (isStrictPurchaseOnlyScope_(userProfile) || isStrictSalesOnlyScope_(userProfile)) {
+  if (isStrictPurchaseOnlyScope_(userProfile) || isStrictSalesOnlyScope_(userProfile) || isEmployeeMilestoneOnlyScope_(userProfile)) {
     return false;
   }
   return Boolean(
@@ -278,7 +294,8 @@ function canAccessSystemHealth_(userProfile) {
 }
 
 function canAccessPurchaseRequests_(userProfile) {
-  return Boolean(userProfile && userProfile.authenticated && !isStrictSalesOnlyScope_(userProfile));
+  return Boolean(userProfile && userProfile.authenticated &&
+    !isStrictSalesOnlyScope_(userProfile) && !isEmployeeMilestoneOnlyScope_(userProfile));
 }
 
 function enforceOverviewAccess_(userProfile) {
@@ -363,7 +380,7 @@ function enforcePurchaseRequestsAccess_(userProfile) {
 
 function canAccessPurchaseBills_(userProfile) {
   if (!userProfile || !userProfile.authenticated) return false;
-  if (isStrictSalesOnlyScope_(userProfile)) return false;
+  if (isStrictSalesOnlyScope_(userProfile) || isEmployeeMilestoneOnlyScope_(userProfile)) return false;
   if (canAccessDivision_(userProfile, 'FINANCE')) return true;
   if (userProfile.role === 'COO' || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.isAdmin === true) return true;
   if (userProfile.isPurchaseDesk === true) return true;
@@ -372,7 +389,7 @@ function canAccessPurchaseBills_(userProfile) {
 
 function canAccessPurchaseApprovalQueues_(userProfile) {
   if (!userProfile || !userProfile.authenticated) return false;
-  if (isStrictSalesOnlyScope_(userProfile) || isStrictPurchaseOnlyScope_(userProfile)) return false;
+  if (isStrictSalesOnlyScope_(userProfile) || isStrictPurchaseOnlyScope_(userProfile) || isEmployeeMilestoneOnlyScope_(userProfile)) return false;
   if (canAccessDivision_(userProfile, 'FINANCE')) return true;
   return Boolean(userProfile.role === 'COO' || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.isAdmin === true);
 }
@@ -426,7 +443,7 @@ function canAccessPurchaseOrders_(userProfile) {
   if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
     return false;
   }
-  if (isStrictSalesOnlyScope_(userProfile)) {
+  if (isStrictSalesOnlyScope_(userProfile) || isEmployeeMilestoneOnlyScope_(userProfile)) {
     return false;
   }
   if (userProfile.isAdmin === true || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.role === 'COO') {
@@ -503,6 +520,30 @@ function isCostingUser_(userProfile) {
  */
 function getBomWorkflowCapabilities_(userProfile) {
   var auth = Boolean(userProfile && userProfile.authenticated && userProfile.role && ROLES[userProfile.role]);
+  if (!auth || isEmployeeMilestoneOnlyScope_(userProfile)) {
+    return {
+      isDesign: false,
+      isPurchase: false,
+      isFinance: false,
+      isCosting: false,
+      isRateEditor: false,
+      canAccessBomWorkspace: false,
+      canViewTechnicalBom: false,
+      canEditTechnicalBom: false,
+      canImportTechnicalBom: false,
+      canExportTechnicalBom: false,
+      canViewTargetPrice: false,
+      canEditTargetPrice: false,
+      canViewActualPrice: false,
+      canEditActualPrice: false,
+      canViewFinanceRate: false,
+      canEditFinanceRate: false,
+      canExportPricingData: false,
+      canImportPricingData: false,
+      canCreatePo: false,
+      canMigrate3283: false
+    };
+  }
   var isFin = Boolean(auth && (userProfile.isAdmin === true || canAccessDivision_(userProfile, 'FINANCE')));
   var isPurch = Boolean(auth && userProfile.isPurchaseDesk === true && !isFin);
   var isDesign = isDesignUser_(userProfile);
@@ -575,6 +616,29 @@ function getSalesAndProjectRoleCapabilities_(userProfile) {
       canOverrideProtectedLocks: false,
       isReadOnlyDirector: false,
       isDesignatedProjectTeam: false
+    };
+  }
+
+  if (isEmployeeMilestoneOnlyScope_(u)) {
+    return {
+      canViewSalesTracker: true,
+      canViewMilestonesOnly: true,
+      canViewEcn: false,
+      canViewFinancialAmounts: false,
+      canCreateSalesProject: false,
+      canEditSalesMasterFields: false,
+      canEditPaymentTerms: false,
+      canRecordSalesPayments: false,
+      canUpdateOperationalMilestones: false,
+      canSyncDepartmentMilestones: false,
+      canEditFinanceHandover: false,
+      canOverrideProtectedLocks: false,
+      isReadOnlyDirector: false,
+      isDesignatedProjectTeam: false,
+      isSalesMilestoneOnly: true,
+      salesMilestoneView: true,
+      salesMilestoneEdit: false,
+      isReadOnlyEmployee: true
     };
   }
 

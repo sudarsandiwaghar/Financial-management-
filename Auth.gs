@@ -56,6 +56,10 @@ function unauthenticatedProfile_(status, email) {
     isPurchaseDesk: false,
     isStrictSalesOnly: false,
     isProjectTeam: false,
+    isEmployee: false,
+    isSalesMilestoneOnly: false,
+    salesMilestoneView: false,
+    salesMilestoneEdit: false,
     status: st
   };
 }
@@ -467,15 +471,16 @@ function resolveCurrentUser_(sessionToken) {
     return unauthenticatedProfile_('ROLE_REVOKED', email);
   }
 
-  var divisionKey = divisionMap[email] || null;
+  var isEmployee = Boolean(roleKey === 'EMPLOYEE' && !isAdmin);
+  var divisionKey = isEmployee ? 'SALES' : (divisionMap[email] || null);
   if (roleKey === 'DEPARTMENT_HEAD' && (!divisionKey || !DIVISIONS[divisionKey])) {
     try { cache.remove('sess_' + cleanToken); } catch (eRem6) {}
     return unauthenticatedProfile_('ROLE_REVOKED', email);
   }
 
-  var isPurchaseDesk = purchaseDeskEmails.indexOf(email) !== -1;
-  var isStrictSalesOnly = strictSalesEmails.indexOf(email) !== -1;
-  var isProjectTeam = projectTeamEmails.indexOf(email) !== -1;
+  var isPurchaseDesk = isEmployee ? false : (purchaseDeskEmails.indexOf(email) !== -1);
+  var isStrictSalesOnly = isEmployee ? false : (strictSalesEmails.indexOf(email) !== -1);
+  var isProjectTeam = isEmployee ? false : (projectTeamEmails.indexOf(email) !== -1);
   var isPurchaseOnly = Boolean(isPurchaseDesk && !isAdmin && roleKey === 'DEPARTMENT_HEAD');
 
   var roleObj = ROLES[roleKey];
@@ -485,16 +490,21 @@ function resolveCurrentUser_(sessionToken) {
   return {
     authenticated: true,
     email: email,
+    displayName: isEmployee ? 'Employee' : '',
     role: roleKey,
     roleLabel: roleObj ? roleObj.label : 'Unassigned Role',
     roleTier: roleObj ? roleObj.tier : 0,
     division: divisionKey,
-    divisionLabel: divisionObj ? divisionObj.label : '',
+    divisionLabel: isEmployee ? 'Sales — Milestone (Read-Only)' : (divisionObj ? divisionObj.label : ''),
     accessibleDivisions: accessibleDivisions,
     isAdmin: isAdmin,
     isPurchaseDesk: isPurchaseDesk,
     isStrictSalesOnly: isStrictSalesOnly,
     isProjectTeam: isProjectTeam,
+    isEmployee: isEmployee,
+    isSalesMilestoneOnly: isEmployee,
+    salesMilestoneView: isEmployee,
+    salesMilestoneEdit: false,
     status: status
   };
 }
@@ -1867,17 +1877,22 @@ function formatUserProfileForClient_(user) {
     isPurchaseDesk: Boolean(user.isPurchaseDesk),
     isStrictSalesOnly: Boolean(user.isStrictSalesOnly),
     isProjectTeam: Boolean(user.isProjectTeam),
-    canAccessSalesTracker: (typeof canAccessSalesTracker_ === 'function') ? canAccessSalesTracker_(user) : Boolean(user.authenticated && (user.isAdmin || user.division === 'SALES' || user.division === 'FINANCE' || user.role === 'COO' || user.role === 'CEO' || user.role === 'BOARD' || user.isProjectTeam)),
+    isEmployee: Boolean(user.isEmployee),
+    isSalesMilestoneOnly: Boolean(user.isSalesMilestoneOnly),
+    salesMilestoneView: Boolean(user.salesMilestoneView),
+    salesMilestoneEdit: Boolean(user.salesMilestoneEdit),
+    canAccessSalesMilestones: (typeof canAccessSalesTracker_ === 'function') ? canAccessSalesTracker_(user) : Boolean(user.isSalesMilestoneOnly),
+    canAccessSalesTracker: (typeof canAccessSalesTracker_ === 'function') ? canAccessSalesTracker_(user) : Boolean(user.authenticated && (user.isAdmin || user.division === 'SALES' || user.division === 'FINANCE' || user.role === 'COO' || user.role === 'CEO' || user.role === 'BOARD' || user.isProjectTeam || user.isSalesMilestoneOnly)),
     salesProjectCapabilities: (typeof getSalesAndProjectRoleCapabilities_ === 'function') ? getSalesAndProjectRoleCapabilities_(user) : null,
     canAccessPurchaseBills: (typeof canAccessPurchaseBills_ === 'function') ? canAccessPurchaseBills_(user) : Boolean(user.isPurchaseDesk),
     canAccessPurchaseApprovalQueues: (typeof canAccessPurchaseApprovalQueues_ === 'function') ? canAccessPurchaseApprovalQueues_(user) : Boolean(user.isAdmin || user.role === 'COO' || user.role === 'BOARD' || user.role === 'CEO' || user.division === 'FINANCE'),
-    canAccessPurchaseRequests: (typeof canAccessPurchaseRequests_ === 'function') ? canAccessPurchaseRequests_(user) : Boolean(user.authenticated && !user.isStrictSalesOnly),
+    canAccessPurchaseRequests: (typeof canAccessPurchaseRequests_ === 'function') ? canAccessPurchaseRequests_(user) : Boolean(user.authenticated && !user.isStrictSalesOnly && !user.isSalesMilestoneOnly),
     canAccessPurchaseOrders: (typeof canAccessPurchaseOrders_ === 'function') ? canAccessPurchaseOrders_(user) : Boolean(user.isAdmin || user.isPurchaseDesk || user.role === 'BOARD' || user.role === 'CEO' || user.role === 'COO' || user.division === 'FINANCE'),
     canAccessBomWorkspace: (typeof canAccessBomWorkspace_ === 'function') ? canAccessBomWorkspace_(user) : Boolean(user.isAdmin || user.role === 'BOARD' || user.role === 'CEO' || user.division === 'FINANCE' || user.division === 'RND'),
     bomCapabilities: (typeof getBomWorkflowCapabilities_ === 'function') ? getBomWorkflowCapabilities_(user) : null,
     canAccessOverview: (typeof canAccessOverview_ === 'function') ? canAccessOverview_(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),
-    canAccessMouldCosting: (typeof canAccessMouldCosting_ === 'function') ? canAccessMouldCosting_(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),
-    canAccessSystemHealth: (typeof canAccessSystemHealth_ === 'function') ? canAccessSystemHealth_(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly),
+    canAccessMouldCosting: (typeof canAccessMouldCosting_ === 'function') ? canAccessMouldCosting_(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly && !user.isSalesMilestoneOnly),
+    canAccessSystemHealth: (typeof canAccessSystemHealth_ === 'function') ? canAccessSystemHealth_(user) : Boolean(user.authenticated && !user.isPurchaseDesk && !user.isStrictSalesOnly && !user.isSalesMilestoneOnly),
     canViewFullMouldAmount: canViewFullMouldAmount_(user),
     status: user.status,
     isWorkbookConfigured: isWorkbookConfigured_()

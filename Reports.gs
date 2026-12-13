@@ -13,6 +13,70 @@ function getOverviewDashboard_(userProfile, syncOpts) {
   var authErr = (typeof enforceOverviewAccess_ === 'function') ? enforceOverviewAccess_(userProfile) : enforceAuth_(userProfile);
   if (authErr) return authErr;
 
+  if (typeof isEmployeeMilestoneOnlyScope_ === 'function' && isEmployeeMilestoneOnlyScope_(userProfile)) {
+    var msOvTok = (typeof getCompositeSyncToken_ === 'function')
+      ? ('EMP_MS_OV:' + getCompositeSyncToken_(['SPT']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId_ === 'function' ? getWorkbookId_() : '') : '0'))
+      : '';
+    if (!syncOpts.forceRefresh && syncOpts.syncToken && msOvTok && String(syncOpts.syncToken) === String(msOvTok)) {
+      return {
+        ok: true,
+        notModified: true,
+        syncToken: msOvTok,
+        serverTime: new Date().toISOString()
+      };
+    }
+
+    var sptRes = (typeof getSalesProjectTrackerForUser_ === 'function')
+      ? getSalesProjectTrackerForUser_(userProfile, { forceRefresh: true })
+      : null;
+    var msRows = (sptRes && sptRes.ok && sptRes.data && Array.isArray(sptRes.data.rows)) ? sptRes.data.rows : [];
+    var eligibleCnt = 0;
+    var trialApprovedCnt = 0;
+    var holdCnt = 0;
+    var stageCounts = {};
+
+    for (var mi = 0; mi < msRows.length; mi++) {
+      var mr = msRows[mi] || {};
+      if (mr.paymentEligible) eligibleCnt++;
+      var trialLow = String(mr.trialStatus || '').toLowerCase();
+      if (trialLow.indexOf('approved') !== -1) trialApprovedCnt++;
+      if (String(mr.mouldStatus || '').toLowerCase() === 'hold' || trialLow === 'hold') holdCnt++;
+      var stLbl = String(mr.operationalMilestone || mr.eligibleStage || 'Advance Eligible').trim();
+      stageCounts[stLbl] = (stageCounts[stLbl] || 0) + 1;
+    }
+
+    return {
+      ok: true,
+      syncToken: msOvTok,
+      serverTime: new Date().toISOString(),
+      data: {
+        milestoneOverviewOnly: true,
+        accessibleDivisionCount: 1,
+        totalDivisions: 1,
+        totalSheets: 1,
+        totalRecords: msRows.length,
+        divisions: [],
+        mouldSupplierKpis: null,
+        projectCostSummary: null,
+        financialOverview: null,
+        milestoneSummary: {
+          totalProjects: msRows.length,
+          paymentEligibleCount: eligibleCnt,
+          trialApprovedCount: trialApprovedCnt,
+          holdCount: holdCnt,
+          stageCounts: stageCounts,
+          recentMilestones: msRows.slice(0, 6)
+        },
+        isSampleData: false
+      },
+      meta: {
+        generatedAt: new Date().toISOString(),
+        userRole: userProfile.roleLabel || 'Employee',
+        scope: 'SALES_MILESTONES_READ_ONLY'
+      }
+    };
+  }
+
   var ovSyncTok = (typeof getCompositeSyncToken_ === 'function')
     ? (getCompositeSyncToken_(['OVERVIEW', 'PROJ', 'PO', 'PB', 'PR', 'SPT', 'BOM', 'ADMIN']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId_ === 'function' ? getWorkbookId_() : '') : '0'))
     : '';
