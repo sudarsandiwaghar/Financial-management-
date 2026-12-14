@@ -157,6 +157,23 @@ function getRefreshFnNameForView_(viewKey) {
 
 var _ktplDetachedAutoSyncToggle = null;
 var _ktplAutoSyncToggleAnchor = null;
+var SALES_MILESTONE_EDIT_EMPLOYEE_UI_EMAILS = ['employee1@karthigeya.com', 'employee2@karthigeya.com'];
+
+function isDesignatedSalesMilestoneEditEmployeeUi_(user) {
+  var u = user || (typeof AppState !== 'undefined' && AppState ? AppState.user : null);
+  if (!u || !u.authenticated || u.isAdmin) return false;
+  var isMsEmp = Boolean(u.role === 'EMPLOYEE' || u.isSalesMilestoneOnly === true);
+  if (!isMsEmp) return false;
+  var em = String(u.email || '').trim().toLowerCase();
+  return SALES_MILESTONE_EDIT_EMPLOYEE_UI_EMAILS.indexOf(em) !== -1;
+}
+
+function getEmployeeDisplayRoleLabel_(user) {
+  var u = user || (typeof AppState !== 'undefined' && AppState ? AppState.user : null);
+  if (!u) return 'USER';
+  if (isDesignatedSalesMilestoneEditEmployeeUi_(u)) return 'Business Development';
+  return u.roleLabel || 'USER';
+}
 
 function isSalesMilestonesSyncView_() {
   var isMsDiv = Boolean(
@@ -176,8 +193,13 @@ function isSalesMilestonesSyncView_() {
   return false;
 }
 
+function isAutoRefreshPauseDisabled_() {
+  return Boolean(isDesignatedSalesMilestoneEditEmployeeUi_() || isSalesMilestonesSyncView_());
+}
+
 function isAutoRefreshCurrentlyPaused_() {
-  return Boolean(typeof AppState !== 'undefined' && AppState && AppState.autoRefreshPaused && !isSalesMilestonesSyncView_());
+  if (isAutoRefreshPauseDisabled_()) return false;
+  return Boolean(typeof AppState !== 'undefined' && AppState && AppState.autoRefreshPaused);
 }
 
 function syncGlobalAutoSyncToggleVisibility_() {
@@ -188,7 +210,8 @@ function syncGlobalAutoSyncToggleVisibility_() {
   if (toggleBtn && !_ktplDetachedAutoSyncToggle) {
     _ktplDetachedAutoSyncToggle = toggleBtn;
   }
-  if (isSalesMilestonesSyncView_()) {
+  if (isAutoRefreshPauseDisabled_()) {
+    if (typeof AppState !== 'undefined' && AppState) AppState.autoRefreshPaused = false;
     if (toggleBtn && toggleBtn.parentNode) {
       if (!_ktplAutoSyncToggleAnchor || _ktplAutoSyncToggleAnchor.parentNode !== toggleBtn.parentNode) {
         _ktplAutoSyncToggleAnchor = document.createComment('ktpl-auto-sync-toggle-anchor');
@@ -247,7 +270,7 @@ function updateGlobalSyncStatusBar() {
 }
 
 function toggleAutoRefreshPaused() {
-  if (isSalesMilestonesSyncView_()) {
+  if (isAutoRefreshPauseDisabled_()) {
     AppState.autoRefreshPaused = false;
     updateGlobalSyncStatusBar();
     return;
@@ -2691,7 +2714,7 @@ function onProfileLoaded(response) {
 
   // Render User Badges in Topbar Profile Dropdown (name, initials, role — no email displayed)
   var email = AppState.user.email || '';
-  var roleLabel = AppState.user.roleLabel || 'USER';
+  var roleLabel = getEmployeeDisplayRoleLabel_(AppState.user);
   var displayName = deriveUserDisplayName(AppState.user);
   var initials = getUserInitials(displayName, email);
 
@@ -2779,6 +2802,7 @@ function onProfileLoaded(response) {
 
   // Render Left Sidebar Navigation (Filtered strictly by user's authorized scope)
   renderSidebarNav(authDivs);
+  if (typeof updateGlobalSyncStatusBar === 'function') updateGlobalSyncStatusBar();
 
   // Display Main Application Shell
   var landing = document.getElementById('view-public-landing');
@@ -3220,10 +3244,13 @@ function renderSidebarNav(accessibleDivisions) {
   }
 
   if (isUserSalesMilestoneOnly_()) {
+    var isDesigEditEmpNav = isDesignatedSalesMilestoneEditEmployeeUi_(AppState.user);
+    var empNavLabel = isDesigEditEmpNav ? 'Business Development' : 'Milestone';
+    var empNavTitle = isDesigEditEmpNav ? 'Business Development · Sales Milestones' : 'Sales · Milestones (Read-Only)';
     listContainer.innerHTML =
-      '<div class="sidebar-link active" id="nav-item-SALES" ' + ktplDataActionAttrs('nav-division', 'SALES') + ' title="Sales · Milestones (Read-Only)">' +
+      '<div class="sidebar-link active" id="nav-item-SALES" ' + ktplDataActionAttrs('nav-division', 'SALES') + ' title="' + escapeHtml(empNavTitle) + '">' +
       '  <span class="sidebar-link-icon">' + getDivisionSvgIcon('SALES') + '</span>' +
-      '  <span class="sidebar-link-text">Milestone</span>' +
+      '  <span class="sidebar-link-text">' + escapeHtml(empNavLabel) + '</span>' +
       '</div>';
     return;
   }
@@ -3320,6 +3347,11 @@ var _profileMenuState = {
 
 function deriveUserDisplayName(user) {
   if (!user) return 'Signed-in User';
+  if (isDesignatedSalesMilestoneEditEmployeeUi_(user)) {
+    var rawDisp = user.displayName ? String(user.displayName).trim() : '';
+    if (!rawDisp || rawDisp === 'Employee') return 'Business Development';
+    return rawDisp;
+  }
   if (user.displayName && String(user.displayName).trim()) {
     return String(user.displayName).trim();
   }
@@ -3376,8 +3408,13 @@ function computeUserAccessSummary(user) {
   } else if (user.role === 'COO') {
     accessLevel = count >= 11 ? 'Multi-Division Executive Access' : 'Scoped Multi-Division Access';
   } else if (isUserSalesMilestoneOnly_()) {
-    plantScope = 'Sales — Milestone (Read-Only)';
-    accessLevel = 'Read-Only Milestone Access';
+    if (isDesignatedSalesMilestoneEditEmployeeUi_(user)) {
+      plantScope = 'Business Development · Sales Milestones';
+      accessLevel = 'Sales Milestone View & Edit';
+    } else {
+      plantScope = 'Sales — Milestone (Read-Only)';
+      accessLevel = 'Read-Only Milestone Access';
+    }
   } else if (user.isPurchaseDesk && !user.isAdmin && count === 0) {
     plantScope = 'Purchase Bills & Purchase Requests';
     accessLevel = 'Purchase Desk Scoped Access';
@@ -3393,7 +3430,9 @@ function computeUserAccessSummary(user) {
   } else if (user.role === 'COO') {
     authLevel = 'Operations Oversight (Scoped)';
   } else if (isUserSalesMilestoneOnly_()) {
-    authLevel = 'Sales → Milestone (Read-Only)';
+    authLevel = isDesignatedSalesMilestoneEditEmployeeUi_(user)
+      ? 'Business Development → Milestone (View & Edit)'
+      : 'Sales → Milestone (Read-Only)';
   } else if (user.role === 'DEPARTMENT_HEAD' && user.division === 'FINANCE') {
     authLevel = 'Finance Ledger, BOM & Approvals';
   } else if (user.isPurchaseDesk && !user.isAdmin && count === 0) {
@@ -3414,7 +3453,7 @@ function computeUserAccessSummary(user) {
 function renderProfileDropdown(user, displayName, initials) {
   if (!user) return;
   var email = user.email || '';
-  var roleLabel = user.roleLabel || 'User';
+  var roleLabel = getEmployeeDisplayRoleLabel_(user);
   var resolvedName = displayName || deriveUserDisplayName(user);
   var resolvedInitials = initials || getUserInitials(resolvedName, email);
   var summary = computeUserAccessSummary(user);
@@ -4613,7 +4652,10 @@ function renderDivisionLandingView(data, loadOpts) {
   html += '    <div>';
   html += '      <h1 class="view-header-title" style="margin:0;font-size:22px;">' + escapeHtml(divisionHeaderTitle) + '</h1>';
   if (milestoneOnlyMode && AppState && AppState.user) {
-    html += '      <div style="font-size:12px;color:var(--slate);margin-top:3px;">' + (AppState.user.salesMilestoneEdit ? 'Employee · Sales Milestone Edit Access' : 'Employee · Read-Only Sales Milestone Access') + '</div>';
+    var msSubLabel = isDesignatedSalesMilestoneEditEmployeeUi_(AppState.user)
+      ? 'Business Development · Sales Milestone Edit Access'
+      : (AppState.user.salesMilestoneEdit ? 'Employee · Sales Milestone Edit Access' : 'Employee · Read-Only Sales Milestone Access');
+    html += '      <div style="font-size:12px;color:var(--slate);margin-top:3px;">' + escapeHtml(msSubLabel) + '</div>';
   }
   html += '    </div>';
   html += '  </div>';
