@@ -155,16 +155,72 @@ function getRefreshFnNameForView_(viewKey) {
   return map[viewKey] || 'refreshCurrentView';
 }
 
+var _ktplDetachedAutoSyncToggle = null;
+var _ktplAutoSyncToggleAnchor = null;
+
+function isSalesMilestonesSyncView_() {
+  var isMsDiv = Boolean(
+    typeof AppState !== 'undefined' &&
+    AppState &&
+    AppState.currentView === 'division' &&
+    AppState.currentDivisionKey === 'SALES' &&
+    (
+      (typeof isUserSalesMilestoneOnly_ === 'function' && isUserSalesMilestoneOnly_()) ||
+      Boolean(AppState.loadedDivisionData && AppState.loadedDivisionData.milestoneOnly === true)
+    )
+  );
+  if (isMsDiv) return true;
+  if (typeof AppState !== 'undefined' && AppState && AppState.currentView === 'division' && AppState.currentDivisionKey === 'SALES' && typeof document !== 'undefined' && document.getElementById) {
+    return Boolean(document.getElementById('sales-milestone-table'));
+  }
+  return false;
+}
+
+function isAutoRefreshCurrentlyPaused_() {
+  return Boolean(typeof AppState !== 'undefined' && AppState && AppState.autoRefreshPaused && !isSalesMilestonesSyncView_());
+}
+
+function syncGlobalAutoSyncToggleVisibility_() {
+  if (typeof document === 'undefined' || !document.getElementById) return null;
+  var bar = document.getElementById('ktpl-sync-status-bar');
+  if (!bar) return document.getElementById('ktpl-auto-sync-toggle');
+  var toggleBtn = document.getElementById('ktpl-auto-sync-toggle');
+  if (toggleBtn && !_ktplDetachedAutoSyncToggle) {
+    _ktplDetachedAutoSyncToggle = toggleBtn;
+  }
+  if (isSalesMilestonesSyncView_()) {
+    if (toggleBtn && toggleBtn.parentNode) {
+      if (!_ktplAutoSyncToggleAnchor || _ktplAutoSyncToggleAnchor.parentNode !== toggleBtn.parentNode) {
+        _ktplAutoSyncToggleAnchor = document.createComment('ktpl-auto-sync-toggle-anchor');
+        toggleBtn.parentNode.insertBefore(_ktplAutoSyncToggleAnchor, toggleBtn);
+      }
+      toggleBtn.parentNode.removeChild(toggleBtn);
+    }
+    return null;
+  }
+  if (!toggleBtn && _ktplDetachedAutoSyncToggle) {
+    if (_ktplAutoSyncToggleAnchor && _ktplAutoSyncToggleAnchor.parentNode === bar) {
+      bar.insertBefore(_ktplDetachedAutoSyncToggle, _ktplAutoSyncToggleAnchor.nextSibling);
+    } else {
+      var syncBtn = (bar.querySelector && bar.querySelector('[data-ktpl-action="refresh-current-view"]')) || null;
+      bar.insertBefore(_ktplDetachedAutoSyncToggle, syncBtn);
+    }
+    toggleBtn = _ktplDetachedAutoSyncToggle;
+  }
+  return toggleBtn;
+}
+
 function updateGlobalSyncStatusBar() {
   var pill = document.getElementById('ktpl-sync-status-pill');
   var txt = document.getElementById('ktpl-sync-status-text');
-  var toggleBtn = document.getElementById('ktpl-auto-sync-toggle');
+  var toggleBtn = syncGlobalAutoSyncToggleVisibility_();
+  var isPaused = isAutoRefreshCurrentlyPaused_();
   if (toggleBtn) {
-    toggleBtn.textContent = AppState.autoRefreshPaused ? 'Resume Sync' : 'Pause Sync';
+    toggleBtn.textContent = isPaused ? 'Resume Sync' : 'Pause Sync';
     if (typeof toggleBtn.setAttribute === 'function') {
-      toggleBtn.setAttribute('aria-pressed', AppState.autoRefreshPaused ? 'true' : 'false');
+      toggleBtn.setAttribute('aria-pressed', isPaused ? 'true' : 'false');
     }
-    toggleBtn.title = AppState.autoRefreshPaused
+    toggleBtn.title = isPaused
       ? 'Automatic background sync is paused — click to resume (45s)'
       : 'Click to pause automatic 45s page updates';
   }
@@ -181,7 +237,7 @@ function updateGlobalSyncStatusBar() {
   } else if (meta && meta.lastError) {
     if (pill.classList && typeof pill.classList.add === 'function') pill.classList.add('is-error');
     txt.textContent = lastStr ? ('Sync error · Last ' + lastStr) : 'Sync error';
-  } else if (AppState.autoRefreshPaused) {
+  } else if (isPaused) {
     if (pill.classList && typeof pill.classList.add === 'function') pill.classList.add('is-paused');
     txt.textContent = lastStr ? ('Paused · Last ' + lastStr) : 'Auto-sync paused';
   } else {
@@ -191,6 +247,11 @@ function updateGlobalSyncStatusBar() {
 }
 
 function toggleAutoRefreshPaused() {
+  if (isSalesMilestonesSyncView_()) {
+    AppState.autoRefreshPaused = false;
+    updateGlobalSyncStatusBar();
+    return;
+  }
   AppState.autoRefreshPaused = !AppState.autoRefreshPaused;
   try {
     if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.setItem === 'function') {
@@ -458,7 +519,7 @@ function isValidDeptPrPayload(res) {
 function triggerAutoRefreshForCurrentView(triggerOpts) {
   triggerOpts = triggerOpts || {};
   if (!AppState.user || !AppState.sessionToken) return;
-  if (AppState.autoRefreshPaused) return;
+  if (isAutoRefreshCurrentlyPaused_()) return;
   if (document.visibilityState === 'hidden') return;
   if (isAnyModalOpen() || hasInlineUnsavedWork_()) return;
   var viewKey = AppState.currentView;
@@ -508,18 +569,18 @@ function initAutoRefreshListeners() {
     modalEl.addEventListener('change', function() { ActiveFormGuard.dirty = true; });
   }
   document.addEventListener('visibilitychange', function() {
-    if (document.visibilityState === 'visible' && !AppState.autoRefreshPaused) {
+    if (document.visibilityState === 'visible' && !isAutoRefreshCurrentlyPaused_()) {
       triggerAutoRefreshForCurrentView({ fromFocus: true });
     }
   });
   window.addEventListener('focus', function() {
-    if (!AppState.autoRefreshPaused) {
+    if (!isAutoRefreshCurrentlyPaused_()) {
       triggerAutoRefreshForCurrentView({ fromFocus: true });
     }
   });
   if (typeof setInterval === 'function') {
     setInterval(function() {
-      if (!AppState.autoRefreshPaused && document.visibilityState !== 'hidden' && !isAnyModalOpen() && !hasInlineUnsavedWork_()) {
+      if (!isAutoRefreshCurrentlyPaused_() && document.visibilityState !== 'hidden' && !isAnyModalOpen() && !hasInlineUnsavedWork_()) {
         triggerAutoRefreshForCurrentView({ fromTimer: true });
       }
     }, AUTO_REFRESH_POLL_MS);
@@ -3595,8 +3656,18 @@ function renderEmployeeMilestoneOverview_(data) {
   var ovSection = document.getElementById('view-overview');
   var titleEl = ovSection ? ovSection.querySelector('.view-header-title') : null;
   var descEl = ovSection ? ovSection.querySelector('.view-header-desc') : null;
+  var canEmpEditMs = Boolean(
+    typeof AppState !== 'undefined' &&
+    AppState &&
+    AppState.user &&
+    (AppState.user.salesMilestoneEdit || (AppState.user.salesProjectCapabilities && AppState.user.salesProjectCapabilities.canUpdateOperationalMilestones))
+  );
   if (titleEl) titleEl.textContent = 'Sales Milestone Overview';
-  if (descEl) descEl.textContent = 'Read-only overview and milestone status across Sales \u2192 Milestone records.';
+  if (descEl) {
+    descEl.textContent = canEmpEditMs
+      ? 'View and update operational milestone statuses across Sales \u2192 Milestone records.'
+      : 'Read-only overview and milestone status across Sales \u2192 Milestone records.';
+  }
 
   var ms = (data && data.milestoneSummary) || {};
   var recent = Array.isArray(ms.recentMilestones) ? ms.recentMilestones : [];
@@ -3619,15 +3690,19 @@ function renderEmployeeMilestoneOverview_(data) {
   var secP = divSection ? divSection.querySelector('.overview-divisions-header p') : null;
   var countPill = document.getElementById('overview-divisions-count-pill');
   if (secH2) secH2.textContent = 'Sales \u2192 Milestone';
-  if (secP) secP.textContent = 'Read-only milestone tracking, stage counts, and Excel / CSV / PDF export';
-  if (countPill) countPill.textContent = 'Read-Only';
+  if (secP) {
+    secP.textContent = canEmpEditMs
+      ? 'Operational milestone tracking, stage counts, and Excel / CSV / PDF export'
+      : 'Read-only milestone tracking, stage counts, and Excel / CSV / PDF export';
+  }
+  if (countPill) countPill.textContent = canEmpEditMs ? 'View & Edit' : 'Read-Only';
 
   var stageKeys = Object.keys(stageCounts).sort();
   var html = '<div style="grid-column:1/-1;display:flex;flex-direction:column;gap:16px;">';
   html += '<div class="table-card" style="padding:18px 20px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;">';
   html += '  <div>';
-  html += '    <div style="font-size:15px;font-weight:700;color:var(--navy);">Sales \u2192 Milestone Workspace (Read-Only)</div>';
-  html += '    <div style="font-size:12.5px;color:var(--slate);margin-top:4px;">Open the full filterable milestone table or download non-financial reports in Excel, CSV, or PDF format.</div>';
+  html += '    <div style="font-size:15px;font-weight:700;color:var(--navy);">Sales \u2192 Milestone Workspace' + (canEmpEditMs ? '' : ' (Read-Only)') + '</div>';
+  html += '    <div style="font-size:12.5px;color:var(--slate);margin-top:4px;">' + (canEmpEditMs ? 'Open the filterable Sales Milestones table to update operational milestones or download non-financial reports in Excel, CSV, or PDF format.' : 'Open the full filterable milestone table or download non-financial reports in Excel, CSV, or PDF format.') + '</div>';
   html += '  </div>';
   html += '  <div style="display:flex;gap:10px;flex-wrap:wrap;">';
   html += '    <button type="button" class="button button-secondary button-sm" id="btn-overview-open-milestones" ' + ktplDataActionAttrs('nav-division', 'SALES') + '>Open Sales \u2192 Milestone</button>';
@@ -4445,7 +4520,12 @@ function loadDivisionViewData(divisionKey, loadOpts) {
   if (isUserSalesMilestoneOnly_()) {
     AppState.loadedDivisionKey = 'SALES';
     AppState.loadedDivisionData = { divisionKey: 'SALES', divisionLabel: 'Sales — Milestone', milestoneOnly: true };
-    renderDivisionLandingView(AppState.loadedDivisionData);
+    if (SalesTrackerState.data && document.getElementById('sales-project-tracker-container')) {
+      if (typeof updateGlobalSyncStatusBar === 'function') updateGlobalSyncStatusBar();
+      loadSalesProjectTracker(loadOpts);
+    } else {
+      renderDivisionLandingView(AppState.loadedDivisionData, loadOpts);
+    }
     return;
   }
   var container = document.getElementById('division-view-content');
@@ -4514,7 +4594,7 @@ function loadDivisionViewData(divisionKey, loadOpts) {
     .api_getDivisionFullView(divisionKey, AppState.sessionToken, syncOpts);
 }
 
-function renderDivisionLandingView(data) {
+function renderDivisionLandingView(data, loadOpts) {
   var milestoneOnlyMode = Boolean(data && data.divisionKey === 'SALES' && (data.milestoneOnly === true || isUserSalesMilestoneOnly_()));
   var isSalesFullView = Boolean(data && data.divisionKey === 'SALES' && !milestoneOnlyMode);
   var cleanDivLabel = stripDivisionOrdinal(data.divisionLabel || data.label || data.divisionKey);
@@ -4533,7 +4613,7 @@ function renderDivisionLandingView(data) {
   html += '    <div>';
   html += '      <h1 class="view-header-title" style="margin:0;font-size:22px;">' + escapeHtml(divisionHeaderTitle) + '</h1>';
   if (milestoneOnlyMode && AppState && AppState.user) {
-    html += '      <div style="font-size:12px;color:var(--slate);margin-top:3px;">Employee · Read-Only Sales Milestone Access</div>';
+    html += '      <div style="font-size:12px;color:var(--slate);margin-top:3px;">' + (AppState.user.salesMilestoneEdit ? 'Employee · Sales Milestone Edit Access' : 'Employee · Read-Only Sales Milestone Access') + '</div>';
   }
   html += '    </div>';
   html += '  </div>';
@@ -4555,8 +4635,9 @@ function renderDivisionLandingView(data) {
       if (SalesTrackerState && SalesTrackerState.data && typeof renderSalesProjectTracker === 'function') {
         renderSalesProjectTracker(SalesTrackerState.data);
       }
-      loadSalesProjectTracker();
+      loadSalesProjectTracker(loadOpts);
     }
+    if (typeof updateGlobalSyncStatusBar === 'function') updateGlobalSyncStatusBar();
     return;
   }
 
@@ -4945,17 +5026,44 @@ function formatSalesTrackerAmount(val) {
   return n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
 }
 
-function loadSalesProjectTracker() {
+function loadSalesProjectTracker(loadOpts) {
   var container = document.getElementById('sales-project-tracker-container');
   if (!container) return;
 
+  var isMsView = isSalesMilestonesSyncView_();
+  var meta = isMsView ? AutoRefreshMeta['division'] : null;
+  var reqSeq = 0;
+  var syncOpts = {};
+  if (meta) {
+    meta.seq += 1;
+    reqSeq = meta.seq;
+    meta.inFlight = true;
+    meta.lastError = '';
+    syncOpts = SalesTrackerState.data ? buildViewSyncOpts_('division', loadOpts) : { forceRefresh: Boolean(loadOpts && loadOpts.forceRefresh) };
+    updateGlobalSyncStatusBar();
+  } else if (loadOpts && loadOpts.forceRefresh) {
+    syncOpts = { forceRefresh: true };
+  }
+
   google.script.run
     .withSuccessHandler(function(res) {
+      if (meta) {
+        if (reqSeq !== meta.seq) return;
+        meta.inFlight = false;
+      }
       if (!res || !res.ok || !res.data) {
         var msg = (res && res.error) ? res.error.message : 'Unable to load Sales Project Tracker.';
+        if (meta) {
+          meta.lastError = msg;
+          updateGlobalSyncStatusBar();
+        }
         if (!SalesTrackerState.data) {
           container.innerHTML = '<div style="padding:14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">' + escapeHtml(msg) + '</div>';
         }
+        return;
+      }
+      if (meta) markViewSyncSuccess_('division', res);
+      if (res.notModified && SalesTrackerState.data) {
         return;
       }
       SalesTrackerState.data = res.data;
@@ -4971,11 +5079,17 @@ function loadSalesProjectTracker() {
       restoreActiveViewInputFocus(focusSnap);
     })
     .withFailureHandler(function(err) {
+      if (meta) {
+        if (reqSeq !== meta.seq) return;
+        meta.inFlight = false;
+        meta.lastError = (err && err.message) ? err.message : 'Connection error';
+        updateGlobalSyncStatusBar();
+      }
       if (!SalesTrackerState.data) {
         container.innerHTML = '<div style="padding:14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">Failed to load Sales Project Tracker: ' + escapeHtml(err && err.message ? err.message : 'Connection error') + '</div>';
       }
     })
-    .api_getSalesProjectTracker(AppState.sessionToken);
+    .api_getSalesProjectTracker(AppState.sessionToken, syncOpts);
 }
 
 function getSalesTrackerClientCaps_() {
@@ -4983,22 +5097,25 @@ function getSalesTrackerClientCaps_() {
   if (dCaps) return dCaps;
   var u = (typeof AppState !== 'undefined' && AppState && AppState.user) ? AppState.user : null;
   if (u && u.salesProjectCapabilities) return u.salesProjectCapabilities;
+  var isEmpMs = Boolean(u && u.isSalesMilestoneOnly && !u.isAdmin);
+  var isEmpMsEdit = Boolean(isEmpMs && u.salesMilestoneEdit);
   return {
     canViewSalesTracker: true,
-    canViewFinancialAmounts: true,
-    canCreateSalesProject: true,
-    canEditSalesMasterFields: true,
-    canEditPaymentTerms: true,
-    canRecordSalesPayments: true,
-    canUpdateOperationalMilestones: true,
-    canSyncDepartmentMilestones: true,
-    canEditFinanceHandover: Boolean(u && (u.isAdmin || u.role === 'CEO' || u.division === 'FINANCE')),
+    canViewMilestonesOnly: isEmpMs,
+    canViewFinancialAmounts: !isEmpMs,
+    canCreateSalesProject: !isEmpMs,
+    canEditSalesMasterFields: !isEmpMs,
+    canEditPaymentTerms: !isEmpMs,
+    canRecordSalesPayments: !isEmpMs,
+    canUpdateOperationalMilestones: isEmpMs ? isEmpMsEdit : true,
+    canSyncDepartmentMilestones: !isEmpMs,
+    canEditFinanceHandover: Boolean(u && !isEmpMs && (u.isAdmin || u.role === 'CEO' || u.division === 'FINANCE')),
     canOverrideProtectedLocks: Boolean(u && (u.isAdmin || u.role === 'CEO')),
-    isReadOnlyDirector: Boolean(u && ((u.role === 'BOARD' && !u.isAdmin) || (u.isSalesMilestoneOnly && !u.salesMilestoneEdit))),
-    isDesignatedProjectTeam: Boolean(u && (u.isProjectTeam || u.isSalesMilestoneOnly) && !u.isAdmin && u.division !== 'SALES' && u.division !== 'FINANCE'),
-    isSalesMilestoneOnly: Boolean(u && u.isSalesMilestoneOnly && !u.isAdmin),
+    isReadOnlyDirector: Boolean(u && u.role === 'BOARD' && !u.isAdmin),
+    isDesignatedProjectTeam: Boolean(u && u.isProjectTeam && !u.isAdmin && u.division !== 'SALES' && u.division !== 'FINANCE'),
+    isSalesMilestoneOnly: isEmpMs,
     salesMilestoneView: Boolean(u && u.salesMilestoneView),
-    salesMilestoneEdit: Boolean(u && u.salesMilestoneEdit)
+    salesMilestoneEdit: isEmpMsEdit
   };
 }
 
@@ -5293,7 +5410,7 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
     html += '    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">';
     html += '      <h2 style="font-size:16px;font-weight:700;color:var(--navy);margin:0;">Sales Milestones</h2>';
     html += '      <span class="bom-status-pill ' + (caps.canUpdateOperationalMilestones ? 'bom-pill-verified' : 'bom-pill-costed') + '">' + (caps.canUpdateOperationalMilestones ? 'View &amp; Edit' : 'Read-Only') + '</span>';
-    html += '      <span style="font-size:12px;color:var(--slate);">Showing Sales \u2192 Milestone tracking records (Read-Only)</span>';
+    html += '      <span style="font-size:12px;color:var(--slate);">' + (caps.canUpdateOperationalMilestones ? 'Showing Sales \u2192 Milestone tracking records' : 'Showing Sales \u2192 Milestone tracking records (Read-Only)') + '</span>';
     html += '    </div>';
     html += '    <button type="button" class="button button-primary button-sm" id="btn-download-sales-milestones" ' + ktplDataActionAttrs('open-sales-milestone-download') + '>Download Excel / CSV / PDF</button>';
     html += '  </div>';
@@ -5349,6 +5466,7 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
     html += renderSalesMilestonePaginationBarHtml_(msPaged);
     html += '</div>';
     container.innerHTML = html;
+    if (typeof updateGlobalSyncStatusBar === 'function') updateGlobalSyncStatusBar();
     return;
   }
 
@@ -5847,7 +5965,9 @@ function openSalesTrackerRemarkModal(trackerId) {
   if (getSalesTrackerClientCaps_().canEditFinanceHandover) {
     html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-spt-handover', row.trackerId) + '>Finance Handover &amp; GST</button>';
   }
-  html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-sales-tracker', row.trackerId) + '>Edit Row</button>';
+  if (getSalesTrackerClientCaps_().canEditSalesMasterFields !== false && !getSalesTrackerClientCaps_().isReadOnlyDirector) {
+    html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-sales-tracker', row.trackerId) + '>Edit Row</button>';
+  }
   html += '    <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Close</button>';
   html += '  </div>';
   html += '</div>';

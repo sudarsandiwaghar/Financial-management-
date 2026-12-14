@@ -472,6 +472,7 @@ function resolveCurrentUser_(sessionToken) {
   }
 
   var isEmployee = Boolean(roleKey === 'EMPLOYEE' && !isAdmin);
+  var canEditEmpMilestone = Boolean(isEmployee && typeof isAuthorizedSalesMilestoneEditEmployee_ === 'function' && isAuthorizedSalesMilestoneEditEmployee_(email));
   var divisionKey = isEmployee ? 'SALES' : (divisionMap[email] || null);
   if (roleKey === 'DEPARTMENT_HEAD' && (!divisionKey || !DIVISIONS[divisionKey])) {
     try { cache.remove('sess_' + cleanToken); } catch (eRem6) {}
@@ -495,7 +496,7 @@ function resolveCurrentUser_(sessionToken) {
     roleLabel: roleObj ? roleObj.label : 'Unassigned Role',
     roleTier: roleObj ? roleObj.tier : 0,
     division: divisionKey,
-    divisionLabel: isEmployee ? 'Sales — Milestone (Read-Only)' : (divisionObj ? divisionObj.label : ''),
+    divisionLabel: isEmployee ? (canEditEmpMilestone ? 'Sales — Milestone (View & Edit)' : 'Sales — Milestone (Read-Only)') : (divisionObj ? divisionObj.label : ''),
     accessibleDivisions: accessibleDivisions,
     isAdmin: isAdmin,
     isPurchaseDesk: isPurchaseDesk,
@@ -504,7 +505,7 @@ function resolveCurrentUser_(sessionToken) {
     isEmployee: isEmployee,
     isSalesMilestoneOnly: isEmployee,
     salesMilestoneView: isEmployee,
-    salesMilestoneEdit: false,
+    salesMilestoneEdit: canEditEmpMilestone,
     status: status
   };
 }

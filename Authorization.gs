@@ -239,6 +239,19 @@ function isStrictSalesOnlyScope_(userProfile) {
     userProfile.role === 'DEPARTMENT_HEAD');
 }
 
+var SALES_MILESTONE_EDIT_EMPLOYEE_EMAILS = [
+  'employee1@karthigeya.com',
+  'employee2@karthigeya.com'
+];
+
+function isAuthorizedSalesMilestoneEditEmployee_(userOrEmail) {
+  var email = typeof userOrEmail === 'string'
+    ? userOrEmail
+    : ((userOrEmail && userOrEmail.email) || '');
+  var normalized = String(email || '').trim().toLowerCase();
+  return Boolean(normalized && SALES_MILESTONE_EDIT_EMPLOYEE_EMAILS.indexOf(normalized) !== -1);
+}
+
 function isEmployeeMilestoneOnlyScope_(userProfile) {
   return Boolean(
     userProfile &&
@@ -620,6 +633,7 @@ function getSalesAndProjectRoleCapabilities_(userProfile) {
   }
 
   if (isEmployeeMilestoneOnlyScope_(u)) {
+    var canEditEmpMilestone = isAuthorizedSalesMilestoneEditEmployee_(u);
     return {
       canViewSalesTracker: true,
       canViewMilestonesOnly: true,
@@ -629,7 +643,7 @@ function getSalesAndProjectRoleCapabilities_(userProfile) {
       canEditSalesMasterFields: false,
       canEditPaymentTerms: false,
       canRecordSalesPayments: false,
-      canUpdateOperationalMilestones: false,
+      canUpdateOperationalMilestones: canEditEmpMilestone,
       canSyncDepartmentMilestones: false,
       canEditFinanceHandover: false,
       canOverrideProtectedLocks: false,
@@ -637,8 +651,8 @@ function getSalesAndProjectRoleCapabilities_(userProfile) {
       isDesignatedProjectTeam: false,
       isSalesMilestoneOnly: true,
       salesMilestoneView: true,
-      salesMilestoneEdit: false,
-      isReadOnlyEmployee: true
+      salesMilestoneEdit: canEditEmpMilestone,
+      isReadOnlyEmployee: !canEditEmpMilestone
     };
   }
 

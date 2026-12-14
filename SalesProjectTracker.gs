@@ -1420,13 +1420,20 @@ function saveSalesProjectTrackerRowForUser_(userProfile, payload) {
     }
     return errorResponse_('FORBIDDEN', 'Directors have view-only oversight for project and payment statuses.');
   }
+  if (caps.isSalesMilestoneOnly || caps.isDesignatedProjectTeam) {
+    if (typeof emitRbacDeniedEvent_ === 'function') {
+      emitRbacDeniedEvent_('FIELD_TAMPERING_DENIED', userProfile, 'SALES_TRACKER', (payload && payload.trackerId) || 'NEW',
+        'Blocked Employee/Project Team attempt to modify Sales Project Tracker commercial/master fields.', 'HIGH');
+    }
+    return errorResponse_('FORBIDDEN', 'Employee and Project Team accounts can only update Trial & Operational Milestone fields.');
+  }
   payload = payload || {};
   var requestedEditId = String(payload.trackerId || '').trim();
   if (!requestedEditId && !caps.canCreateSalesProject) {
     return errorResponse_('FORBIDDEN', 'Only Sales, CEO, or Admin can create new Sales Project Tracker records.');
   }
-  if (requestedEditId && !caps.canEditSalesMasterFields && !caps.canEditPaymentTerms && !caps.canUpdateOperationalMilestones) {
-    return errorResponse_('FORBIDDEN', 'Your account role cannot edit Sales Project Tracker records.');
+  if (requestedEditId && !caps.canEditSalesMasterFields && !caps.canEditPaymentTerms && !caps.canRecordSalesPayments) {
+    return errorResponse_('FORBIDDEN', 'Your account role cannot edit Sales Project Tracker commercial fields.');
   }
   var lock = LockService.getScriptLock();
   var locked = false;
@@ -1590,13 +1597,13 @@ function updateSalesProjectTrackerMilestoneForUser_(userProfile, payload) {
   var attempted = forbiddenFields.filter(function(k) {
     return payload[k] !== undefined && payload[k] !== null && String(payload[k]).trim() !== '';
   });
-  if (attempted.length > 0 && (caps.isDesignatedProjectTeam || !caps.canEditSalesMasterFields)) {
+  if (attempted.length > 0 && (caps.isSalesMilestoneOnly || caps.isDesignatedProjectTeam || !caps.canEditSalesMasterFields)) {
     if (typeof emitRbacDeniedEvent_ === 'function') {
       emitRbacDeniedEvent_('FIELD_TAMPERING_DENIED', userProfile, 'SALES_MILESTONE_WRITE', payload.trackerId || '',
-        'Blocked non-Sales/Project Team attempt to modify protected fields: ' + attempted.join(', '), 'HIGH');
+        'Blocked non-Sales/Employee/Project Team attempt to modify protected fields: ' + attempted.join(', '), 'HIGH');
     }
     return errorResponse_('FORBIDDEN',
-      'Designated Project Team accounts can only update Trial & Operational Milestone fields. Unauthorized fields: ' + attempted.join(', '));
+      'Only Trial & Operational Milestone fields can be updated here. Unauthorized protected fields: ' + attempted.join(', '));
   }
 
   var trackerId = String(payload.trackerId || '').trim();

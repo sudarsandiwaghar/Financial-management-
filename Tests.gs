@@ -9818,8 +9818,91 @@ function runEmployeeMilestoneReadOnlyTests(options) {
     record('6. Client rendered HTML contains zero hardcoded plain-text Employee passwords', noClientPwdLeak,
       'htmlChecked=' + Boolean(rHtml));
 
+    // 7. Designated accounts (employee1 & employee2 only) can edit operational milestones while financial fields stay inaccessible & other employees stay read-only
+    var desig1 = 'employee1@karthigeya.com';
+    var desig2 = 'employee2@karthigeya.com';
+    var otherEmp = 'employee3@karthigeya.com';
+    var desigSetup = setupSalesMilestoneEmployees_([
+      { email: desig1, password: emp1Pass },
+      { email: desig2, password: emp2Pass },
+      { email: otherEmp, password: 'EmpThreeSand#5519' }
+    ]);
+    var dLog1 = api_login(desig1, emp1Pass);
+    var dLog2 = api_login(desig2, emp2Pass);
+    var oLog = api_login(otherEmp, 'EmpThreeSand#5519');
+    var dTok1 = dLog1 && dLog1.sessionToken;
+    var dTok2 = dLog2 && dLog2.sessionToken;
+    var oTok = oLog && oLog.sessionToken;
+
+    var dRead1 = api_getSalesProjectTracker(dTok1, { forceRefresh: true });
+    var dRow1 = dRead1 && dRead1.ok && dRead1.data && dRead1.data.rows && dRead1.data.rows[0];
+    var dCaps1 = dRead1 && dRead1.data && dRead1.data.capabilities;
+    var dMile1Ok = api_updateSalesTrackerMilestone({
+      trackerId: 'SPT-EMP-TEST-1',
+      mouldStatus: 'Manufacturing',
+      trialStatus: 'T1 Trial Approved',
+      operationalMilestone: 'Trial Eligible',
+      milestoneNote: 'Updated by employee1'
+    }, dTok1);
+    var dMile2Ok = api_updateSalesTrackerMilestone({
+      trackerId: 'SPT-EMP-TEST-1',
+      mouldStatus: 'TRAIL',
+      trialStatus: 'Final Trial Approved',
+      operationalMilestone: 'Before Dispatch Eligible',
+      milestoneNote: 'Updated by employee2'
+    }, dTok2);
+    var dTamperCost = api_updateSalesTrackerMilestone({
+      trackerId: 'SPT-EMP-TEST-1',
+      mouldStatus: 'TRAIL',
+      trialStatus: 'Final Trial Approved',
+      operationalMilestone: 'Before Dispatch Eligible',
+      mouldCost: 999999
+    }, dTok1);
+    var dTamperTerms = api_updateSalesTrackerMilestone({
+      trackerId: 'SPT-EMP-TEST-1',
+      mouldStatus: 'TRAIL',
+      trialStatus: 'Final Trial Approved',
+      operationalMilestone: 'Before Dispatch Eligible',
+      advancePct: '90%'
+    }, dTok2);
+    var dSaveMasterDeny = api_saveSalesProjectTrackerRow({
+      trackerId: 'SPT-EMP-TEST-1',
+      customerName: 'Tampered OEM',
+      mouldNumber: 'MLD-EMP-901',
+      projectName: 'Bumper Fascia Mould',
+      mouldCost: 999999
+    }, dTok1);
+    var otherEmpEditDeny = api_updateSalesTrackerMilestone({
+      trackerId: 'SPT-EMP-TEST-1',
+      mouldStatus: 'Manufacturing',
+      trialStatus: 'T1 Trial Approved',
+      operationalMilestone: 'Trial Eligible'
+    }, oTok);
+
+    var dSavedRow = dMile2Ok && dMile2Ok.data && dMile2Ok.data.row;
+    var desigOk = Boolean(
+      desigSetup && desigSetup.ok &&
+      dLog1 && dLog1.ok && dLog1.data.salesMilestoneEdit === true &&
+      dLog2 && dLog2.ok && dLog2.data.salesMilestoneEdit === true &&
+      oLog && oLog.ok && oLog.data.salesMilestoneEdit === false &&
+      dCaps1 && dCaps1.canViewMilestonesOnly === true && dCaps1.canUpdateOperationalMilestones === true && dCaps1.canViewFinancialAmounts === false &&
+      dRow1 && dRow1.mouldCost === undefined && dRow1.advancePct === undefined && dRow1.remark === undefined &&
+      dMile1Ok && dMile1Ok.ok &&
+      dMile2Ok && dMile2Ok.ok && dSavedRow && dSavedRow.trialStatus === 'Final Trial Approved' &&
+      dSavedRow.mouldCost === undefined && dSavedRow.advancePct === undefined && dSavedRow.remark === undefined &&
+      dTamperCost && !dTamperCost.ok && dTamperCost.error.code === 'FORBIDDEN' &&
+      dTamperTerms && !dTamperTerms.ok && dTamperTerms.error.code === 'FORBIDDEN' &&
+      dSaveMasterDeny && !dSaveMasterDeny.ok && dSaveMasterDeny.error.code === 'FORBIDDEN' &&
+      otherEmpEditDeny && !otherEmpEditDeny.ok && otherEmpEditDeny.error.code === 'FORBIDDEN'
+    );
+    record('7. Only employee1 & employee2 can edit Sales Milestones with Mould Cost & Payment Terms inaccessible; other employees remain read-only', desigOk,
+      'emp1Edit=' + Boolean(dMile1Ok && dMile1Ok.ok) + ', emp2Edit=' + Boolean(dMile2Ok && dMile2Ok.ok) + ', otherDeny=' + (otherEmpEditDeny && otherEmpEditDeny.error && otherEmpEditDeny.error.code));
+
     if (tok1) api_logout(tok1);
     if (tok2) api_logout(tok2);
+    if (dTok1) api_logout(dTok1);
+    if (dTok2) api_logout(dTok2);
+    if (oTok) api_logout(oTok);
     if (admTok) api_logout(admTok);
     if (newPassWorks && newPassWorks.sessionToken) api_logout(newPassWorks.sessionToken);
   } finally {
