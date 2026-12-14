@@ -400,7 +400,7 @@ function persistProjectRecord_(projObj) {
     }
 
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
-    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PROJ', 'CAT_PO', 'CAT_PB', 'OVERVIEW', 'SPT']);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PROJ', 'CAT_PO', 'CAT_PB', 'PO', 'PB', 'PR', 'BOM', 'OVERVIEW', 'SPT']);
     return { ok: true, data: projObj };
   }, PROJECT_COSTING_LOCK_TIMEOUT_MS, 'Another project save is currently processing. Please retry.');
 }
@@ -561,7 +561,7 @@ function persistProjectCostEntry_(entryObj, options) {
       updatedSummary = computeInternalProjectRecord_(targetProject, refreshedEntries);
     }
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
-    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PROJ', 'OVERVIEW', 'SPT']);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PROJ', 'PO', 'PB', 'PR', 'BOM', 'OVERVIEW', 'SPT']);
 
     return {
       ok: true,
@@ -2369,7 +2369,7 @@ function deleteProjectForUser_(userProfile, projectId) {
     }
 
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
-    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PROJ', 'CAT_PO', 'CAT_PB', 'OVERVIEW', 'SPT']);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PROJ', 'CAT_PO', 'CAT_PB', 'PO', 'PB', 'PR', 'BOM', 'OVERVIEW', 'SPT']);
 
     return {
       ok: true,

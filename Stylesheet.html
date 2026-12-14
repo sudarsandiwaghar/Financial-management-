@@ -5087,17 +5087,92 @@
   .ktpl-sync-pill.is-error .ktpl-sync-dot {
     background: #dc2626;
   }
-  .ktpl-refresh-bar {
+
+  /* Financial Approval Page Topbar Layout & Responsive Alignment */
+  .app-topbar.is-finance-approvals-topbar {
+    height: auto;
+    min-height: 64px;
+    padding: 10px 24px;
+    gap: 14px 20px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .app-topbar.is-finance-approvals-topbar .topbar-left {
+    flex: 1 1 240px;
+    min-width: 0;
+  }
+  .app-topbar.is-finance-approvals-topbar .topbar-breadcrumb {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .app-topbar.is-finance-approvals-topbar .topbar-breadcrumb .active-view-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .app-topbar.is-finance-approvals-topbar .topbar-actions {
+    flex: 0 1 auto;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     gap: 10px;
     flex-wrap: wrap;
-    padding: 8px 14px;
-    margin-bottom: 12px;
-    border-radius: 10px;
-    font-size: 12.5px;
-    font-weight: 500;
+  }
+  .app-topbar.is-finance-approvals-topbar .topbar-profile-trigger {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .app-topbar.is-finance-approvals-topbar .ktpl-global-sync-wrap {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .app-topbar.is-finance-approvals-topbar .ktpl-global-sync-wrap .button {
+    white-space: nowrap;
+  }
+  @media (max-width: 1120px) {
+    .app-topbar.is-finance-approvals-topbar {
+      padding: 10px 18px;
+      gap: 10px 14px;
+    }
+    .app-topbar.is-finance-approvals-topbar .topbar-actions {
+      justify-content: flex-start;
+    }
+  }
+  @media (max-width: 720px) {
+    .app-topbar.is-finance-approvals-topbar {
+      padding: 10px 14px;
+      align-items: flex-start;
+    }
+    .app-topbar.is-finance-approvals-topbar .topbar-left {
+      flex: 1 1 100%;
+    }
+    .app-topbar.is-finance-approvals-topbar .topbar-breadcrumb {
+      display: flex;
+    }
+    .app-topbar.is-finance-approvals-topbar .topbar-breadcrumb .active-view-name {
+      white-space: normal;
+      line-height: 1.3;
+    }
+    .app-topbar.is-finance-approvals-topbar .topbar-actions {
+      width: 100%;
+      justify-content: flex-start;
+      gap: 8px;
+    }
+    .app-topbar.is-finance-approvals-topbar .ktpl-global-sync-wrap {
+      flex-wrap: wrap;
+      white-space: normal;
+    }
+  }
+  div[id$="-refresh-slot"],
+  .ktpl-refresh-bar {
+    display: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: 0 !important;
+    overflow: hidden !important;
   }
   .ktpl-refresh-bar.is-idle {
     background: var(--surface-low);

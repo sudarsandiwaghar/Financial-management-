@@ -3228,22 +3228,33 @@ function resolveOrCreateBomSpreadsheet_(options, createIfMissing) {
   var props = PropertiesService.getScriptProperties();
   var targetId = '';
 
+  var propId = props.getProperty(BOM_COSTING_CONFIG.PROP_WORKBOOK_ID);
   if (options.spreadsheetId && typeof options.spreadsheetId === 'string' && options.spreadsheetId.trim().length > 0) {
     targetId = options.spreadsheetId.trim();
-  } else {
-    var propId = props.getProperty(BOM_COSTING_CONFIG.PROP_WORKBOOK_ID);
-    if (propId && propId.trim().length > 0) {
-      targetId = propId.trim();
-    }
+  } else if (propId && propId.trim().length > 0) {
+    targetId = propId.trim();
   }
 
   if (targetId) {
     validateDriveFileIdFormat_(targetId, 'Spreadsheet ID');
+    var nowBomMs = Date.now();
+    if (!options.forceRefresh && typeof _ktplExecBomWbMap !== 'undefined' && _ktplExecBomWbMap[targetId]) {
+      var cachedBomWb = _ktplExecBomWbMap[targetId];
+      if (cachedBomWb && cachedBomWb.wb && (nowBomMs - cachedBomWb.ts) <= 30000) {
+        return cachedBomWb.wb;
+      }
+    }
     var existing = SpreadsheetApp.openById(targetId);
     if (!existing) {
       throw new Error('Could not open BOM costing spreadsheet ID "' + targetId + '".');
     }
-    props.setProperty(BOM_COSTING_CONFIG.PROP_WORKBOOK_ID, existing.getId());
+    if (typeof _ktplExecBomWbMap !== 'undefined') {
+      _ktplExecBomWbMap[targetId] = { wb: existing, ts: nowBomMs };
+    }
+    var resolvedId = existing.getId();
+    if (String(propId || '').trim() !== String(resolvedId || '').trim()) {
+      props.setProperty(BOM_COSTING_CONFIG.PROP_WORKBOOK_ID, resolvedId);
+    }
     return existing;
   }
 
@@ -5837,6 +5848,37 @@ function recalculateBomFinanceSummary_(spreadsheet) {
 
 // ─── 7. Formatting, Conditional Formatting & Range Protection ───────────────
 
+function computeDynamicSheetColWidths_(sheet, scanRows, totalCols, minWidths, maxWidths) {
+  var rowsToScan = Math.max(1, Math.min(scanRows || sheet.getLastRow() || 1, 2000));
+  var colsCount = Math.max(1, totalCols || sheet.getLastColumn() || 1);
+  var values = [];
+  try {
+    values = sheet.getRange(1, 1, rowsToScan, colsCount).getDisplayValues();
+  } catch (eDisp) {
+    values = sheet.getRange(1, 1, rowsToScan, colsCount).getValues();
+  }
+  var widths = [];
+  for (var c = 0; c < colsCount; c++) {
+    var minW = (minWidths && minWidths[c]) ? minWidths[c] : 110;
+    var maxW = (maxWidths && maxWidths[c]) ? maxWidths[c] : 380;
+    var bestChars = 0;
+    for (var r = 0; r < values.length; r++) {
+      var raw = values[r][c];
+      if (raw === null || raw === undefined) continue;
+      var lines = String(raw).split(/\r?\n/);
+      for (var li = 0; li < lines.length; li++) {
+        var len = lines[li].trim().length;
+        // Header row (r === 0) gets slightly wider padding so header labels stay legible
+        var effLen = (r === 0) ? Math.min(len + 3, Math.max(len, 12)) : len;
+        if (effLen > bestChars) bestChars = effLen;
+      }
+    }
+    var computed = Math.round(bestChars * 8.2 + 28);
+    widths.push(Math.max(minW, Math.min(maxW, computed)));
+  }
+  return widths;
+}
+
 function formatBomCostingWorkbook_(spreadsheet) {
   var ss = spreadsheet || resolveOrCreateBomSpreadsheet_({}, false);
   var bomSheet = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS);
@@ -5851,7 +5893,7 @@ function formatBomCostingWorkbook_(spreadsheet) {
 }
 
 function formatBomItemsSheet_(sheet) {
-  var totalCols = BOM_ITEM_HEADERS.length;
+  var totalCols = Math.max(BOM_ITEM_HEADERS.length, sheet.getLastColumn());
   var activeEndRow = getBomActiveEndRow_(sheet);
   var dataCount = Math.max(0, activeEndRow - 1) + BOM_COSTING_CONFIG.EDITABLE_BLANK_ROWS;
   if (sheet.getMaxRows() < 1 + dataCount) {
@@ -5866,9 +5908,11 @@ function formatBomItemsSheet_(sheet) {
     .setBackground('#1F3864')
     .setFontColor('#FFFFFF')
     .setFontWeight('bold')
+    .setFontSize(10)
+    .setHorizontalAlignment('center')
     .setWrap(true)
     .setVerticalAlignment('middle');
-  sheet.setRowHeight(1, 36);
+  sheet.setRowHeight(1, 38);
 
   sheet.getRange(2, BOM_COL.STABLE_KEY, dataCount, 1).setNumberFormat('@');
   sheet.getRange(2, BOM_COL.SOURCE_PAGE, dataCount, 1).setNumberFormat('0');
@@ -5886,6 +5930,46 @@ function formatBomItemsSheet_(sheet) {
   sheet.getRange(2, BOM_COL.COMMITTED_AMOUNT, dataCount, 1).setNumberFormat('#,##0.00');
   sheet.getRange(2, BOM_COL.ACTUAL_SPEND, dataCount, 1).setNumberFormat('#,##0.00');
   sheet.getRange(2, BOM_COL.APPROVED_DATE, dataCount, 1).setNumberFormat('yyyy-mm-dd');
+  if (totalCols >= 37) {
+    sheet.getRange(2, 33, dataCount, 3).setNumberFormat('@');
+    sheet.getRange(2, 36, dataCount, 2).setNumberFormat('#,##0.00');
+  }
+
+  // Consistent horizontal/vertical alignments and readable text wrapping per field type
+  sheet.getRange(2, 1, dataCount, totalCols).setVerticalAlignment('middle');
+  var leftCols = [
+    BOM_COL.PROJECT_NAME, BOM_COL.BOM_SECTION, BOM_COL.DESCRIPTION,
+    BOM_COL.FINISHED_SIZE, BOM_COL.SPLIT_DIMENSIONS, BOM_COL.MATERIAL,
+    BOM_COL.CONDITION, BOM_COL.REMARKS, BOM_COL.ORIGINAL_OCR_TEXT,
+    BOM_COL.SUPPLIER_REF, BOM_COL.FINANCE_NOTES
+  ];
+  if (totalCols >= 35) leftCols.push(35);
+  leftCols.forEach(function(colIdx) {
+    var rng = sheet.getRange(2, colIdx, dataCount, 1);
+    rng.setHorizontalAlignment('left');
+    rng.setWrap(true);
+  });
+
+  var centerCols = [
+    BOM_COL.STABLE_KEY, BOM_COL.ROW_TYPE, BOM_COL.PART_NUMBER,
+    BOM_COL.JOB_NUMBER, BOM_COL.REVISION_DATE, BOM_COL.SOURCE_PAGE,
+    BOM_COL.SOURCE_ITEM_NO, BOM_COL.OCR_STATUS, BOM_COL.IMPORT_TIMESTAMP,
+    BOM_COL.CURRENCY, BOM_COL.PRICING_UOM, BOM_COL.COSTING_STATUS,
+    BOM_COL.APPROVAL_STATUS, BOM_COL.APPROVED_BY, BOM_COL.APPROVED_DATE
+  ];
+  if (totalCols >= 34) centerCols.push(33, 34);
+  centerCols.forEach(function(colIdx) {
+    sheet.getRange(2, colIdx, dataCount, 1).setHorizontalAlignment('center');
+  });
+
+  var rightCols = [
+    BOM_COL.QUANTITY, BOM_COL.UNIT_RATE, BOM_COL.CONVERSION_FACTOR,
+    BOM_COL.EXTENDED_COST, BOM_COL.COMMITTED_AMOUNT, BOM_COL.ACTUAL_SPEND
+  ];
+  if (totalCols >= 37) rightCols.push(36, 37);
+  rightCols.forEach(function(colIdx) {
+    sheet.getRange(2, colIdx, dataCount, 1).setHorizontalAlignment('right');
+  });
 
   var editableHeaderCols = [
     BOM_COL.UNIT_RATE, BOM_COL.CURRENCY, BOM_COL.PRICING_UOM,
@@ -5893,8 +5977,11 @@ function formatBomItemsSheet_(sheet) {
     BOM_COL.ACTUAL_SPEND, BOM_COL.APPROVAL_STATUS, BOM_COL.APPROVED_BY,
     BOM_COL.APPROVED_DATE, BOM_COL.FINANCE_NOTES
   ];
+  if (totalCols >= 37) editableHeaderCols.push(36, 37);
   for (var e = 0; e < editableHeaderCols.length; e++) {
-    sheet.getRange(1, editableHeaderCols[e]).setBackground('#2F5597');
+    if (editableHeaderCols[e] <= totalCols) {
+      sheet.getRange(1, editableHeaderCols[e]).setBackground('#2F5597');
+    }
   }
 
   var existingFilter = sheet.getFilter();
@@ -5945,19 +6032,42 @@ function formatBomItemsSheet_(sheet) {
   ];
   sheet.setConditionalFormatRules(rules);
 
-  var colWidths = [
-    180, 115, 210, 115, 95, 115, 160, 85, 110, 240, 80,
-    170, 150, 135, 120, 150, 260, 165, 165, 120, 85, 145,
-    145, 175, 140, 130, 130, 130, 130, 130, 115, 220
+  var baseMinWidths = [
+    185, 130, 260, 140, 125, 130, 210, 95, 110, 290, 95,
+    185, 165, 150, 135, 175, 290, 165, 170, 130, 100, 155,
+    155, 220, 155, 145, 145, 145, 145, 145, 125, 260,
+    130, 125, 220, 140, 140
   ];
+  var baseMaxWidths = [
+    260, 170, 440, 220, 180, 180, 340, 130, 150, 460, 140,
+    300, 260, 240, 240, 320, 420, 220, 210, 180, 130, 210,
+    200, 360, 220, 200, 200, 200, 200, 220, 165, 400,
+    200, 180, 340, 200, 200
+  ];
+  var colWidths = computeDynamicSheetColWidths_(sheet, activeEndRow, totalCols, baseMinWidths, baseMaxWidths);
   for (var c = 0; c < colWidths.length; c++) {
     sheet.setColumnWidth(c + 1, colWidths[c]);
   }
+  if (activeEndRow > 1) {
+    try {
+      sheet.setRowHeightsForced(2, activeEndRow - 1, 24);
+    } catch (eRh) {
+      // Fallback for older SpreadsheetApp mock environments without setRowHeightsForced
+    }
+  }
 
-  applySheetProtectionWithEditableRanges_(sheet, 'BOM Items: OCR source & formulas protected; Finance inputs editable', [
+  var editableProtectionRanges = [
     sheet.getRange(2, BOM_COL.UNIT_RATE, dataCount, 5),
     sheet.getRange(2, BOM_COL.COMMITTED_AMOUNT, dataCount, 6)
-  ].concat(buildBlankAppendEditableRanges_(sheet, activeEndRow)));
+  ];
+  if (totalCols >= 37) {
+    editableProtectionRanges.push(sheet.getRange(2, 36, dataCount, 2));
+  }
+  applySheetProtectionWithEditableRanges_(
+    sheet,
+    'BOM Items: OCR source & formulas protected; Finance inputs editable',
+    editableProtectionRanges.concat(buildBlankAppendEditableRanges_(sheet, activeEndRow))
+  );
 }
 
 function buildBlankAppendEditableRanges_(bomSheet, activeEndRow) {
@@ -6016,11 +6126,11 @@ function formatFinanceSummarySheet_(sheet) {
   ];
   sheet.setConditionalFormatRules(summaryRules);
 
-  sheet.setColumnWidth(1, 240);
-  sheet.setColumnWidth(2, 360);
-  sheet.setColumnWidth(3, 180);
-  sheet.setColumnWidth(4, 290);
-  sheet.setColumnWidth(5, 380);
+  var sumWidths = computeDynamicSheetColWidths_(sheet, Math.max(sheet.getLastRow(), 32), 5, [240, 340, 210, 280, 360], [320, 480, 320, 400, 520]);
+  for (var sc = 0; sc < sumWidths.length; sc++) {
+    sheet.setColumnWidth(sc + 1, sumWidths[sc]);
+  }
+  sheet.getRange(1, 1, Math.max(sheet.getLastRow(), 32), 5).setVerticalAlignment('middle');
 
   applySheetProtectionWithEditableRanges_(sheet, 'Finance Summary: Formulas protected; Finance budget inputs editable', [
     sheet.getRange('C5:C11'),
@@ -6043,9 +6153,17 @@ function formatValidationListsSheet_(sheet) {
     .setWrap(true);
   sheet.setRowHeight(1, 34);
 
-  for (var c = 1; c <= lastCol; c++) {
-    sheet.setColumnWidth(c, c <= 7 ? 175 : 220);
+  var valMinWidths = [];
+  var valMaxWidths = [];
+  for (var vc = 0; vc < lastCol; vc++) {
+    valMinWidths.push(vc < 7 ? 175 : 220);
+    valMaxWidths.push(360);
   }
+  var valWidths = computeDynamicSheetColWidths_(sheet, Math.min(Math.max(sheet.getLastRow(), 10), 400), lastCol, valMinWidths, valMaxWidths);
+  for (var c = 0; c < valWidths.length; c++) {
+    sheet.setColumnWidth(c + 1, valWidths[c]);
+  }
+  sheet.getRange(1, 1, 1, lastCol).setHorizontalAlignment('center').setVerticalAlignment('middle');
 
   applySheetProtectionWithEditableRanges_(sheet, 'Validation Lists: Header protected; list values editable', [
     sheet.getRange(2, 1, Math.max(sheet.getMaxRows() - 1, listMax - 1), lastCol)
@@ -6066,10 +6184,12 @@ function formatImportLogSheet_(sheet) {
     sheet.getRange(1, 1, sheet.getLastRow(), IMPORT_LOG_HEADERS.length).createFilter();
   }
 
-  var widths = [190, 210, 200, 170, 200, 165, 110, 95, 95, 165, 145, 260, 100, 240, 280, 280];
-  for (var c = 0; c < widths.length; c++) {
-    sheet.setColumnWidth(c + 1, widths[c]);
+  var baseLogWidths = [190, 210, 220, 170, 220, 165, 120, 105, 105, 175, 155, 260, 110, 240, 280, 280];
+  var logWidths = computeDynamicSheetColWidths_(sheet, Math.max(sheet.getLastRow(), 2), IMPORT_LOG_HEADERS.length, baseLogWidths, baseLogWidths.map(function(w) { return Math.max(w + 120, 360); }));
+  for (var c = 0; c < logWidths.length; c++) {
+    sheet.setColumnWidth(c + 1, logWidths[c]);
   }
+  sheet.getRange(1, 1, 1, IMPORT_LOG_HEADERS.length).setHorizontalAlignment('center').setVerticalAlignment('middle').setWrap(true);
 
   applySheetProtectionWithEditableRanges_(sheet, 'Import Log: System audit trail (read-only)', []);
 }
@@ -6148,6 +6268,7 @@ function exportBomCostingWorkbookToExcel_(options) {
 
   try {
     var ss = resolveOrCreateBomSpreadsheet_(options, false);
+    formatBomCostingWorkbook_(ss);
     SpreadsheetApp.flush();
 
     var xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -6815,7 +6936,7 @@ function saveBomJobProjectMappingStore_(mapObj) {
     BOM_COSTING_CONFIG.PROP_JOB_PROJECT_MAP,
     JSON.stringify(mapObj || {})
   );
-  if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'OVERVIEW']);
+  if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'PR', 'PROJ', 'OVERVIEW']);
 }
 
 /**
@@ -7870,7 +7991,7 @@ function saveBomTechnicalItemForUser_(userProfile, payload, options) {
     bomSheet.getRange(lastRow + 1, 1, 1, headers.length).setValues([rowOut]);
     SpreadsheetApp.flush();
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
-    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'OVERVIEW']);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'PR', 'PROJ', 'OVERVIEW']);
 
     return {
       ok: true,
@@ -7964,7 +8085,7 @@ function saveBomActualPriceForUser_(userProfile, payload, options) {
     if (colMap.actualPrice) bomSheet.getRange(matchRow, colMap.actualPrice).setValue(actualPriceOut);
     SpreadsheetApp.flush();
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
-    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'OVERVIEW']);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'PR', 'PROJ', 'OVERVIEW']);
     return {
       ok: true,
       message: 'Recorded Actual Price for ' + stableKey + '.',
@@ -8205,7 +8326,7 @@ function saveBomItemCostingFields_(payload, options) {
 
     SpreadsheetApp.flush();
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
-    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'OVERVIEW']);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'PR', 'PROJ', 'OVERVIEW']);
 
     var refreshedRow = bomSheet.getRange(targetRow, 1, 1, lastCol).getValues()[0];
     var sheetUnitRate = colMap.unitRate ? refreshedRow[colMap.unitRate - 1] : '';
@@ -8358,6 +8479,8 @@ function addApprovedBomValidationOption_(categoryKey, optionValue, options) {
     }
 
     SpreadsheetApp.flush();
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'PR', 'PROJ', 'OVERVIEW']);
     var updatedDropdowns = readBomApprovedDropdownOptions_(vSheet);
 
     return {
@@ -9785,7 +9908,7 @@ function confirmBomImportForUser_(userProfile, payload) {
     }
 
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
-    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'OVERVIEW']);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'PR', 'PROJ', 'OVERVIEW']);
     return {
       ok: true,
       message: 'BOM import applied (backup: ' + (backupSheetName || 'initial') + '): ' + importedCount + ' added, ' + updatedCount + ' updated, ' + skippedDuplicateCount + ' duplicate(s) skipped.',

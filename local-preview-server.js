@@ -1124,6 +1124,328 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (req.method === 'GET' && reqUrl.pathname.startsWith('/__workbook/')) {
+    const cookies = parseCookies(req.headers.cookie);
+    const authHdr = String(req.headers.authorization || '');
+    const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
+    const token = bearer || cookies.ktpl_preview_sess || reqUrl.searchParams.get('token') || '';
+    const user = token ? gas.resolveCurrentUser_(token) : null;
+    if (!user || !user.authenticated) {
+      res.writeHead(401, getSecurityHeaders({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }));
+      res.end('<html><body style="font-family:system-ui,sans-serif;padding:32px;color:#0f172a;"><h2>Sign in Required</h2><p>Please sign in at the <a href="/">KTPL Financial Portal</a> before opening the Source Workbook.</p></body></html>');
+      return;
+    }
+    const bomCaps = (typeof gas.getBomWorkflowCapabilities_ === 'function') ? gas.getBomWorkflowCapabilities_(user) : {};
+    const canViewSourceWb = Boolean(
+      user.role === 'CEO' ||
+      user.role === 'COO' ||
+      user.role === 'BOARD' ||
+      (bomCaps && (bomCaps.canViewFinanceRate || bomCaps.canViewTargetPrice || bomCaps.canViewActualPrice || bomCaps.canExportPricingData))
+    );
+    if (!canViewSourceWb) {
+      res.writeHead(403, getSecurityHeaders({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }));
+      res.end('<html><body style="font-family:system-ui,sans-serif;padding:32px;color:#991b1b;"><h2>Access Denied</h2><p>Your account does not have permission to view the Source Workbook pricing sheets.</p><p><a href="/">← Back to Portal</a></p></body></html>');
+      return;
+    }
+
+    const wbId = decodeURIComponent(reqUrl.pathname.slice('/__workbook/'.length));
+    const wbData = dbState.workbooks[wbId] || dbState.workbooks[gas.getWorkbookId_()];
+    if (!wbData || !Array.isArray(wbData.sheetOrder) || wbData.sheetOrder.length === 0) {
+      res.writeHead(404, getSecurityHeaders({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }));
+      res.end('<html><body style="font-family:system-ui,sans-serif;padding:32px;"><h2>Source Workbook Not Found</h2><p><a href="/">← Back to Portal</a></p></body></html>');
+      return;
+    }
+
+    const escXml = (s) => String(s === null || s === undefined ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+    const colLetters = (idxZero) => {
+      let n = idxZero + 1;
+      let out = '';
+      while (n > 0) {
+        const rem = (n - 1) % 26;
+        out = String.fromCharCode(65 + rem) + out;
+        n = Math.floor((n - 1) / 26);
+      }
+      return out;
+    };
+
+    const buildStoredZipBuf = (entries) => {
+      const crcTable = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        crcTable[i] = c >>> 0;
+      }
+      const crc32Buf = (buf) => {
+        let crc = 0xFFFFFFFF;
+        for (let i = 0; i < buf.length; i++) crc = crcTable[(crc ^ buf[i]) & 0xFF] ^ (crc >>> 8);
+        return (crc ^ 0xFFFFFFFF) >>> 0;
+      };
+      const locals = [];
+      const centrals = [];
+      let offset = 0;
+      for (const entry of entries) {
+        const nameBuf = Buffer.from(entry.name, 'utf8');
+        const dataBuf = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(String(entry.data || ''), 'utf8');
+        const crc = crc32Buf(dataBuf);
+        const lh = Buffer.alloc(30 + nameBuf.length);
+        lh.writeUInt32LE(0x04034b50, 0);
+        lh.writeUInt16LE(20, 4);
+        lh.writeUInt16LE(0x0800, 6);
+        lh.writeUInt16LE(0, 8);
+        lh.writeUInt16LE(0, 10);
+        lh.writeUInt16LE(0x5421, 12);
+        lh.writeUInt32LE(crc, 14);
+        lh.writeUInt32LE(dataBuf.length, 18);
+        lh.writeUInt32LE(dataBuf.length, 22);
+        lh.writeUInt16LE(nameBuf.length, 26);
+        lh.writeUInt16LE(0, 28);
+        nameBuf.copy(lh, 30);
+
+        const cd = Buffer.alloc(46 + nameBuf.length);
+        cd.writeUInt32LE(0x02014b50, 0);
+        cd.writeUInt16LE(20, 4);
+        cd.writeUInt16LE(20, 6);
+        cd.writeUInt16LE(0x0800, 8);
+        cd.writeUInt16LE(0, 10);
+        cd.writeUInt16LE(0, 12);
+        cd.writeUInt16LE(0x5421, 14);
+        cd.writeUInt32LE(crc, 16);
+        cd.writeUInt32LE(dataBuf.length, 20);
+        cd.writeUInt32LE(dataBuf.length, 24);
+        cd.writeUInt16LE(nameBuf.length, 28);
+        cd.writeUInt16LE(0, 30);
+        cd.writeUInt16LE(0, 32);
+        cd.writeUInt16LE(0, 34);
+        cd.writeUInt16LE(0, 36);
+        cd.writeUInt32LE(0, 38);
+        cd.writeUInt32LE(offset, 42);
+        nameBuf.copy(cd, 46);
+
+        locals.push(lh, dataBuf);
+        centrals.push(cd);
+        offset += lh.length + dataBuf.length;
+      }
+      const centralSize = centrals.reduce((s, b) => s + b.length, 0);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(0, 4);
+      eocd.writeUInt16LE(0, 6);
+      eocd.writeUInt16LE(entries.length, 8);
+      eocd.writeUInt16LE(entries.length, 10);
+      eocd.writeUInt32LE(centralSize, 12);
+      eocd.writeUInt32LE(offset, 16);
+      eocd.writeUInt16LE(0, 20);
+      return Buffer.concat([...locals, ...centrals, eocd]);
+    };
+
+    const escHtml = (s) => String(s === null || s === undefined ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+    const requestedSheet = String(reqUrl.searchParams.get('sheet') || '').trim();
+    const defaultSheet = wbData.sheets['BOM Items'] ? 'BOM Items' : wbData.sheetOrder[0];
+    const activeSheetName = (requestedSheet && wbData.sheets[requestedSheet]) ? requestedSheet : defaultSheet;
+    const activeSheet = wbData.sheets[activeSheetName] || { rows: [] };
+    const rows = Array.isArray(activeSheet.rows) ? activeSheet.rows : [];
+    const headerRow = rows[0] || [];
+    const dataRows = rows.slice(1);
+    const maxCols = Math.max(headerRow.length, dataRows.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0));
+
+    const downloadFmt = String(reqUrl.searchParams.get('download') || '').trim().toLowerCase();
+    const baseWbSlug = String(wbData.name || 'KTPL_Source_Workbook').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'KTPL_Source_Workbook';
+    if (downloadFmt === 'csv') {
+      const csvEsc = (v) => {
+        let s = String(v === null || v === undefined ? '' : v);
+        if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+        return /[",\r\n]/.test(s) ? ('"' + s.replace(/"/g, '""') + '"') : s;
+      };
+      const csvLines = rows.map((r) => {
+        const arr = [];
+        for (let c = 0; c < maxCols; c++) arr.push(csvEsc(Array.isArray(r) ? r[c] : ''));
+        return arr.join(',');
+      });
+      const sheetSlug = String(activeSheetName).replace(/[^A-Za-z0-9_-]+/g, '_') || 'Sheet';
+      res.writeHead(200, getSecurityHeaders({
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="' + baseWbSlug + '_' + sheetSlug + '.csv"',
+        'Cache-Control': 'no-store'
+      }));
+      res.end('\uFEFF' + csvLines.join('\r\n'));
+      return;
+    }
+
+    if (downloadFmt === 'xlsx') {
+      const stylesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+          '<numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.##"/></numFmts>' +
+          '<fonts count="2">' +
+            '<font><sz val="10"/><color rgb="FF0F172A"/><name val="Calibri"/></font>' +
+            '<font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>' +
+          '</fonts>' +
+          '<fills count="4">' +
+            '<fill><patternFill patternType="none"/></fill>' +
+            '<fill><patternFill patternType="gray125"/></fill>' +
+            '<fill><patternFill patternType="solid"><fgColor rgb="FF1F3864"/></patternFill></fill>' +
+            '<fill><patternFill patternType="solid"><fgColor rgb="FFF8FAFC"/></patternFill></fill>' +
+          '</fills>' +
+          '<borders count="2">' +
+            '<border><left/><right/><top/><bottom/><diagonal/></border>' +
+            '<border><left style="thin"><color rgb="FFCBD5E1"/></left><right style="thin"><color rgb="FFCBD5E1"/></right><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border>' +
+          '</borders>' +
+          '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+          '<cellXfs count="6">' +
+            '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+            '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+            '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>' +
+            '<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>' +
+            '<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>' +
+            '<xf numFmtId="164" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>' +
+          '</cellXfs>' +
+        '</styleSheet>';
+
+      const sheetEntries = [];
+      const usedNames = new Set();
+      wbData.sheetOrder.forEach((sName) => {
+        const sObj = wbData.sheets[sName] || { rows: [] };
+        const sRows = Array.isArray(sObj.rows) ? sObj.rows : [];
+        let cleanName = String(sName || 'Sheet').replace(/[\\/?*[\]:]/g, ' ').trim().slice(0, 31) || 'Sheet';
+        while (usedNames.has(cleanName.toLowerCase())) {
+          cleanName = (cleanName.slice(0, 27) + '_' + (sheetEntries.length + 1)).slice(0, 31);
+        }
+        usedNames.add(cleanName.toLowerCase());
+        const sCols = Math.max(1, sRows.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0));
+        const maxLens = new Array(sCols).fill(12);
+        const xmlRows = [];
+        for (let rIdx = 0; rIdx < Math.max(1, sRows.length); rIdx++) {
+          const rowArr = Array.isArray(sRows[rIdx]) ? sRows[rIdx] : [];
+          const excelR = rIdx + 1;
+          const isHdr = rIdx === 0;
+          const isOdd = (rIdx % 2 === 1);
+          const cellsXml = [];
+          for (let cIdx = 0; cIdx < sCols; cIdx++) {
+            const val = rowArr[cIdx] !== undefined && rowArr[cIdx] !== null ? rowArr[cIdx] : '';
+            const strVal = String(val);
+            strVal.split(/\r?\n/).forEach((ln) => {
+              if (ln.length + 4 > maxLens[cIdx]) maxLens[cIdx] = Math.min(54, ln.length + 4);
+            });
+            const ref = colLetters(cIdx) + excelR;
+            if (!isHdr && typeof val === 'number' && isFinite(val)) {
+              cellsXml.push('<c r="' + ref + '" s="' + (isOdd ? 5 : 4) + '"><v>' + val + '</v></c>');
+            } else {
+              const sStyle = isHdr ? 1 : (isOdd ? 3 : 2);
+              cellsXml.push('<c r="' + ref + '" t="inlineStr" s="' + sStyle + '"><is><t xml:space="preserve">' + escXml(strVal) + '</t></is></c>');
+            }
+          }
+          xmlRows.push('<row r="' + excelR + '" ht="' + (isHdr ? 28 : 20) + '" customHeight="1">' + cellsXml.join('') + '</row>');
+        }
+        const colsXml = '<cols>' + maxLens.map((w, ci) => '<col min="' + (ci + 1) + '" max="' + (ci + 1) + '" width="' + w + '" customWidth="1"/>').join('') + '</cols>';
+        const lastColLtr = colLetters(sCols - 1);
+        const sXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+            '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" state="frozen"/></sheetView></sheetViews>' +
+            '<sheetFormatPr defaultRowHeight="20"/>' +
+            colsXml +
+            '<sheetData>' + xmlRows.join('') + '</sheetData>' +
+            (sRows.length > 0 ? '<autoFilter ref="A1:' + lastColLtr + sRows.length + '"/>' : '') +
+            '<pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/>' +
+          '</worksheet>';
+        sheetEntries.push({ name: cleanName, xml: sXml });
+      });
+
+      const wbXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+          '<sheets>' + sheetEntries.map((s, idx) => '<sheet name="' + escXml(s.name) + '" sheetId="' + (idx + 1) + '" r:id="rId' + (idx + 1) + '"/>').join('') + '</sheets>' +
+        '</workbook>';
+      const rootRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
+      const wbRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        sheetEntries.map((s, idx) => '<Relationship Id="rId' + (idx + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (idx + 1) + '.xml"/>').join('') +
+        '<Relationship Id="rId' + (sheetEntries.length + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>';
+      const ctXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+        sheetEntries.map((s, idx) => '<Override PartName="/xl/worksheets/sheet' + (idx + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') +
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>';
+
+      const zipEntries = [
+        { name: '[Content_Types].xml', data: ctXml },
+        { name: '_rels/.rels', data: rootRels },
+        { name: 'xl/workbook.xml', data: wbXml },
+        { name: 'xl/_rels/workbook.xml.rels', data: wbRels },
+        { name: 'xl/styles.xml', data: stylesXml }
+      ];
+      sheetEntries.forEach((s, idx) => {
+        zipEntries.push({ name: 'xl/worksheets/sheet' + (idx + 1) + '.xml', data: s.xml });
+      });
+
+      res.writeHead(200, getSecurityHeaders({
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': 'attachment; filename="' + baseWbSlug + '.xlsx"',
+        'Cache-Control': 'no-store'
+      }));
+      res.end(buildStoredZipBuf(zipEntries));
+      return;
+    }
+
+    const tabsHtml = wbData.sheetOrder.map((sName) => {
+      const active = sName === activeSheetName;
+      const href = '/__workbook/' + encodeURIComponent(wbData.id) + '?sheet=' + encodeURIComponent(sName);
+      return '<a href="' + href + '" style="display:inline-block;padding:6px 12px;border-radius:8px;text-decoration:none;font-size:12px;font-weight:600;' +
+        (active ? 'background:#0c6122;color:#fff;' : 'background:#f1f8f2;color:#14532d;border:1px solid #cce3d0;') +
+        '">' + escHtml(sName) + '</a>';
+    }).join('');
+
+    let tableHtml = '<p style="color:#64748b;padding:16px;">This sheet is currently empty.</p>';
+    if (rows.length > 0 && maxCols > 0) {
+      let ths = '<th style="width:48px;text-align:center;">Row</th>';
+      for (let c = 0; c < maxCols; c++) {
+        ths += '<th>' + escHtml(headerRow[c] !== undefined ? headerRow[c] : ('Col ' + (c + 1))) + '</th>';
+      }
+      const trs = dataRows.map((row, idx) => {
+        let tds = '<td style="text-align:center;color:#64748b;background:#f8fafc;">' + (idx + 2) + '</td>';
+        for (let c = 0; c < maxCols; c++) {
+          const v = Array.isArray(row) && row[c] !== undefined && row[c] !== null ? row[c] : '';
+          tds += '<td>' + escHtml(v) + '</td>';
+        }
+        return '<tr>' + tds + '</tr>';
+      }).join('');
+      tableHtml = '<div style="overflow:auto;max-height:76vh;border:1px solid #d5e6d8;border-radius:10px;background:#fff;">' +
+        '<table style="border-collapse:collapse;width:max-content;min-width:100%;font-size:12px;">' +
+        '<thead style="position:sticky;top:0;z-index:2;background:#1f3864;color:#fff;"><tr>' + ths + '</tr></thead>' +
+        '<tbody>' + trs + '</tbody></table></div>';
+    }
+
+    const dlXlsxHref = '/__workbook/' + encodeURIComponent(wbData.id) + '?download=xlsx';
+    const dlCsvHref = '/__workbook/' + encodeURIComponent(wbData.id) + '?sheet=' + encodeURIComponent(activeSheetName) + '&download=csv';
+
+    const html = '<!doctype html><html><head><meta charset="utf-8"><title>' + escHtml((wbData.name || 'Source Workbook') + ' — ' + activeSheetName) + '</title>' +
+      '<style>body{margin:0;padding:20px;font-family:system-ui,-apple-system,sans-serif;background:#f4faf5;color:#0f172a;}th,td{padding:7px 10px;border:1px solid #e2e8f0;white-space:nowrap;max-width:340px;overflow:hidden;text-overflow:ellipsis;}tbody tr:nth-child(even){background:#f9fcf9;}tbody tr:hover{background:#ecfdf5;}</style></head>' +
+      '<body><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">' +
+        '<div><h1 style="margin:0;font-size:18px;color:#0c6122;">' + escHtml(wbData.name || 'KTPL BOM & Financial Source Workbook') + '</h1>' +
+        '<div style="font-size:12px;color:#475569;margin-top:2px;">Local Workbook Preview · Sheet: <strong>' + escHtml(activeSheetName) + '</strong> (' + dataRows.length + ' rows)</div></div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">' +
+          '<a href="' + dlXlsxHref + '" style="padding:7px 12px;border-radius:8px;background:#0c6122;color:#fff;text-decoration:none;font-size:12.5px;font-weight:600;">⬇ Download Source Workbook (.xlsx)</a>' +
+          '<a href="' + dlCsvHref + '" style="padding:7px 12px;border-radius:8px;background:#fff;border:1px solid #86efac;color:#14532d;text-decoration:none;font-size:12.5px;font-weight:600;">⬇ Download Sheet (.csv)</a>' +
+          '<a href="/" style="padding:7px 12px;border-radius:8px;background:#fff;border:1px solid #cbd5e1;color:#0f172a;text-decoration:none;font-size:12.5px;font-weight:600;">← Back to App</a>' +
+        '</div>' +
+      '</div>' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">' + tabsHtml + '</div>' +
+      tableHtml +
+      '</body></html>';
+
+    res.writeHead(200, getSecurityHeaders({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }));
+    res.end(html);
+    return;
+  }
+
   if (req.method === 'POST' && reqUrl.pathname === '/__api') {
     const contentType = String(req.headers['content-type'] || '').toLowerCase();
     if (!contentType.includes('application/json')) {

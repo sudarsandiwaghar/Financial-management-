@@ -11,11 +11,17 @@
 var _ktplExecWorkbookMap = {};
 var _ktplExecSheetDataMap = {};
 var _ktplExecMouldWbMap = {};
+var _ktplExecBomWbMap = {};
+var _ktplExecAllSheetsMap = {};
+var _ktplExecHeadersMap = {};
 
 function clearAllExecutionReadCaches_() {
   _ktplExecWorkbookMap = {};
   _ktplExecSheetDataMap = {};
   _ktplExecMouldWbMap = {};
+  _ktplExecBomWbMap = {};
+  _ktplExecAllSheetsMap = {};
+  _ktplExecHeadersMap = {};
 }
 
 function getWorkbookRefVersion_(wbId) {
@@ -101,7 +107,43 @@ function getPortalSyncToken_(domainKey) {
 
 function getCompositeSyncToken_(domains) {
   var list = Array.isArray(domains) ? domains : [domains || 'GLOBAL'];
-  return list.map(function(d) { return d + ':' + getPortalSyncToken_(d); }).join('|');
+  var cleanDomains = [];
+  var keys = [];
+  for (var i = 0; i < list.length; i++) {
+    var dk = String(list[i] || '').toUpperCase().trim();
+    if (!dk) continue;
+    cleanDomains.push(dk);
+    keys.push('ktpl_sync_tok_' + dk);
+  }
+  if (keys.length === 0) return '';
+  var cache = null;
+  var cachedMap = null;
+  try {
+    cache = CacheService.getScriptCache();
+    if (cache && typeof cache.getAll === 'function') {
+      cachedMap = cache.getAll(keys) || {};
+    }
+  } catch (eCa) {}
+  if (cachedMap) {
+    var props = null;
+    var parts = [];
+    for (var j = 0; j < cleanDomains.length; j++) {
+      var k = keys[j];
+      var v = cachedMap[k];
+      if (!v) {
+        if (!props) {
+          try { props = PropertiesService.getScriptProperties(); } catch (eP) {}
+        }
+        v = props ? props.getProperty(k) : '';
+        if (v && cache) {
+          try { cache.put(k, String(v), 300); } catch (eCp) {}
+        }
+      }
+      parts.push(cleanDomains[j] + ':' + (v ? String(v) : '1'));
+    }
+    return parts.join('|');
+  }
+  return cleanDomains.map(function(d) { return d + ':' + getPortalSyncToken_(d); }).join('|');
 }
 
 function bumpPortalSyncToken_(domains) {
@@ -138,7 +180,7 @@ function openWorkbook_(opts) {
     return null;
   }
   var cleanId = id.trim();
-  if (!opts.forceRefresh && _ktplExecWorkbookMap[cleanId] && (new Date().getTime() - _ktplExecWorkbookMap[cleanId].ts) < 2000) {
+  if (!opts.forceRefresh && _ktplExecWorkbookMap[cleanId] && (new Date().getTime() - _ktplExecWorkbookMap[cleanId].ts) < 30000) {
     return _ktplExecWorkbookMap[cleanId].wb;
   }
   try {
@@ -157,14 +199,24 @@ function getAllSheetNames_() {
     Logger.log('WorkbookRepository: WORKBOOK_ID missing/invalid in getAllSheetNames() (fail-closed).');
     return [];
   }
+  var cleanWbId = String(wbId).trim();
+  if (_ktplExecAllSheetsMap[cleanWbId]) {
+    return _ktplExecAllSheetsMap[cleanWbId];
+  }
 
   var cache = CacheService.getScriptCache();
-  var cacheKey = 'mfg_all_sheet_names_' + wbId;
+  var cacheKey = 'mfg_all_sheet_names_' + cleanWbId;
 
   if (cache) {
     var cached = cache.get(cacheKey);
     if (cached) {
-      try { return JSON.parse(cached); } catch (e) {}
+      try {
+        var parsedNames = JSON.parse(cached);
+        if (Array.isArray(parsedNames)) {
+          _ktplExecAllSheetsMap[cleanWbId] = parsedNames;
+          return parsedNames;
+        }
+      } catch (e) {}
     }
   }
 
@@ -180,6 +232,7 @@ function getAllSheetNames_() {
     names.push(sheets[i].getName());
   }
 
+  _ktplExecAllSheetsMap[cleanWbId] = names;
   if (cache && names.length > 0) {
     try {
       cache.put(cacheKey, JSON.stringify(names), CACHE_TTL.SHEET_METADATA);
@@ -231,6 +284,14 @@ function getSheetHeaders_(sheetName) {
     Logger.log('WorkbookRepository: WORKBOOK_ID missing/invalid in getSheetHeaders() (fail-closed).');
     return [];
   }
+  var execHdrKey = String(wbId).trim() + '::' + sheetName;
+  if (_ktplExecHeadersMap[execHdrKey]) {
+    return _ktplExecHeadersMap[execHdrKey];
+  }
+  if (_ktplExecSheetDataMap[execHdrKey] && _ktplExecSheetDataMap[execHdrKey].val && Array.isArray(_ktplExecSheetDataMap[execHdrKey].val.headers)) {
+    _ktplExecHeadersMap[execHdrKey] = _ktplExecSheetDataMap[execHdrKey].val.headers;
+    return _ktplExecSheetDataMap[execHdrKey].val.headers;
+  }
 
   var cache = CacheService.getScriptCache();
   var cacheKey = 'mfg_headers_' + wbId + '_' + sheetName;
@@ -238,7 +299,13 @@ function getSheetHeaders_(sheetName) {
   if (cache) {
     var cached = cache.get(cacheKey);
     if (cached) {
-      try { return JSON.parse(cached); } catch (e) {}
+      try {
+        var parsedHdr = JSON.parse(cached);
+        if (Array.isArray(parsedHdr)) {
+          _ktplExecHeadersMap[execHdrKey] = parsedHdr;
+          return parsedHdr;
+        }
+      } catch (e) {}
     }
   }
 
@@ -263,6 +330,7 @@ function getSheetHeaders_(sheetName) {
     }
   }
 
+  _ktplExecHeadersMap[execHdrKey] = headers;
   if (cache && headers.length > 0) {
     try {
       cache.put(cacheKey, JSON.stringify(headers), CACHE_TTL.SHEET_METADATA);
@@ -281,7 +349,7 @@ function readSheetData_(sheetName, opts) {
   var forceRefresh = Boolean(opts.forceRefresh);
   var nowMs = new Date().getTime();
   var execKey = wbId + '::' + sheetName;
-  if (!forceRefresh && _ktplExecSheetDataMap[execKey] && (nowMs - _ktplExecSheetDataMap[execKey].ts) < 1500) {
+  if (!forceRefresh && _ktplExecSheetDataMap[execKey] && (nowMs - _ktplExecSheetDataMap[execKey].ts) < 30000) {
     return _ktplExecSheetDataMap[execKey].val;
   }
 
@@ -296,6 +364,7 @@ function readSheetData_(sheetName, opts) {
         var parsed = JSON.parse(cachedRaw);
         if (parsed && Array.isArray(parsed.rows)) {
           _ktplExecSheetDataMap[execKey] = { ts: nowMs, val: parsed };
+          if (Array.isArray(parsed.headers)) _ktplExecHeadersMap[execKey] = parsed.headers;
           return parsed;
         }
       }
@@ -321,30 +390,54 @@ function readSheetData_(sheetName, opts) {
     return missingRes;
   }
 
-  var headers = getSheetHeaders_(sheetName);
-  if (headers.length === 0) {
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  if (lastRow <= 0 || lastCol <= 0) {
     var emptyHdrRes = { headers: [], rows: [], totalRows: 0, isSampleData: false };
+    _ktplExecHeadersMap[execKey] = [];
     _ktplExecSheetDataMap[execKey] = { ts: nowMs, val: emptyHdrRes };
     return emptyHdrRes;
   }
 
-  var lastRow = sheet.getLastRow();
-  var totalDataRows = Math.max(0, lastRow - 1);
+  // Single batch read of headers + data rows to halve Google Sheets RPC calls on cold loads
+  var allValues = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+  var headers = (allValues[0] || []).map(function(h) {
+    return (h !== null && h !== undefined) ? String(h).trim() : '';
+  });
+  while (headers.length > 0 && headers[headers.length - 1] === '') {
+    headers.pop();
+  }
+  _ktplExecHeadersMap[execKey] = headers;
+  if (cache && headers.length > 0) {
+    try {
+      cache.put('mfg_headers_' + wbId + '_' + sheetName, JSON.stringify(headers), CACHE_TTL.SHEET_METADATA);
+    } catch (eHdrPut) {}
+  }
+  if (headers.length === 0) {
+    var emptyResNoHdr = { headers: [], rows: [], totalRows: 0, isSampleData: false };
+    _ktplExecSheetDataMap[execKey] = { ts: nowMs, val: emptyResNoHdr };
+    return emptyResNoHdr;
+  }
 
+  var totalDataRows = Math.max(0, lastRow - 1);
   if (totalDataRows === 0) {
     var emptyRes = { headers: headers, rows: [], totalRows: 0, isSampleData: false };
     _ktplExecSheetDataMap[execKey] = { ts: nowMs, val: emptyRes };
     return emptyRes;
   }
 
-  var rawValues = sheet.getRange(2, 1, totalDataRows, headers.length).getValues();
   var records = [];
 
-  for (var r = 0; r < rawValues.length; r++) {
-    var row = rawValues[r];
-    var isBlank = row.every(function(cell) {
-      return cell === '' || cell === null || cell === undefined;
-    });
+  for (var r = 1; r < allValues.length; r++) {
+    var row = allValues[r];
+    var isBlank = true;
+    for (var bc = 0; bc < headers.length; bc++) {
+      var cell = row[bc];
+      if (cell !== '' && cell !== null && cell !== undefined) {
+        isBlank = false;
+        break;
+      }
+    }
     if (isBlank) continue;
 
     var record = {};
@@ -356,7 +449,7 @@ function readSheetData_(sheetName, opts) {
         record[headers[c]] = (val !== null && val !== undefined) ? val : '';
       }
     }
-    record['__rowIndex'] = r + 2;
+    record['__rowIndex'] = r + 1;
     records.push(record);
   }
 
@@ -371,7 +464,7 @@ function readSheetData_(sheetName, opts) {
     try {
       var serialized = JSON.stringify(out);
       if (serialized.length <= 90000) {
-        cache.put(cacheKey, serialized, 45);
+        cache.put(cacheKey, serialized, 300);
       }
     } catch (ePut) {}
   }

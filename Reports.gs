@@ -91,6 +91,32 @@ function getOverviewDashboard_(userProfile, syncOpts) {
   var readOpts = { forceRefresh: Boolean(syncOpts.forceRefresh) };
 
   var accessibleDivisions = userProfile.accessibleDivisions || [];
+  var ovScopeKey = [
+    userProfile.role || '',
+    userProfile.division || '',
+    userProfile.isAdmin ? '1' : '0',
+    accessibleDivisions.map(function(it) {
+      return (typeof it === 'object' && it && it.key) ? it.key : String(it || '');
+    }).sort().join(',')
+  ].join('|');
+  var ovRespCacheKey = (!readOpts.forceRefresh && ovSyncTok) ? ('ktpl_ov_v1_' + ovSyncTok + '_' + ovScopeKey) : '';
+  var ovCache = null;
+  if (ovRespCacheKey) {
+    try {
+      ovCache = CacheService.getScriptCache();
+      if (ovCache) {
+        var cachedOvRaw = ovCache.get(ovRespCacheKey);
+        if (cachedOvRaw) {
+          var parsedOv = JSON.parse(cachedOvRaw);
+          if (parsedOv && parsedOv.ok && parsedOv.data) {
+            parsedOv.serverTime = new Date().toISOString();
+            return parsedOv;
+          }
+        }
+      }
+    } catch (eOvGet) {}
+  }
+
   var divisionSummaries = [];
   var totalSheets = 0;
   var totalRecords = 0;
@@ -152,7 +178,7 @@ function getOverviewDashboard_(userProfile, syncOpts) {
     Logger.log('Reports: Failed to compute financialOverview: ' + eFinOv.message);
   }
 
-  return {
+  var ovResponse = {
     ok: true,
     syncToken: ovSyncTok,
     serverTime: new Date().toISOString(),
@@ -173,6 +199,15 @@ function getOverviewDashboard_(userProfile, syncOpts) {
       industryContext: 'Automotive Four-Wheeler Mould & Tooling Supplier'
     }
   };
+  if (ovRespCacheKey && ovCache) {
+    try {
+      var serializedOv = JSON.stringify(ovResponse);
+      if (serializedOv.length <= 90000) {
+        ovCache.put(ovRespCacheKey, serializedOv, 300);
+      }
+    } catch (eOvPut) {}
+  }
+  return ovResponse;
 }
 
 /**
@@ -407,7 +442,7 @@ function getDivisionDashboard_(userProfile, divisionKey, syncOpts) {
   if (authErr) return authErr;
 
   var divSyncTok = (typeof getCompositeSyncToken_ === 'function')
-    ? ('DIV:' + String(divisionKey || '').toUpperCase() + ':' + getCompositeSyncToken_(['OVERVIEW']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId_ === 'function' ? getWorkbookId_() : '') : '0'))
+    ? ('DIV:' + String(divisionKey || '').toUpperCase() + ':' + getCompositeSyncToken_(['OVERVIEW', 'SPT', 'PROJ']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId_ === 'function' ? getWorkbookId_() : '') : '0'))
     : '';
   if (!syncOpts.forceRefresh && syncOpts.syncToken && divSyncTok && String(syncOpts.syncToken) === String(divSyncTok)) {
     return {
@@ -416,6 +451,24 @@ function getDivisionDashboard_(userProfile, divisionKey, syncOpts) {
       syncToken: divSyncTok,
       serverTime: new Date().toISOString()
     };
+  }
+
+  var divCache = null;
+  var divRespCacheKey = (!syncOpts.forceRefresh && divSyncTok) ? ('ktpl_div_v1_' + divSyncTok) : '';
+  if (divRespCacheKey) {
+    try {
+      divCache = CacheService.getScriptCache();
+      if (divCache) {
+        var cachedDivRaw = divCache.get(divRespCacheKey);
+        if (cachedDivRaw) {
+          var parsedDiv = JSON.parse(cachedDivRaw);
+          if (parsedDiv && parsedDiv.ok && parsedDiv.data) {
+            parsedDiv.serverTime = new Date().toISOString();
+            return parsedDiv;
+          }
+        }
+      }
+    } catch (eDivGet) {}
   }
 
   var div = DIVISIONS[divisionKey];
@@ -442,7 +495,7 @@ function getDivisionDashboard_(userProfile, divisionKey, syncOpts) {
     }
   }
 
-  return {
+  var divResponse = {
     ok: true,
     syncToken: divSyncTok,
     serverTime: new Date().toISOString(),
@@ -460,6 +513,15 @@ function getDivisionDashboard_(userProfile, divisionKey, syncOpts) {
       generatedAt: new Date().toISOString()
     }
   };
+  if (divRespCacheKey && divCache) {
+    try {
+      var serializedDiv = JSON.stringify(divResponse);
+      if (serializedDiv.length <= 90000) {
+        divCache.put(divRespCacheKey, serializedDiv, 300);
+      }
+    } catch (eDivPut) {}
+  }
+  return divResponse;
 }
 
 function getSheetReport_(userProfile, sheetName, queryParams) {
@@ -522,6 +584,21 @@ function ovRound2_(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
 
+function ovIsSampleFa1Row_(cr, sheetIsSample) {
+  if (sheetIsSample) return true;
+  if (!cr) return true;
+  var bid = String(cr.Budget_ID || '').trim();
+  return /^B-2026-(PM|ME|QA|SC)$/i.test(bid);
+}
+
+function ovIsSampleFa3Row_(inv, sheetIsSample) {
+  if (sheetIsSample) return true;
+  if (!inv) return true;
+  var iid = String(inv.Invoice_ID || '').trim();
+  var sid = String(inv.Supplier_ID || '').trim();
+  return /^INV-10[1-6]$/i.test(iid) && /^SUP-0[1-6]$/i.test(sid);
+}
+
 function getOverviewFinancialAnalytics_(userProfile) {
   if (!userProfile || !userProfile.authenticated) {
     return null;
@@ -557,6 +634,7 @@ function getOverviewFinancialAnalytics_(userProfile) {
       enabled: false,
       scope: 'NONE',
       allowedLenses: [],
+      years: [],
       months: [],
       inwardItems: [],
       outwardItems: [],
@@ -569,8 +647,20 @@ function getOverviewFinancialAnalytics_(userProfile) {
   var includeCosting = (scope === 'FULL');
 
   var monthSet = {};
+  var yearSet = {};
   var trackMonth = function(mk) {
-    if (mk) monthSet[mk] = true;
+    if (!mk) return;
+    monthSet[mk] = true;
+    var ym = String(mk).match(/^(\d{4})-/);
+    if (ym) yearSet[ym[1]] = true;
+  };
+
+  var resolveDeptLabel = function(deptKey) {
+    var k = String(deptKey || 'OTHER').trim() || 'OTHER';
+    if (typeof DIVISIONS !== 'undefined' && DIVISIONS[k] && DIVISIONS[k].label) {
+      return String(DIVISIONS[k].label).replace(/^\d+\.\s*/, '').trim();
+    }
+    return k;
   };
 
   var inwardItems = [];
@@ -602,6 +692,8 @@ function getOverviewFinancialAnalytics_(userProfile) {
   }
 
   var outwardItems = [];
+  var activeBillList = [];
+  var nonSampleFa3Rows = [];
   if (includeOutward) {
     var seenBillKeys = {};
     try {
@@ -617,6 +709,7 @@ function getOverviewFinancialAnalytics_(userProfile) {
         if (!isAct) continue;
         if (scope === 'SUPPLY_CHAIN_OUTWARD' && b.department !== 'SUPPLY_CHAIN') continue;
         activeBillById[b.billId] = b;
+        activeBillList.push(b);
         if (b.billNumber) seenBillKeys[String(b.billNumber).trim().toUpperCase()] = true;
       }
 
@@ -629,7 +722,7 @@ function getOverviewFinancialAnalytics_(userProfile) {
         recordedPayByBill[p.billId] = ovRound2_((recordedPayByBill[p.billId] || 0) + payAmt);
         var mkPay = ovExtractMonthKey_(p.paymentDate || p.createdAt || pb.financeDate || pb.purchaseDate || pb.createdAt) || 'UNDATED';
         trackMonth(mkPay);
-        var deptLbl = (DIVISIONS[pb.department] && DIVISIONS[pb.department].label) ? DIVISIONS[pb.department].label.replace(/^\d+\.\s*/, '') : (pb.department || 'General');
+        var deptLbl = resolveDeptLabel(pb.department);
         var catLbl = (typeof getPurchaseCategoryLabel_ === 'function') ? getPurchaseCategoryLabel_(pb.category) : (pb.category || 'General');
         outwardItems.push({
           monthKey: mkPay,
@@ -651,7 +744,7 @@ function getOverviewFinancialAnalytics_(userProfile) {
         var ab = activeBillById[bIds[bki]];
         var mkBill = ovExtractMonthKey_(ab.financeDate || ab.invoiceReceivedDate || ab.purchaseDate || ab.billDate || ab.createdAt) || 'UNDATED';
         trackMonth(mkBill);
-        var deptLblB = (DIVISIONS[ab.department] && DIVISIONS[ab.department].label) ? DIVISIONS[ab.department].label.replace(/^\d+\.\s*/, '') : (ab.department || 'General');
+        var deptLblB = resolveDeptLabel(ab.department);
         var catLblB = (typeof getPurchaseCategoryLabel_ === 'function') ? getPurchaseCategoryLabel_(ab.category) : (ab.category || 'General');
         var recPay = recordedPayByBill[ab.billId] || 0;
         var extraPaid = Math.max(0, ovRound2_((Number(ab.paidAmount) || 0) - recPay));
@@ -677,10 +770,10 @@ function getOverviewFinancialAnalytics_(userProfile) {
     if (scope === 'FULL') {
       try {
         var fa3 = (typeof readSheetData_ === 'function') ? readSheetData_('FA_3_Supplier Invoices') : null;
-        if (fa3 && Array.isArray(fa3.rows)) {
+        if (fa3 && Array.isArray(fa3.rows) && !fa3.isSampleData) {
           for (var fi = 0; fi < fa3.rows.length; fi++) {
             var inv = fa3.rows[fi];
-            if (!inv) continue;
+            if (!inv || ovIsSampleFa3Row_(inv, fa3.isSampleData)) continue;
             var invId = String(inv.Invoice_ID || '').trim().toUpperCase();
             if (invId && seenBillKeys[invId]) continue;
             var invAmt = ovRound2_(inv.Invoice_Amount_INR);
@@ -688,7 +781,7 @@ function getOverviewFinancialAnalytics_(userProfile) {
             var isPaidInv = String(inv.Payment_Status || '').trim().toLowerCase() === 'paid';
             var mkInv = ovExtractMonthKey_(isPaidInv ? (inv.Payment_Date || inv.Invoice_Date) : (inv.Invoice_Date || inv.Due_Date)) || 'UNDATED';
             trackMonth(mkInv);
-            outwardItems.push({
+            var fa3Item = {
               monthKey: mkInv,
               monthLabel: ovFormatMonthLabel_(mkInv),
               department: 'SUPPLY_CHAIN',
@@ -700,7 +793,9 @@ function getOverviewFinancialAnalytics_(userProfile) {
               pending: isPaidInv ? 0 : invAmt,
               billed: invAmt,
               source: 'FA_3'
-            });
+            };
+            outwardItems.push(fa3Item);
+            nonSampleFa3Rows.push(fa3Item);
           }
         }
       } catch (eFa3Ov) {}
@@ -709,23 +804,87 @@ function getOverviewFinancialAnalytics_(userProfile) {
 
   var costingItems = [];
   if (includeCosting) {
+    // 1. Live Purchase Orders (committed PO budget by department and PO month)
+    try {
+      var allPos = (typeof loadAllPurchaseOrders_ === 'function') ? (loadAllPurchaseOrders_() || []) : [];
+      for (var poi = 0; poi < allPos.length; poi++) {
+        var po = allPos[poi];
+        if (!po) continue;
+        var poSt = String(po.status || '').trim().toUpperCase();
+        if (poSt === 'CANCELLED' || poSt === 'REJECTED') continue;
+        var poVal = ovRound2_(po.finalPayableAmount !== undefined ? po.finalPayableAmount : po.totalPoValue);
+        if (poVal <= 0) continue;
+        var mkPo = ovExtractMonthKey_(po.poDate || po.issuedAt || po.createdAt) || 'UNDATED';
+        trackMonth(mkPo);
+        var poDept = po.buyerDepartment || po.department || 'SUPPLY_CHAIN';
+        costingItems.push({
+          monthKey: mkPo,
+          monthLabel: ovFormatMonthLabel_(mkPo),
+          departmentKey: poDept,
+          department: resolveDeptLabel(poDept),
+          budget: poVal,
+          spend: 0,
+          source: 'PO'
+        });
+      }
+    } catch (ePoOv) {}
+
+    // 2. Live active Purchase Bills (actual invoiced spend by department and bill/finance month)
+    for (var abi = 0; abi < activeBillList.length; abi++) {
+      var cb = activeBillList[abi];
+      var cbAmt = ovRound2_(cb.totalAmount);
+      if (cbAmt <= 0) continue;
+      var mkCb = ovExtractMonthKey_(cb.financeDate || cb.invoiceReceivedDate || cb.purchaseDate || cb.billDate || cb.createdAt) || 'UNDATED';
+      trackMonth(mkCb);
+      var cbDept = cb.department || cb.buyerDepartment || 'OTHER';
+      costingItems.push({
+        monthKey: mkCb,
+        monthLabel: ovFormatMonthLabel_(mkCb),
+        departmentKey: cbDept,
+        department: resolveDeptLabel(cbDept),
+        budget: 0,
+        spend: cbAmt,
+        source: 'BILL'
+      });
+    }
+
+    // 3. Any live non-sample FA_3 invoices & non-sample FA_1 budget rows entered in Google Sheets
+    for (var f3i = 0; f3i < nonSampleFa3Rows.length; f3i++) {
+      var f3r = nonSampleFa3Rows[f3i];
+      costingItems.push({
+        monthKey: f3r.monthKey,
+        monthLabel: f3r.monthLabel,
+        departmentKey: f3r.department,
+        department: f3r.departmentLabel,
+        budget: 0,
+        spend: ovRound2_(f3r.billed),
+        source: 'FA_3'
+      });
+    }
+
     try {
       var fa1Ov = (typeof readSheetData_ === 'function') ? readSheetData_('FA_1_Department Budget') : null;
-      if (fa1Ov && Array.isArray(fa1Ov.rows)) {
+      if (fa1Ov && Array.isArray(fa1Ov.rows) && !fa1Ov.isSampleData) {
         for (var ci = 0; ci < fa1Ov.rows.length; ci++) {
           var cr = fa1Ov.rows[ci];
-          if (!cr || !cr.Department) continue;
+          if (!cr || !cr.Department || ovIsSampleFa1Row_(cr, fa1Ov.isSampleData)) continue;
+          var mkFa1 = ovExtractMonthKey_(cr.Date || cr.Period || cr.Updated_At || '') || 'UNDATED';
+          trackMonth(mkFa1);
           costingItems.push({
-            monthKey: 'ALL',
-            department: String(cr.Department).trim(),
+            monthKey: mkFa1,
+            monthLabel: ovFormatMonthLabel_(mkFa1),
+            departmentKey: String(cr.Department).trim(),
+            department: resolveDeptLabel(cr.Department),
             budget: ovRound2_(cr.Budget_INR),
-            spend: ovRound2_(cr.Actual_Spend_INR)
+            spend: ovRound2_(cr.Actual_Spend_INR),
+            source: 'FA_1'
           });
         }
       }
     } catch (eFa1Ov) {}
   }
 
+  var yearKeys = Object.keys(yearSet).filter(function(y) { return /^\d{4}$/.test(y); }).sort().reverse();
   var monthKeys = Object.keys(monthSet).filter(function(k) { return k && k !== 'UNDATED'; }).sort().reverse();
   var months = monthKeys.map(function(mk) {
     return { key: mk, label: ovFormatMonthLabel_(mk) };
@@ -738,6 +897,7 @@ function getOverviewFinancialAnalytics_(userProfile) {
     enabled: true,
     scope: scope,
     allowedLenses: allowedLenses,
+    years: yearKeys,
     months: months,
     inwardItems: inwardItems,
     outwardItems: outwardItems,

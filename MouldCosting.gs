@@ -248,7 +248,7 @@ function openMouldWorkbook_(opts) {
   var now = Date.now();
   if (!forceRefresh && typeof _ktplExecMouldWbMap !== 'undefined' && _ktplExecMouldWbMap[cleanId]) {
     var entry = _ktplExecMouldWbMap[cleanId];
-    if (entry && entry.wb && (now - entry.ts) <= 2000) {
+    if (entry && entry.wb && (now - entry.ts) <= 30000) {
       return entry.wb;
     }
   }

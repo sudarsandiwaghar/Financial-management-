@@ -1558,7 +1558,7 @@ function saveSalesProjectTrackerRowForUser_(userProfile, payload) {
     }
 
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_(SALES_PROJECT_TRACKER_SHEET_NAME);
-    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['SPT', 'PROJ', 'OVERVIEW']);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['SPT', 'PROJ', 'PO', 'PB', 'PR', 'BOM', 'OVERVIEW']);
 
     return {
       ok: true,
@@ -1660,7 +1660,7 @@ function updateSalesProjectTrackerMilestoneForUser_(userProfile, payload) {
       });
     }
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_(SALES_PROJECT_TRACKER_SHEET_NAME);
-    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['SPT', 'PROJ', 'OVERVIEW']);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['SPT', 'PROJ', 'PO', 'PB', 'PR', 'BOM', 'OVERVIEW']);
     return {
       ok: true,
       data: {
@@ -1734,7 +1734,7 @@ function updateSalesTrackerFinanceHandoverForUser_(userProfile, payload) {
       return (persistRes && persistRes.error) || errorResponse_('PERSISTENCE_FAILED', 'Unable to persist Finance handover update.');
     }
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_(SALES_PROJECT_TRACKER_SHEET_NAME);
-    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['SPT', 'PROJ', 'OVERVIEW']);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['SPT', 'PROJ', 'PO', 'PB', 'PR', 'BOM', 'OVERVIEW']);
     return {
       ok: true,
       data: { row: rows[idx], rows: rows },
@@ -2437,7 +2437,7 @@ function confirmSalesTrackerImportForUser_(userProfile, payload) {
 
     if (importedCount > 0 || updatedCount > 0) {
       if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_(SALES_PROJECT_TRACKER_SHEET_NAME);
-      if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['SPT', 'PROJ', 'OVERVIEW']);
+      if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['SPT', 'PROJ', 'PO', 'PB', 'PR', 'BOM', 'OVERVIEW']);
     }
 
     return {

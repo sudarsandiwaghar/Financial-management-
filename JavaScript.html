@@ -431,28 +431,14 @@ function restoreActiveViewInputFocus(snap) {
 }
 
 function renderAutoRefreshNoticeHtml(viewKey, retryFnName) {
-  var meta = AutoRefreshMeta[viewKey];
-  if (!meta) return '';
-  var lastStr = formatSyncTimestampShort_(meta.lastSuccessAt);
-  if (meta.inFlight) {
-    return '<div class="ktpl-refresh-bar is-loading" role="status"><div class="ktpl-refresh-spinner"></div><span>Syncing latest records…' + (lastStr ? (' (Last updated ' + escapeHtml(lastStr) + ')') : '') + '</span></div>';
-  }
-  if (meta.lastError) {
-    return '<div class="ktpl-refresh-bar is-error" role="alert"><span><strong>Sync failed:</strong> ' + escapeHtml(meta.lastError) + ' Keeping current data visible.' + (lastStr ? (' (Last updated ' + escapeHtml(lastStr) + ')') : '') + '</span><button type="button" class="button button-secondary button-sm" style="padding:3px 10px;font-size:11.5px;" ' + ktplDataActionAttrs('retry-refresh', retryFnName) + '>Retry</button></div>';
-  }
-  if (AppState.autoRefreshPaused) {
-    return '<div class="ktpl-refresh-bar is-paused" role="status"><span>Auto-sync paused' + (lastStr ? (' · Last updated ' + escapeHtml(lastStr)) : '') + '</span><button type="button" class="button button-secondary button-sm" style="padding:3px 10px;font-size:11.5px;" ' + ktplDataActionAttrs('toggle-auto-sync') + '>Resume Sync</button></div>';
-  }
-  if (lastStr) {
-    return '<div class="ktpl-refresh-bar is-idle" role="status"><span>Last updated ' + escapeHtml(lastStr) + ' · Auto-sync every 45s</span></div>';
-  }
   return '';
 }
 
 function updateAutoRefreshBarInDom(slotId, viewKey, retryFnName) {
   var slot = document.getElementById(slotId);
   if (slot) {
-    slot.innerHTML = renderAutoRefreshNoticeHtml(viewKey, retryFnName);
+    slot.innerHTML = '';
+    slot.style.display = 'none';
   }
   updateGlobalSyncStatusBar();
 }
@@ -478,7 +464,8 @@ function triggerAutoRefreshForCurrentView(triggerOpts) {
   var viewKey = AppState.currentView;
   var meta = AutoRefreshMeta[viewKey];
   if (!meta || meta.inFlight) return;
-  if (meta.lastSuccessAt && (Date.now() - meta.lastSuccessAt) < AUTO_REFRESH_COOLDOWN_MS) return;
+  var cooldownMs = triggerOpts.fromFocus ? 20000 : AUTO_REFRESH_COOLDOWN_MS;
+  if (meta.lastSuccessAt && (Date.now() - meta.lastSuccessAt) < cooldownMs) return;
 
   var syncCallOpts = { fromTimer: true, forceRefresh: false };
   if (viewKey === 'overview' && typeof loadOverview === 'function') {
@@ -553,9 +540,367 @@ function shallowMergeRecord_(baseObj, patchObj) {
   return out;
 }
 
+function invalidateViewSyncTokens_(viewKeys) {
+  if (typeof AutoRefreshMeta === 'undefined' || !AutoRefreshMeta) return;
+  var keys = Array.isArray(viewKeys) && viewKeys.length ? viewKeys : Object.keys(AutoRefreshMeta);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (AutoRefreshMeta[k]) {
+      AutoRefreshMeta[k].syncToken = '';
+      AutoRefreshMeta[k].catalogToken = '';
+      AutoRefreshMeta[k].poToken = '';
+      AutoRefreshMeta[k].lastSuccessAt = 0;
+    }
+  }
+}
+
+function pushUniqueOption_(list, val) {
+  var clean = String(val || '').trim();
+  if (!clean) return list;
+  var low = clean.toLowerCase();
+  for (var i = 0; i < list.length; i++) {
+    if (String(list[i] || '').trim().toLowerCase() === low) return list;
+  }
+  list.push(clean);
+  return list;
+}
+
+function pushUniqueSortedOption_(list, val) {
+  var prevLen = list.length;
+  pushUniqueOption_(list, val);
+  if (list.length > prevLen) list.sort();
+  return list;
+}
+
+function mergeUniqueCatalogRecord_(list, rec, matchFn) {
+  var out = Array.isArray(list) ? list.slice() : [];
+  if (!rec) return out;
+  var idx = -1;
+  for (var i = 0; i < out.length; i++) {
+    if (out[i] && matchFn(out[i], rec)) { idx = i; break; }
+  }
+  if (idx !== -1) out[idx] = shallowMergeRecord_(out[idx], rec);
+  else out.unshift(rec);
+  return out;
+}
+
+function syncProjectCostSummaryOptionsFromProjects_() {
+  if (typeof ProjectCostState === 'undefined' || !ProjectCostState.data) return;
+  var summary = ProjectCostState.data.summary || (ProjectCostState.data.summary = {});
+  var list = Array.isArray(ProjectCostState.allProjects) && ProjectCostState.allProjects.length
+    ? ProjectCostState.allProjects
+    : (Array.isArray(ProjectCostState.data.projects) ? ProjectCostState.data.projects : []);
+  var mouldsMap = {};
+  var namesMap = {};
+  var custsMap = {};
+  var idsMap = {};
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i];
+    if (!p) continue;
+    var mNo = String(p.mouldNumber || '').trim();
+    var pName = String(p.projectName || '').trim();
+    var cust = String(p.customer || '').trim();
+    var pid = String(p.projectId || '').trim();
+    if (mNo) mouldsMap[mNo] = true;
+    if (pName) namesMap[pName] = true;
+    if (cust) custsMap[cust] = true;
+    if (pid) idsMap[pid] = true;
+  }
+  (Array.isArray(ProjectCostState.data.salesMolds) ? ProjectCostState.data.salesMolds : []).forEach(function(sm) {
+    if (!sm) return;
+    var mNo = String(sm.mouldNumber || sm.mouldNo || sm.toolNumber || '').trim();
+    var cust = String(sm.customerName || sm.customer || '').trim();
+    if (mNo) mouldsMap[mNo] = true;
+    if (cust) custsMap[cust] = true;
+  });
+  summary.availableMouldNumbers = Object.keys(mouldsMap).sort();
+  summary.availableProjectNames = Object.keys(namesMap).sort();
+  summary.availableCustomers = Object.keys(custsMap).sort();
+  summary.availableProjectIds = Object.keys(idsMap).sort();
+  summary.totalProjects = list.length;
+}
+
+function syncBomFilterOptionsFromRows_(rows) {
+  if (typeof BomCostState === 'undefined' || !BomCostState.data) return;
+  var fo = BomCostState.data.filterOptions || (BomCostState.data.filterOptions = {});
+  var dd = BomCostState.data.dropdowns || {};
+  var list = Array.isArray(rows) ? rows : (BomCostState.data.rows || []);
+  var jobs = {};
+  var projects = {};
+  var sections = [];
+  var pages = [];
+  var materials = {};
+  var costings = {};
+  var approvals = {};
+  var ocrs = {};
+  var canFin = Boolean(BomCostState.data.permissions && BomCostState.data.permissions.canViewFinanceRate);
+  (Array.isArray(dd.materials) ? dd.materials : []).forEach(function(m) {
+    var ms = String(m || '').trim();
+    if (ms) materials[ms] = true;
+  });
+  for (var i = 0; i < list.length; i++) {
+    var r = list[i];
+    if (!r) continue;
+    if (r.jobNumber) jobs[String(r.jobNumber).trim()] = true;
+    if (r.projectName) projects[String(r.projectName).trim()] = true;
+    if (r.bomSection) pushUniqueOption_(sections, r.bomSection);
+    if (r.sourcePage) pushUniqueOption_(pages, r.sourcePage);
+    if (r.material) materials[String(r.material).trim()] = true;
+    if (r.costingStatus) costings[String(r.costingStatus).trim()] = true;
+    if (r.approvalStatus) approvals[String(r.approvalStatus).trim()] = true;
+    if (r.ocrStatus) ocrs[String(r.ocrStatus).trim()] = true;
+  }
+  fo.jobs = Object.keys(jobs).sort();
+  fo.projects = Object.keys(projects).sort();
+  fo.sections = sections;
+  fo.pages = pages;
+  fo.materials = Object.keys(materials).sort();
+  if (canFin) {
+    fo.costingStatuses = Object.keys(costings).sort();
+    fo.approvalStatuses = Object.keys(approvals).sort();
+  }
+  fo.ocrStatuses = Object.keys(ocrs).sort();
+}
+
+function getAllLoadedPurchaseCatalogStates_() {
+  var states = [];
+  if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.data) states.push(PurchaseOrdersState.data);
+  if (typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.data) states.push(PurchaseBillsState.data);
+  if (typeof DeptPrState !== 'undefined' && DeptPrState.data) states.push(DeptPrState.data);
+  return states;
+}
+
+function syncCrossModuleMouldCustomerProject_(rec) {
+  if (!rec) return;
+  var mNo = String(rec.mouldNumber || rec.mouldNo || rec.toolNumber || '').trim();
+  var cust = String(rec.customer || rec.customerName || '').trim();
+  var pName = String(rec.projectName || rec.mouldName || '').trim();
+  var pid = String(rec.projectId || '').trim();
+  getAllLoadedPurchaseCatalogStates_().forEach(function(st) {
+    st.catalogs = st.catalogs || {};
+    if (mNo) {
+      var mNorm = mNo.toLowerCase();
+      st.catalogs.moulds = mergeUniqueCatalogRecord_(st.catalogs.moulds, {
+        mouldNo: mNo,
+        mouldName: pName,
+        customer: cust,
+        defaultDescription: rec.defaultDescription || '',
+        projectId: pid || undefined,
+        source: rec.source || 'PORTAL'
+      }, function(a, b) { return String(a.mouldNo || '').trim().toLowerCase() === mNorm; });
+    }
+    if (cust && Array.isArray(st.catalogs.customers)) {
+      pushUniqueSortedOption_(st.catalogs.customers, cust);
+    }
+    if (pid && Array.isArray(st.catalogs.projects)) {
+      st.catalogs.projects = mergeUniqueCatalogRecord_(st.catalogs.projects, {
+        projectId: pid,
+        projectName: pName,
+        customer: cust,
+        mouldNumber: mNo,
+        status: rec.status || 'Active',
+        sourcePoRef: rec.sourcePoRef || ''
+      }, function(a) { return a.projectId === pid; });
+    }
+  });
+}
+
+function syncBomRowIntoPurchaseCatalogs_(row) {
+  if (!row) return;
+  var mNo = String(row.jobNumber || row.mouldNo || '').trim();
+  var desc = String(row.description || '').trim();
+  getAllLoadedPurchaseCatalogStates_().forEach(function(st) {
+    st.catalogs = st.catalogs || {};
+    if (row.stableKey && Array.isArray(st.catalogs.bomItems) && row.rowType !== 'SECTION_HEADING') {
+      var bomEntry = {
+        stableKey: row.stableKey,
+        itemNo: row.itemNo || '',
+        description: desc,
+        section: row.bomSection || '',
+        sourcePage: row.sourcePage || '',
+        finishedSize: row.finishedSize || '',
+        material: row.material || '',
+        condition: row.condition || '',
+        remarks: row.remarks || '',
+        quantity: row.quantity,
+        uom: row.pricingUom || row.uom || '',
+        jobNumber: row.jobNumber || '',
+        mouldNo: mNo,
+        partNumber: row.partNumber || '',
+        approvalStatus: row.approvalStatus || 'Pending'
+      };
+      st.catalogs.bomItems = mergeUniqueCatalogRecord_(st.catalogs.bomItems, bomEntry, function(a) {
+        return a.stableKey === row.stableKey;
+      });
+    }
+    if (desc && Array.isArray(st.catalogs.descriptions)) {
+      var dLow = desc.toLowerCase();
+      st.catalogs.descriptions = mergeUniqueCatalogRecord_(st.catalogs.descriptions, {
+        description: desc,
+        defaultUom: row.pricingUom || row.uom || 'Nos',
+        material: row.material || ''
+      }, function(a) { return String(a.description || '').trim().toLowerCase() === dLow; });
+    }
+  });
+}
+
+function syncPoRecordIntoPbCatalogs_(po) {
+  if (!po) return;
+  if (typeof PurchaseBillsState === 'undefined' || !PurchaseBillsState.data) return;
+  PurchaseBillsState.data.catalogs = PurchaseBillsState.data.catalogs || {};
+  var cats = PurchaseBillsState.data.catalogs;
+  if (po.customerName && Array.isArray(cats.customers)) {
+    pushUniqueSortedOption_(cats.customers, po.customerName);
+  }
+  var poMoulds = String(po.mouldNo || po.mouldNumbersSummary || '').split(',');
+  poMoulds.forEach(function(mPart) {
+    var cleanM = String(mPart || '').trim();
+    if (cleanM) {
+      cats.moulds = mergeUniqueCatalogRecord_(cats.moulds, {
+        mouldNo: cleanM,
+        mouldName: po.projectName || '',
+        customer: po.customerName || ''
+      }, function(a) { return String(a.mouldNo || '').trim().toLowerCase() === cleanM.toLowerCase(); });
+    }
+  });
+  var poRef = String(po.poNumber || '').trim();
+  if (poRef && (po.status === 'APPROVED' || po.status === 'ISSUED' || po.status === 'CLOSED')) {
+    var poEntry = {
+      poId: po.poId || '',
+      poRef: poRef,
+      poNumber: poRef,
+      supplierId: po.supplierId || '',
+      supplierName: po.supplierName || '',
+      supplierGstin: po.supplierGstin || '',
+      department: po.buyerDepartment || '',
+      projectId: po.projectId || '',
+      projectName: po.projectName || '',
+      mouldNo: po.mouldNo || po.mouldNumbersSummary || '',
+      customerName: po.customerName || '',
+      approvedAmount: Number(po.finalPayableAmount || po.totalPoValue || 0),
+      creditDays: po.creditDays,
+      paymentTerms: po.paymentTerms || '',
+      status: po.status || '',
+      lines: Array.isArray(po.lines) ? po.lines : []
+    };
+    cats.poSources = mergeUniqueCatalogRecord_(cats.poSources, poEntry, function(a) {
+      return (po.poId && a.poId === po.poId) || (poRef && String(a.poRef || '').trim() === poRef);
+    });
+  }
+}
+
+function syncPrRecordIntoPoCatalogs_(pr) {
+  if (!pr || !pr.prId) return;
+  if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.data) {
+    PurchaseOrdersState.data.catalogs = PurchaseOrdersState.data.catalogs || {};
+    var prs = PurchaseOrdersState.data.catalogs.prs;
+    if (Array.isArray(prs)) {
+      PurchaseOrdersState.data.catalogs.prs = mergeUniqueCatalogRecord_(prs, pr, function(a) { return a.prId === pr.prId; });
+    }
+  }
+  if (pr.mouldNo) {
+    syncCrossModuleMouldCustomerProject_({ mouldNo: pr.mouldNo });
+  }
+}
+
+function refreshOpenPurchaseDropdownDom_() {
+  var pbCustDl = document.getElementById('pb-cust-datalist');
+  if (pbCustDl && typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.data && PurchaseBillsState.data.catalogs) {
+    var pbCusts = PurchaseBillsState.data.catalogs.customers || [];
+    pbCustDl.innerHTML = pbCusts.map(function(c) { return '<option value="' + escapeHtml(c) + '">'; }).join('');
+  }
+  var pbMouldDl = document.getElementById('pb-mould-datalist');
+  if (pbMouldDl && typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.data && PurchaseBillsState.data.catalogs) {
+    var cats = PurchaseBillsState.data.catalogs || {};
+    var seenM = {};
+    var mOpts = [];
+    (cats.salesMolds || []).forEach(function(sm) {
+      var mn = String(sm && (sm.mouldNo || sm.toolNumber) || '').trim();
+      if (!mn || seenM[mn.toLowerCase()]) return;
+      seenM[mn.toLowerCase()] = true;
+      mOpts.push('<option value="' + escapeHtml(mn) + '">' + escapeHtml('Sales Mold ' + mn) + '</option>');
+    });
+    (cats.moulds || []).forEach(function(m) {
+      var mn = String(m && m.mouldNo || '').trim();
+      if (!mn || seenM[mn.toLowerCase()]) return;
+      seenM[mn.toLowerCase()] = true;
+      mOpts.push('<option value="' + escapeHtml(mn) + '">' + escapeHtml('Mold ' + mn) + '</option>');
+    });
+    pbMouldDl.innerHTML = mOpts.join('');
+  }
+  var pbFilterSup = document.getElementById('pb-filter-sup');
+  if (pbFilterSup && typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.data) {
+    var curSupVal = pbFilterSup.value || 'ALL';
+    var sups = [];
+    var seenSup = {};
+    var pbCats = PurchaseBillsState.data.catalogs || {};
+    (pbCats.suppliers || []).forEach(function(s) {
+      if (s && s.supplierName && !seenSup[s.supplierName]) { seenSup[s.supplierName] = true; sups.push(s.supplierName); }
+    });
+    (PurchaseBillsState.data.bills || []).forEach(function(b) {
+      if (b && b.supplierName && !seenSup[b.supplierName]) { seenSup[b.supplierName] = true; sups.push(b.supplierName); }
+    });
+    pbFilterSup.innerHTML = '<option value="ALL">All Suppliers</option>' + sups.map(function(s) {
+      return '<option value="' + escapeHtml(s) + '"' + (curSupVal === s ? ' selected' : '') + '>' + escapeHtml(s) + '</option>';
+    }).join('');
+  }
+  var pbPrSupDl = document.getElementById('pb-pr-sup-datalist');
+  if (pbPrSupDl && typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.data && PurchaseBillsState.data.catalogs) {
+    pbPrSupDl.innerHTML = (PurchaseBillsState.data.catalogs.suppliers || []).map(function(s) {
+      return '<option value="' + escapeHtml(s.supplierName) + '">';
+    }).join('');
+  }
+  var prfMouldDl = document.getElementById('prf-mould-datalist');
+  if (prfMouldDl) {
+    var prSrc = (typeof DeptPrState !== 'undefined' && DeptPrState.data && DeptPrState.data.catalogs)
+      || (typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.data && PurchaseBillsState.data.catalogs)
+      || {};
+    var seenPm = {};
+    var pmOpts = [];
+    (prSrc.salesMolds || []).forEach(function(sm) {
+      var mn = String(sm && (sm.mouldNo || sm.toolNumber) || '').trim();
+      if (!mn || seenPm[mn.toLowerCase()]) return;
+      seenPm[mn.toLowerCase()] = true;
+      pmOpts.push('<option value="' + escapeHtml(mn) + '">' + escapeHtml('Sales Mold ' + mn) + '</option>');
+    });
+    (prSrc.moulds || []).forEach(function(m) {
+      var mn = String(m && m.mouldNo || '').trim();
+      if (!mn || seenPm[mn.toLowerCase()]) return;
+      seenPm[mn.toLowerCase()] = true;
+      pmOpts.push('<option value="' + escapeHtml(mn) + '">' + escapeHtml(m.mouldName ? (mn + ' — ' + m.mouldName) : mn) + '</option>');
+    });
+    prfMouldDl.innerHTML = pmOpts.join('');
+  }
+  var poMouldDl = document.getElementById('po-mould-datalist');
+  if (poMouldDl && typeof collectPoMouldOptionsHtml_ === 'function') {
+    poMouldDl.innerHTML = collectPoMouldOptionsHtml_();
+  }
+  var poDescDl = document.getElementById('po-desc-datalist');
+  if (poDescDl && typeof collectPoDescriptionOptionsHtml_ === 'function') {
+    poDescDl.innerHTML = collectPoDescriptionOptionsHtml_();
+  }
+  var poTopMould = document.getElementById('po-f-sales-mould');
+  if (poTopMould && typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.draft && typeof collectPoTopMouldSelectOptionsHtml_ === 'function') {
+    poTopMould.innerHTML = collectPoTopMouldSelectOptionsHtml_(PurchaseOrdersState.draft);
+  }
+  var poPrSel = document.getElementById('po-f-pr');
+  if (poPrSel && typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs) {
+    var curPr = poPrSel.value || (PurchaseOrdersState.draft && PurchaseOrdersState.draft.prId) || '';
+    var prs = PurchaseOrdersState.data.catalogs.prs || [];
+    poPrSel.innerHTML = '<option value="">-- Optional PR Link --</option>' + prs.map(function(r) {
+      return '<option value="' + escapeHtml(r.prId) + '"' + (curPr === r.prId ? ' selected' : '') + '>' + escapeHtml(r.prId + ' — ' + r.itemTitle + ' (' + r.department + ')') + '</option>';
+    }).join('');
+  }
+  if (typeof updatePoBomPickerDom_ === 'function' && document.getElementById('po-bom-picker-body')) {
+    updatePoBomPickerDom_();
+  }
+}
+
 function applyInstantProjectUpsert_(savedProj) {
   if (!savedProj || !savedProj.projectId) return;
   if (typeof ProjectCostState === 'undefined') return;
+  syncCrossModuleMouldCustomerProject_(savedProj);
+  invalidateViewSyncTokens_(['overview', 'division', 'sheet', 'mould-costing', 'bom-costing', 'purchase-orders', 'purchase-bills', 'finance-approvals', 'dept-pr', 'ecn']);
   if (ProjectCostState.data && Array.isArray(ProjectCostState.data.projects)) {
     var list = Array.isArray(ProjectCostState.allProjects) && ProjectCostState.allProjects.length
       ? ProjectCostState.allProjects.slice()
@@ -569,9 +914,7 @@ function applyInstantProjectUpsert_(savedProj) {
     else list.unshift(merged);
     ProjectCostState.allProjects = list;
     ProjectCostState.data.projects = list;
-    if (ProjectCostState.data.summary) {
-      ProjectCostState.data.summary.totalProjects = list.length;
-    }
+    syncProjectCostSummaryOptionsFromProjects_();
     if (Array.isArray(ProjectCostState.data.salesMolds)) {
       var smNorm = typeof normalizeCreateProjMouldKey_ === 'function' ? normalizeCreateProjMouldKey_(merged.mouldNumber) : '';
       for (var smi = 0; smi < ProjectCostState.data.salesMolds.length; smi++) {
@@ -608,15 +951,14 @@ function applyInstantProjectUpsert_(savedProj) {
 
 function applyInstantProjectDelete_(projectId) {
   if (!projectId || typeof ProjectCostState === 'undefined' || !ProjectCostState.data) return;
+  invalidateViewSyncTokens_(['overview', 'division', 'sheet', 'mould-costing', 'bom-costing', 'purchase-orders', 'purchase-bills', 'finance-approvals', 'dept-pr', 'ecn']);
   var keepFn = function(p) { return p && p.projectId !== projectId; };
   if (Array.isArray(ProjectCostState.allProjects)) {
     ProjectCostState.allProjects = ProjectCostState.allProjects.filter(keepFn);
   }
   if (Array.isArray(ProjectCostState.data.projects)) {
     ProjectCostState.data.projects = ProjectCostState.data.projects.filter(keepFn);
-    if (ProjectCostState.data.summary) {
-      ProjectCostState.data.summary.totalProjects = ProjectCostState.data.projects.length;
-    }
+    syncProjectCostSummaryOptionsFromProjects_();
   }
   if (AppState.currentView === 'mould-costing' && typeof renderRealProjectsDashboard === 'function') {
     renderRealProjectsDashboard(ProjectCostState.data);
@@ -624,7 +966,10 @@ function applyInstantProjectDelete_(projectId) {
 }
 
 function applyInstantBomRowUpsert_(savedRow) {
-  if (!savedRow || !savedRow.stableKey || typeof BomCostState === 'undefined' || !BomCostState.data || !Array.isArray(BomCostState.data.rows)) return;
+  if (!savedRow || !savedRow.stableKey) return;
+  syncBomRowIntoPurchaseCatalogs_(savedRow);
+  invalidateViewSyncTokens_(['bom-costing', 'purchase-orders', 'purchase-bills', 'finance-approvals', 'dept-pr', 'mould-costing', 'overview']);
+  if (typeof BomCostState === 'undefined' || !BomCostState.data || !Array.isArray(BomCostState.data.rows)) return;
   var rows = BomCostState.data.rows;
   var idx = -1;
   for (var i = 0; i < rows.length; i++) {
@@ -640,6 +985,7 @@ function applyInstantBomRowUpsert_(savedRow) {
     }
   }
   BomCostState.rowByKey[merged.stableKey] = merged;
+  syncBomFilterOptionsFromRows_(rows);
   if (typeof ensureSavedBomItemVisibleInTable_ === 'function') {
     ensureSavedBomItemVisibleInTable_(merged);
   }
@@ -653,6 +999,15 @@ function applyInstantBomRowUpsert_(savedRow) {
 
 function applyInstantPurchaseBillUpsert_(savedBill, isSaveOrCreate) {
   if (!savedBill || !savedBill.billId || typeof PurchaseBillsState === 'undefined') return;
+  invalidateViewSyncTokens_(['purchase-bills', 'finance-approvals', 'purchase-orders', 'mould-costing', 'overview', 'division', 'sheet']);
+  if (PurchaseBillsState.data && PurchaseBillsState.data.catalogs) {
+    if (savedBill.customerName && Array.isArray(PurchaseBillsState.data.catalogs.customers)) {
+      pushUniqueSortedOption_(PurchaseBillsState.data.catalogs.customers, savedBill.customerName);
+    }
+    if (savedBill.mouldNo) {
+      syncCrossModuleMouldCustomerProject_({ mouldNo: savedBill.mouldNo, customer: savedBill.customerName || '', projectName: savedBill.projectName || '' });
+    }
+  }
   if (!PurchaseBillsState.data || !Array.isArray(PurchaseBillsState.data.bills)) {
     if (isSaveOrCreate && AppState.currentView === 'purchase-bills') {
       PurchaseBillsState.activeTab = 'bills';
@@ -684,6 +1039,7 @@ function applyInstantPurchaseBillUpsert_(savedBill, isSaveOrCreate) {
 
 function applyInstantPurchaseRequestUpsert_(savedPr, isSaveOrCreate) {
   if (!savedPr || !savedPr.prId) return;
+  invalidateViewSyncTokens_(['dept-pr', 'purchase-orders', 'purchase-bills', 'finance-approvals', 'bom-costing', 'overview', 'division']);
   var mergedDept = savedPr;
   if (typeof DeptPrState !== 'undefined' && DeptPrState.data && Array.isArray(DeptPrState.data.requests)) {
     var dList = DeptPrState.data.requests;
@@ -708,6 +1064,8 @@ function applyInstantPurchaseRequestUpsert_(savedPr, isSaveOrCreate) {
     else pList.unshift(mergedPb);
     PurchaseBillsState.prById[mergedPb.prId] = mergedPb;
   }
+  syncPrRecordIntoPoCatalogs_(mergedPb);
+  refreshOpenPurchaseDropdownDom_();
   if (isSaveOrCreate && typeof ensureSavedPrVisibleInTable_ === 'function') {
     ensureSavedPrVisibleInTable_(AppState.currentView === 'dept-pr' ? mergedDept : mergedPb);
   }
@@ -722,6 +1080,7 @@ function applyInstantPurchaseRequestUpsert_(savedPr, isSaveOrCreate) {
 
 function applyInstantPurchaseRequestDelete_(prId) {
   if (!prId) return;
+  invalidateViewSyncTokens_(['dept-pr', 'purchase-orders', 'purchase-bills', 'finance-approvals', 'bom-costing', 'overview']);
   if (typeof DeptPrState !== 'undefined' && DeptPrState.data && Array.isArray(DeptPrState.data.requests)) {
     DeptPrState.data.requests = DeptPrState.data.requests.filter(function(r) { return r && r.prId !== prId; });
     delete DeptPrState.prById[prId];
@@ -730,6 +1089,10 @@ function applyInstantPurchaseRequestDelete_(prId) {
     PurchaseBillsState.data.requests = PurchaseBillsState.data.requests.filter(function(r) { return r && r.prId !== prId; });
     delete PurchaseBillsState.prById[prId];
   }
+  if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs && Array.isArray(PurchaseOrdersState.data.catalogs.prs)) {
+    PurchaseOrdersState.data.catalogs.prs = PurchaseOrdersState.data.catalogs.prs.filter(function(r) { return r && r.prId !== prId; });
+  }
+  refreshOpenPurchaseDropdownDom_();
   if (AppState.currentView === 'dept-pr' && DeptPrState.data && typeof renderDeptPrView === 'function') {
     renderDeptPrView(DeptPrState.data);
   } else if (AppState.currentView === 'purchase-bills' && PurchaseBillsState.data && typeof renderPurchaseBillsWorkspaceView === 'function') {
@@ -739,6 +1102,9 @@ function applyInstantPurchaseRequestDelete_(prId) {
 
 function applyInstantPurchaseOrderUpsert_(savedPo, isSaveOrCreate) {
   if (!savedPo || !savedPo.poId || typeof PurchaseOrdersState === 'undefined') return;
+  invalidateViewSyncTokens_(['purchase-orders', 'purchase-bills', 'finance-approvals', 'mould-costing', 'bom-costing', 'dept-pr', 'overview', 'division']);
+  syncPoRecordIntoPbCatalogs_(savedPo);
+  refreshOpenPurchaseDropdownDom_();
   if (!PurchaseOrdersState.data || !Array.isArray(PurchaseOrdersState.data.orders)) {
     if (isSaveOrCreate && typeof ensureSavedPoVisibleInTable_ === 'function') ensureSavedPoVisibleInTable_(savedPo);
     return;
@@ -762,32 +1128,23 @@ function applyInstantPurchaseOrderUpsert_(savedPo, isSaveOrCreate) {
 
 function applyInstantSupplierProfileUpsert_(savedSup) {
   if (!savedSup || !savedSup.supplierName) return;
-  var mergeIntoList = function(list) {
-    var sups = Array.isArray(list) ? list : [];
-    var norm = String(savedSup.supplierName).trim().toLowerCase();
-    var idx = -1;
-    for (var i = 0; i < sups.length; i++) {
-      if (sups[i] && ((savedSup.supplierId && sups[i].supplierId === savedSup.supplierId) || String(sups[i].supplierName || '').trim().toLowerCase() === norm)) {
-        idx = i;
+  invalidateViewSyncTokens_(['purchase-orders', 'purchase-bills', 'finance-approvals', 'dept-pr', 'mould-costing', 'overview']);
+  var norm = String(savedSup.supplierName).trim().toLowerCase();
+  var matchSup = function(a) {
+    return (savedSup.supplierId && a.supplierId === savedSup.supplierId) || String(a.supplierName || '').trim().toLowerCase() === norm;
+  };
+  var mergedOut = savedSup;
+  getAllLoadedPurchaseCatalogStates_().forEach(function(st) {
+    st.catalogs = st.catalogs || {};
+    st.catalogs.suppliers = mergeUniqueCatalogRecord_(st.catalogs.suppliers, savedSup, matchSup);
+    for (var i = 0; i < st.catalogs.suppliers.length; i++) {
+      if (st.catalogs.suppliers[i] && matchSup(st.catalogs.suppliers[i])) {
+        mergedOut = st.catalogs.suppliers[i];
         break;
       }
     }
-    var merged = idx !== -1 ? shallowMergeRecord_(sups[idx], savedSup) : savedSup;
-    if (idx !== -1) sups[idx] = merged;
-    else sups.unshift(merged);
-    return { sups: sups, merged: merged };
-  };
-  var mergedOut = savedSup;
-  if (typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.data && PurchaseBillsState.data.catalogs) {
-    var pbRes = mergeIntoList(PurchaseBillsState.data.catalogs.suppliers);
-    PurchaseBillsState.data.catalogs.suppliers = pbRes.sups;
-    mergedOut = pbRes.merged;
-  }
-  if (typeof PurchaseOrdersState === 'undefined' || !PurchaseOrdersState.data) return;
-  PurchaseOrdersState.data.catalogs = PurchaseOrdersState.data.catalogs || {};
-  var poRes = mergeIntoList(PurchaseOrdersState.data.catalogs.suppliers);
-  PurchaseOrdersState.data.catalogs.suppliers = poRes.sups;
-  mergedOut = poRes.merged;
+  });
+  refreshOpenPurchaseDropdownDom_();
   if (typeof ensureSavedSupplierVisibleInTable_ === 'function') {
     ensureSavedSupplierVisibleInTable_(mergedOut);
   }
@@ -797,7 +1154,9 @@ function applyInstantSupplierProfileUpsert_(savedSup) {
 }
 
 function applyInstantAdminAssignmentUpsert_(payload) {
-  if (!payload || !payload.email || !Array.isArray(AppState.adminAssignmentsData)) return;
+  if (!payload || !payload.email) return;
+  invalidateViewSyncTokens_(['admin-users', 'overview', 'sales-tracker', 'ecn']);
+  if (!Array.isArray(AppState.adminAssignmentsData)) return;
   var cleanEmail = String(payload.email).toLowerCase().trim();
   var list = AppState.adminAssignmentsData.slice();
   var idx = -1;
@@ -830,7 +1189,9 @@ function applyInstantAdminAssignmentUpsert_(payload) {
 }
 
 function applyInstantAdminAssignmentDelete_(email) {
-  if (!email || !Array.isArray(AppState.adminAssignmentsData)) return;
+  if (!email) return;
+  invalidateViewSyncTokens_(['admin-users', 'overview', 'sales-tracker', 'ecn']);
+  if (!Array.isArray(AppState.adminAssignmentsData)) return;
   var cleanEmail = String(email).toLowerCase().trim();
   var list = AppState.adminAssignmentsData.filter(function(u) {
     return !u || u.isPlaceholder || String(u.email || '').toLowerCase().trim() !== cleanEmail;
@@ -1397,7 +1758,8 @@ function initPortalStartup_() {
           clearTimeout(startupTimer);
           if (loading) loading.style.display = 'none';
           try {
-            if (response && response.ok && response.data && response.data.authenticated) {
+            var profilePayload = (response && response.ok && response.data && response.data.user) ? response.data.user : (response && response.data);
+            if (response && response.ok && profilePayload && profilePayload.authenticated) {
               onProfileLoaded(response);
             } else {
               var errCode = (response && response.error && response.error.code) ? response.error.code : 'UNAUTHENTICATED';
@@ -1427,13 +1789,13 @@ function initPortalStartup_() {
           startupSettled = true;
           clearTimeout(startupTimer);
           if (typeof console !== 'undefined' && typeof console.warn === 'function') {
-            console.warn('KTPL Startup: api_getUserProfile failed (' + ((err && err.message) ? err.message : 'Server error') + ').');
+            console.warn('KTPL Startup: api_getPortalBootstrap failed (' + ((err && err.message) ? err.message : 'Server error') + ').');
           }
           AppState.sessionToken = null;
           clearStoredSessionTokenSafe_();
           showFatalError('SERVER_ERROR', (err && err.message) ? ('Session verification failed: ' + err.message) : 'Failed to connect to authentication service. Please retry.');
         })
-        .api_getUserProfile(AppState.sessionToken);
+        .api_getPortalBootstrap(AppState.sessionToken);
     } else {
       if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.pendingQrVerifyRef) {
         showSignInError('PO_VERIFY_AUTH_REQUIRED', 'Please sign in with an authorized KTPL account to verify PO reference ' + PurchaseOrdersState.pendingQrVerifyRef + '.');
@@ -2212,14 +2574,28 @@ function onProfileLoaded(response) {
   var loading = document.getElementById('loading-screen');
   if (loading) loading.style.display = 'none';
 
-  if (!response || !response.ok || !response.data || !response.data.authenticated) {
+  var bootstrapEnv = (response && response.data && response.data.user && typeof response.data.user === 'object') ? response.data : null;
+  var profileObj = bootstrapEnv ? bootstrapEnv.user : (response && response.data);
+
+  if (!response || !response.ok || !profileObj || !profileObj.authenticated) {
     var err = (response && response.error) ? response.error : { code: 'UNAUTHORIZED', message: 'Access denied.' };
     showSignInError(err.code, err.message);
     return;
   }
 
   try {
-    AppState.user = response.data;
+    AppState.user = profileObj;
+    if (bootstrapEnv && bootstrapEnv.initialOverview && bootstrapEnv.initialOverview.ok && bootstrapEnv.initialOverview.data) {
+      AppState.overviewData = bootstrapEnv.initialOverview.data;
+      markViewSyncSuccess_('overview', bootstrapEnv.initialOverview);
+      if (AutoRefreshMeta['overview']) AutoRefreshMeta['overview']._bootstrappedAt = Date.now();
+    }
+    if (bootstrapEnv && bootstrapEnv.initialDivision && bootstrapEnv.initialDivision.ok && bootstrapEnv.initialDivision.data && bootstrapEnv.initialDivisionKey) {
+      AppState.loadedDivisionKey = bootstrapEnv.initialDivisionKey;
+      AppState.loadedDivisionData = bootstrapEnv.initialDivision.data;
+      markViewSyncSuccess_('division', bootstrapEnv.initialDivision);
+      if (AutoRefreshMeta['division']) AutoRefreshMeta['division']._bootstrappedAt = Date.now();
+    }
 
   // Complete registry of all 11 plant divisions with full labels
   var CLIENT_DIVISION_REGISTRY = {
@@ -2460,6 +2836,11 @@ function signOutToLanding() {
   AppState.user = null;
   AppState.overviewData = null;
   AppState.sessionToken = null;
+  if (typeof OverviewChartState !== 'undefined') {
+    OverviewChartState.finYear = 'ALL';
+    OverviewChartState.finMonth = 'ALL';
+    OverviewChartState.flowTab = 'INWARD';
+  }
   clearPendingOAuthFlow(false);
   BomCostState.data = null;
   BomCostState.rowByKey = {};
@@ -2537,34 +2918,27 @@ function stripDivisionOrdinal(label) {
   return String(label).replace(/^\s*\d+\.\s*/, '').trim();
 }
 
-function formatDivisionHeaderTitle(label, fiscalYear) {
+function formatDivisionHeaderTitle(label) {
   var clean = stripDivisionOrdinal(label);
   if (!clean) return '';
-  var fy = fiscalYear || '2026–27';
-  if (clean.indexOf('(' + fy + ')') !== -1) return clean;
-  return clean + ' (' + fy + ')';
+  return clean.replace(/\s*\((?:FY\s*)?20\d{2}\s*[-–]\s*\d{2,4}\)\s*$/i, '').trim();
 }
 
 function formatFiscalYearShort(period) {
   var raw = String(period || '').trim();
-  if (!raw) return '2026–27';
+  if (!raw) return '';
   var m = raw.match(/^(?:FY\s*)?(\d{4})\s*[-–]\s*(\d{2,4})$/i);
   if (m) return m[1] + '–' + m[2];
   return raw;
 }
 
-function formatAlertOrderContext(deptLabel, deptKey, budgetPeriod) {
+function formatAlertOrderContext(deptLabel, deptKey) {
   var fallback = '';
   if (!deptLabel && deptKey) {
     var meta = (typeof DIVISIONS !== 'undefined' && DIVISIONS[deptKey]) ? DIVISIONS[deptKey].label : '';
     fallback = meta || deptKey;
   }
-  var cleanDiv = stripDivisionOrdinal(deptLabel || fallback);
-  var fyShort = formatFiscalYearShort(budgetPeriod || '2026–27');
-  var parts = [];
-  if (cleanDiv) parts.push(cleanDiv);
-  if (fyShort) parts.push(fyShort);
-  return parts.join(', ');
+  return stripDivisionOrdinal(deptLabel || fallback);
 }
 
 function getDivisionFocusActions(divisionKey) {
@@ -2867,6 +3241,10 @@ function updateTopbarBreadcrumb(title) {
   if (breadcrumbTitle) {
     breadcrumbTitle.textContent = title;
   }
+  var topbarEl = document.getElementById('app-topbar');
+  if (topbarEl && topbarEl.classList) {
+    topbarEl.classList.toggle('is-finance-approvals-topbar', AppState && AppState.currentView === 'finance-approvals');
+  }
 }
 
 // ─── Topbar Authenticated Profile Popover (Hover, Touch, Keyboard, ARIA) ─────
@@ -3147,6 +3525,16 @@ function loadOverview(loadOpts) {
   var grid = document.getElementById('divisions-grid');
   if (!grid) return;
   var meta = AutoRefreshMeta['overview'];
+  var isForce = Boolean(loadOpts && loadOpts.forceRefresh);
+  if (!isForce && AppState.overviewData && meta._bootstrappedAt && (Date.now() - meta._bootstrappedAt) < 4000) {
+    meta._bootstrappedAt = 0;
+    if (AppState.currentView === 'overview') {
+      renderOverview(AppState.overviewData);
+      updateAutoRefreshBarInDom('overview-refresh-slot', 'overview', 'loadOverview');
+    }
+    return;
+  }
+  meta._bootstrappedAt = 0;
   meta.seq += 1;
   var reqSeq = meta.seq;
   meta.inFlight = true;
@@ -3276,7 +3664,9 @@ function renderEmployeeMilestoneOverview_(data) {
       html += '    <td style="text-align:center;"><strong>' + escapeHtml(r.trialStatus || 'Pending') + '</strong></td>';
       html += '    <td style="text-align:center;"><span class="bom-status-pill ' + (r.paymentEligible ? 'bom-pill-verified' : 'bom-pill-costed') + '">' + escapeHtml(r.operationalMilestone || r.eligibleStage || 'Advance Eligible') + '</span></td>';
       html += '    <td style="font-size:12px;color:var(--slate);">' + escapeHtml(r.milestoneNote || '\u2014') + '</td>';
-      html += '    <td style="text-align:center;white-space:nowrap;font-size:12px;">' + escapeHtml(r.period || r.projectDate || '\u2014') + '</td>';
+      var ovEmpIso = parseSalesTrackerIsoClient(r.projectDate) || '';
+      var ovEmpPeriod = ovEmpIso ? getSalesTrackerShortDateClient(ovEmpIso) : String(r.period || '\u2014').replace(/\s*\((?:FY\s*)?20\d{2}\s*[-–]\s*\d{2,4}\)/gi, '').trim();
+      html += '    <td style="text-align:center;white-space:nowrap;font-size:12px;">' + escapeHtml(ovEmpPeriod || '\u2014') + '</td>';
       html += '  </tr>';
     });
     html += '  </tbody></table></div>';
@@ -3382,9 +3772,25 @@ function renderOverview(data) {
 }
 
 var OverviewChartState = {
+  finYear: 'ALL',
   finMonth: 'ALL',
   flowTab: 'INWARD'
 };
+
+var OVERVIEW_CALENDAR_MONTHS_ = [
+  { key: '01', label: 'January', shortLabel: 'Jan' },
+  { key: '02', label: 'February', shortLabel: 'Feb' },
+  { key: '03', label: 'March', shortLabel: 'Mar' },
+  { key: '04', label: 'April', shortLabel: 'Apr' },
+  { key: '05', label: 'May', shortLabel: 'May' },
+  { key: '06', label: 'June', shortLabel: 'Jun' },
+  { key: '07', label: 'July', shortLabel: 'Jul' },
+  { key: '08', label: 'August', shortLabel: 'Aug' },
+  { key: '09', label: 'September', shortLabel: 'Sep' },
+  { key: '10', label: 'October', shortLabel: 'Oct' },
+  { key: '11', label: 'November', shortLabel: 'Nov' },
+  { key: '12', label: 'December', shortLabel: 'Dec' }
+];
 
 function setOverviewFlowTab(tab) {
   OverviewChartState.flowTab = (tab === 'OUTWARD') ? 'OUTWARD' : 'INWARD';
@@ -3393,8 +3799,58 @@ function setOverviewFlowTab(tab) {
   }
 }
 
+function setOverviewFinancialYear(yearVal, isLiveInput) {
+  var raw = String(yearVal === null || yearVal === undefined ? '' : yearVal).trim();
+  var isAllStr = (!raw || /^all(\s*years?)?$/i.test(raw));
+  if (isLiveInput) {
+    if (isAllStr) {
+      if (OverviewChartState.finYear === 'ALL') return;
+      OverviewChartState.finYear = 'ALL';
+    } else if (/^\d{4}$/.test(raw)) {
+      if (OverviewChartState.finYear === raw) return;
+      OverviewChartState.finYear = raw;
+    } else {
+      return;
+    }
+    if (AppState.overviewData) {
+      renderOverviewFinancialPieSection(AppState.overviewData.financialOverview);
+      var yInput = document.getElementById('ov-fin-year-select');
+      if (yInput && typeof yInput.focus === 'function') {
+        yInput.focus();
+        try { yInput.setSelectionRange(yInput.value.length, yInput.value.length); } catch (e) {}
+      }
+    }
+    return;
+  }
+  var fyMatch = raw.match(/^(\d{4})\s*[-/]\s*\d{2,4}$/);
+  if (isAllStr) {
+    OverviewChartState.finYear = 'ALL';
+  } else if (/^\d{4}$/.test(raw)) {
+    OverviewChartState.finYear = raw;
+  } else if (fyMatch) {
+    OverviewChartState.finYear = fyMatch[1];
+  } else {
+    OverviewChartState.finYear = 'ALL';
+    if (typeof showToast === 'function') {
+      showToast('Enter a 4-digit year (e.g. 2026) or clear for All Years.', 'error');
+    }
+  }
+  if (AppState.overviewData) {
+    renderOverviewFinancialPieSection(AppState.overviewData.financialOverview);
+  }
+}
+
 function setOverviewFinancialMonth(monthKey) {
-  OverviewChartState.finMonth = String(monthKey || 'ALL');
+  var raw = String(monthKey || 'ALL').trim();
+  var ymMatch = raw.match(/^(\d{4})-(\d{2})$/);
+  if (ymMatch) {
+    OverviewChartState.finYear = ymMatch[1];
+    OverviewChartState.finMonth = ymMatch[2];
+  } else if (raw === 'ALL' || raw === 'UNDATED' || /^(0[1-9]|1[0-2])$/.test(raw)) {
+    OverviewChartState.finMonth = raw;
+  } else {
+    OverviewChartState.finMonth = 'ALL';
+  }
   if (AppState.overviewData) {
     renderOverviewFinancialPieSection(AppState.overviewData.financialOverview);
   }
@@ -3462,18 +3918,18 @@ function buildOverviewSvgPieChart_(segments, size, emptyLabel) {
   return svg;
 }
 
-function buildOverviewMonthBarsHtml_(inwardItems, outwardItems, costingItems, mode, monthsList) {
+function buildOverviewMonthBarsHtml_(inwardItems, outwardItems, costingItems, mode, monthsList, activeYear, activeMonth) {
   if (mode === 'COSTING') {
     var cRows = (costingItems || []).slice(0, 6);
-    if (cRows.length === 0) return '<div style="font-size:12px;color:var(--slate);text-align:center;padding:16px 0;">No department costing rows available.</div>';
+    if (cRows.length === 0) return '<div style="font-size:12px;color:var(--slate);text-align:center;padding:16px 0;">No department costing or PO records match the selected period.</div>';
     var maxBud = 1;
     cRows.forEach(function(r) { maxBud = Math.max(maxBud, Number(r.budget) || 0, Number(r.spend) || 0); });
     var ch = '<div class="ov-bar-list">';
     cRows.forEach(function(r) {
       var sp = Number(r.spend) || 0;
       var bd = Number(r.budget) || 0;
-      var pctW = bd > 0 ? Math.min(100, Math.round((sp / bd) * 100)) : Math.min(100, Math.round((sp / maxBud) * 100));
-      var barClr = pctW >= 95 ? '#b85c66' : (pctW >= 80 ? '#c88d3a' : '#4b7f66');
+      var pctW = bd > 0 ? Math.min(100, Math.round((sp / bd) * 100)) : (sp > 0 ? Math.min(100, Math.round((sp / maxBud) * 100)) : 0);
+      var barClr = (bd > 0 && pctW >= 95) ? '#b85c66' : ((bd > 0 && pctW >= 80) ? '#c88d3a' : '#4b7f66');
       ch += '<div class="ov-bar-row">';
       ch += '  <div class="ov-bar-meta"><span>' + escapeHtml(r.department) + '</span><span>' + escapeHtml(formatCompactInr_(sp) + ' / ' + formatCompactInr_(bd)) + '</span></div>';
       ch += '  <div class="ov-bar-track"><div style="width:' + pctW + '%;background:' + barClr + ';"></div></div>';
@@ -3495,11 +3951,14 @@ function buildOverviewMonthBarsHtml_(inwardItems, outwardItems, costingItems, mo
     byMonth[k].outward += (Number(r.paid) || 0) + (Number(r.pending) || 0);
   });
 
-  var ordered = (monthsList || []).filter(function(m) { return Boolean(byMonth[m.key]); }).slice(0, 6).map(function(m) {
+  var ordered = (monthsList || []).filter(function(m) {
+    if (!byMonth[m.key]) return false;
+    return matchesOverviewPeriodKey_(m.key, activeYear || 'ALL', activeMonth || 'ALL');
+  }).slice(0, 6).map(function(m) {
     return byMonth[m.key];
   });
   if (ordered.length === 0) {
-    return '<div style="font-size:12px;color:var(--slate);text-align:center;padding:16px 0;">No monthly records yet.</div>';
+    return '<div style="font-size:12px;color:var(--slate);text-align:center;padding:16px 0;">No monthly records match the selected period.</div>';
   }
   var maxM = 1;
   ordered.forEach(function(m) {
@@ -3563,14 +4022,78 @@ function buildOverviewLegendListHtml_(segments, emptyMsg) {
   return h;
 }
 
-function buildOverviewMonthSelectHtml_(months, activeMonth) {
+function matchesOverviewPeriodKey_(rawKey, activeYear, activeMonth) {
+  var yr = String(activeYear || 'ALL');
+  var mo = String(activeMonth || 'ALL');
+  if (yr === 'ALL' && mo === 'ALL') return true;
+  var mk = String(rawKey || 'UNDATED');
+  if (mk === 'ALL') return yr === 'ALL' && mo === 'ALL';
+  if (yr !== 'ALL') {
+    var yMatch = mk.match(/^(\d{4})-/);
+    if (!yMatch || yMatch[1] !== yr) return false;
+  }
+  if (mo === 'UNDATED') return mk === 'UNDATED';
+  if (mo !== 'ALL') {
+    var mMatch = mk.match(/^\d{4}-(\d{2})$/);
+    if (!mMatch || mMatch[1] !== mo) return false;
+  }
+  return true;
+}
+
+function getOverviewPeriodDisplayLabel_(activeYear, activeMonth) {
+  var yr = String(activeYear || 'ALL');
+  var mo = String(activeMonth || 'ALL');
+  if (yr === 'ALL' && mo === 'ALL') return 'All Years · All Months';
+  var moName = '';
+  if (mo === 'UNDATED') {
+    moName = 'Undated';
+  } else if (mo !== 'ALL') {
+    OVERVIEW_CALENDAR_MONTHS_.forEach(function(m) {
+      if (m.key === mo) moName = yr === 'ALL' ? m.label : m.shortLabel;
+    });
+    if (!moName) moName = mo;
+  }
+  if (yr !== 'ALL' && mo !== 'ALL') return moName + ' ' + yr;
+  if (yr !== 'ALL') return yr + ' · All Months';
+  return moName + ' · All Years';
+}
+
+function buildOverviewFilterControlsHtml_(years, hasUndated, activeYear, activeMonth) {
+  var yearDisp = (activeYear && activeYear !== 'ALL') ? String(activeYear) : '';
+  var curYr = new Date().getFullYear();
+  var sugMap = {};
+  (years || []).forEach(function(yr) {
+    if (/^\d{4}$/.test(String(yr || ''))) sugMap[String(yr)] = true;
+  });
+  for (var off = -2; off <= 2; off++) {
+    sugMap[String(curYr + off)] = true;
+  }
+  if (yearDisp && /^\d{4}$/.test(yearDisp)) sugMap[yearDisp] = true;
+  var sugYears = Object.keys(sugMap).sort().reverse();
+
   var h = '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">';
+  h += '  <label for="ov-fin-year-select" style="font-size:11.5px;font-weight:700;color:var(--slate);margin:0;">Year:</label>';
+  h += '  <div style="display:inline-flex;align-items:center;gap:4px;">';
+  h += '    <input id="ov-fin-year-select" type="text" list="ov-fin-year-options" maxlength="9" autocomplete="off" class="form-control" style="width:126px;padding:6px 10px;font-size:12.5px;" value="' + escapeHtml(yearDisp) + '" placeholder="All Years" title="Type any 4-digit year (e.g. 2025, 2026, 2027) or pick from list" ' + ktplDataEventAttrs('input', 'ov-fin-year-input') + ' ' + ktplDataEventAttrs('change', 'ov-fin-year') + '>';
+  if (activeYear && activeYear !== 'ALL') {
+    h += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 8px;font-size:11px;" title="Reset Year to All Years" ' + ktplDataActionAttrs('ov-fin-year-reset') + '>All</button>';
+  }
+  h += '    <datalist id="ov-fin-year-options">';
+  h += '      <option value="All Years"></option>';
+  sugYears.forEach(function(yr) {
+    h += '      <option value="' + escapeHtml(yr) + '"></option>';
+  });
+  h += '    </datalist>';
+  h += '  </div>';
   h += '  <label for="ov-fin-month-select" style="font-size:11.5px;font-weight:700;color:var(--slate);margin:0;">Month:</label>';
-  h += '  <select id="ov-fin-month-select" class="form-control" style="width:auto;min-width:170px;padding:6px 10px;font-size:12.5px;" ' + ktplDataEventAttrs('change', 'ov-fin-month') + '>';
-  h += '    <option value="ALL"' + (activeMonth === 'ALL' ? ' selected' : '') + '>All Months (FY 2026–27)</option>';
-  (months || []).forEach(function(m) {
+  h += '  <select id="ov-fin-month-select" class="form-control" style="width:auto;min-width:142px;padding:6px 10px;font-size:12.5px;" ' + ktplDataEventAttrs('change', 'ov-fin-month') + '>';
+  h += '    <option value="ALL"' + (activeMonth === 'ALL' ? ' selected' : '') + '>All Months</option>';
+  OVERVIEW_CALENDAR_MONTHS_.forEach(function(m) {
     h += '    <option value="' + escapeHtml(m.key) + '"' + (activeMonth === m.key ? ' selected' : '') + '>' + escapeHtml(m.label) + '</option>';
   });
+  if (hasUndated) {
+    h += '    <option value="UNDATED"' + (activeMonth === 'UNDATED' ? ' selected' : '') + '>Undated / General</option>';
+  }
   h += '  </select>';
   h += '</div>';
   return h;
@@ -3614,22 +4137,57 @@ function renderOverviewFinancialPieSection(finData) {
     return;
   }
 
-  var activeMonth = OverviewChartState.finMonth || 'ALL';
+  var yearsMap = {};
+  var hasUndated = false;
+  (Array.isArray(finData.years) ? finData.years : []).forEach(function(y) {
+    if (/^\d{4}$/.test(String(y || ''))) yearsMap[String(y)] = true;
+  });
   var months = Array.isArray(finData.months) ? finData.months : [];
-  if (activeMonth !== 'ALL' && !months.some(function(m) { return m.key === activeMonth; })) {
+  months.forEach(function(m) {
+    var k = String((m && m.key) || '');
+    if (k === 'UNDATED') hasUndated = true;
+    var ym = k.match(/^(\d{4})-/);
+    if (ym) yearsMap[ym[1]] = true;
+  });
+  var scanItemsYear = function(list) {
+    (Array.isArray(list) ? list : []).forEach(function(it) {
+      var mk = String((it && it.monthKey) || 'UNDATED');
+      if (mk === 'UNDATED') hasUndated = true;
+      var ym = mk.match(/^(\d{4})-/);
+      if (ym) yearsMap[ym[1]] = true;
+    });
+  };
+  scanItemsYear(finData.inwardItems);
+  scanItemsYear(finData.outwardItems);
+  scanItemsYear(finData.costingItems);
+  var curCalYear = String(new Date().getFullYear());
+  if (Object.keys(yearsMap).length === 0) yearsMap[curCalYear] = true;
+  var yearsList = Object.keys(yearsMap).sort().reverse();
+
+  var activeYear = OverviewChartState.finYear || 'ALL';
+  if (activeYear !== 'ALL' && !/^\d{4}$/.test(activeYear)) {
+    activeYear = 'ALL';
+    OverviewChartState.finYear = 'ALL';
+  }
+
+  var activeMonth = OverviewChartState.finMonth || 'ALL';
+  var legacyYm = String(activeMonth).match(/^(\d{4})-(\d{2})$/);
+  if (legacyYm) {
+    activeYear = legacyYm[1];
+    activeMonth = legacyYm[2];
+    OverviewChartState.finYear = activeYear;
+    OverviewChartState.finMonth = activeMonth;
+  }
+  if (activeMonth !== 'ALL' && !(activeMonth === 'UNDATED' && hasUndated) && !/^(0[1-9]|1[0-2])$/.test(activeMonth)) {
     activeMonth = 'ALL';
     OverviewChartState.finMonth = 'ALL';
   }
 
-  var matchMonth = function(mk) {
-    return activeMonth === 'ALL' || String(mk || 'UNDATED') === activeMonth;
-  };
-  var monthLabelSelected = 'All Months';
-  months.forEach(function(m) { if (m.key === activeMonth) monthLabelSelected = m.label; });
+  var periodLabelSelected = getOverviewPeriodDisplayLabel_(activeYear, activeMonth);
 
-  var inwardRows = (finData.inwardItems || []).filter(function(r) { return matchMonth(r.monthKey); });
-  var outwardRows = (finData.outwardItems || []).filter(function(r) { return matchMonth(r.monthKey); });
-  var costingRows = finData.costingItems || [];
+  var inwardRows = (finData.inwardItems || []).filter(function(r) { return matchesOverviewPeriodKey_(r.monthKey, activeYear, activeMonth); });
+  var outwardRows = (finData.outwardItems || []).filter(function(r) { return matchesOverviewPeriodKey_(r.monthKey, activeYear, activeMonth); });
+  var costingRows = (finData.costingItems || []).filter(function(r) { return matchesOverviewPeriodKey_(r.monthKey, activeYear, activeMonth); });
 
   var totalInwardRec = 0, totalInwardPend = 0, totalInwardOrder = 0;
   inwardRows.forEach(function(r) {
@@ -3645,10 +4203,20 @@ function renderOverviewFinancialPieSection(finData) {
     totalOutwardBilled += (Number(r.billed) || 0);
   });
 
+  var byDeptCost = {};
   var totalCostBudget = 0, totalCostSpend = 0;
   costingRows.forEach(function(r) {
-    totalCostBudget += (Number(r.budget) || 0);
-    totalCostSpend += (Number(r.spend) || 0);
+    var dName = String(r.department || 'General').trim() || 'General';
+    var bd = Number(r.budget) || 0;
+    var sp = Number(r.spend) || 0;
+    totalCostBudget += bd;
+    totalCostSpend += sp;
+    if (!byDeptCost[dName]) byDeptCost[dName] = { department: dName, budget: 0, spend: 0 };
+    byDeptCost[dName].budget += bd;
+    byDeptCost[dName].spend += sp;
+  });
+  var deptCostList = Object.keys(byDeptCost).map(function(k) { return byDeptCost[k]; }).sort(function(a, b) {
+    return Math.max(b.spend, b.budget) - Math.max(a.spend, a.budget);
   });
 
   // Muted executive finance palette:
@@ -3676,21 +4244,21 @@ function renderOverviewFinancialPieSection(finData) {
         { label: 'Pending Payable', val: formatInr(totalOutwardPend), tone: '#8a601b' }
       ];
       var topRightControls = '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
-        buildOverviewMonthSelectHtml_(months, activeMonth) +
+        buildOverviewFilterControlsHtml_(yearsList, hasUndated, activeYear, activeMonth) +
         '<span class="overview-count-pill">' + escapeHtml(scopeLabel) + '</span>' +
       '</div>';
       var topMonthBars = '<div class="ov-fin-subpanel-title">Month-wise Inward vs Outward</div>' +
-        buildOverviewMonthBarsHtml_(finData.inwardItems, finData.outwardItems, finData.costingItems, 'OVERALL', months);
+        buildOverviewMonthBarsHtml_(inwardRows, outwardRows, [], 'OVERALL', months, activeYear, activeMonth);
 
       topSec.innerHTML = buildOverviewBreakdownCardHtml_(
         'Overall Payment Inward & Outward',
-        'Combined Inward & Outward cashflow share in a single chart (' + monthLabelSelected + ')',
+        'Combined Inward & Outward cashflow share in a single chart (' + periodLabelSelected + ')',
         topRightControls,
         overallBoxes,
         overallSegs,
         'Combined Inward & Outward',
         topMonthBars,
-        'No inward or outward entries for ' + monthLabelSelected + '.'
+        'No inward or outward entries for ' + periodLabelSelected + '.'
       );
       topSec.style.display = 'block';
     } else {
@@ -3703,32 +4271,33 @@ function renderOverviewFinancialPieSection(finData) {
   if (!sec) return;
   var cardsHtml = [];
 
-  // Card 1: Costing & Budget (FULL only)
+  // Card 1: Costing & Budget (FULL only, live PO commitments & Purchase Bills filtered by Year + Month)
   if (isFull) {
-    var costSegs = costingRows.slice(0, 6).map(function(c, idx) {
+    var costSegs = deptCostList.slice(0, 6).map(function(c, idx) {
+      var segVal = c.spend > 0 ? c.spend : c.budget;
       return {
-        label: c.department + ' Spend',
-        sub: 'Budget: ' + formatCompactInr_(c.budget),
-        value: c.spend,
+        label: c.spend > 0 ? (c.department + ' Spend') : (c.department + ' Committed PO'),
+        sub: 'Committed / Budget: ' + formatCompactInr_(c.budget) + (c.spend > 0 ? (' · Spend: ' + formatCompactInr_(c.spend)) : ''),
+        value: segVal,
         color: PALETTE[idx % PALETTE.length]
       };
     }).filter(function(s) { return s.value > 0; });
     var costBoxes = [
-      { label: 'Total Dept Budget', val: formatInr(totalCostBudget), tone: '#1e293b' },
-      { label: 'Actual Spend', val: formatInr(totalCostSpend), tone: '#2b425c' },
+      { label: 'Total PO / Budget', val: formatInr(totalCostBudget), tone: '#1e293b' },
+      { label: 'Actual Spend (Bills)', val: formatInr(totalCostSpend), tone: '#2b425c' },
       { label: 'Remaining Budget', val: formatInr(Math.max(0, totalCostBudget - totalCostSpend)), tone: '#2f5c47' }
     ];
     var costBars = '<div class="ov-fin-subpanel-title">Department Budget Utilization</div>' +
-      buildOverviewMonthBarsHtml_(finData.inwardItems, finData.outwardItems, finData.costingItems, 'COSTING', months);
+      buildOverviewMonthBarsHtml_([], [], deptCostList, 'COSTING', months, activeYear, activeMonth);
     cardsHtml.push(buildOverviewBreakdownCardHtml_(
       'Costing & Budget',
-      'FY 2026–27 Department budget allocation vs actual spend',
-      '<span class="overview-count-pill">FY 2026–27 Budgets</span>',
+      'Department PO commitments & budget vs actual spend (' + periodLabelSelected + ')',
+      '<span class="overview-count-pill">' + escapeHtml(periodLabelSelected) + '</span>',
       costBoxes,
       costSegs,
       'Department Costing Share',
       costBars,
-      'No department costing records found.'
+      'No department costing or PO records match ' + periodLabelSelected + '.'
     ));
   }
 
@@ -3744,7 +4313,7 @@ function renderOverviewFinancialPieSection(finData) {
         '<button type="button" class="filter-pill-tab' + (activeFlow === 'INWARD' ? ' active' : '') + '" ' + ktplDataActionAttrs('ov-flow-tab', 'INWARD') + '>Payment Inward</button>' +
         '<button type="button" class="filter-pill-tab' + (activeFlow === 'OUTWARD' ? ' active' : '') + '" ' + ktplDataActionAttrs('ov-flow-tab', 'OUTWARD') + '>Payment Outward</button>' +
       '</div>')
-    : ('<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' + buildOverviewMonthSelectHtml_(months, activeMonth) + '<span class="overview-count-pill">' + escapeHtml(scopeLabel) + '</span></div>');
+    : ('<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' + buildOverviewFilterControlsHtml_(yearsList, hasUndated, activeYear, activeMonth) + '<span class="overview-count-pill">' + escapeHtml(scopeLabel) + '</span></div>');
 
   if (activeFlow === 'INWARD' && canIn) {
     var byCust = {};
@@ -3772,16 +4341,16 @@ function renderOverviewFinancialPieSection(finData) {
       { label: 'Pending Receivable', val: formatInr(totalInwardPend), tone: '#8a601b' }
     ];
     var inRightBars = '<div class="ov-fin-subpanel-title">Month-wise Payment Inward</div>' +
-      buildOverviewMonthBarsHtml_(finData.inwardItems, [], [], 'INWARD', months);
+      buildOverviewMonthBarsHtml_(inwardRows, [], [], 'INWARD', months, activeYear, activeMonth);
     cardsHtml.push(buildOverviewBreakdownCardHtml_(
       'Payment Inward',
-      'Customer receipts and pending receivables (' + monthLabelSelected + ')',
+      'Customer receipts and pending receivables (' + periodLabelSelected + ')',
       flowToggleHtml,
       inBoxes,
       inSegs,
       totalInwardRec > 0 ? 'Customer Inward Share' : 'Expected Inward Share',
       inRightBars,
-      'No payment inward records for ' + monthLabelSelected + '.'
+      'No payment inward records match ' + periodLabelSelected + '.'
     ));
   } else if (activeFlow === 'OUTWARD' && canOut) {
     var byDeptCat = {};
@@ -3812,16 +4381,16 @@ function renderOverviewFinancialPieSection(finData) {
       { label: 'Total Billed', val: formatInr(totalOutwardBilled > 0 ? totalOutwardBilled : (totalOutwardPaid + totalOutwardPend)), tone: '#1e293b' }
     ];
     var outRightBars = '<div class="ov-fin-subpanel-title">Month-wise Payment Outward</div>' +
-      buildOverviewMonthBarsHtml_([], finData.outwardItems, [], 'OUTWARD', months);
+      buildOverviewMonthBarsHtml_([], outwardRows, [], 'OUTWARD', months, activeYear, activeMonth);
     cardsHtml.push(buildOverviewBreakdownCardHtml_(
       'Payment Outward',
-      'Supplier payments & pending payables by ' + (finData.scope === 'SUPPLY_CHAIN_OUTWARD' ? 'category' : 'department') + ' (' + monthLabelSelected + ')',
+      'Supplier payments & pending payables by ' + (finData.scope === 'SUPPLY_CHAIN_OUTWARD' ? 'category' : 'department') + ' (' + periodLabelSelected + ')',
       flowToggleHtml,
       outBoxes,
       outSegs,
       'Outward Spend Share',
       outRightBars,
-      'No payment outward records for ' + monthLabelSelected + '.'
+      'No payment outward records match ' + periodLabelSelected + '.'
     ));
   }
 
@@ -3883,12 +4452,21 @@ function loadDivisionViewData(divisionKey, loadOpts) {
   if (!container) return;
 
   var meta = AutoRefreshMeta['division'];
+  var isForceDiv = Boolean(loadOpts && loadOpts.forceRefresh);
+  var isSameLoadedDivision = Boolean(AppState.loadedDivisionKey === divisionKey && AppState.loadedDivisionData);
+  if (!isForceDiv && isSameLoadedDivision && meta._bootstrappedAt && (Date.now() - meta._bootstrappedAt) < 4000) {
+    meta._bootstrappedAt = 0;
+    if (AppState.currentView === 'division' && AppState.currentDivisionKey === divisionKey) {
+      renderDivisionLandingView(AppState.loadedDivisionData);
+      updateAutoRefreshBarInDom('division-refresh-slot', 'division', 'loadDivisionViewData');
+    }
+    return;
+  }
+  meta._bootstrappedAt = 0;
   meta.seq += 1;
   var reqSeq = meta.seq;
   meta.inFlight = true;
   meta.lastError = '';
-
-  var isSameLoadedDivision = Boolean(AppState.loadedDivisionKey === divisionKey && AppState.loadedDivisionData);
   if (!isSameLoadedDivision) {
     meta.syncToken = '';
     container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading ' + escapeHtml(divisionKey) + ' division metrics &amp; sheets…</span></div>';
@@ -3938,9 +4516,11 @@ function loadDivisionViewData(divisionKey, loadOpts) {
 
 function renderDivisionLandingView(data) {
   var milestoneOnlyMode = Boolean(data && data.divisionKey === 'SALES' && (data.milestoneOnly === true || isUserSalesMilestoneOnly_()));
+  var isSalesFullView = Boolean(data && data.divisionKey === 'SALES' && !milestoneOnlyMode);
   var cleanDivLabel = stripDivisionOrdinal(data.divisionLabel || data.label || data.divisionKey);
-  var divisionHeaderTitle = milestoneOnlyMode ? 'Sales Milestones' : formatDivisionHeaderTitle(cleanDivLabel, data.fiscalYear || '2026–27');
-  updateTopbarBreadcrumb(milestoneOnlyMode ? 'Sales · Milestones' : (cleanDivLabel || data.divisionKey));
+  var headingLabel = isSalesFullView ? 'Business Development' : cleanDivLabel;
+  var divisionHeaderTitle = milestoneOnlyMode ? 'Sales Milestones' : formatDivisionHeaderTitle(headingLabel);
+  updateTopbarBreadcrumb(milestoneOnlyMode ? 'Sales · Milestones' : (headingLabel || data.divisionKey));
 
   var container = document.getElementById('division-view-content');
   var html = '';
@@ -4321,7 +4901,8 @@ function onSalesTrackerFilterChange(scope) {
   stateObj.filters.currentStatus = sEl ? sEl.value : 'ALL';
   stateObj.filters.financialYear = fyEl ? fyEl.value : 'ALL';
   stateObj.filters.month = moEl ? moEl.value : 'ALL';
-  if (!isEcn && stateObj.pagination) stateObj.pagination.currentPage = 1;
+  if (stateObj.pagination) stateObj.pagination.currentPage = 1;
+  resetTablePaginationPage_(isEcn ? 'ecn' : 'spt-full');
   if (isEcn) renderEcnView(stateObj.data);
   else renderSalesProjectTracker(stateObj.data);
   var activeId = document.activeElement && document.activeElement.id;
@@ -4338,7 +4919,8 @@ function resetSalesTrackerFilters(scope) {
   var isEcn = (scope === 'ecn');
   var stateObj = isEcn ? EcnTrackerState : SalesTrackerState;
   stateObj.filters = { customerName: 'ALL', toolNumber: '', currentStatus: 'ALL', financialYear: 'ALL', month: 'ALL' };
-  if (!isEcn && stateObj.pagination) stateObj.pagination.currentPage = 1;
+  if (stateObj.pagination) stateObj.pagination.currentPage = 1;
+  resetTablePaginationPage_(isEcn ? 'ecn' : 'spt-full');
   if (isEcn) renderEcnView(stateObj.data);
   else renderSalesProjectTracker(stateObj.data);
 }
@@ -4451,8 +5033,9 @@ function paginateSimpleTableRows_(rows, requestedPage, requestedPageSize, defaul
   };
 }
 
-function renderSalesMilestonePaginationBarHtml_(paged) {
+function renderTablePaginationBarHtml_(paged, opts) {
   if (!paged || paged.totalItems === 0) return '';
+  opts = opts || {};
   var cur = paged.page;
   var total = paged.totalPages;
   var pagesToShow = [];
@@ -4468,31 +5051,168 @@ function renderSalesMilestonePaginationBarHtml_(paged) {
     pagesToShow.push(total);
   }
 
-  var h = '<div class="table-pagination" id="sales-milestone-pagination-bar" style="flex-wrap:wrap;gap:10px;">';
+  var barId = opts.barId || 'table-pagination-bar';
+  var itemLabel = opts.itemLabel || 'items';
+  var sizeSelectId = opts.sizeSelectId || 'table-page-size-select';
+  var sizeEvent = opts.sizeEvent || '';
+  var pageAction = opts.pageAction || '';
+  var argPrefix = (opts.actionArg0 !== undefined && opts.actionArg0 !== null && opts.actionArg0 !== '') ? opts.actionArg0 : null;
+  var pageSizes = Array.isArray(opts.pageSizes) && opts.pageSizes.length ? opts.pageSizes : [10, 25, 50, 100];
+
+  var sizeAttr = argPrefix !== null
+    ? ktplDataEventAttrs('change', sizeEvent, argPrefix)
+    : ktplDataEventAttrs('change', sizeEvent);
+  var pageAttr = function(targetPage) {
+    return argPrefix !== null
+      ? ktplDataActionAttrs(pageAction, argPrefix, targetPage)
+      : ktplDataActionAttrs(pageAction, targetPage);
+  };
+
+  var h = '<div class="table-pagination" id="' + escapeHtml(barId) + '" style="flex-wrap:wrap;gap:10px;">';
   h += '  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">';
-  h += '    <span>Page <strong>' + cur + '</strong> of <strong>' + total + '</strong> (' + paged.startItem + '–' + paged.endItem + ' of ' + paged.totalItems + ' milestones)</span>';
+  h += '    <span>Page <strong>' + cur + '</strong> of <strong>' + total + '</strong> (' + paged.startItem + '–' + paged.endItem + ' of ' + paged.totalItems + ' ' + escapeHtml(itemLabel) + ')</span>';
   h += '    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--slate);">Rows / page';
-  h += '      <select id="sales-milestone-page-size-select" class="form-control" style="width:auto;padding:3px 8px;font-size:12px;height:28px;" ' + ktplDataEventAttrs('change', 'ms-page-size') + '>';
-  [10, 25, 50, 100].forEach(function(sz) {
+  h += '      <select id="' + escapeHtml(sizeSelectId) + '" class="form-control" style="width:auto;padding:3px 8px;font-size:12px;height:28px;" ' + sizeAttr + '>';
+  pageSizes.forEach(function(sz) {
     h += '        <option value="' + sz + '"' + (paged.pageSize === sz ? ' selected' : '') + '>' + sz + '</option>';
   });
   h += '      </select>';
   h += '    </label>';
   h += '  </div>';
   h += '  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">';
-  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('ms-change-page', cur - 1) + (cur <= 1 ? ' disabled' : '') + '>← Previous</button>';
+  h += '    <button type="button" class="button button-secondary button-sm" ' + pageAttr(cur - 1) + (cur <= 1 ? ' disabled' : '') + '>← Previous</button>';
   pagesToShow.forEach(function(item) {
     if (item === '...') {
       h += '    <span style="padding:0 4px;color:var(--slate);">…</span>';
     } else {
       var cls = item === cur ? 'button button-primary button-sm' : 'button button-secondary button-sm';
-      h += '    <button type="button" class="' + cls + '" style="min-width:32px;padding:4px 8px;" ' + ktplDataActionAttrs('ms-change-page', item) + (item === cur ? ' aria-current="page"' : '') + '>' + item + '</button>';
+      h += '    <button type="button" class="' + cls + '" style="min-width:32px;padding:4px 8px;" ' + pageAttr(item) + (item === cur ? ' aria-current="page"' : '') + '>' + item + '</button>';
     }
   });
-  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('ms-change-page', cur + 1) + (cur >= total ? ' disabled' : '') + '>Next →</button>';
+  h += '    <button type="button" class="button button-secondary button-sm" ' + pageAttr(cur + 1) + (cur >= total ? ' disabled' : '') + '>Next →</button>';
   h += '  </div>';
   h += '</div>';
   return h;
+}
+
+var TablePaginationRegistry = {};
+
+function getTablePaginationState_(key, defaultPageSize) {
+  var k = String(key || 'default');
+  if (!TablePaginationRegistry[k]) {
+    TablePaginationRegistry[k] = { currentPage: 1, pageSize: defaultPageSize || 10 };
+  }
+  return TablePaginationRegistry[k];
+}
+
+function resetTablePaginationPage_(key) {
+  var st = getTablePaginationState_(key);
+  st.currentPage = 1;
+}
+
+function paginateTableByKey_(key, rows, defaultPageSize) {
+  var st = getTablePaginationState_(key, defaultPageSize || 10);
+  var paged = paginateSimpleTableRows_(rows || [], st.currentPage, st.pageSize, defaultPageSize || 10);
+  st.currentPage = paged.page;
+  st.pageSize = paged.pageSize;
+  return paged;
+}
+
+function renderKeyedPaginationBarHtml_(key, paged, itemLabel, barId) {
+  var safeSlug = String(key || 'tbl').replace(/[^a-zA-Z0-9_-]/g, '-');
+  return renderTablePaginationBarHtml_(paged, {
+    barId: barId || ('pg-bar-' + safeSlug),
+    itemLabel: itemLabel || 'items',
+    sizeSelectId: 'pg-size-' + safeSlug,
+    sizeEvent: 'ind-page-size',
+    pageAction: 'ind-change-page',
+    actionArg0: String(key || ''),
+    pageSizes: [10, 25, 50, 100]
+  });
+}
+
+function rerenderPaginationTarget_(key) {
+  var k = String(key || '');
+  if (k === 'spt-full' && SalesTrackerState && SalesTrackerState.data) {
+    renderSalesProjectTrackerTableShell_(SalesTrackerState.data, false);
+  } else if (k === 'ecn' && EcnTrackerState && EcnTrackerState.data) {
+    renderSalesProjectTrackerTableShell_(EcnTrackerState.data, true);
+  } else if (k === 'po-orders' || k === 'po-suppliers') {
+    if (PurchaseOrdersState && PurchaseOrdersState.data) renderPurchaseOrdersWorkspace();
+  } else if (k.indexOf('pb-') === 0) {
+    if (PurchaseBillsState && PurchaseBillsState.data) renderPurchaseBillsWorkspaceView(PurchaseBillsState.data);
+  } else if (k.indexOf('fa-queue:') === 0) {
+    if (PurchaseBillsState && PurchaseBillsState.data) renderFinanceApprovalsWorkspaceView(PurchaseBillsState.data);
+  } else if (k === 'dept-pr') {
+    if (DeptPrState && DeptPrState.data) renderDeptPrView(DeptPrState.data);
+  } else if (k === 'pcc-alerts') {
+    if (ProjectCostState && ProjectCostState.data) renderProjectCostDashboard(ProjectCostState.data);
+  } else if (k.indexOf('div-orders:') === 0 || k.indexOf('div-alerts:') === 0) {
+    var divKey = k.slice(k.indexOf(':') + 1);
+    var meta = (AppState.financeAlertsMeta && AppState.financeAlertsMeta[divKey]) || null;
+    var cached = (meta && meta.data) || (AppState.financeAlertsCache && AppState.financeAlertsCache[divKey]) || null;
+    if (cached) renderFinanceAlertsTable(cached, divKey, meta && meta.divisionLabel ? meta.divisionLabel : divKey);
+  }
+}
+
+function changeIndependentTablePage(key, nextPage) {
+  var st = getTablePaginationState_(key, 10);
+  var target = parseInt(nextPage, 10);
+  if (!isFinite(target) || target < 1) target = 1;
+  st.currentPage = target;
+  rerenderPaginationTarget_(key);
+}
+
+function onIndependentTablePageSizeChange(key, newSize) {
+  var st = getTablePaginationState_(key, 10);
+  var sz = parseInt(newSize, 10);
+  st.pageSize = (sz === 10 || sz === 25 || sz === 50 || sz === 100) ? sz : 10;
+  st.currentPage = 1;
+  rerenderPaginationTarget_(key);
+}
+
+function renderSalesMilestonePaginationBarHtml_(paged) {
+  return renderTablePaginationBarHtml_(paged, {
+    barId: 'sales-milestone-pagination-bar',
+    itemLabel: 'milestones',
+    sizeSelectId: 'sales-milestone-page-size-select',
+    sizeEvent: 'ms-page-size',
+    pageAction: 'ms-change-page',
+    pageSizes: [10, 25, 50, 100]
+  });
+}
+
+function renderPccPaginationBarHtml_(paged) {
+  return renderTablePaginationBarHtml_(paged, {
+    barId: 'pcc-pagination-bar',
+    itemLabel: 'projects',
+    sizeSelectId: 'pcc-page-size-select',
+    sizeEvent: 'pcc-page-size',
+    pageAction: 'pcc-change-page',
+    pageSizes: [10, 25, 50, 100]
+  });
+}
+
+function changePccPage(nextPage) {
+  var pg = ProjectCostState.pagination || (ProjectCostState.pagination = { currentPage: 1, pageSize: 10 });
+  var target = parseInt(nextPage, 10);
+  if (!isFinite(target) || target < 1) target = 1;
+  pg.currentPage = target;
+  applyProjectCostFiltersInPlace();
+  var slot = document.getElementById('pcc-projects-tbody');
+  var card = slot && typeof slot.closest === 'function' ? slot.closest('.table-card') : null;
+  if (card && typeof card.scrollIntoView === 'function') {
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+function onPccPageSizeChange(newSize) {
+  var pg = ProjectCostState.pagination || (ProjectCostState.pagination = { currentPage: 1, pageSize: 10 });
+  var sz = parseInt(newSize, 10);
+  if (!isFinite(sz) || sz < 1) sz = 10;
+  pg.pageSize = sz;
+  pg.currentPage = 1;
+  applyProjectCostFiltersInPlace();
 }
 
 function changeSalesMilestonePage(nextPage) {
@@ -4617,7 +5337,7 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
         html += '  <td style="text-align:center;"><strong>' + escapeHtml(r.trialStatus || 'Pending') + '</strong></td>';
         html += '  <td style="text-align:center;"><span class="bom-status-pill ' + (r.paymentEligible ? 'bom-pill-verified' : 'bom-pill-costed') + '">' + escapeHtml(r.operationalMilestone || r.eligibleStage || 'Advance Eligible') + '</span></td>';
         html += '  <td style="font-size:12px;color:var(--slate);">' + escapeHtml(r.milestoneNote || '—') + (r.milestoneUpdatedAt ? '<div style="font-size:10px;color:var(--muted);">Updated: ' + escapeHtml(String(r.milestoneUpdatedAt).slice(0, 10)) + '</div>' : '') + '</td>';
-        html += '  <td style="text-align:center;white-space:nowrap;font-size:12px;" title="' + escapeHtml(r.period || '') + '"><div style="font-weight:600;color:var(--ink);">' + escapeHtml(rowShortDate) + '</div>' + (rowFyLabel ? '<div style="font-size:10.5px;color:var(--slate);">' + escapeHtml(rowFyLabel) + '</div>' : '') + '</td>';
+        html += '  <td style="text-align:center;white-space:nowrap;font-size:12px;" title="' + escapeHtml(rowShortDate) + '"><div style="font-weight:600;color:var(--ink);">' + escapeHtml(rowShortDate) + '</div></td>';
         if (showMsEditCol) {
           html += '  <td style="text-align:right;white-space:nowrap;"><button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-spt-milestone', r.trackerId) + '>Update Milestone</button></td>';
         }
@@ -4686,10 +5406,11 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
   }
   html += '  </tr></thead><tbody>';
 
+  var pagedSpt = paginateTableByKey_(isEcn ? 'ecn' : 'spt-full', filteredRows, 10);
   if (filteredRows.length === 0) {
     html += '<tr><td colspan="' + (isEcn ? 14 : 15) + '" style="padding:24px;text-align:center;color:var(--slate);">' + (allRows.length === 0 ? 'No project rows yet.' + (isEcn ? '' : ' Click <strong>+ Create Project</strong> or <strong>Upload Excel / CSV / PDF</strong>.') : 'No project rows match the selected filters.') + '</td></tr>';
   } else {
-    filteredRows.forEach(function(r) {
+    pagedSpt.rows.forEach(function(r) {
       var advP = r.advancePct || '40%';
       var triP = r.trialPct || '30%';
       var bdP = r.beforeDispatchPct || '20%';
@@ -4713,7 +5434,7 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
       html += '  <td style="text-align:center;"><span class="bom-status-pill ' + (r.currentStatus === 'Hold' ? 'bom-pill-uncosted' : (r.currentStatus === 'Completed' || r.currentStatus === 'Closed' ? 'bom-pill-verified' : 'bom-pill-costed')) + '">' + escapeHtml(r.currentStatus) + '</span></td>';
       html += '  <td style="text-align:center;font-family:var(--font-mono);font-weight:700;">' + escapeHtml(r.receivedInAdvancePct) + '</td>';
       html += '  <td style="text-align:center;font-family:var(--font-mono);font-weight:700;">' + escapeHtml(r.balancePct) + '</td>';
-      html += '  <td style="text-align:center;white-space:nowrap;font-size:12px;" title="' + escapeHtml(r.period || '') + '"><div style="font-weight:600;color:var(--ink);">' + escapeHtml(rowShortDate) + '</div>' + (rowFyLabel ? '<div style="font-size:10.5px;color:var(--slate);">' + escapeHtml(rowFyLabel) + '</div>' : '') + '</td>';
+      html += '  <td style="text-align:center;white-space:nowrap;font-size:12px;" title="' + escapeHtml(rowShortDate) + '"><div style="font-weight:600;color:var(--ink);">' + escapeHtml(rowShortDate) + '</div></td>';
       if (isEcn) {
         html += '  <td style="text-align:center;min-width:250px;font-size:12px;color:var(--navy);font-weight:500;">' + escapeHtml(ECN_FIXED_TERMS_TEXT) + '</td>';
       } else {
@@ -4735,6 +5456,9 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
   }
 
   html += '  </tbody></table></div>';
+  if (filteredRows.length > 0) {
+    html += renderKeyedPaginationBarHtml_(isEcn ? 'ecn' : 'spt-full', pagedSpt, 'projects', prefix + '-pagination-bar');
+  }
   html += '</div>';
   container.innerHTML = html;
 }
@@ -5525,7 +6249,7 @@ function openSalesTrackerHandoverModal(trackerId) {
   html += '    <div class="form-group"><label for="spt-ho-pct">Finance Handover % *</label><input id="spt-ho-pct" type="number" min="0" max="100" step="0.5" class="form-control" value="' + escapeHtml(String(row.handoverPct !== undefined ? row.handoverPct : 10)) + '" ' + ktplDataEventAttrs('input', 'spt-handover-calc') + '></div>';
   html += '    <div class="form-group"><label for="spt-ho-gst">GST Rate % *</label><input id="spt-ho-gst" type="number" min="0" max="50" step="0.5" class="form-control" value="' + escapeHtml(String(row.gstRatePct !== undefined ? row.gstRatePct : 18)) + '" ' + ktplDataEventAttrs('input', 'spt-handover-calc') + '></div>';
   html += '    <div class="form-group"><label for="spt-ho-rec">Finance Received (Incl. GST)</label><input id="spt-ho-rec" type="number" min="0" step="any" class="form-control" value="' + escapeHtml(String(row.financeHandoverReceived || 0)) + '" ' + ktplDataEventAttrs('input', 'spt-handover-calc') + '></div>';
-  html += '    <div class="form-group"><label for="spt-ho-inv-no">GST Invoice / Proforma No.</label><input id="spt-ho-inv-no" type="text" class="form-control" value="' + escapeHtml(row.financeInvoiceNo || '') + '" placeholder="KTPL/INV/2026-27/..."></div>';
+  html += '    <div class="form-group"><label for="spt-ho-inv-no">GST Invoice / Proforma No.</label><input id="spt-ho-inv-no" type="text" class="form-control" value="' + escapeHtml(row.financeInvoiceNo || '') + '" placeholder="KTPL/INV/..."></div>';
   html += '    <div class="form-group"><label for="spt-ho-inv-status">Invoice Status</label><select id="spt-ho-inv-status" class="form-control">' + mkOpts(invOpts, row.financeInvoiceStatus || 'Not Invoiced') + '</select></div>';
   html += '    <div class="form-group" style="display:flex;flex-direction:column;justify-content:flex-end;gap:6px;"><label style="font-size:12px;"><input id="spt-ho-lock-cost" type="checkbox"' + (row.mouldCostLocked ? ' checked' : '') + '> Lock Mold Cost</label><label style="font-size:12px;"><input id="spt-ho-lock-terms" type="checkbox"' + (row.termsLocked ? ' checked' : '') + '> Lock Payment Terms</label></div>';
   html += '  </div>';
@@ -7791,11 +8515,43 @@ function toggleFinanceUtilRowPeriod(rowEl, ev) {
   }
 }
 
+function resolveFinanceOrderDisplayYear_(order) {
+  if (!order || typeof order !== 'object') return '—';
+  var dateFields = [
+    order.createdAt, order.createdDate, order.poDate,
+    order.recordDate, order.date, order.timestamp
+  ];
+  for (var i = 0; i < dateFields.length; i++) {
+    var dv = dateFields[i];
+    if (dv === null || dv === undefined) continue;
+    var s = String(dv).trim();
+    if (!s) continue;
+    var mY = s.match(/((?:19|20)\d{2})/);
+    if (mY) return mY[1];
+  }
+  if (order.displayYear !== null && order.displayYear !== undefined) {
+    var dy = String(order.displayYear).trim();
+    if (dy && dy !== '—') return dy;
+  }
+  var pRaw = String(order.financialPeriod || order.budgetPeriod || '').trim();
+  if (pRaw && pRaw !== '—') {
+    var pY = pRaw.match(/((?:19|20)\d{2})/);
+    if (pY) return pY[1];
+    return pRaw;
+  }
+  var refStr = String(order.orderRef || '').trim();
+  var rY = refStr.match(/\b((?:19|20)\d{2})\b/);
+  if (rY) return rY[1];
+  return '—';
+}
+
 function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
   var container = document.getElementById('finance-alerts-container');
   if (!container || !data) return;
 
   var divKey = divisionKey || 'FINANCE';
+  AppState.financeAlertsMeta = AppState.financeAlertsMeta || {};
+  AppState.financeAlertsMeta[divKey] = { data: data, divisionLabel: divisionLabel };
   var cleanDivLabel = stripDivisionOrdinal(divisionLabel || divKey);
   var isFinanceView = (divKey === 'FINANCE');
   var isFinanceOrCeo = (divKey === 'FINANCE' || (AppState.user && (AppState.user.role === 'CEO' || AppState.user.role === 'BOARD' || AppState.user.division === 'FINANCE')));
@@ -7868,6 +8624,8 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
       html += '  <span>All purchase orders are within approved budget limits (0 active threshold alerts).</span>';
       html += '</div>';
     } else {
+      var ordPagKey = 'div-orders:' + divKey;
+      var pagedOrders = paginateTableByKey_(ordPagKey, orders, 10);
       html += '<div class="util-table-wrap">';
       html += '  <table class="util-table fa-util-table">';
       html += '    <thead>';
@@ -7884,8 +8642,8 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
       html += '    </thead>';
       html += '    <tbody>';
 
-      for (var i = 0; i < orders.length; i++) {
-        var o = orders[i];
+      for (var i = 0; i < pagedOrders.rows.length; i++) {
+        var o = pagedOrders.rows[i];
         var pct = resolveAlertUtilizationPct(o);
         var pctDisplay = formatUtilizationPercentText(pct);
         var isOverBudget = (o.overBudget === true) || pct >= 100;
@@ -7894,7 +8652,7 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
         var approvedVal = (isFinite(Number(o.approvedAmount)) && Number(o.approvedAmount) > 0) ? Number(o.approvedAmount) : 0;
         var utilizedVal = (isFinite(Number(o.utilizedAmount)) && Number(o.utilizedAmount) > 0) ? Number(o.utilizedAmount) : 0;
         var remainingVal = (isFinite(Number(o.remainingAmount)) && Number(o.remainingAmount) >= 0) ? Number(o.remainingAmount) : Math.max(0, approvedVal - utilizedVal);
-        var periodLabel = String(o.budgetPeriod || '—').trim() || '—';
+        var periodLabel = resolveFinanceOrderDisplayYear_(o);
         var tipId = 'fa-period-tip-' + i;
 
         html += '<tr class="fa-util-row ' + (isOverBudget ? 'row-stopped row-over-budget' : (isStop ? 'row-stopped' : '')) + '" tabindex="0" data-period="' + escapeHtml(periodLabel) + '" aria-describedby="' + tipId + '" ' + ktplDataActionAttrs('toggle-fa-util-row') + '>';
@@ -7959,6 +8717,7 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
       html += '    </tbody>';
       html += '  </table>';
       html += '</div>';
+      html += renderKeyedPaginationBarHtml_('div-orders:' + divKey, pagedOrders, 'orders');
     }
 
     // In-App Alert Feed for Finance Log
@@ -7978,7 +8737,7 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
       html += '  <div class="alerts-empty-desc">Click "Run Alert Simulation" above to evaluate active purchase orders and generate in-app alerts across divisions.</div>';
       html += '</div>';
     } else {
-      html += renderInAppAlertCardsHtml(inAppAlerts, orders);
+      html += renderInAppAlertCardsHtml(inAppAlerts, orders, { pagKey: 'div-alerts:' + divKey });
     }
     html += '</div>';
 
@@ -7991,7 +8750,7 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
       html += '  <div class="alerts-empty-desc">All purchase orders for this division are within approved limits. In-app alerts appear here when an order reaches 20%, 40%, 60%, 80%, 90%, or 95% budget utilization.</div>';
       html += '</div>';
     } else {
-      html += renderInAppAlertCardsHtml(inAppAlerts, orders);
+      html += renderInAppAlertCardsHtml(inAppAlerts, orders, { pagKey: 'div-alerts:' + divKey });
     }
   }
 
@@ -8004,8 +8763,10 @@ function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
  * Uses consistent 1-decimal utilization formatting across alert text and metrics,
  * and shows every card in red over-budget state when the order is >= 100% utilized.
  */
-function renderInAppAlertCardsHtml(alerts, orders) {
+function renderInAppAlertCardsHtml(alerts, orders, opts) {
   alerts = Array.isArray(alerts) ? alerts : [];
+  opts = opts || {};
+  var pagKey = opts.pagKey || ('div-alerts:' + ((AppState && AppState.currentDivisionKey) || 'FINANCE'));
   var ordersMap = {};
   var overBudgetOrders = {};
 
@@ -8038,9 +8799,10 @@ function renderInAppAlertCardsHtml(alerts, orders) {
     }
   }
 
+  var pagedAlerts = paginateTableByKey_(pagKey, alerts, 10);
   var html = '<div class="in-app-alerts-container">';
-  for (var i = 0; i < alerts.length; i++) {
-    var a = alerts[i];
+  for (var i = 0; i < pagedAlerts.rows.length; i++) {
+    var a = pagedAlerts.rows[i];
     if (!a) continue;
     var fullKey = String(a.department || '') + ':' + String(a.orderRef || '') + ':' + String(a.budgetPeriod || '');
     var utilPct = resolveAlertUtilizationPct(a, ordersMap);
@@ -8111,6 +8873,9 @@ function renderInAppAlertCardsHtml(alerts, orders) {
     html += '</div>';
   }
   html += '</div>';
+  if (pagedAlerts.totalItems > 0) {
+    html += renderKeyedPaginationBarHtml_(pagKey, pagedAlerts, 'alerts');
+  }
   return html;
 }
 
@@ -8505,13 +9270,29 @@ function renderSheetTable(sheetName, data) {
   html += '</div>';
 
   // ─── 4. PAGINATION CONTROLS ──────────────────────────────────────────────
-  html += '<div class="table-pagination">';
-  html += '  <span>Page ' + data.page + ' of ' + Math.max(1, data.totalPages) + ' (' + totalRows + ' rows' + (isFiltered ? ' filtered from ' + unfilteredTotalRows : '') + ')</span>';
-  html += '  <div style="display:flex;gap:8px;">';
-  html += '    <button class="button button-secondary button-sm" ' + ktplDataActionAttrs('change-table-page', data.page - 1) + ' ' + (data.page <= 1 ? 'disabled' : '') + '>Previous</button>';
-  html += '    <button class="button button-secondary button-sm" ' + ktplDataActionAttrs('change-table-page', data.page + 1) + ' ' + (data.page >= data.totalPages ? 'disabled' : '') + '>Next</button>';
-  html += '  </div>';
-  html += '</div>';
+  if (totalRows > 0) {
+    var sheetPaged = {
+      page: data.page || 1,
+      pageSize: Number(data.pageSize || AppState.tableParams.pageSize || 50),
+      totalItems: totalRows,
+      totalPages: Math.max(1, data.totalPages || 1),
+      startItem: (((data.page || 1) - 1) * Number(data.pageSize || AppState.tableParams.pageSize || 50)) + 1,
+      endItem: Math.min(totalRows, (data.page || 1) * Number(data.pageSize || AppState.tableParams.pageSize || 50))
+    };
+    var sheetSizes = [10, 25, 50, 100];
+    if (sheetSizes.indexOf(sheetPaged.pageSize) === -1) {
+      sheetSizes.push(sheetPaged.pageSize);
+      sheetSizes.sort(function(a, b) { return a - b; });
+    }
+    html += renderTablePaginationBarHtml_(sheetPaged, {
+      barId: 'sheet-table-pagination-bar',
+      itemLabel: 'rows' + (isFiltered ? (' filtered from ' + unfilteredTotalRows) : ''),
+      sizeSelectId: 'sheet-page-size-select',
+      sizeEvent: 'sheet-page-size',
+      pageAction: 'change-table-page',
+      pageSizes: sheetSizes
+    });
+  }
 
   html += '</div>'; // end table-card
 
@@ -8587,6 +9368,13 @@ function handleSort(colName) {
 function changeTablePage(p) {
   if (p < 1) return;
   AppState.tableParams.page = p;
+  loadSheetTable(AppState.currentSheetName);
+}
+
+function changeSheetPageSize(newSize) {
+  var sz = parseInt(newSize, 10);
+  AppState.tableParams.pageSize = (sz === 10 || sz === 25 || sz === 50 || sz === 100) ? sz : 50;
+  AppState.tableParams.page = 1;
   loadSheetTable(AppState.currentSheetName);
 }
 
@@ -9369,6 +10157,7 @@ var ProjectCostState = {
   projectName: '',
   customer: '',
   activeInputId: null,
+  pagination: { currentPage: 1, pageSize: 10 },
   data: null,
   allProjects: [],
   detailData: null,
@@ -9441,21 +10230,42 @@ function seedSalesTrackerCacheFromProjects_(projectsList) {
 }
 
 function refreshSalesTrackerConnectedViews_() {
+  invalidateViewSyncTokens_(['overview', 'division', 'sheet', 'mould-costing', 'bom-costing', 'purchase-orders', 'purchase-bills', 'finance-approvals', 'dept-pr', 'ecn']);
+  var rows = (SalesTrackerState && SalesTrackerState.data && Array.isArray(SalesTrackerState.data.rows))
+    ? SalesTrackerState.data.rows
+    : [];
+  if (typeof ProjectCostState !== 'undefined' && ProjectCostState.data) {
+    var nextSalesMolds = rows.map(function(r) {
+      return {
+        trackerId: r.trackerId || '',
+        mouldNo: r.mouldNumber || r.toolNumber || '',
+        mouldNumber: r.mouldNumber || r.toolNumber || '',
+        toolNumber: r.toolNumber || r.mouldNumber || '',
+        customerName: r.customerName || '',
+        projectName: r.projectName || '',
+        linkedProjectId: r.linkedProjectId || ''
+      };
+    }).filter(function(sm) { return Boolean(sm.mouldNo); });
+    ProjectCostState.data.salesMolds = nextSalesMolds;
+    syncProjectCostSummaryOptionsFromProjects_();
+  }
+  rows.forEach(function(r) { if (r) syncCrossModuleMouldCustomerProject_(r); });
   if (document.getElementById('sales-project-tracker-container') && SalesTrackerState.data) {
     renderSalesProjectTracker(SalesTrackerState.data);
   }
-  if (typeof PurchaseOrdersState !== 'undefined') PurchaseOrdersState.data = null;
-  if (typeof PurchaseBillsState !== 'undefined') PurchaseBillsState.data = null;
+  if (typeof PurchaseOrdersState !== 'undefined' && AppState.currentView !== 'purchase-orders') PurchaseOrdersState.data = null;
+  if (typeof PurchaseBillsState !== 'undefined' && AppState.currentView !== 'purchase-bills' && AppState.currentView !== 'finance-approvals') PurchaseBillsState.data = null;
+  if (typeof DeptPrState !== 'undefined' && AppState.currentView !== 'dept-pr') DeptPrState.data = null;
   if (AppState.currentView === 'ecn' && typeof loadEcnView === 'function') {
-    loadEcnView();
+    loadEcnView({ forceRefresh: true });
   } else if (AppState.currentView === 'mould-costing' && typeof loadMouldCostDashboard === 'function') {
-    loadMouldCostDashboard();
+    loadMouldCostDashboard({ forceRefresh: true });
   } else if (AppState.currentView === 'project-detail' && AppState.currentProjectId && typeof loadProjectDetailPage === 'function') {
     loadProjectDetailPage(AppState.currentProjectId);
   } else if (AppState.currentView === 'purchase-orders' && typeof loadPurchaseOrdersView === 'function') {
-    loadPurchaseOrdersView();
+    loadPurchaseOrdersView({ forceRefresh: true });
   } else if (AppState.currentView === 'purchase-bills' && typeof loadPurchaseBillsView === 'function') {
-    loadPurchaseBillsView();
+    loadPurchaseBillsView({ forceRefresh: true });
   }
 }
 
@@ -9543,10 +10353,6 @@ function renderRealProjectsDashboard(data) {
   var pccActionsHtml = '';
   if (canSeeFull) {
     pccActionsHtml += '<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-extract-proj-po') + '>+ Extract Project from PO</button>';
-    pccActionsHtml += '<button type="button" class="button button-secondary button-sm" id="btn-sync-po-sheet" ' + ktplDataActionAttrs('sync-po-sheet') + ' title="Syncs Full Project Budget from POs without altering source PO entries">Sync Budgets from POs</button>';
-  }
-  if (sptCaps.canSyncDepartmentMilestones) {
-    pccActionsHtml += '<button type="button" class="button button-secondary button-sm" id="btn-sync-spt-milestones" ' + ktplDataActionAttrs('sync-dept-milestones') + ' title="Syncs approved trial &amp; milestone updates from department worksheets">↻ Sync Dept Milestones</button>';
   }
   if (projects.length > 0) {
     pccActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('export-project-csv', '', 'SHARE_SAFE') + '>Export Share-Safe CSV</button>';
@@ -9725,10 +10531,14 @@ function renderRealProjectsDashboard(data) {
     html += '        <th class="pcc-col-actual">Actual Cost (Separate)</th>';
     html += '        <th class="pcc-col-actions">Actions</th>';
     html += '      </tr></thead><tbody id="pcc-projects-tbody">';
-    html += renderPccTableRowsHtml(projects, canSeeFull, hasActiveProjectFilters);
+    var pccPg = ProjectCostState.pagination || (ProjectCostState.pagination = { currentPage: 1, pageSize: 10 });
+    var pccPaged = paginateSimpleTableRows_(projects, pccPg.currentPage, pccPg.pageSize, 10);
+    pccPg.currentPage = pccPaged.page;
+    html += renderPccTableRowsHtml(pccPaged.rows, canSeeFull, hasActiveProjectFilters);
     html += '      </tbody>';
     html += '    </table>';
     html += '  </div>';
+    html += '  <div id="pcc-pagination-slot">' + renderPccPaginationBarHtml_(pccPaged) + '</div>';
   }
   html += '</div>';
 
@@ -9774,9 +10584,11 @@ function renderRealProjectsDashboard(data) {
 }
 
 function renderProjectAlertCardsHtml(alerts, canSeeFull) {
+  alerts = Array.isArray(alerts) ? alerts : [];
+  var paged = paginateTableByKey_('pcc-alerts', alerts, 10);
   var html = '<div class="in-app-alerts-container">';
-  for (var a = 0; a < alerts.length; a++) {
-    var al = alerts[a];
+  for (var a = 0; a < paged.rows.length; a++) {
+    var al = paged.rows[a];
     var isThreshold = (al.threshold !== null && al.threshold !== undefined && al.threshold !== '');
     var isCritical = (al.severity === 'CRITICAL' || al.severity === 'HOLD' || (isThreshold && Number(al.threshold) >= 90));
     var isWarn = (al.severity === 'WARNING' || (isThreshold && Number(al.threshold) >= 80));
@@ -9797,6 +10609,9 @@ function renderProjectAlertCardsHtml(alerts, canSeeFull) {
     html += '  </div>';
   }
   html += '</div>';
+  if (paged.totalItems > 0) {
+    html += renderKeyedPaginationBarHtml_('pcc-alerts', paged, 'alerts', 'pcc-alerts-pagination-bar');
+  }
   return html;
 }
 
@@ -11622,9 +12437,18 @@ function applyProjectCostFiltersInPlace() {
   var hasActive = hasActivePccFilters();
   var canSeeFull = (summary.canViewFullAmount === true);
 
+  var pccPg = ProjectCostState.pagination || (ProjectCostState.pagination = { currentPage: 1, pageSize: 10 });
+  var pccPaged = paginateSimpleTableRows_(filtered, pccPg.currentPage, pccPg.pageSize, 10);
+  pccPg.currentPage = pccPaged.page;
+
   var tbody = document.getElementById('pcc-projects-tbody');
   if (tbody) {
-    tbody.innerHTML = renderPccTableRowsHtml(filtered, canSeeFull, hasActive);
+    tbody.innerHTML = renderPccTableRowsHtml(pccPaged.rows, canSeeFull, hasActive);
+  }
+
+  var pagSlot = document.getElementById('pcc-pagination-slot');
+  if (pagSlot) {
+    pagSlot.innerHTML = renderPccPaginationBarHtml_(pccPaged);
   }
 
   var countEl = document.getElementById('project-filter-result-count');
@@ -11765,6 +12589,7 @@ function onPccProjectNameInput() {
   var input = document.getElementById('project-name-filter');
   ProjectCostState.projectName = input ? input.value : '';
   PccProjectNamePickerState.activeIndex = -1;
+  if (ProjectCostState.pagination) ProjectCostState.pagination.currentPage = 1;
   openPccProjectNameDropdown(false);
   applyProjectCostFiltersInPlace();
 }
@@ -11775,6 +12600,7 @@ function selectPccProjectNameOption(idx) {
   var input = document.getElementById('project-name-filter');
   if (input) input.value = item.projectName;
   ProjectCostState.projectName = item.projectName;
+  if (ProjectCostState.pagination) ProjectCostState.pagination.currentPage = 1;
   closePccProjectNameDropdown();
   applyProjectCostFiltersInPlace();
 }
@@ -11790,6 +12616,7 @@ function clearPccProjectNameFilter(ev) {
     input.focus();
   }
   ProjectCostState.projectName = '';
+  if (ProjectCostState.pagination) ProjectCostState.pagination.currentPage = 1;
   closePccProjectNameDropdown();
   applyProjectCostFiltersInPlace();
 }
@@ -11849,26 +12676,31 @@ function initPccProjectNamePicker() {
 
 function handleProjectSearchInput(inputEl) {
   ProjectCostState.search = inputEl ? inputEl.value : '';
+  if (ProjectCostState.pagination) ProjectCostState.pagination.currentPage = 1;
   applyProjectCostFiltersInPlace();
 }
 
 function handleProjectSearchKeyup(e) {
   ProjectCostState.search = (e && e.target) ? e.target.value : '';
+  if (ProjectCostState.pagination) ProjectCostState.pagination.currentPage = 1;
   applyProjectCostFiltersInPlace();
 }
 
 function handleProjectFieldFilterInput(fieldKey, inputEl) {
   ProjectCostState[fieldKey] = inputEl ? inputEl.value : '';
+  if (ProjectCostState.pagination) ProjectCostState.pagination.currentPage = 1;
   applyProjectCostFiltersInPlace();
 }
 
 function setProjectStatusFilter(statusKey) {
   ProjectCostState.status = statusKey;
+  if (ProjectCostState.pagination) ProjectCostState.pagination.currentPage = 1;
   applyProjectCostFiltersInPlace();
 }
 
 function setProjectMouldFilter(mouldNo) {
   ProjectCostState.mouldNumber = String(mouldNo || '').trim();
+  if (ProjectCostState.pagination) ProjectCostState.pagination.currentPage = 1;
   applyProjectCostFiltersInPlace();
 }
 
@@ -11879,6 +12711,7 @@ function resetProjectCostFilters() {
   ProjectCostState.projectName = '';
   ProjectCostState.customer = '';
   ProjectCostState.activeInputId = null;
+  if (ProjectCostState.pagination) ProjectCostState.pagination.currentPage = 1;
 
   var sEl = document.getElementById('project-search-input');
   var cEl = document.getElementById('project-customer-filter');
@@ -12899,10 +13732,15 @@ function confirmBomUploadImportUi() {
       }
       closeMouldModal();
       var importedBomMapped = rowsToSubmit.filter(function(r) { return r && r.include && r.mappedRecord; }).map(function(r) { return r.mappedRecord; });
-      if (importedBomMapped.length > 0) ensureSavedBomRowsVisibleInTable_(importedBomMapped);
+      if (importedBomMapped.length > 0) {
+        importedBomMapped.forEach(syncBomRowIntoPurchaseCatalogs_);
+        ensureSavedBomRowsVisibleInTable_(importedBomMapped);
+      }
+      if (BomCostState && BomCostState.data) syncBomFilterOptionsFromRows_(BomCostState.data.rows);
+      invalidateViewSyncTokens_(['bom-costing', 'purchase-orders', 'purchase-bills', 'finance-approvals', 'dept-pr', 'mould-costing', 'overview']);
       showToast(res.message || 'BOM rows imported cleanly.', 'success');
-      if (typeof PurchaseOrdersState !== 'undefined') PurchaseOrdersState.data = null;
-      loadBomCostingView();
+      refreshOpenPurchaseDropdownDom_();
+      loadBomCostingView({ forceRefresh: true });
     })
     .withFailureHandler(function(err) {
       showToast('BOM import error: ' + err.message, 'error');
@@ -12978,6 +13816,7 @@ function renderBomCostingView(data) {
     bomActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-open-upload-modal') + '>Upload BOM (.xlsx / .csv)</button>';
   }
   if (perms.canExportTechnicalBom !== false) {
+    bomActionsHtml += '<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('export-bom-xlsx') + '>⬇ Export BOM Workbook (.xlsx)</button>';
     bomActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('export-bom-csv') + '>⬇ Export BOM CSV</button>';
   }
   if (canSeeFinRate) {
@@ -13001,11 +13840,6 @@ function renderBomCostingView(data) {
   html += '  <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;">';
   html += '    <div>';
   html += '      <div style="font-size:12px;font-weight:750;color:var(--navy);">BILL OF MATERIAL — ' + escapeHtml(hdrMeta.partName || 'D5 - SHELL-PAINTED') + ' <span style="font-weight:500;color:var(--slate);">(' + escapeHtml(hdrMeta.docRef || meta.docRef || 'DIN/STR/F/07') + ')</span></div>';
-  if (showAnyPricing) {
-    html += '      <div style="font-size:11.5px;color:var(--slate);margin-top:4px;">Blocks: ' + (meta.totalBlocks || 13) + ' · Line Items: ' + (meta.totalItems || sum.totalBomItems || 195) + ' · Workbook Formulas: ' + (meta.formulaCountInWorkbook || 0) + ' (Target Price, Actual Price &amp; Finance Rate ownership separated server-side)</div>';
-  } else {
-    html += '      <div style="font-size:11.5px;color:var(--slate);margin-top:4px;">Blocks: ' + (meta.totalBlocks || 13) + ' · Line Items: ' + (meta.totalItems || sum.totalBomItems || 195) + ' · <strong>Design Technical Scope:</strong> Target Price, Actual Price, and Finance Rate are restricted on the server.</div>';
-  }
   html += '    </div>';
   html += '    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">' + revChips + '</div>';
   html += '  </div>';
@@ -13087,19 +13921,7 @@ function renderBomCostingView(data) {
     html += '  </div>';
   } else {
     var canPoFlow = Boolean((perms.canCreatePo || data.userCanCreatePo) && canUserAccessPurchaseOrders());
-    var selectedCount = getBomSelectedKeysArray().length;
-    if (canPoFlow) {
-      html += '  <div class="bom-po-select-bar">';
-      html += '    <div style="font-size:12px;color:#14532d;"><strong>BOM → Purchase Order Handoff:</strong> ' + selectedCount + ' approved BOM item(s) selected.' + (selectedCount === 0 ? ' Tick Finance-Approved BOM rows below to carry technical BOM details into a PO Draft (Purchase records supplier Actual Price on PO).' : '') + '</div>';
-      html += '    <div style="display:flex;gap:8px;flex-wrap:wrap;">';
-      if (selectedCount > 0) {
-        html += '      <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-clear-po-selection') + '>Clear Selection</button>';
-        html += '      <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('bom-send-selected-to-po') + '>Prepare PO Draft from Selected (' + selectedCount + ') →</button>';
-      }
-      html += '    </div>';
-      html += '  </div>';
-    }
-    var srcColSpan = canPoFlow ? 9 : 8;
+    var srcColSpan = 8;
     var rightColCount = 2; // PO/PR Links + Action always present
     if (showAnyPricing) rightColCount += 1; // Calc Qty
     if (canSeeTarget) rightColCount += 1;
@@ -13114,7 +13936,6 @@ function renderBomCostingView(data) {
     html += '          <th colspan="' + rightColCount + '" class="bom-th-calc">' + (showAnyPricing ? 'Separated Ownership: Target Price (Costing) · Actual Price (Purchase) · Finance Rate &amp; PO Traceability' : 'Procurement Reference Links &amp; Technical Actions (Confidential Pricing Restricted)') + '</th>';
     html += '        </tr>';
     html += '        <tr>';
-    if (canPoFlow) html += '<th style="width:42px;">PO</th>';
     html += '          <th>P NO.</th>';
     html += '          <th>DESCRIPTION</th>';
     html += '          <th style="text-align:right;">QTY</th>';
@@ -13185,15 +14006,6 @@ function renderBomCostingView(data) {
       if (row.isUploadedItem) srcContextHtml += '<br><span class="bom-status-pill bom-pill-neutral" style="font-size:10px;">Technical BOM Entry</span>';
 
       html += '<tr>';
-      if (canPoFlow) {
-        html += '  <td style="text-align:center;">';
-        if (isApprovedForPo) {
-          html += '    <input type="checkbox" title="Select approved BOM item for PO"' + (isChecked ? ' checked' : '') + ' ' + ktplDataEventAttrs('change', 'bom-po-select', row.stableKey) + '>';
-        } else {
-          html += '    <input type="checkbox" disabled title="Approve BOM item in Finance before sending to PO">';
-        }
-        html += '  </td>';
-      }
       html += '  <td style="white-space:nowrap;"><strong>' + escapeHtml(row.itemNo || '') + '</strong></td>';
       html += '  <td style="min-width:210px;">' + escapeHtml(row.description || '') + '</td>';
       html += '  <td style="text-align:right;font-family:var(--font-mono);white-space:nowrap;">' + qtySourceHtml + '</td>';
@@ -13327,47 +14139,14 @@ function jumpBomPageToStableKey_(stableKey) {
 }
 
 function renderBomPaginationBarHtml_(paged) {
-  if (!paged || paged.totalItems === 0) return '';
-  var cur = paged.page;
-  var total = paged.totalPages;
-  var pagesToShow = [];
-  if (total <= 7) {
-    for (var p = 1; p <= total; p++) pagesToShow.push(p);
-  } else {
-    pagesToShow.push(1);
-    if (cur > 3) pagesToShow.push('...');
-    var winStart = Math.max(2, cur - 1);
-    var winEnd = Math.min(total - 1, cur + 1);
-    for (var wp = winStart; wp <= winEnd; wp++) pagesToShow.push(wp);
-    if (cur < total - 2) pagesToShow.push('...');
-    pagesToShow.push(total);
-  }
-
-  var h = '<div class="table-pagination" id="bom-pagination-bar" style="flex-wrap:wrap;gap:10px;">';
-  h += '  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">';
-  h += '    <span>Page <strong>' + cur + '</strong> of <strong>' + total + '</strong> (' + paged.startItem + '–' + paged.endItem + ' of ' + paged.totalItems + ' items)</span>';
-  h += '    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--slate);">Rows / page';
-  h += '      <select id="bom-page-size-select" class="form-control" style="width:auto;padding:3px 8px;font-size:12px;height:28px;" ' + ktplDataEventAttrs('change', 'bom-page-size') + '>';
-  [25, 50, 100].forEach(function(sz) {
-    h += '        <option value="' + sz + '"' + (paged.pageSize === sz ? ' selected' : '') + '>' + sz + '</option>';
+  return renderTablePaginationBarHtml_(paged, {
+    barId: 'bom-pagination-bar',
+    itemLabel: 'items',
+    sizeSelectId: 'bom-page-size-select',
+    sizeEvent: 'bom-page-size',
+    pageAction: 'bom-change-page',
+    pageSizes: [25, 50, 100]
   });
-  h += '      </select>';
-  h += '    </label>';
-  h += '  </div>';
-  h += '  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">';
-  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-change-page', cur - 1) + (cur <= 1 ? ' disabled' : '') + '>← Previous</button>';
-  pagesToShow.forEach(function(item) {
-    if (item === '...') {
-      h += '    <span style="padding:0 4px;color:var(--slate);">…</span>';
-    } else {
-      var cls = item === cur ? 'button button-primary button-sm' : 'button button-secondary button-sm';
-      h += '    <button type="button" class="' + cls + '" style="min-width:32px;padding:4px 8px;" ' + ktplDataActionAttrs('bom-change-page', item) + (item === cur ? ' aria-current="page"' : '') + '>' + item + '</button>';
-    }
-  });
-  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-change-page', cur + 1) + (cur >= total ? ' disabled' : '') + '>Next →</button>';
-  h += '  </div>';
-  h += '</div>';
-  return h;
 }
 
 function changeBomPage(nextPage) {
@@ -13466,6 +14245,406 @@ function updateBomEditModalCostPreview(stableKey) {
   el.innerHTML = '<strong>Calculated Costing Formula Preview:</strong> Costing Status = <code>' + escapeHtml(prev.costingStatus) + '</code> · Extended Cost = <strong>' + (prev.extendedCost !== null ? formatInr(prev.extendedCost) : '—') + '</strong>';
 }
 
+function exportBomWorkbookXlsxUi() {
+  var data = BomCostState && BomCostState.data;
+  if (!data || !Array.isArray(data.rows) || data.rows.length === 0) {
+    showToast('No BOM rows loaded to export.', 'error');
+    return;
+  }
+  var perms = data.permissions || {};
+  if (perms.canExportTechnicalBom === false) {
+    showToast('You do not have permission to export this BOM workbook.', 'error');
+    return;
+  }
+  try {
+    var bytes = buildBomCostingStyledXlsxBytes_(data);
+    var hdrMeta = data.headerMeta || {};
+    var slug = String(hdrMeta.projectName || hdrMeta.jobNumber || 'KTPL_BOM')
+      .replace(/[^A-Za-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48) || 'KTPL_BOM';
+    var stamp = new Date().toISOString().slice(0, 10);
+    var fileName = 'KTPL_BOM_Workbook_' + slug + '_' + stamp + '.xlsx';
+    triggerClientFileDownload(
+      new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+      fileName
+    );
+    var itemCount = data.rows.filter(function(r) { return r && r.rowType !== 'SECTION_HEADING'; }).length;
+    showToast('Downloaded formatted BOM Excel workbook (' + itemCount + ' items, ' + data.rows.length + ' total rows).', 'success');
+  } catch (err) {
+    showToast('BOM Excel export failed: ' + (err && err.message ? err.message : err), 'error');
+  }
+}
+
+function buildBomCostingStyledXlsxBytes_(data) {
+  data = data || {};
+  var rows = Array.isArray(data.rows) ? data.rows : [];
+  var hdrMeta = data.headerMeta || {};
+  var perms = data.permissions || {};
+  var dropdowns = data.dropdowns || {};
+  var canSeeTarget = Boolean(perms.canViewTargetPrice);
+  var canSeeActual = Boolean(perms.canViewActualPrice);
+  var canSeeFinRate = Boolean(perms.canViewFinanceRate);
+  var canExportPricing = Boolean(perms.canExportPricingData || canSeeFinRate);
+
+  var stylesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<numFmts count="3">' +
+        '<numFmt numFmtId="164" formatCode="&quot;₹&quot;#,##0.00"/>' +
+        '<numFmt numFmtId="165" formatCode="#,##0.##"/>' +
+        '<numFmt numFmtId="166" formatCode="#,##0.######"/>' +
+      '</numFmts>' +
+      '<fonts count="5">' +
+        '<font><sz val="10"/><color rgb="FF1E293B"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="10"/><color rgb="FF1F3864"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="10"/><color rgb="FF14532D"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="12"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>' +
+      '</fonts>' +
+      '<fills count="8">' +
+        '<fill><patternFill patternType="none"/></fill>' +
+        '<fill><patternFill patternType="gray125"/></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FF1F3864"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FF2F5597"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFE8EEF5"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFF8FAFC"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFEFF6FF"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFF0FDF4"/></patternFill></fill>' +
+      '</fills>' +
+      '<borders count="3">' +
+        '<border><left/><right/><top/><bottom/><diagonal/></border>' +
+        '<border><left style="thin"><color rgb="FFCBD5E1"/></left><right style="thin"><color rgb="FFCBD5E1"/></right><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border>' +
+        '<border><left style="thin"><color rgb="FF93C5FD"/></left><right style="thin"><color rgb="FF93C5FD"/></right><top style="thin"><color rgb="FF93C5FD"/></top><bottom style="medium"><color rgb="FF2F5597"/></bottom><diagonal/></border>' +
+      '</borders>' +
+      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+      '<cellXfs count="18">' +
+        /* 0  */ '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+        /* 1  */ '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        /* 2  */ '<xf numFmtId="0" fontId="1" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        /* 3  */ '<xf numFmtId="0" fontId="2" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>' +
+        /* 4  */ '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>' +
+        /* 5  */ '<xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>' +
+        /* 6  */ '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        /* 7  */ '<xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        /* 8  */ '<xf numFmtId="165" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>' +
+        /* 9  */ '<xf numFmtId="165" fontId="0" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>' +
+        /* 10 */ '<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>' +
+        /* 11 */ '<xf numFmtId="164" fontId="0" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>' +
+        /* 12 */ '<xf numFmtId="0" fontId="0" fillId="6" borderId="2" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="left" vertical="center" wrapText="1"/><protection locked="0"/></xf>' +
+        /* 13 */ '<xf numFmtId="0" fontId="0" fillId="6" borderId="2" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center" wrapText="1"/><protection locked="0"/></xf>' +
+        /* 14 */ '<xf numFmtId="164" fontId="0" fillId="6" borderId="2" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="right" vertical="center"/><protection locked="0"/></xf>' +
+        /* 15 */ '<xf numFmtId="166" fontId="0" fillId="6" borderId="2" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="right" vertical="center"/><protection locked="0"/></xf>' +
+        /* 16 */ '<xf numFmtId="164" fontId="3" fillId="7" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>' +
+        /* 17 */ '<xf numFmtId="0" fontId="3" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+      '</cellXfs>' +
+    '</styleSheet>';
+
+  var colsDef = [
+    { key: 'stableKey', hdr: 'Stable Key', align: 'center', type: 'str', minW: 18, maxW: 30, editable: false },
+    { key: 'rowType', hdr: 'Row Type', align: 'center', type: 'str', minW: 16, maxW: 20, editable: false },
+    { key: 'projectName', hdr: 'Project / Company Name', align: 'left', type: 'str', minW: 28, maxW: 54, editable: false },
+    { key: 'partNumber', hdr: 'Part Number', align: 'center', type: 'str', minW: 16, maxW: 28, editable: false },
+    { key: 'jobNumber', hdr: 'Job No.', align: 'center', type: 'str', minW: 14, maxW: 22, editable: false },
+    { key: 'revisionDate', hdr: 'Revision / Date', align: 'center', type: 'str', minW: 16, maxW: 26, editable: false },
+    { key: 'bomSection', hdr: 'BOM Section', align: 'left', type: 'str', minW: 22, maxW: 42, editable: false },
+    { key: 'sourcePage', hdr: 'Source Page', align: 'center', type: 'num', minW: 13, maxW: 18, editable: false },
+    { key: 'itemNo', hdr: 'P No.', align: 'center', type: 'str', minW: 10, maxW: 16, editable: false },
+    { key: 'description', hdr: 'Item Description', align: 'left', type: 'str', minW: 30, maxW: 56, editable: false },
+    { key: 'qtyRaw', hdr: 'Source Qty (As Printed)', align: 'center', type: 'str', minW: 16, maxW: 24, editable: false },
+    { key: 'quantity', hdr: 'Calc Qty', align: 'right', type: 'qty', minW: 12, maxW: 18, editable: false },
+    { key: 'finishedSize', hdr: 'Finished Size', align: 'left', type: 'str', minW: 20, maxW: 36, editable: false },
+    { key: 'splitDimensions', hdr: 'Split Dimensions', align: 'left', type: 'str', minW: 18, maxW: 32, editable: false },
+    { key: 'material', hdr: 'Material', align: 'left', type: 'str', minW: 16, maxW: 28, editable: true, dvKey: 'materials' },
+    { key: 'condition', hdr: 'Condition', align: 'left', type: 'str', minW: 16, maxW: 28, editable: true, dvKey: 'conditions' },
+    { key: 'remarks', hdr: 'Remarks', align: 'left', type: 'str', minW: 18, maxW: 36, editable: true, dvKey: 'remarks' },
+    { key: 'cadSizeRef', hdr: 'CAD Ref (Non-Print)', align: 'left', type: 'str', minW: 18, maxW: 36, editable: false },
+    { key: 'ocrStatus', hdr: 'OCR Status', align: 'center', type: 'str', minW: 16, maxW: 22, editable: false },
+    { key: 'poLinks', hdr: 'PO / PR / Project Links', align: 'left', type: 'str', minW: 24, maxW: 44, editable: false }
+  ];
+  if (canSeeTarget) {
+    colsDef.push({ key: 'targetPrice', hdr: 'Target Price (Costing)', align: 'right', type: 'curr', minW: 18, maxW: 24, editable: Boolean(perms.canEditTargetPrice) });
+  }
+  if (canSeeActual) {
+    colsDef.push({ key: 'actualPrice', hdr: 'Actual Price (Purchase)', align: 'right', type: 'curr', minW: 18, maxW: 24, editable: Boolean(perms.canEditActualPrice) });
+  }
+  if (canSeeFinRate) {
+    colsDef.push(
+      { key: 'unitRate', hdr: 'Unit Rate (INR)', align: 'right', type: 'curr', minW: 16, maxW: 22, editable: true },
+      { key: 'currency', hdr: 'Currency', align: 'center', type: 'str', minW: 12, maxW: 16, editable: true, dvKey: 'currencies' },
+      { key: 'pricingUom', hdr: 'Pricing Basis / UOM', align: 'center', type: 'str', minW: 19, maxW: 26, editable: true, dvKey: 'pricingUoms' },
+      { key: 'conversionFactor', hdr: 'Conversion Factor', align: 'right', type: 'conv', minW: 17, maxW: 22, editable: true },
+      { key: 'supplierRef', hdr: 'Supplier / Quote Ref', align: 'left', type: 'str', minW: 24, maxW: 42, editable: true },
+      { key: 'costingStatus', hdr: 'Costing Status', align: 'center', type: 'formulaStatus', minW: 18, maxW: 24, editable: false },
+      { key: 'extendedCost', hdr: 'Extended Cost (INR)', align: 'right', type: 'formulaExt', minW: 20, maxW: 26, editable: false },
+      { key: 'committedAmount', hdr: 'Committed Amount', align: 'right', type: 'curr', minW: 18, maxW: 24, editable: true },
+      { key: 'actualSpend', hdr: 'Actual Spend', align: 'right', type: 'curr', minW: 18, maxW: 24, editable: true },
+      { key: 'approvalStatus', hdr: 'Approval Status', align: 'center', type: 'str', minW: 17, maxW: 22, editable: true, dvKey: 'approvalStatuses' },
+      { key: 'approvedBy', hdr: 'Approved By', align: 'center', type: 'str', minW: 18, maxW: 28, editable: true },
+      { key: 'approvedDate', hdr: 'Approved Date', align: 'center', type: 'str', minW: 16, maxW: 20, editable: true },
+      { key: 'financeNotes', hdr: 'Finance Notes', align: 'left', type: 'str', minW: 24, maxW: 44, editable: true }
+    );
+  }
+
+  var colLetterByKey = {};
+  colsDef.forEach(function(col, idx) { colLetterByKey[col.key] = xlsxColLetters_(idx); });
+
+  var bomStrCell = function(rIdx, cIdx, val, styleIdx) {
+    return '<c r="' + xlsxColLetters_(cIdx) + rIdx + '" t="inlineStr" s="' + styleIdx + '"><is><t xml:space="preserve">' + escapeXmlText_(val) + '</t></is></c>';
+  };
+  var bomNumCell = function(rIdx, cIdx, val, styleIdx) {
+    if (val === null || val === undefined || val === '' || !isFinite(Number(val))) {
+      return bomStrCell(rIdx, cIdx, '', styleIdx);
+    }
+    return '<c r="' + xlsxColLetters_(cIdx) + rIdx + '" s="' + styleIdx + '"><v>' + Number(val) + '</v></c>';
+  };
+  var bomFormulaCell = function(rIdx, cIdx, formula, cachedVal, styleIdx, isStrResult) {
+    var ref = xlsxColLetters_(cIdx) + rIdx;
+    if (isStrResult) {
+      return '<c r="' + ref + '" t="str" s="' + styleIdx + '"><f>' + escapeXmlText_(formula) + '</f><v>' + escapeXmlText_(cachedVal) + '</v></c>';
+    }
+    var numAttr = (cachedVal !== null && cachedVal !== undefined && cachedVal !== '' && isFinite(Number(cachedVal))) ? ('<v>' + Number(cachedVal) + '</v>') : '';
+    return '<c r="' + ref + '" s="' + styleIdx + '"><f>' + escapeXmlText_(formula) + '</f>' + numAttr + '</c>';
+  };
+
+  var colMaxLen = colsDef.map(function(col) { return String(col.hdr || '').length + 2; });
+  var rowsXml = [];
+  rowsXml.push('<row r="1" ht="32" customHeight="1">' +
+    colsDef.map(function(col, cIdx) {
+      return bomStrCell(1, cIdx, col.hdr, col.editable ? 2 : 1);
+    }).join('') +
+  '</row>');
+
+  var rowFieldVal = function(r, key) {
+    if (!r) return '';
+    if (key === 'projectName') return r.projectName || hdrMeta.projectName || '';
+    if (key === 'partNumber') return r.partNumber || hdrMeta.partNumber || '';
+    if (key === 'jobNumber') return r.jobNumber || hdrMeta.jobNumber || '';
+    if (key === 'revisionDate') return r.revisionDate || hdrMeta.revisionDate || '';
+    if (key === 'poLinks') {
+      var pts = [];
+      if (Array.isArray(r.linkedPoNumbers) && r.linkedPoNumbers.length) pts.push('PO: ' + r.linkedPoNumbers.join(', '));
+      if (Array.isArray(r.linkedPrIds) && r.linkedPrIds.length) pts.push('PR: ' + r.linkedPrIds.join(', '));
+      if (r.linkedProjectId) pts.push('Proj: ' + r.linkedProjectId);
+      return pts.join(' | ');
+    }
+    if (key === 'quantity') return (r.quantity !== null && r.quantity !== undefined && r.quantity !== '') ? Number(r.quantity) : '';
+    return (r[key] !== null && r[key] !== undefined) ? r[key] : '';
+  };
+
+  for (var ri = 0; ri < rows.length; ri++) {
+    var row = rows[ri] || {};
+    var excelRow = ri + 2;
+    var isHeading = (row.rowType === 'SECTION_HEADING');
+    var isOdd = (ri % 2 === 1);
+    var maxLineWrap = 1;
+    var cells = [];
+
+    for (var ci = 0; ci < colsDef.length; ci++) {
+      var col = colsDef[ci];
+      var val = rowFieldVal(row, col.key);
+      var dispStr = String(val === null || val === undefined ? '' : val);
+      dispStr.split(/\r?\n/).forEach(function(seg) {
+        if (seg.length > colMaxLen[ci]) colMaxLen[ci] = seg.length;
+      });
+      var approxLines = Math.max(1, Math.ceil(dispStr.length / Math.max(18, col.minW)));
+      if (approxLines > maxLineWrap) maxLineWrap = Math.min(3, approxLines);
+
+      if (isHeading) {
+        cells.push(bomStrCell(excelRow, ci, val, 3));
+        continue;
+      }
+
+      if (col.type === 'formulaExt') {
+        var rTypeCol = colLetterByKey.rowType;
+        var qtyCol = colLetterByKey.quantity;
+        var rateCol = colLetterByKey.unitRate;
+        var convCol = colLetterByKey.conversionFactor;
+        var fExt = 'IF(OR(' + rTypeCol + excelRow + '="BOM_ITEM",' + rTypeCol + excelRow + '="FINANCE_ADDED"),IF(AND(ISNUMBER(' + qtyCol + excelRow + '),' + qtyCol + excelRow + '>0,ISNUMBER(' + rateCol + excelRow + '),' + rateCol + excelRow + '>0,ISNUMBER(' + convCol + excelRow + '),' + convCol + excelRow + '>0),' + qtyCol + excelRow + '*' + convCol + excelRow + '*' + rateCol + excelRow + ',0),"")';
+        cells.push(bomFormulaCell(excelRow, ci, fExt, row.extendedCost, 16, false));
+      } else if (col.type === 'formulaStatus') {
+        var rtC = colLetterByKey.rowType;
+        var qC = colLetterByKey.quantity;
+        var qrC = colLetterByKey.qtyRaw;
+        var urC = colLetterByKey.unitRate;
+        var cfC = colLetterByKey.conversionFactor;
+        var fSt = 'IF(' + rtC + excelRow + '="SECTION_HEADING","",IF(AND(TRIM(' + qrC + excelRow + ')="",NOT(ISNUMBER(' + qC + excelRow + '))),"MISSING_QTY",IF(OR(NOT(ISNUMBER(' + qC + excelRow + ')),' + qC + excelRow + '<=0),"INVALID_QTY",IF(OR(NOT(ISNUMBER(' + urC + excelRow + ')),' + urC + excelRow + '<=0),"UNCOSTED",IF(OR(NOT(ISNUMBER(' + cfC + excelRow + ')),' + cfC + excelRow + '<=0),"INCOMPATIBLE_UOM","COSTED")))))';
+        cells.push(bomFormulaCell(excelRow, ci, fSt, row.costingStatus || 'UNCOSTED', 17, true));
+      } else if (col.type === 'qty' || col.type === 'num') {
+        cells.push(bomNumCell(excelRow, ci, val, isOdd ? 9 : 8));
+      } else if (col.type === 'curr') {
+        cells.push(bomNumCell(excelRow, ci, val, col.editable ? 14 : (isOdd ? 11 : 10)));
+      } else if (col.type === 'conv') {
+        cells.push(bomNumCell(excelRow, ci, val === '' ? 1 : val, col.editable ? 15 : (isOdd ? 9 : 8)));
+      } else {
+        var sIdx = col.editable
+          ? (col.align === 'center' ? 13 : 12)
+          : (col.align === 'center' ? (isOdd ? 7 : 6) : (isOdd ? 5 : 4));
+        cells.push(bomStrCell(excelRow, ci, val, sIdx));
+      }
+    }
+    var rowHt = isHeading ? 24 : Math.max(21, maxLineWrap * 16);
+    rowsXml.push('<row r="' + excelRow + '" ht="' + rowHt + '" customHeight="1">' + cells.join('') + '</row>');
+  }
+
+  var bomColsXml = '<cols>' + colsDef.map(function(col, idx) {
+    var w = Math.max(col.minW, Math.min(col.maxW, colMaxLen[idx] + 5));
+    return '<col min="' + (idx + 1) + '" max="' + (idx + 1) + '" width="' + w + '" customWidth="1"/>';
+  }).join('') + '</cols>';
+
+  // Prepare Validation Lists sheet
+  var valListsDef = [
+    { key: 'materials', hdr: 'Materials', items: dropdowns.materials || [] },
+    { key: 'conditions', hdr: 'Conditions', items: dropdowns.conditions || [] },
+    { key: 'remarks', hdr: 'Remarks', items: dropdowns.remarks || [] },
+    { key: 'currencies', hdr: 'Currencies', items: dropdowns.currencies || ['INR', 'USD', 'EUR'] },
+    { key: 'pricingUoms', hdr: 'Pricing Bases / UOMs', items: dropdowns.pricingUoms || ['Nos', 'Kg', 'Set'] },
+    { key: 'approvalStatuses', hdr: 'Approval Statuses', items: dropdowns.approvalStatuses || ['Pending', 'Approved', 'Rejected'] }
+  ];
+  var maxValRows = Math.max(10, valListsDef.reduce(function(m, d) { return Math.max(m, (d.items || []).length); }, 0));
+  var valRowsXml = [];
+  var valColMax = valListsDef.map(function(d) { return d.hdr.length + 4; });
+  valRowsXml.push('<row r="1" ht="28" customHeight="1">' +
+    valListsDef.map(function(d, idx) { return bomStrCell(1, idx, d.hdr, 1); }).join('') +
+  '</row>');
+  for (var vr = 0; vr < maxValRows; vr++) {
+    var rNum = vr + 2;
+    valRowsXml.push('<row r="' + rNum + '" ht="20" customHeight="1">' +
+      valListsDef.map(function(d, idx) {
+        var itemVal = (d.items && vr < d.items.length) ? String(d.items[vr] || '') : '';
+        if (itemVal.length + 4 > valColMax[idx]) valColMax[idx] = Math.min(44, itemVal.length + 4);
+        return bomStrCell(rNum, idx, itemVal, 12);
+      }).join('') +
+    '</row>');
+  }
+  var valColsXml = '<cols>' + valListsDef.map(function(d, idx) {
+    return '<col min="' + (idx + 1) + '" max="' + (idx + 1) + '" width="' + Math.max(18, valColMax[idx]) + '" customWidth="1"/>';
+  }).join('') + '</cols>';
+  var valSheetXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" state="frozen"/></sheetView></sheetViews>' +
+      '<sheetFormatPr defaultRowHeight="20"/>' +
+      valColsXml +
+      '<sheetData>' + valRowsXml.join('') + '</sheetData>' +
+      '<sheetProtection sheet="1" objects="1" scenarios="1" sort="0" autoFilter="0" formatColumns="0" formatRows="0"/>' +
+    '</worksheet>';
+
+  // Excel dataValidations on BOM Items pointing to Validation Lists ranges
+  var lastDataRow = Math.max(2, rows.length + 1);
+  var dvNodes = [];
+  colsDef.forEach(function(col, cIdx) {
+    if (!col.dvKey) return;
+    var vlIdx = -1;
+    for (var vi = 0; vi < valListsDef.length; vi++) {
+      if (valListsDef[vi].key === col.dvKey) { vlIdx = vi; break; }
+    }
+    if (vlIdx === -1 || !(valListsDef[vlIdx].items && valListsDef[vlIdx].items.length > 0)) return;
+    var vlCol = xlsxColLetters_(vlIdx);
+    var vlEndRow = Math.max(2, 1 + valListsDef[vlIdx].items.length + 10);
+    var colLtr = xlsxColLetters_(cIdx);
+    dvNodes.push('<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="1" sqref="' + colLtr + '2:' + colLtr + lastDataRow + '"><formula1>&apos;Validation Lists&apos;!$' + vlCol + '$2:$' + vlCol + '$' + vlEndRow + '</formula1></dataValidation>');
+  });
+  var dvXml = dvNodes.length ? ('<dataValidations count="' + dvNodes.length + '">' + dvNodes.join('') + '</dataValidations>') : '';
+
+  var lastBomColLtr = xlsxColLetters_(colsDef.length - 1);
+  var bomSheetXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" state="frozen"/></sheetView></sheetViews>' +
+      '<sheetFormatPr defaultRowHeight="21"/>' +
+      bomColsXml +
+      '<sheetData>' + rowsXml.join('') + '</sheetData>' +
+      '<sheetProtection sheet="1" objects="1" scenarios="1" sort="0" autoFilter="0" formatColumns="0" formatRows="0"/>' +
+      '<autoFilter ref="A1:' + lastBomColLtr + lastDataRow + '"/>' +
+      dvXml +
+      '<pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/>' +
+    '</worksheet>';
+
+  var sheetsList = [{ name: 'BOM Items', xml: bomSheetXml }];
+  if (canExportPricing && canSeeFinRate && colLetterByKey.extendedCost && colLetterByKey.costingStatus) {
+    var rtCol = colLetterByKey.rowType;
+    var extCol = colLetterByKey.extendedCost;
+    var stCol = colLetterByKey.costingStatus;
+    var sumRowsData = [
+      ['Project / Company Name', hdrMeta.projectName || 'KTPL BOM Project', 'text'],
+      ['Job Number', hdrMeta.jobNumber || '—', 'text'],
+      ['Part Number', hdrMeta.partNumber || '—', 'text'],
+      ['Revision / Date', hdrMeta.revisionDate || '—', 'text'],
+      ['Total Line Items (Formula)', null, 'countif', 'COUNTIF(\'BOM Items\'!$' + rtCol + '$2:$' + rtCol + '$' + lastDataRow + ',"BOM_ITEM")'],
+      ['Costed Items (Formula)', null, 'countif', 'COUNTIF(\'BOM Items\'!$' + stCol + '$2:$' + stCol + '$' + lastDataRow + ',"COSTED")'],
+      ['Uncosted Items (Formula)', null, 'countif', 'COUNTIF(\'BOM Items\'!$' + stCol + '$2:$' + stCol + '$' + lastDataRow + ',"UNCOSTED")'],
+      ['Estimated BOM Cost Total (INR)', null, 'sum', 'SUM(\'BOM Items\'!$' + extCol + '$2:$' + extCol + '$' + lastDataRow + ')']
+    ];
+    var sXmlRows = ['<row r="1" ht="28" customHeight="1">' + bomStrCell(1, 0, 'BOM Summary Metric', 1) + bomStrCell(1, 1, 'Value / Formula Total', 1) + '</row>'];
+    var sumCol0W = 32;
+    var sumCol1W = 36;
+    sumRowsData.forEach(function(sr, idx) {
+      var rNum = idx + 2;
+      if (String(sr[0]).length + 4 > sumCol0W) sumCol0W = String(sr[0]).length + 4;
+      if (sr[2] === 'text' && String(sr[1]).length + 5 > sumCol1W) sumCol1W = Math.min(58, String(sr[1]).length + 5);
+      var c0 = bomStrCell(rNum, 0, sr[0], 3);
+      var c1 = (sr[2] === 'text')
+        ? bomStrCell(rNum, 1, sr[1], 4)
+        : bomFormulaCell(rNum, 1, sr[3], '', sr[2] === 'sum' ? 16 : 8, false);
+      sXmlRows.push('<row r="' + rNum + '" ht="22" customHeight="1">' + c0 + c1 + '</row>');
+    });
+    var finSumXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+        '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" state="frozen"/></sheetView></sheetViews>' +
+        '<cols><col min="1" max="1" width="' + sumCol0W + '" customWidth="1"/><col min="2" max="2" width="' + sumCol1W + '" customWidth="1"/></cols>' +
+        '<sheetData>' + sXmlRows.join('') + '</sheetData>' +
+        '<sheetProtection sheet="1" objects="1" scenarios="1"/>' +
+      '</worksheet>';
+    sheetsList.push({ name: 'Finance Summary', xml: finSumXml });
+  }
+  sheetsList.push({ name: 'Validation Lists', xml: valSheetXml });
+
+  var workbookXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheets>' +
+        sheetsList.map(function(s, idx) {
+          return '<sheet name="' + escapeXmlText_(s.name) + '" sheetId="' + (idx + 1) + '" r:id="rId' + (idx + 1) + '"/>';
+        }).join('') +
+      '</sheets>' +
+    '</workbook>';
+
+  var rootRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+    '</Relationships>';
+
+  var stylesRId = 'rId' + (sheetsList.length + 1);
+  var wbRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      sheetsList.map(function(s, idx) {
+        return '<Relationship Id="rId' + (idx + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (idx + 1) + '.xml"/>';
+      }).join('') +
+      '<Relationship Id="' + stylesRId + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+    '</Relationships>';
+
+  var contentTypesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      sheetsList.map(function(s, idx) {
+        return '<Override PartName="/xl/worksheets/sheet' + (idx + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>';
+      }).join('') +
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+    '</Types>';
+
+  var entries = [
+    { name: '[Content_Types].xml', data: contentTypesXml },
+    { name: '_rels/.rels', data: rootRelsXml },
+    { name: 'xl/workbook.xml', data: workbookXml },
+    { name: 'xl/_rels/workbook.xml.rels', data: wbRelsXml },
+    { name: 'xl/styles.xml', data: stylesXml }
+  ];
+  sheetsList.forEach(function(s, idx) {
+    entries.push({ name: 'xl/worksheets/sheet' + (idx + 1) + '.xml', data: s.xml });
+  });
+
+  return buildStoredZipUint8Array_(entries);
+}
+
 function exportBomCsvUi() {
   var perms = (BomCostState.data && BomCostState.data.permissions) || {};
   showToast('Preparing role-scoped BOM CSV export…', 'info');
@@ -13561,7 +14740,7 @@ function submitBomTechnicalEdit(stableKey) {
       closeMouldModal();
       if (res.data) applyInstantBomRowUpsert_(res.data);
       showToast(res.message || 'Saved technical BOM item.', 'success');
-      loadBomCostingView();
+      loadBomCostingView({ forceRefresh: true });
     })
     .withFailureHandler(function(err) {
       if (btn) { btn.disabled = false; btn.textContent = 'Save Technical BOM'; }
@@ -13739,8 +14918,24 @@ function submitAddBomValidationOption() {
         return;
       }
       closeMouldModal();
+      if (res.data && res.data.dropdowns && BomCostState && BomCostState.data) {
+        BomCostState.data.dropdowns = res.data.dropdowns;
+        if (res.data.category === 'MATERIALS' && res.data.addedValue) {
+          BomCostState.data.filterOptions = BomCostState.data.filterOptions || {};
+          if (!Array.isArray(BomCostState.data.filterOptions.materials)) BomCostState.data.filterOptions.materials = [];
+          pushUniqueSortedOption_(BomCostState.data.filterOptions.materials, res.data.addedValue);
+        }
+        if (res.data.category === 'PRICING_UOMS' && res.data.addedValue) {
+          getAllLoadedPurchaseCatalogStates_().forEach(function(st) {
+            st.catalogs = st.catalogs || {};
+            if (Array.isArray(st.catalogs.uoms)) pushUniqueOption_(st.catalogs.uoms, res.data.addedValue);
+          });
+        }
+        if (AppState.currentView === 'bom-costing') renderBomCostingView(BomCostState.data);
+      }
+      invalidateViewSyncTokens_(['bom-costing', 'purchase-orders', 'purchase-bills', 'dept-pr', 'mould-costing', 'overview']);
       showToast(res.message || 'Approved option added.', 'success');
-      loadBomCostingView();
+      loadBomCostingView({ forceRefresh: true });
     })
     .withFailureHandler(function(err) {
       if (btn) { btn.disabled = false; btn.textContent = 'Add Approved Option'; }
@@ -13969,7 +15164,11 @@ function loadPurchaseBillsView(loadOpts) {
 
 function setPurchaseBillsTab(tabKey) {
   PurchaseBillsState.activeTab = tabKey || 'bills';
-  if (PurchaseBillsState.data) renderPurchaseBillsWorkspaceView(PurchaseBillsState.data);
+  if (PurchaseBillsState.data) {
+    renderPurchaseBillsWorkspaceView(PurchaseBillsState.data);
+  } else {
+    loadPurchaseBillsView();
+  }
 }
 
 function resolvePbBillCreditDays_(b) {
@@ -14383,12 +15582,11 @@ function renderPurchaseBillsWorkspaceView(data) {
   var creditDayOptions = Object.keys(uniqueCreditDays).map(Number).sort(function(a, b) { return a - b; });
 
   var canOpenApprovalQueues = canUserAccessFinanceApprovalQueues();
+  var canFinanceApprove = Boolean((data.permissions && data.permissions.canManagePolicy) || canUserAccessFinanceBom());
   var pbActionsHtml = '';
   if (canOpenApprovalQueues) {
     pbActionsHtml += '<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('nav-finance-approvals') + '>Approval Queues (' + (sum.financeQueueTotalCount || 0) + ') →</button>';
   }
-  pbActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pb-form', '') + '>+ Create Purchase Bill</button>';
-  pbActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pb-import') + '>Upload Excel / CSV / PDF</button>';
   pbActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pr-form', '', '0') + '>+ New Purchase Request</button>';
   pbActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('export-pb-csv') + '>Export Bills CSV</button>';
 
@@ -14440,11 +15638,11 @@ function renderPurchaseBillsWorkspaceView(data) {
 
   // Tab Bar
   html += '<div class="pb-tab-bar">';
-  html += '  <button class="pb-tab-btn ' + (tab === 'bills' ? 'active' : '') + '" ' + ktplDataActionAttrs('set-pb-tab', 'bills') + '>Live Purchase Bills (' + (data.bills || []).length + ')</button>';
-  html += '  <button class="pb-tab-btn ' + (tab === 'demo' ? 'active' : '') + '" ' + ktplDataActionAttrs('set-pb-tab', 'demo') + '>Sample PDFs (Demo / Not Posted: ' + demoBills.length + ')</button>';
-  html += '  <button class="pb-tab-btn ' + (tab === 'prs' ? 'active' : '') + '" ' + ktplDataActionAttrs('set-pb-tab', 'prs') + '>Purchase Requests (' + (data.requests || []).length + ')</button>';
-  html += '  <button class="pb-tab-btn ' + (tab === 'payments' ? 'active' : '') + '" ' + ktplDataActionAttrs('set-pb-tab', 'payments') + '>Payments &amp; PO Utilization (' + (data.payments || []).length + ')</button>';
-  html += '  <button class="pb-tab-btn ' + (tab === 'audit' ? 'active' : '') + '" ' + ktplDataActionAttrs('set-pb-tab', 'audit') + '>Audit Trail &amp; Policy (' + (data.auditLog || []).length + ')</button>';
+  html += '  <button type="button" class="pb-tab-btn ' + (tab === 'bills' ? 'active' : '') + '" ' + ktplDataActionAttrs('set-pb-tab', 'bills') + '>Live Purchase Bills (' + (data.bills || []).length + ')</button>';
+  html += '  <button type="button" class="pb-tab-btn ' + (tab === 'demo' ? 'active' : '') + '" ' + ktplDataActionAttrs('set-pb-tab', 'demo') + '>Sample PDFs (Demo / Not Posted: ' + demoBills.length + ')</button>';
+  html += '  <button type="button" class="pb-tab-btn ' + (tab === 'prs' ? 'active' : '') + '" ' + ktplDataActionAttrs('set-pb-tab', 'prs') + '>Purchase Requests (' + (data.requests || []).length + ')</button>';
+  html += '  <button type="button" class="pb-tab-btn ' + (tab === 'payments' ? 'active' : '') + '" ' + ktplDataActionAttrs('set-pb-tab', 'payments') + '>Payments &amp; PO Utilization (' + (data.payments || []).length + ')</button>';
+  html += '  <button type="button" class="pb-tab-btn ' + (tab === 'audit' ? 'active' : '') + '" ' + ktplDataActionAttrs('set-pb-tab', 'audit') + '>Audit Trail &amp; Policy (' + (data.auditLog || []).length + ')</button>';
   html += '</div>';
 
   if (tab === 'bills') {
@@ -14520,7 +15718,9 @@ function renderPurchaseBillsWorkspaceView(data) {
     if (filteredBills.length === 0) {
       html += '<div style="padding:36px;text-align:center;color:var(--slate);font-size:13px;">No live Purchase Bills match your filters. Open the <strong>Sample PDFs (Demo / Not Posted)</strong> tab to review the 7 scanned sample bundles, or click <strong>+ Create Purchase Bill</strong>.</div>';
     } else {
-      html += renderPurchaseBillsTableHtml_(filteredBills, { tableId: 'pb-register-table', isDemo: false, deptLabelMap: deptLabelMap });
+      var pagedBills = paginateTableByKey_('pb-bills', filteredBills, 10);
+      html += renderPurchaseBillsTableHtml_(pagedBills.rows, { tableId: 'pb-register-table', isDemo: false, deptLabelMap: deptLabelMap });
+      html += renderKeyedPaginationBarHtml_('pb-bills', pagedBills, 'bills', 'pb-bills-pagination-bar');
     }
     html += '</div>';
   } else if (tab === 'demo') {
@@ -14531,7 +15731,12 @@ function renderPurchaseBillsWorkspaceView(data) {
       html += '  <button class="button button-secondary button-sm" ' + ktplDataActionAttrs('reset-pb-demo-reviews') + ' style="white-space:nowrap;">Reset Demo Review Notes</button>';
     }
     html += '</div>';
-    html += '<div class="table-card">' + renderPurchaseBillsTableHtml_(filteredDemo, { tableId: 'pb-demo-register-table', isDemo: true, deptLabelMap: deptLabelMap }) + '</div>';
+    if (filteredDemo.length === 0) {
+      html += '<div class="table-card"><div style="padding:36px;text-align:center;color:var(--slate);font-size:13px;">No sample PDF bundles match your filters.</div></div>';
+    } else {
+      var pagedDemo = paginateTableByKey_('pb-demo', filteredDemo, 10);
+      html += '<div class="table-card">' + renderPurchaseBillsTableHtml_(pagedDemo.rows, { tableId: 'pb-demo-register-table', isDemo: true, deptLabelMap: deptLabelMap }) + renderKeyedPaginationBarHtml_('pb-demo', pagedDemo, 'bundles', 'pb-demo-pagination-bar') + '</div>';
+    }
 
     // Linked Demo PR #492 summary card
     (demo.requests || []).forEach(function(dpr) {
@@ -14557,10 +15762,11 @@ function renderPurchaseBillsWorkspaceView(data) {
     if (filteredPrs.length === 0) {
       html += '<div style="padding:36px;text-align:center;color:var(--slate);font-size:13px;">No Purchase Requests match your filters.</div>';
     } else {
+      var pagedPrs = paginateTableByKey_('pb-prs', filteredPrs, 10);
       html += '  <div class="util-table-wrap"><table class="util-table"><thead><tr>';
       html += '    <th>PR ID</th><th>Dept / Requester</th><th>Item &amp; Spec</th><th>Qty</th><th style="text-align:right;">Estimate</th><th>PO / Bills Linked</th><th>Status</th><th style="text-align:right;">Action</th>';
       html += '  </tr></thead><tbody>';
-      filteredPrs.forEach(function(r) {
+      pagedPrs.rows.forEach(function(r) {
         var encPr = encodeURIComponent(r.prId);
         html += '<tr>';
         html += '  <td><code>' + escapeHtml(r.prId) + '</code><br><span style="font-size:10.5px;color:var(--slate);">Need: ' + escapeHtml(r.neededByDate) + '</span></td>';
@@ -14575,34 +15781,42 @@ function renderPurchaseBillsWorkspaceView(data) {
         html += '</tr>';
       });
       html += '  </tbody></table></div>';
+      html += renderKeyedPaginationBarHtml_('pb-prs', pagedPrs, 'requests', 'pb-prs-pagination-bar');
     }
     html += '</div>';
   } else if (tab === 'payments') {
     var pos = cats.poSources || [];
     var pays = data.payments || [];
+    var pagedPos = paginateTableByKey_('pb-poutil', pos, 10);
+    var pagedPays = paginateTableByKey_('pb-payments', pays, 10);
     html += '<div class="table-card" style="margin-bottom:16px;"><div class="filter-panel"><strong>PO Utilization Summary (Partial Billing Tracking — PO Amount vs Billed-to-Date)</strong> <span style="font-size:11.5px;color:var(--slate);margin-left:8px;">Read-only legacy FA_3_Supplier Invoices rows: ' + (cats.legacyInvoicesCount || 0) + '</span></div>';
     html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>PO Ref</th><th>Source</th><th>Supplier / Desc</th><th style="text-align:right;">PO Amount</th><th style="text-align:right;">Billed to Date</th><th style="text-align:right;">Remaining PO Balance</th></tr></thead><tbody>';
     if (pos.length === 0) {
       html += '<tr><td colspan="6" style="text-align:center;color:var(--slate);">No PO records loaded yet.</td></tr>';
     } else {
-      pos.forEach(function(p) {
+      pagedPos.rows.forEach(function(p) {
         html += '<tr><td><code>' + escapeHtml(p.poRef) + '</code></td><td>' + escapeHtml(p.sourceType) + '</td><td>' + escapeHtml([p.supplier, p.description].filter(Boolean).join(' · ')) + '</td><td style="text-align:right;">' + formatInr(p.poAmount) + '</td><td style="text-align:right;font-weight:700;">' + formatInr(p.billedToDate) + '</td><td style="text-align:right;color:' + (p.remainingPoBalance < 0 ? '#b91c1c' : 'var(--success)') + ';">' + formatInr(p.remainingPoBalance) + '</td></tr>';
       });
     }
-    html += '</tbody></table></div></div>';
+    html += '</tbody></table></div>';
+    if (pos.length > 0) html += renderKeyedPaginationBarHtml_('pb-poutil', pagedPos, 'POs', 'pb-poutil-pagination-bar');
+    html += '</div>';
 
     html += '<div class="table-card"><div class="filter-panel"><strong>Recorded Payments &amp; Credit Transfers Ledger</strong></div>';
     html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>Payment ID</th><th>Bill ID</th><th>Date</th><th>Method / Ref</th><th>Settlement Type</th><th style="text-align:right;">Amount Paid</th><th>Recorded By</th></tr></thead><tbody>';
     if (pays.length === 0) {
       html += '<tr><td colspan="7" style="text-align:center;color:var(--slate);">No payments recorded yet.</td></tr>';
     } else {
-      pays.forEach(function(py) {
+      pagedPays.rows.forEach(function(py) {
         html += '<tr><td><code>' + escapeHtml(py.paymentId) + '</code></td><td><code>' + escapeHtml(py.billId) + '</code></td><td>' + escapeHtml(py.paymentDate) + '</td><td>' + escapeHtml(py.paymentMethod) + ' · <code>' + escapeHtml(py.paymentReference) + '</code></td><td>' + escapeHtml(py.settlementType) + '</td><td style="text-align:right;font-weight:700;">' + formatInr(py.amount) + '</td><td>' + escapeHtml(py.recordedBy) + '</td></tr>';
       });
     }
-    html += '</tbody></table></div></div>';
+    html += '</tbody></table></div>';
+    if (pays.length > 0) html += renderKeyedPaginationBarHtml_('pb-payments', pagedPays, 'payments', 'pb-payments-pagination-bar');
+    html += '</div>';
   } else {
     var logs = data.auditLog || [];
+    var pagedLogs = paginateTableByKey_('pb-audit', logs, 10);
     html += '<div class="bom-project-link-card" style="margin-bottom:16px;">';
     html += '  <h3 style="margin:0 0 8px;font-size:15px;color:var(--navy);">Porter Cycle &amp; Attachment Policy Settings</h3>';
     if (canFinanceApprove) {
@@ -14623,11 +15837,14 @@ function renderPurchaseBillsWorkspaceView(data) {
     if (logs.length === 0) {
       html += '<tr><td colspan="7" style="text-align:center;color:var(--slate);">No audit events logged yet.</td></tr>';
     } else {
-      logs.forEach(function(ev) {
-        html += '<tr><td style="font-size:11px;">' + escapeHtml(ev.timestamp) + '</td><td><code>' + escapeHtml(ev.entityType + ':' + ev.entityId) + '</code></td><td><strong>' + escapeHtml(ev.action) + '</strong></td><td style="font-size:11px;">' + escapeHtml((ev.fromStatus || '—') + ' → ' + (ev.toStatus || '—')) + '</td><td style="text-align:right;">' + escapeHtml(ev.amountSnapshot || '—') + '</td><td style="font-size:11px;">' + escapeHtml(ev.actorEmail) + '</td><td style="font-size:11.5px;">' + escapeHtml(ev.details) + '</td></tr>';
+      pagedLogs.rows.forEach(function(ev) {
+        if (!ev) return;
+        html += '<tr><td style="font-size:11px;">' + escapeHtml(ev.timestamp || '—') + '</td><td><code>' + escapeHtml((ev.entityType || '') + ':' + (ev.entityId || '')) + '</code></td><td><strong>' + escapeHtml(ev.action || '') + '</strong></td><td style="font-size:11px;">' + escapeHtml((ev.fromStatus || '—') + ' → ' + (ev.toStatus || '—')) + '</td><td style="text-align:right;">' + escapeHtml((ev.amountSnapshot !== undefined && ev.amountSnapshot !== null && ev.amountSnapshot !== '') ? String(ev.amountSnapshot) : '—') + '</td><td style="font-size:11px;">' + escapeHtml(ev.actorEmail || '') + '</td><td style="font-size:11.5px;">' + escapeHtml(ev.details || '') + '</td></tr>';
       });
     }
-    html += '</tbody></table></div></div>';
+    html += '</tbody></table></div>';
+    if (logs.length > 0) html += renderKeyedPaginationBarHtml_('pb-audit', pagedLogs, 'events', 'pb-audit-pagination-bar');
+    html += '</div>';
   }
 
   container.innerHTML = html;
@@ -14714,6 +15931,8 @@ function onPurchaseBillFilterChange() {
   f.creditTerms = g('pb-filter-credit') || 'ALL';
   f.reviewStatus = g('pb-filter-review') || 'ALL';
   f.dueWindow = g('pb-filter-due') || 'ALL';
+  resetTablePaginationPage_('pb-bills');
+  resetTablePaginationPage_('pb-demo');
   if (PurchaseBillsState.data) {
     var activeId = document.activeElement ? document.activeElement.id : '';
     renderPurchaseBillsWorkspaceView(PurchaseBillsState.data);
@@ -14736,6 +15955,8 @@ function resetPurchaseBillFilters() {
     minAmount: '', maxAmount: '', paymentStatus: 'ALL', supplierBillStatus: 'ALL', creditTerms: 'ALL',
     reviewStatus: 'ALL', dueWindow: 'ALL'
   };
+  resetTablePaginationPage_('pb-bills');
+  resetTablePaginationPage_('pb-demo');
   if (PurchaseBillsState.data) renderPurchaseBillsWorkspaceView(PurchaseBillsState.data);
 }
 
@@ -14790,6 +16011,7 @@ function onFinancePrFilterChange() {
   PurchaseBillsState.prFilters.search = g('pb-pr-search') || '';
   PurchaseBillsState.prFilters.department = g('pb-pr-dept') || 'ALL';
   PurchaseBillsState.prFilters.status = g('pb-pr-status') || 'ALL';
+  resetTablePaginationPage_('pb-prs');
   if (PurchaseBillsState.data) renderPurchaseBillsWorkspaceView(PurchaseBillsState.data);
 }
 
@@ -18499,8 +19721,9 @@ function renderDeptPrView(data) {
   if (prs.length === 0) {
     html += '<div style="padding:36px;text-align:center;color:var(--slate);font-size:13px;">No Purchase Requests found for your department yet. Click <strong>+ New Purchase Request</strong> to save a Draft or submit one.</div>';
   } else {
+    var pagedDeptPr = paginateTableByKey_('dept-pr', prs, 10);
     html += '  <div class="util-table-wrap"><table class="util-table"><thead><tr><th>PR ID</th><th>Category / Item</th><th>Qty</th><th style="text-align:right;">Estimated Cost</th><th>Need By Date</th><th>Status &amp; Finance Note</th><th style="text-align:right;width:116px;white-space:nowrap;">Actions</th></tr></thead><tbody>';
-    prs.forEach(function(r) {
+    pagedDeptPr.rows.forEach(function(r) {
       var encPr = encodeURIComponent(r.prId);
       var hasDeptPermission = Boolean(data.isFinance || (data.department && r.department === data.department));
       var canManageDraft = Boolean(r.status === 'Draft' && hasDeptPermission && !r.isDemoRecord && String(r.prId || '').indexOf('DEMO-') !== 0);
@@ -18534,6 +19757,7 @@ function renderDeptPrView(data) {
       html += '  </td></tr>';
     });
     html += '  </tbody></table></div>';
+    html += renderKeyedPaginationBarHtml_('dept-pr', pagedDeptPr, 'requests', 'dept-pr-pagination-bar');
   }
   html += '</div>';
   container.innerHTML = html;
@@ -20125,7 +21349,7 @@ function navigateToFinanceApprovalsView() {
   AppState.currentSheetName = null;
   setActiveSidebarItem('nav-item-finance-approvals');
   if (typeof closeMobileSidebar === 'function') closeMobileSidebar();
-  updateTopbarBreadcrumb('Procurement / Approval Queues (Purchase → Finance → Plant Head → Directors)');
+  updateTopbarBreadcrumb('Procurement / Approval Queues');
 
   hideAllViews();
   var vEl = document.getElementById('view-finance-approvals');
@@ -20304,6 +21528,7 @@ function onFinanceApprovalFilterChange() {
   f.poPrRef = g('fa-filter-ref');
   f.minAmount = g('fa-filter-min');
   f.maxAmount = g('fa-filter-max');
+  resetTablePaginationPage_('fa-queue:' + (FinanceApprovalsState.activeQueue || 'pr-review'));
 
   if (PurchaseBillsState.data) {
     var activeId = document.activeElement ? document.activeElement.id : '';
@@ -20325,6 +21550,7 @@ function resetFinanceApprovalFilters() {
     search: '', status: 'ALL', party: 'ALL', department: 'ALL',
     dateFrom: '', dateTo: '', poPrRef: '', minAmount: '', maxAmount: ''
   };
+  resetTablePaginationPage_('fa-queue:' + (FinanceApprovalsState.activeQueue || 'pr-review'));
   if (PurchaseBillsState.data) renderFinanceApprovalsWorkspaceView(PurchaseBillsState.data);
 }
 
@@ -20525,11 +21751,14 @@ function renderFinanceApprovalsWorkspaceView(data) {
   html += '    </div>';
   html += '  </div>';
 
+  var faPagKey = 'fa-queue:' + qKey;
+  var pagedFa = paginateTableByKey_(faPagKey, filteredItems, 10);
+
   if (filteredItems.length === 0) {
     html += '<div class="empty-state-box" style="margin:24px auto;max-width:min(540px, calc(100% - 32px));"><div class="empty-state-title">Queue Empty</div><div class="empty-state-desc">No live records in this queue match your filters. Demo Sample PDFs are isolated in the Purchase Bills Demo tab.</div></div>';
   } else if (qKey === 'pr-review') {
     html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>PR ID / Need By Date</th><th>Department / Requester</th><th style="text-align:center;">Number of Items</th><th>PO / Links</th><th style="text-align:right;">Estimate</th><th>Current Status</th><th style="text-align:right;">Review / Actions</th></tr></thead><tbody>';
-    filteredItems.forEach(function(pr) {
+    pagedFa.rows.forEach(function(pr) {
       var encPr = encodeURIComponent(pr.prId);
       var numItems = (Array.isArray(pr.items) && pr.items.length > 0)
         ? pr.items.length
@@ -20559,7 +21788,7 @@ function renderFinanceApprovalsWorkspaceView(data) {
     var qCanApproveStage = isPhQueue ? canApprovePh : (isFinQueue ? canApproveFinFinal : canPurchaseReview);
     var qReturnLbl = isPhQueue ? 'Return to Purchase' : 'Return';
     html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>Bill ID / No.</th><th>Department / Supplier</th><th>PO / PR / Mold Ref</th><th>Bill / Due Date</th><th style="text-align:right;">Total / Tax</th><th>Approval &amp; Payment Status</th><th>Next Action</th><th style="text-align:right;">Review / Decide</th></tr></thead><tbody>';
-    filteredItems.forEach(function(b) {
+    pagedFa.rows.forEach(function(b) {
       var appSt = b.approvalStatus || 'PURCHASE_REVIEW';
       var paySt = b.paymentStatus || 'Unpaid';
       var blocker = b.approvalBlocker || { blocked: false };
@@ -20586,7 +21815,7 @@ function renderFinanceApprovalsWorkspaceView(data) {
     html += '</tbody></table></div>';
   } else if (qKey === 'approved-bills') {
     html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>Bill ID / No.</th><th>Department / Supplier</th><th>PO / PR / Mold Ref</th><th>Cleared By &amp; Date</th><th style="text-align:right;">Total / Bal Due</th><th>Payment Status</th><th>Next Action</th><th style="text-align:right;">Payment / Review</th></tr></thead><tbody>';
-    filteredItems.forEach(function(b) {
+    pagedFa.rows.forEach(function(b) {
       var appDate = (b.financeFinalApprovedAt || b.approvedAt) ? String(b.financeFinalApprovedAt || b.approvedAt).split('T')[0] : '—';
       var clearedActor = b.financeFinalApprovedBy || b.approvedBy || 'Finance';
       var paySt = b.paymentStatus || 'Unpaid';
@@ -20609,7 +21838,7 @@ function renderFinanceApprovalsWorkspaceView(data) {
     html += '</tbody></table></div>';
   } else {
     html += '<div class="util-table-wrap"><table class="util-table"><thead><tr><th>Type / ID</th><th>Department / Party</th><th>PO / PR Ref</th><th style="text-align:right;">Amount</th><th>Current Status</th><th>Reason / Return Note</th><th>Next Action</th><th style="text-align:right;">Action</th></tr></thead><tbody>';
-    filteredItems.forEach(function(it) {
+    pagedFa.rows.forEach(function(it) {
       var isBill = it._entityType === 'BILL';
       var stCls = isBill ? getPurchaseApprovalPillClass(it._queueStatus) : getPrStatusPillClass(it._queueStatus);
       html += '<tr>';
@@ -20635,6 +21864,9 @@ function renderFinanceApprovalsWorkspaceView(data) {
     html += '</tbody></table></div>';
   }
 
+  if (filteredItems.length > 0) {
+    html += renderKeyedPaginationBarHtml_(faPagKey, pagedFa, 'items', 'fa-queue-pagination-bar');
+  }
   html += '</div>';
   container.innerHTML = html;
 }
@@ -20691,13 +21923,19 @@ function handlePurchaseFileUpload(inputEl, prefix, scope) {
 
 function submitPurchasePolicyUpdate() {
   var g = function(id) { var el = document.getElementById(id); return el ? el.value : ''; };
+  var saveBtn = document.querySelector('#purchase-bills-content form[data-ktpl-submit="submit-pb-policy"] button[type="submit"]');
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
   google.script.run
     .withSuccessHandler(function(res) {
+      if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Policy'; }
       if (!res || !res.ok) { showToast((res && res.error) ? res.error.message : 'Failed to update policy.', 'error'); return; }
       showToast(res.message || 'Policy updated.', 'success');
       reloadActivePurchaseUi(res.message || 'Policy updated.', 'success');
     })
-    .withFailureHandler(function(err) { showToast('Error: ' + err.message, 'error'); })
+    .withFailureHandler(function(err) {
+      if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Policy'; }
+      showToast('Error: ' + (err && err.message ? err.message : err), 'error');
+    })
     .api_updatePurchasePolicy({
       porterCycleDays: g('pb-policy-porter'),
       dueSoonWindowDays: g('pb-policy-duesoon'),
@@ -21248,7 +22486,7 @@ function showToast(message, type) {
 function safeExternalUrl(rawUrl) {
   var u = String(rawUrl === null || rawUrl === undefined ? '' : rawUrl).trim();
   if (!u || /[\s\u0000-\u001f]/.test(u)) return '';
-  if (u.indexOf('/__drive/') === 0) return u;
+  if (u.indexOf('/__drive/') === 0 || u.indexOf('/__workbook/') === 0) return u;
   var lower = u.toLowerCase();
   if (lower.indexOf('https://') === 0 || lower.indexOf('http://') === 0) return u;
   return '';
@@ -21598,6 +22836,7 @@ function onPoFilterChanged() {
   PurchaseOrdersState.filters.dateFrom = g('po-flt-from', '');
   PurchaseOrdersState.filters.dateTo = g('po-flt-to', '');
   PurchaseOrdersState.filters.status = g('po-flt-status', 'ALL');
+  resetTablePaginationPage_('po-orders');
   renderPurchaseOrdersWorkspace();
 }
 
@@ -22774,12 +24013,12 @@ function renderKtplPoDocumentHtml(po) {
   var docSub = Number(po.subtotalAmount !== undefined ? po.subtotalAmount : po.totalPoValue) || 0;
   var docAddChg = Number(po.additionalCharges) || 0;
   var docFinal = Number(po.finalPayableAmount !== undefined ? po.finalPayableAmount : po.totalPoValue) || 0;
-  h += '<tr style="background:#f8fafc;"><td colspan="3" style="font-weight:700;text-align:right;">TOTAL QTY</td><td style="text-align:center;font-weight:800;">' + escapeHtml(String(docQtySum.totalQty)) + '</td><td style="border-left:none;"></td><td style="font-weight:700;text-align:right;">SUBTOTAL (BASIC)</td><td style="font-weight:700;text-align:right;">INR ' + escapeHtml(docSub.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td></tr>';
-  h += '<tr><td colspan="5" style="border-left:none;border-bottom:none;"></td><td style="font-weight:600;text-align:right;">GST (TERMS)</td><td style="text-align:right;font-size:11px;">Extra at Actuals</td></tr>';
+  h += '<tr style="background:#f8fafc;"><td colspan="3" style="font-weight:700;text-align:right;">TOTAL QTY</td><td style="text-align:center;font-weight:800;">' + escapeHtml(String(docQtySum.totalQty)) + '</td><td></td><td style="font-weight:700;text-align:right;">SUBTOTAL (BASIC)</td><td style="font-weight:700;text-align:right;">INR ' + escapeHtml(docSub.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td></tr>';
+  h += '<tr><td colspan="5"></td><td style="font-weight:600;text-align:right;">GST (TERMS)</td><td style="text-align:right;font-size:11px;">Extra at Actuals</td></tr>';
   if (docAddChg > 0) {
-    h += '<tr><td colspan="5" style="border-left:none;border-bottom:none;"></td><td style="font-weight:600;text-align:right;">ADDITIONAL CHARGES' + (po.additionalChargesNote ? (' (' + escapeHtml(po.additionalChargesNote) + ')') : '') + '</td><td style="text-align:right;">INR ' + escapeHtml(docAddChg.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td></tr>';
+    h += '<tr><td colspan="5"></td><td style="font-weight:600;text-align:right;">ADDITIONAL CHARGES' + (po.additionalChargesNote ? (' (' + escapeHtml(po.additionalChargesNote) + ')') : '') + '</td><td style="text-align:right;">INR ' + escapeHtml(docAddChg.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td></tr>';
   }
-  h += '<tr><td colspan="5" style="border-left:none;border-bottom:none;"></td><td style="font-weight:700;text-align:right;">FINAL PAYABLE (Pre-GST)</td><td style="font-weight:800;text-align:right;">INR ' + escapeHtml(docFinal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td></tr>';
+  h += '<tr><td colspan="5"></td><td style="font-weight:700;text-align:right;">FINAL PAYABLE (Pre-GST)</td><td style="font-weight:800;text-align:right;">INR ' + escapeHtml(docFinal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td></tr>';
   h += '</tbody></table>';
 
   h += '<div class="ktpl-po-words-box"><strong>Amount In Words</strong><div style="margin-top:2px;">' + escapeHtml(po.amountInWords || formatPoAmountInWordsClient(po.totalPoValue)) + '</div></div>';
@@ -22912,15 +24151,17 @@ function downloadKtplPoPdf(po) {
     });
 
     y += boxH + 14;
-    var cols = [32, 62, 185, 42, 46, 72, 80];
+    doc.setDrawColor(34, 34, 34);
+    if (typeof doc.setLineWidth === 'function') doc.setLineWidth(0.75);
+    var cols = [32, 62, 0, 42, 46, 72, 80];
+    cols[2] = w - (cols[0] + cols[1] + cols[3] + cols[4] + cols[5] + cols[6]);
     var hdrs = ['SI.NO', 'MOULD NO', 'DESCRIPTION', 'QTY', 'UOM', 'UNIT PRICE', 'AMOUNT'];
     var cx = m;
-    doc.setFillColor(240, 240, 240);
-    doc.rect(m, y, w, 20, 'FD');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     hdrs.forEach(function(hTxt, ci) {
-      doc.rect(cx, y, cols[ci], 20);
+      doc.setFillColor(243, 244, 246);
+      doc.rect(cx, y, cols[ci], 20, 'FD');
       doc.text(hTxt, cx + 4, y + 13);
       cx += cols[ci];
     });
@@ -22955,31 +24196,45 @@ function downloadKtplPoPdf(po) {
 
     var totQtyX = m + cols[0] + cols[1] + cols[2];
     var totLabelX = totQtyX + cols[3] + cols[4];
+    var leftSpanW = totLabelX - m;
     var pdfQtySum = computePoLinesQtySummaryClient_(po.lines || []);
     var pdfSub = Number(po.subtotalAmount !== undefined ? po.subtotalAmount : po.totalPoValue) || 0;
     var pdfAddChg = Number(po.additionalCharges) || 0;
     var pdfFinal = Number(po.finalPayableAmount !== undefined ? po.finalPayableAmount : po.totalPoValue) || 0;
+    if (y + 82 > 790) { doc.addPage(); y = 40; }
+    doc.setDrawColor(34, 34, 34);
+    if (typeof doc.setLineWidth === 'function') doc.setLineWidth(0.75);
     doc.setFont('helvetica', 'bold');
-    doc.rect(m, y, cols[0] + cols[1] + cols[2], 18); doc.rect(totQtyX, y, cols[3], 18); doc.rect(totQtyX + cols[3], y, cols[4], 18);
+    doc.setFillColor(248, 250, 252);
+    doc.rect(m, y, cols[0] + cols[1] + cols[2], 18, 'FD');
+    doc.rect(totQtyX, y, cols[3], 18, 'FD');
+    doc.rect(totQtyX + cols[3], y, cols[4], 18, 'FD');
+    doc.rect(totLabelX, y, cols[5], 18, 'FD');
+    doc.rect(totLabelX + cols[5], y, cols[6], 18, 'FD');
     doc.text('TOTAL QTY', totQtyX - 4, y + 12, { align: 'right' });
     doc.text(String(pdfQtySum.totalQty), totQtyX + 4, y + 12);
-    doc.rect(totLabelX, y, cols[5], 18); doc.rect(totLabelX + cols[5], y, cols[6], 18);
     doc.text('SUBTOTAL', totLabelX + 4, y + 12);
     doc.text('INR ' + pdfSub.toFixed(2), totLabelX + cols[5] + cols[6] - 4, y + 12, { align: 'right' });
     y += 18;
     doc.setFont('helvetica', 'normal');
-    doc.rect(totLabelX, y, cols[5], 18); doc.rect(totLabelX + cols[5], y, cols[6], 18);
+    doc.rect(m, y, leftSpanW, 18);
+    doc.rect(totLabelX, y, cols[5], 18);
+    doc.rect(totLabelX + cols[5], y, cols[6], 18);
     doc.text('GST TERMS', totLabelX + 4, y + 12);
     doc.text('Extra at Actuals', totLabelX + cols[5] + cols[6] - 4, y + 12, { align: 'right' });
     y += 18;
     if (pdfAddChg > 0) {
-      doc.rect(totLabelX, y, cols[5], 18); doc.rect(totLabelX + cols[5], y, cols[6], 18);
+      doc.rect(m, y, leftSpanW, 18);
+      doc.rect(totLabelX, y, cols[5], 18);
+      doc.rect(totLabelX + cols[5], y, cols[6], 18);
       doc.text('ADDL CHARGES', totLabelX + 4, y + 12);
       doc.text('INR ' + pdfAddChg.toFixed(2), totLabelX + cols[5] + cols[6] - 4, y + 12, { align: 'right' });
       y += 18;
     }
     doc.setFont('helvetica', 'bold');
-    doc.rect(totLabelX, y, cols[5], 20); doc.rect(totLabelX + cols[5], y, cols[6], 20);
+    doc.rect(m, y, leftSpanW, 20);
+    doc.rect(totLabelX, y, cols[5], 20);
+    doc.rect(totLabelX + cols[5], y, cols[6], 20);
     doc.text('FINAL PAYABLE', totLabelX + 4, y + 13);
     doc.text('INR ' + pdfFinal.toFixed(2), totLabelX + cols[5] + cols[6] - 4, y + 13, { align: 'right' });
     y += 28;
@@ -24400,12 +25655,12 @@ function submitInlineAddPoUom_(idx) {
   if (existingLow.indexOf(resolved.toLowerCase()) === -1) {
     if (!Array.isArray(PurchaseOrdersState.customUoms)) PurchaseOrdersState.customUoms = [];
     PurchaseOrdersState.customUoms.push(resolved);
-    if (PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs) {
-      if (!Array.isArray(PurchaseOrdersState.data.catalogs.uoms)) {
-        PurchaseOrdersState.data.catalogs.uoms = DEFAULT_PO_UOMS.slice();
-      }
-      PurchaseOrdersState.data.catalogs.uoms.push(resolved);
-    }
+    getAllLoadedPurchaseCatalogStates_().forEach(function(st) {
+      st.catalogs = st.catalogs || {};
+      if (!Array.isArray(st.catalogs.uoms)) st.catalogs.uoms = DEFAULT_PO_UOMS.slice();
+      pushUniqueOption_(st.catalogs.uoms, resolved);
+    });
+    invalidateViewSyncTokens_(['purchase-orders', 'purchase-bills', 'dept-pr', 'bom-costing']);
   }
   if (PurchaseOrdersState.draft && PurchaseOrdersState.draft.lines && PurchaseOrdersState.draft.lines[idx]) {
     PurchaseOrdersState.draft.lines[idx].uom = resolved;
@@ -24416,8 +25671,11 @@ function submitInlineAddPoUom_(idx) {
   if (typeof google !== 'undefined' && google.script && google.script.run && typeof google.script.run.withSuccessHandler === 'function') {
     google.script.run
       .withSuccessHandler(function(res) {
-        if (res && res.ok && res.data && Array.isArray(res.data.uoms) && PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs) {
-          PurchaseOrdersState.data.catalogs.uoms = res.data.uoms;
+        if (res && res.ok && res.data && Array.isArray(res.data.uoms)) {
+          getAllLoadedPurchaseCatalogStates_().forEach(function(st) {
+            st.catalogs = st.catalogs || {};
+            st.catalogs.uoms = res.data.uoms.slice();
+          });
         }
       })
       .withFailureHandler(function() {})
@@ -25077,13 +26335,21 @@ function submitPoQuickCreateMould_() {
       if (PurchaseOrdersState.modalOpen && typeof syncPoFormInputsToState_ === 'function') {
         syncPoFormInputsToState_();
       }
-      if (PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs && Array.isArray(res.data.moulds)) {
-        PurchaseOrdersState.data.catalogs.moulds = res.data.moulds;
-      }
-      if (typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.data && PurchaseBillsState.data.catalogs && Array.isArray(res.data.moulds)) {
-        PurchaseBillsState.data.catalogs.moulds = res.data.moulds;
-      }
       var rec = res.data.record || { mouldNo: mouldNo, mouldName: mouldName, customer: customer, defaultDescription: defaultDescription, source: 'QUICK_CREATE' };
+      getAllLoadedPurchaseCatalogStates_().forEach(function(st) {
+        st.catalogs = st.catalogs || {};
+        if (Array.isArray(res.data.moulds)) st.catalogs.moulds = res.data.moulds.slice();
+      });
+      syncCrossModuleMouldCustomerProject_(rec);
+      if (typeof ProjectCostState !== 'undefined' && ProjectCostState.data && ProjectCostState.data.summary) {
+        if (!Array.isArray(ProjectCostState.data.summary.availableMouldNumbers)) ProjectCostState.data.summary.availableMouldNumbers = [];
+        pushUniqueSortedOption_(ProjectCostState.data.summary.availableMouldNumbers, rec.mouldNo || mouldNo);
+        if (rec.customer || customer) {
+          if (!Array.isArray(ProjectCostState.data.summary.availableCustomers)) ProjectCostState.data.summary.availableCustomers = [];
+          pushUniqueSortedOption_(ProjectCostState.data.summary.availableCustomers, rec.customer || customer);
+        }
+      }
+      invalidateViewSyncTokens_(['purchase-orders', 'purchase-bills', 'finance-approvals', 'dept-pr', 'mould-costing', 'bom-costing', 'overview']);
       var savedNo = rec.mouldNo || mouldNo;
       var savedDesc = rec.defaultDescription || defaultDescription || '';
       var targetIdx = lineIdx;
@@ -25181,10 +26447,14 @@ function submitPoQuickCreateDescription_() {
         syncPoFormInputsToState_();
       }
       var rec = res.data.record || { description: description, defaultUom: defaultUom, material: material };
-      if (PurchaseOrdersState.data && PurchaseOrdersState.data.catalogs) {
-        if (!Array.isArray(PurchaseOrdersState.data.catalogs.descriptions)) PurchaseOrdersState.data.catalogs.descriptions = [];
-        PurchaseOrdersState.data.catalogs.descriptions.unshift(rec);
-      }
+      getAllLoadedPurchaseCatalogStates_().forEach(function(st) {
+        st.catalogs = st.catalogs || {};
+        var dLow = String(rec.description || '').trim().toLowerCase();
+        st.catalogs.descriptions = mergeUniqueCatalogRecord_(st.catalogs.descriptions, rec, function(a) {
+          return String(a.description || '').trim().toLowerCase() === dLow;
+        });
+      });
+      invalidateViewSyncTokens_(['purchase-orders', 'purchase-bills', 'dept-pr', 'bom-costing']);
       var resolvedUom = rec.defaultUom ? resolvePoUomOptionValue_(rec.defaultUom, getPoAvailableUoms_()) : 'Nos';
       var targetIdx = lineIdx;
       var appendedNew = false;
@@ -25459,14 +26729,7 @@ function renderPurchaseOrdersWorkspace() {
   var cats = data.catalogs || {};
   var tab = (PurchaseOrdersState.activeTab === 'suppliers') ? 'suppliers' : 'dashboard';
 
-  var h = '';
-  h += renderCompactExpandHeaderHtml({
-    cardId: 'po-header-card',
-    headingTag: 'h1',
-    title: 'Purchase Order Management',
-    descHtml: 'Create KTPL Purchase Orders linked to Sales-registered molds, BOM &amp; Costing items, or Approved PRs, and track Finance → Plant Head → Directors approvals.',
-    actionsHtml: ''
-  });
+  var h = '<h1 class="view-header-title" style="margin:0 0 16px;font-size:22px;">Purchase Order Management</h1>';
   h += '<div id="purchase-orders-refresh-slot">' + renderAutoRefreshNoticeHtml('purchase-orders', 'loadPurchaseOrdersView') + '</div>';
 
   h += '<div class="division-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(155px, 1fr));gap:12px;margin-bottom:16px;">';
@@ -25575,9 +26838,10 @@ function renderPurchaseOrdersWorkspace() {
     if (filtered.length === 0) {
       h += '  <div class="empty-state-box" style="margin:20px;"><div class="empty-state-title">No Purchase Orders match the selected filters</div></div>';
     } else {
+      var pagedPoOrders = paginateTableByKey_('po-orders', filtered, 10);
       h += '  <div class="util-table-wrap"><table class="util-table po-tracking-table"><thead><tr><th>PO Number</th><th>GSN</th><th>Date</th><th>Supplier &amp; GSTIN</th><th>Dept</th><th>Mould(s)</th><th>Credit Terms</th><th style="text-align:right;">Total Qty</th><th>PO Value</th><th>Remaining</th><th>Status</th><th>Actions</th></tr></thead><tbody>';
       var canShowPoRowEdit = Boolean(caps.canEditPo || caps.canAmendPo || canUserEditPurchaseOrdersUi_());
-      filtered.forEach(function(po) {
+      pagedPoOrders.rows.forEach(function(po) {
         h += '<tr>';
         h += '  <td class="po-col-num"><strong>' + escapeHtml(po.poNumber || po.poId) + '</strong></td>';
         h += '  <td class="po-col-gsn">' + (po.gsn ? ('<span class="po-gsn-pill">' + escapeHtml(po.gsn) + '</span>') : '<span style="font-size:11px;font-weight:600;color:#b45309;">Pending</span>') + '</td>';
@@ -25608,6 +26872,7 @@ function renderPurchaseOrdersWorkspace() {
         h += '</tr>';
       });
       h += '  </tbody></table></div>';
+      h += renderKeyedPaginationBarHtml_('po-orders', pagedPoOrders, 'POs', 'po-orders-pagination-bar');
     }
     h += '</div>';
   } else {
@@ -25632,8 +26897,12 @@ function renderPurchaseOrdersWorkspace() {
     }
     h += '    </div>';
     h += '  </div>';
-    h += '  <div class="util-table-wrap"><table class="util-table"><thead><tr><th>Supplier Name</th><th>GSTIN / PAN</th><th>Address</th><th>State</th><th>Country</th><th>Contact</th><th>Payment Terms / Credit</th><th>Status</th><th style="text-align:center;">Action</th></tr></thead><tbody>';
-    visSups.forEach(function(s) {
+    if (visSups.length === 0) {
+      h += '  <div class="empty-state-box" style="margin:20px;"><div class="empty-state-title">No suppliers match the search query</div></div></div>';
+    } else {
+      var pagedPoSups = paginateTableByKey_('po-suppliers', visSups, 10);
+      h += '  <div class="util-table-wrap"><table class="util-table"><thead><tr><th>Supplier Name</th><th>GSTIN / PAN</th><th>Address</th><th>State</th><th>Country</th><th>Contact</th><th>Payment Terms / Credit</th><th>Status</th><th style="text-align:center;">Action</th></tr></thead><tbody>';
+      pagedPoSups.rows.forEach(function(s) {
       var gstStr = String(s.supplierGstin || s.gstNumber || '').trim().toUpperCase();
       var panStr = String(s.panNumber || extractPanFromGstinClient_(gstStr).pan || '').trim().toUpperCase();
       var gstDupCount = (gstStr && dupIdxTab && dupIdxTab.gstCount) ? (dupIdxTab.gstCount[gstStr] || 0) : 0;
@@ -25650,8 +26919,11 @@ function renderPurchaseOrdersWorkspace() {
       h += '  <td><span class="bom-status-pill ' + (s.activeStatus === 'INACTIVE' ? 'bom-pill-uncosted' : 'bom-pill-verified') + '">' + escapeHtml(s.activeStatus || 'ACTIVE') + '</span></td>';
       h += '  <td style="text-align:center;">' + (canEditSupsTab ? ('<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-open-supplier-modal', s.supplierId || s.supplierName) + '>Edit</button>') : '<span style="font-size:11px;color:var(--slate);">View Only</span>') + '</td>';
       h += '</tr>';
-    });
-    h += '  </tbody></table></div></div>';
+      });
+      h += '  </tbody></table></div>';
+      h += renderKeyedPaginationBarHtml_('po-suppliers', pagedPoSups, 'suppliers', 'po-suppliers-pagination-bar');
+      h += '</div>';
+    }
   }
   container.innerHTML = h;
   restoreActiveViewInputFocus(focusSnap);
@@ -25696,13 +26968,16 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'nav-purchase-bills': navigateToPurchaseBillsView(); break;
       case 'bom-migrate-3283': confirmMigrateBom3283Ui(); break;
       case 'bom-open-upload-modal': openBomUploadModal(); break;
+      case 'export-bom-xlsx': exportBomWorkbookXlsxUi(); break;
       case 'export-bom-csv': exportBomCsvUi(); break;
       case 'bom-clear-po-selection': clearBomPoSelection(); break;
       case 'bom-send-selected-to-po': sendSelectedBomItemsToPoDraft(''); break;
       case 'bom-send-single-to-po': sendSelectedBomItemsToPoDraft(a0); break;
       case 'bom-confirm-import': confirmBomUploadImportUi(); break;
       case 'bom-change-page': changeBomPage(Number(a0)); break;
+      case 'pcc-change-page': changePccPage(Number(a0)); break;
       case 'ms-change-page': changeSalesMilestonePage(Number(a0)); break;
+      case 'ind-change-page': changeIndependentTablePage(a0, Number(a1)); break;
       case 'load-po-view': loadPurchaseOrdersView(); break;
       case 'po-set-tab': PurchaseOrdersState.activeTab = a0 || 'dashboard'; renderPurchaseOrdersWorkspace(); break;
       case 'po-new-draft': openPoFormModal({ preserveDraft: false }); break;
@@ -25710,7 +26985,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'po-request-close': requestClosePoModal(); break;
       case 'po-back-to-form': openPoFormModal({ preserveDraft: true, isDirty: isPoDraftDirty_() }); break;
       case 'po-open-detail': openPoDetailModal(a0); break;
-      case 'po-reset-filters': PurchaseOrdersState.filters = { poNumber: '', supplierName: '', supplierGstin: '', department: 'ALL', mouldNo: '', dateFrom: '', dateTo: '', status: 'ALL' }; renderPurchaseOrdersWorkspace(); break;
+      case 'po-reset-filters': PurchaseOrdersState.filters = { poNumber: '', supplierName: '', supplierGstin: '', department: 'ALL', mouldNo: '', dateFrom: '', dateTo: '', status: 'ALL' }; resetTablePaginationPage_('po-orders'); renderPurchaseOrdersWorkspace(); break;
       case 'po-open-qr-verify': openPoQrVerifyModal(a0); break;
       case 'po-verify-gsn-lookup': {
         var gEl = document.getElementById('po-gsn-verify-input');
@@ -25875,6 +27150,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'nav-division': navigateToDivision(a0); break;
       case 'nav-sheet': navigateToSheet(a0); break;
       case 'ov-flow-tab': setOverviewFlowTab(a0); break;
+      case 'ov-fin-year-reset': setOverviewFinancialYear('ALL'); break;
       case 'open-sales-tracker': openSalesProjectTrackerModal(a0); break;
       case 'open-sales-tracker-remark': openSalesTrackerRemarkModal(a0); break;
       case 'open-spt-milestone': closePccActionMenu(); openSalesTrackerMilestoneModal(a0); break;
@@ -25988,10 +27264,14 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'purchase-file-upload': handlePurchaseFileUpload(el, a0, a1); break;
       case 'category-filter': handleCategoryFilterChange(a0, el.value); break;
       case 'date-filter': handleDateChange(a0); break;
+      case 'ov-fin-year': setOverviewFinancialYear(el.value); break;
       case 'ov-fin-month': setOverviewFinancialMonth(el.value); break;
       case 'bom-cost-preview': updateBomEditModalCostPreview(a0); break;
       case 'bom-page-size': onBomPageSizeChange(el.value); break;
+      case 'pcc-page-size': onPccPageSizeChange(el.value); break;
       case 'ms-page-size': onSalesMilestonePageSizeChange(el.value); break;
+      case 'ind-page-size': onIndependentTablePageSizeChange(a0, el.value); break;
+      case 'sheet-page-size': changeSheetPageSize(el.value); break;
       case 'spt-filter': onSalesTrackerFilterChange('sales'); break;
       case 'ecn-filter': onSalesTrackerFilterChange('ecn'); break;
       case 'spt-calc-date': onSalesTrackerDateChange(); break;
@@ -26069,6 +27349,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
     var a0 = el.dataset.arg0;
     var a1 = el.dataset.arg1;
     switch (act) {
+      case 'ov-fin-year-input': setOverviewFinancialYear(el.value, true); break;
       case 'bom-cost-preview': updateBomEditModalCostPreview(a0); break;
       case 'spt-filter': onSalesTrackerFilterChange('sales'); break;
       case 'ecn-filter': onSalesTrackerFilterChange('ecn'); break;
@@ -26130,7 +27411,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
         break;
       }
       case 'po-line-field': onPoLineFieldChange(Number(a0), a1, el.value); break;
-      case 'po-sup-filter': PurchaseOrdersState.supplierFilter = el.value; renderPurchaseOrdersWorkspace(); break;
+      case 'po-sup-filter': PurchaseOrdersState.supplierFilter = el.value; resetTablePaginationPage_('po-suppliers'); renderPurchaseOrdersWorkspace(); break;
       case 'po-bom-filter':
         PurchaseOrdersState.bomPickerFilter = el.value;
         if (!updatePoBomPickerDom_()) {

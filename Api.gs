@@ -134,6 +134,56 @@ function api_getUserProfile(sessionToken) {
   }
 }
 
+function api_getPortalBootstrap(sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    var authErr = enforceAuth_(user);
+    if (authErr) return authErr;
+
+    var clientUser = formatUserProfileForClient_(user);
+    var bootstrap = {
+      user: clientUser,
+      initialView: '',
+      initialDivisionKey: '',
+      initialOverview: null,
+      initialDivision: null
+    };
+
+    var isMsOnly = (typeof isEmployeeMilestoneOnlyScope_ === 'function') && isEmployeeMilestoneOnlyScope_(user);
+    var canOverview = (typeof enforceOverviewAccess_ !== 'function') || !enforceOverviewAccess_(user);
+    if (canOverview && clientUser.canAccessOverview !== false) {
+      var ovRes = getOverviewDashboard_(user, {});
+      if (ovRes && ovRes.ok) {
+        bootstrap.initialView = 'overview';
+        bootstrap.initialOverview = ovRes;
+      }
+    } else if (!isMsOnly && !clientUser.canAccessPurchaseBills && Array.isArray(clientUser.accessibleDivisions) && clientUser.accessibleDivisions.length > 0) {
+      var firstItem = clientUser.accessibleDivisions[0];
+      var firstDiv = (typeof firstItem === 'object' && firstItem && firstItem.key) ? firstItem.key : String(firstItem || '');
+      if (firstDiv) {
+        bootstrap.initialView = 'division';
+        bootstrap.initialDivisionKey = firstDiv;
+        var divRes = getDivisionDashboard_(user, firstDiv, {});
+        if (divRes && divRes.ok) {
+          var divSheets = getDivisionSheetNames_(firstDiv);
+          divRes.data.sheetsWithHeaders = divSheets.map(function(name) {
+            return { name: name, headers: getSheetHeaders_(name) };
+          });
+          bootstrap.initialDivision = divRes;
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      data: bootstrap
+    };
+  } catch (e) {
+    Logger.log('API: api_getPortalBootstrap error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to initialize portal session.');
+  }
+}
+
 function api_getSheetMetadata(sessionToken) {
   try {
     var user = resolveCurrentUser_(sessionToken);

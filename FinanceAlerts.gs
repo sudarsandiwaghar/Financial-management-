@@ -145,6 +145,30 @@ function normalizeDepartmentName_(deptRaw) {
  * 3. Direct single-pass read from FA_1_Department Budget
  * 4. Fallback Seed Records covering all 11 plant divisions
  */
+function extractFinanceOrderDisplayYear_(createdVal, periodVal, refVal) {
+  if (createdVal instanceof Date && !isNaN(createdVal.getTime())) {
+    return String(createdVal.getFullYear());
+  }
+  if (createdVal !== null && createdVal !== undefined && String(createdVal).trim() !== '') {
+    var cStr = String(createdVal).trim();
+    var isoYear = cStr.match(/\b((?:19|20)\d{2})\b/);
+    if (isoYear) return isoYear[1];
+    var parsedC = new Date(cStr);
+    if (!isNaN(parsedC.getTime())) return String(parsedC.getFullYear());
+  }
+  if (periodVal !== null && periodVal !== undefined && String(periodVal).trim() !== '') {
+    var pStr = String(periodVal).trim();
+    var pYear = pStr.match(/((?:19|20)\d{2})/);
+    if (pYear) return pYear[1];
+    return pStr;
+  }
+  if (refVal !== null && refVal !== undefined && String(refVal).trim() !== '') {
+    var rYear = String(refVal).match(/\b((?:19|20)\d{2})\b/);
+    if (rYear) return rYear[1];
+  }
+  return '—';
+}
+
 function getFinanceOrderUtilizationRecords_() {
   // 1. Check CacheService first (< 5ms response time)
   var cache = CacheService.getScriptCache();
@@ -187,8 +211,16 @@ function getFinanceOrderUtilizationRecords_() {
             if (!bDeptRaw) continue;
 
             var dept = normalizeDepartmentName_(bDeptRaw);
-            var bPeriod = rowObj.Financial_Year || 'FY2026-27';
+            var rawCreated = rowObj.Created_At || rowObj.Created_Date || rowObj.Date || rowObj.PO_Date || rowObj.Record_Date || rowObj.Timestamp || '';
+            var createdIso = '';
+            if (rawCreated instanceof Date && !isNaN(rawCreated.getTime())) {
+              createdIso = rawCreated.toISOString().split('T')[0];
+            } else if (rawCreated !== null && rawCreated !== undefined && String(rawCreated).trim() !== '') {
+              createdIso = String(rawCreated).trim();
+            }
+            var bPeriod = rowObj.Financial_Year || (createdIso ? deriveFiscalBudgetPeriod_(createdIso) : 'FY2026-27');
             var bRef = rowObj.Budget_ID || ('PO-2026-' + (DIVISIONS[dept] ? DIVISIONS[dept].code : dept) + '-' + r);
+            var bDisplayYear = extractFinanceOrderDisplayYear_(rawCreated, rowObj.Financial_Year || bPeriod, bRef);
             var bApproved = Number(rowObj.Budget_INR || rowObj.Approved_Amount_INR) || 0;
             var bUtilized = Number(rowObj.Actual_Spend_INR || rowObj.Utilized_Amount_INR) || 0;
 
@@ -199,6 +231,8 @@ function getFinanceOrderUtilizationRecords_() {
                 department: dept,
                 departmentLabel: (DIVISIONS[dept] && DIVISIONS[dept].label) || dept,
                 budgetPeriod: bPeriod,
+                createdAt: createdIso,
+                displayYear: bDisplayYear,
                 approvedAmount: m.approvedAmount,
                 utilizedAmount: m.utilizedAmount,
                 remainingAmount: m.remainingAmount,
@@ -277,6 +311,7 @@ function getSampleFinanceOrderUtilizationRecords_() {
       department: item.dept,
       departmentLabel: (DIVISIONS[item.dept] && DIVISIONS[item.dept].label) || item.dept,
       budgetPeriod: item.period,
+      displayYear: extractFinanceOrderDisplayYear_('', item.period, item.ref),
       approvedAmount: calc.approvedAmount,
       utilizedAmount: calc.utilizedAmount,
       remainingAmount: calc.remainingAmount,

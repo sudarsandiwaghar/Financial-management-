@@ -64,7 +64,10 @@ var PURCHASE_REQUEST_HEADERS = [
   'Attachment_File_ID', 'Attachment_URL', 'Attachment_Name', 'Finance_Reviewer',
   'Finance_Review_Notes', 'Rejection_Reason', 'Approved_By', 'Approved_At',
   'Created_By', 'Created_At', 'Updated_By', 'Updated_At',
-  'Return_Note', 'Returned_By', 'Returned_At', 'Finance_Reviewed_At', 'Items_JSON'
+  'Return_Note', 'Returned_By', 'Returned_At', 'Finance_Reviewed_At', 'Items_JSON',
+  'Submitted_At', 'Requester_Role', 'Finance_Reviewer_Name', 'Finance_Reviewer_Role',
+  'Approved_By_Name', 'Approved_Role', 'Returned_By_Name', 'Returned_Role',
+  'Rejected_By', 'Rejected_By_Name', 'Rejected_Role', 'Rejected_At', 'Approval_History_JSON'
 ];
 
 var PURCHASE_PAYMENT_HEADERS = [
@@ -1224,6 +1227,116 @@ function loadAllPurchaseBills_() {
   }).map(normalizeBillLifecycleFields_);
 }
 
+function getPrActorDisplayName_(userProfile) {
+  if (typeof getPoActorDisplayName_ === 'function') {
+    return getPoActorDisplayName_(userProfile);
+  }
+  if (!userProfile) return '';
+  var explicitName = purchaseTrim_(userProfile.displayName) || purchaseTrim_(userProfile.name);
+  if (explicitName && explicitName.indexOf('@') === -1) return explicitName;
+  var source = explicitName || purchaseTrim_(userProfile.email);
+  if (!source) return '';
+  var local = source.split('@')[0] || source;
+  return local.split(/[._-]+/).filter(Boolean).map(function(w) {
+    return w.charAt(0).toUpperCase() + w.slice(1);
+  }).join(' ');
+}
+
+function getPrActorRoleTitle_(userProfile, stageOpt) {
+  if (typeof getPoActorRoleTitle_ === 'function') {
+    var poRole = getPoActorRoleTitle_(userProfile, stageOpt);
+    if (poRole) return poRole;
+  }
+  if (!userProfile || !userProfile.authenticated) return '';
+  return purchaseTrim_(userProfile.roleLabel) || purchaseTrim_(userProfile.role) || '';
+}
+
+function recordPrApprovalEvent_(prObj, stage, stageLabel, statusOutcome, actorEmail, actorName, actorRole, timestampIso, note) {
+  if (!prObj) return [];
+  var hist = Array.isArray(prObj.approvalHistory) ? prObj.approvalHistory.slice() : [];
+  hist.push({
+    stage: purchaseTrim_(stage),
+    stageLabel: purchaseTrim_(stageLabel),
+    status: purchaseTrim_(statusOutcome),
+    actorEmail: purchaseTrim_(actorEmail),
+    actorName: purchaseTrim_(actorName),
+    actorRole: purchaseTrim_(actorRole),
+    timestamp: purchaseTrim_(timestampIso),
+    note: purchaseTrim_(note)
+  });
+  prObj.approvalHistory = hist;
+  return hist;
+}
+
+function normalizePrApprovalFields_(pr) {
+  if (!pr || typeof pr !== 'object') return pr;
+  var hist = Array.isArray(pr.approvalHistory) ? pr.approvalHistory.filter(function(e) { return e && typeof e === 'object'; }) : [];
+  if (hist.length === 0) {
+    if (pr.status && pr.status !== 'Draft' && (pr.submittedAt || pr.createdAt)) {
+      hist.push({
+        stage: 'REQUESTED',
+        stageLabel: 'Requested / Submitted',
+        status: 'Submitted',
+        actorEmail: pr.requesterEmail || pr.createdBy || '',
+        actorName: pr.requesterName || '',
+        actorRole: pr.requesterRole || 'Requester',
+        timestamp: pr.submittedAt || pr.createdAt || '',
+        note: ''
+      });
+    }
+    if (pr.financeReviewedAt || pr.financeReviewer || pr.financeReviewerName) {
+      hist.push({
+        stage: 'FINANCE_REVIEW',
+        stageLabel: 'Finance Review',
+        status: 'Finance Review',
+        actorEmail: pr.financeReviewer || '',
+        actorName: pr.financeReviewerName || '',
+        actorRole: pr.financeReviewerRole || 'Finance Review',
+        timestamp: pr.financeReviewedAt || '',
+        note: pr.financeReviewNotes || ''
+      });
+    }
+    if (pr.returnedAt || pr.returnedBy || pr.returnedByName) {
+      hist.push({
+        stage: 'RETURNED',
+        stageLabel: 'Returned for Correction',
+        status: 'Returned for Correction',
+        actorEmail: pr.returnedBy || '',
+        actorName: pr.returnedByName || '',
+        actorRole: pr.returnedRole || '',
+        timestamp: pr.returnedAt || '',
+        note: pr.returnNote || ''
+      });
+    }
+    if (pr.approvedAt || pr.approvedBy || pr.approvedByName) {
+      hist.push({
+        stage: 'APPROVED',
+        stageLabel: 'Approved',
+        status: 'Approved',
+        actorEmail: pr.approvedBy || '',
+        actorName: pr.approvedByName || '',
+        actorRole: pr.approvedRole || 'Approver',
+        timestamp: pr.approvedAt || '',
+        note: pr.financeReviewNotes || ''
+      });
+    }
+    if (pr.status === 'Rejected' && (pr.rejectedAt || pr.rejectedBy || pr.rejectedByName || pr.rejectionReason)) {
+      hist.push({
+        stage: 'REJECTED',
+        stageLabel: 'Rejected',
+        status: 'Rejected',
+        actorEmail: pr.rejectedBy || '',
+        actorName: pr.rejectedByName || '',
+        actorRole: pr.rejectedRole || '',
+        timestamp: pr.rejectedAt || pr.updatedAt || '',
+        note: pr.rejectionReason || ''
+      });
+    }
+  }
+  pr.approvalHistory = hist;
+  return pr;
+}
+
 function loadAllPurchaseRequests_() {
   var propList = getPurchaseJsonArrayProp_(PROP_KEYS.PURCHASE_REQUESTS_STORE);
   var wb = (typeof openMouldWorkbook_ === 'function') ? openMouldWorkbook_() : null;
@@ -1249,11 +1362,20 @@ function loadAllPurchaseRequests_() {
         amount: parseMouldNum_(r.Estimated_Total) || purchaseRound2_(qty * estUnit)
       }];
     }
+    var parsedApprovalHist = [];
+    if (r.Approval_History_JSON) {
+      try {
+        var tmpAh = JSON.parse(String(r.Approval_History_JSON));
+        if (Array.isArray(tmpAh)) parsedApprovalHist = tmpAh;
+      } catch (eAh) {}
+    }
     return {
       prId: purchaseTrim_(r.PR_ID),
       department: validatePurchaseDepartmentKey_(r.Department) || 'PRODUCTION',
       requesterEmail: purchaseTrim_(r.Requester_Email),
       requesterName: purchaseTrim_(r.Requester_Name),
+      requesterRole: purchaseTrim_(r.Requester_Role),
+      submittedAt: purchaseTrim_(r.Submitted_At),
       category: purchaseTrim_(r.Category) || 'OTHER',
       itemTitle: purchaseTrim_(r.Item_Title),
       specification: purchaseTrim_(r.Specification),
@@ -1283,20 +1405,31 @@ function loadAllPurchaseRequests_() {
       attachmentUrl: purchaseTrim_(r.Attachment_URL),
       attachmentName: purchaseTrim_(r.Attachment_Name),
       financeReviewer: purchaseTrim_(r.Finance_Reviewer),
+      financeReviewerName: purchaseTrim_(r.Finance_Reviewer_Name),
+      financeReviewerRole: purchaseTrim_(r.Finance_Reviewer_Role),
       financeReviewedAt: purchaseTrim_(r.Finance_Reviewed_At),
       financeReviewNotes: purchaseTrim_(r.Finance_Review_Notes),
       returnNote: purchaseTrim_(r.Return_Note),
       returnedBy: purchaseTrim_(r.Returned_By),
+      returnedByName: purchaseTrim_(r.Returned_By_Name),
+      returnedRole: purchaseTrim_(r.Returned_Role),
       returnedAt: purchaseTrim_(r.Returned_At),
       rejectionReason: purchaseTrim_(r.Rejection_Reason),
+      rejectedBy: purchaseTrim_(r.Rejected_By),
+      rejectedByName: purchaseTrim_(r.Rejected_By_Name),
+      rejectedRole: purchaseTrim_(r.Rejected_Role),
+      rejectedAt: purchaseTrim_(r.Rejected_At),
       approvedBy: purchaseTrim_(r.Approved_By),
+      approvedByName: purchaseTrim_(r.Approved_By_Name),
+      approvedRole: purchaseTrim_(r.Approved_Role),
       approvedAt: purchaseTrim_(r.Approved_At),
+      approvalHistory: parsedApprovalHist,
       createdBy: purchaseTrim_(r.Created_By),
       createdAt: purchaseTrim_(r.Created_At),
       updatedBy: purchaseTrim_(r.Updated_By),
       updatedAt: purchaseTrim_(r.Updated_At)
     };
-  });
+  }).map(normalizePrApprovalFields_);
 }
 
 function loadAllPurchasePayments_() {
@@ -1513,7 +1646,13 @@ function requestToSheetRow_(pr) {
     pr.approvedBy || '', pr.approvedAt || '', pr.createdBy || '', pr.createdAt || '',
     pr.updatedBy || '', pr.updatedAt || '',
     pr.returnNote || '', pr.returnedBy || '', pr.returnedAt || '', pr.financeReviewedAt || '',
-    JSON.stringify(Array.isArray(pr.items) ? pr.items : [])
+    JSON.stringify(Array.isArray(pr.items) ? pr.items : []),
+    pr.submittedAt || '', pr.requesterRole || '',
+    pr.financeReviewerName || '', pr.financeReviewerRole || '',
+    pr.approvedByName || '', pr.approvedRole || '',
+    pr.returnedByName || '', pr.returnedRole || '',
+    pr.rejectedBy || '', pr.rejectedByName || '', pr.rejectedRole || '', pr.rejectedAt || '',
+    JSON.stringify(Array.isArray(pr.approvalHistory) ? pr.approvalHistory : [])
   ];
 }
 
@@ -1552,9 +1691,9 @@ function persistPurchaseEntityWithSheetFallback_(propKey, list, sheetName, heade
       if (propKey === PROP_KEYS.SUPPLIER_PROFILES_STORE ||
           propKey === PROP_KEYS.PO_CUSTOM_UOMS_STORE ||
           propKey === PROP_KEYS.PO_CUSTOM_MOULDS_STORE ||
-          propKey === PROP_KEYS.PO_CUSTOM_DESCRIPTIONS_STORE) domainsToBump = ['CAT_PO', 'CAT_PB', 'PO', 'PB'];
+          propKey === PROP_KEYS.PO_CUSTOM_DESCRIPTIONS_STORE) domainsToBump = ['CAT_PO', 'CAT_PB', 'PO', 'PB', 'PR', 'BOM', 'PROJ', 'OVERVIEW'];
       else if (propKey === PROP_KEYS.PURCHASE_ORDERS_STORE) domainsToBump = ['PO', 'PB', 'PROJ', 'OVERVIEW'];
-      else if (propKey === PROP_KEYS.PURCHASE_REQUESTS_STORE) domainsToBump = ['PR', 'PB', 'PO', 'OVERVIEW'];
+      else if (propKey === PROP_KEYS.PURCHASE_REQUESTS_STORE) domainsToBump = ['PR', 'PB', 'PO', 'PROJ', 'OVERVIEW'];
       else domainsToBump = ['PB', 'OVERVIEW'];
     }
     bumpPortalSyncToken_(domainsToBump);
@@ -3417,13 +3556,28 @@ function sanitizePrForDepartmentUser_(pr, auditLog) {
     attachmentUrl: '',
     attachmentName: pr.attachmentName || '',
     hasAttachment: Boolean(pr.attachmentFileId || pr.attachmentUrl),
+    requesterRole: pr.requesterRole || '',
+    submittedAt: pr.submittedAt || '',
+    financeReviewer: pr.financeReviewer || '',
+    financeReviewerName: pr.financeReviewerName || '',
+    financeReviewerRole: pr.financeReviewerRole || '',
+    financeReviewedAt: pr.financeReviewedAt || '',
     financeReviewNotes: pr.financeReviewNotes || '',
     returnNote: pr.returnNote || '',
     returnedBy: pr.returnedBy || '',
+    returnedByName: pr.returnedByName || '',
+    returnedRole: pr.returnedRole || '',
     returnedAt: pr.returnedAt || '',
     rejectionReason: pr.rejectionReason || '',
+    rejectedBy: pr.rejectedBy || '',
+    rejectedByName: pr.rejectedByName || '',
+    rejectedRole: pr.rejectedRole || '',
+    rejectedAt: pr.rejectedAt || '',
     approvedBy: pr.approvedBy || '',
+    approvedByName: pr.approvedByName || '',
+    approvedRole: pr.approvedRole || '',
     approvedAt: pr.approvedAt || '',
+    approvalHistory: Array.isArray(pr.approvalHistory) ? pr.approvalHistory : [],
     createdBy: pr.createdBy || '',
     createdAt: pr.createdAt || '',
     updatedAt: pr.updatedAt || '',
@@ -3446,7 +3600,7 @@ function getDepartmentPurchaseRequestsData_(userProfile, requestedDept, syncOpts
     return errorResponse_('FORBIDDEN', 'You can only view or submit Purchase Requests for your own department (' + userDeptPreview + ').');
   }
   var prSyncTok = (typeof getCompositeSyncToken_ === 'function')
-    ? (getCompositeSyncToken_(['PR', 'PO', 'BOM', 'PROJ']) + ':' + (isFinance ? ('FIN:' + (reqDeptPreview || 'ALL')) : ('DEPT:' + userDeptPreview)))
+    ? (getCompositeSyncToken_(['PR', 'PO', 'BOM', 'PROJ', 'SPT', 'CAT_PO']) + ':' + (isFinance ? ('FIN:' + (reqDeptPreview || 'ALL')) : ('DEPT:' + userDeptPreview)))
     : '';
   if (!syncOpts.forceRefresh && syncOpts.syncToken && prSyncTok && String(syncOpts.syncToken) === String(prSyncTok)) {
     return {
@@ -5543,12 +5697,17 @@ function savePurchaseRequestForUser_(userProfile, payload) {
     var prevStatus = existing ? existing.status : '';
     var newStatus = submitNow ? 'Submitted' : (existing ? existing.status : 'Draft');
     var nowIso = purchaseNowIso_();
+    var reqActorName = purchaseTrim_(payload.requesterName) || (existing ? existing.requesterName : '') || getPrActorDisplayName_(userProfile);
+    var reqActorRole = (existing && existing.requesterRole) ? existing.requesterRole : getPrActorRoleTitle_(userProfile, 'REQUESTER');
+    var preservedHistory = (existing && Array.isArray(existing.approvalHistory)) ? existing.approvalHistory.slice() : [];
 
     var prRecord = {
       prId: existing ? existing.prId : purchaseGenId_('PR'),
       department: requestedDept,
       requesterEmail: existing ? existing.requesterEmail : userProfile.email,
-      requesterName: purchaseTrim_(payload.requesterName) || (existing ? existing.requesterName : userProfile.email.split('@')[0]),
+      requesterName: reqActorName,
+      requesterRole: reqActorRole,
+      submittedAt: (submitNow && prevStatus !== 'Submitted') ? nowIso : (existing ? (existing.submittedAt || '') : ''),
       category: category,
       itemTitle: itemTitle,
       specification: specification,
@@ -5578,20 +5737,44 @@ function savePurchaseRequestForUser_(userProfile, payload) {
       attachmentFileId: attRes.attachmentFileId,
       attachmentUrl: attRes.attachmentUrl,
       attachmentName: attRes.attachmentName,
-      financeReviewer: existing ? existing.financeReviewer : '',
-      financeReviewedAt: existing ? existing.financeReviewedAt : '',
-      financeReviewNotes: existing ? existing.financeReviewNotes : '',
-      returnNote: (submitNow && prevStatus === 'Returned for Correction') ? '' : (existing ? existing.returnNote : ''),
-      returnedBy: existing ? existing.returnedBy : '',
-      returnedAt: existing ? existing.returnedAt : '',
-      rejectionReason: existing ? existing.rejectionReason : '',
-      approvedBy: existing ? existing.approvedBy : '',
-      approvedAt: existing ? existing.approvedAt : '',
+      financeReviewer: existing ? (existing.financeReviewer || '') : '',
+      financeReviewerName: existing ? (existing.financeReviewerName || '') : '',
+      financeReviewerRole: existing ? (existing.financeReviewerRole || '') : '',
+      financeReviewedAt: existing ? (existing.financeReviewedAt || '') : '',
+      financeReviewNotes: existing ? (existing.financeReviewNotes || '') : '',
+      returnNote: (submitNow && prevStatus === 'Returned for Correction') ? '' : (existing ? (existing.returnNote || '') : ''),
+      returnedBy: existing ? (existing.returnedBy || '') : '',
+      returnedByName: existing ? (existing.returnedByName || '') : '',
+      returnedRole: existing ? (existing.returnedRole || '') : '',
+      returnedAt: existing ? (existing.returnedAt || '') : '',
+      rejectionReason: existing ? (existing.rejectionReason || '') : '',
+      rejectedBy: existing ? (existing.rejectedBy || '') : '',
+      rejectedByName: existing ? (existing.rejectedByName || '') : '',
+      rejectedRole: existing ? (existing.rejectedRole || '') : '',
+      rejectedAt: existing ? (existing.rejectedAt || '') : '',
+      approvedBy: existing ? (existing.approvedBy || '') : '',
+      approvedByName: existing ? (existing.approvedByName || '') : '',
+      approvedRole: existing ? (existing.approvedRole || '') : '',
+      approvedAt: existing ? (existing.approvedAt || '') : '',
+      approvalHistory: preservedHistory,
       createdBy: existing ? existing.createdBy : userProfile.email,
       createdAt: existing ? existing.createdAt : nowIso,
       updatedBy: userProfile.email,
       updatedAt: nowIso
     };
+    if (submitNow && (!existing || prevStatus !== 'Submitted')) {
+      recordPrApprovalEvent_(
+        prRecord,
+        'REQUESTED',
+        prevStatus === 'Returned for Correction' ? 'Resubmitted' : 'Requested / Submitted',
+        'Submitted',
+        userProfile.email,
+        getPrActorDisplayName_(userProfile) || reqActorName,
+        reqActorRole,
+        nowIso,
+        ''
+      );
+    }
 
     var auditAction = existing
       ? ((prevStatus === 'Returned for Correction' && newStatus === 'Submitted') ? 'PR_RESUBMITTED' : (submitNow && prevStatus === 'Draft' ? 'PR_SUBMITTED' : 'PR_UPDATED'))
@@ -5689,17 +5872,46 @@ function transitionPurchaseRequestForUser_(userProfile, payload) {
     }
 
     var updated = JSON.parse(JSON.stringify(target));
+    normalizePrApprovalFields_(updated);
     var nowIso = purchaseNowIso_();
     var note = purchaseTrim_(payload.note);
+    var actorName = getPrActorDisplayName_(userProfile);
+    var actorRole = getPrActorRoleTitle_(userProfile, targetStatus);
     var auditAction = 'PR_STATUS_CHANGED';
 
     if (targetStatus === 'Submitted') {
+      updated.submittedAt = nowIso;
+      if (!updated.requesterRole) updated.requesterRole = actorRole;
       auditAction = (currentStatus === 'Returned for Correction') ? 'PR_RESUBMITTED' : 'PR_SUBMITTED';
+      recordPrApprovalEvent_(
+        updated,
+        'REQUESTED',
+        currentStatus === 'Returned for Correction' ? 'Resubmitted' : 'Requested / Submitted',
+        'Submitted',
+        userProfile.email,
+        actorName || updated.requesterName,
+        actorRole,
+        nowIso,
+        note
+      );
     } else if (targetStatus === 'Finance Review') {
       updated.financeReviewer = userProfile.email;
+      updated.financeReviewerName = actorName;
+      updated.financeReviewerRole = actorRole;
       updated.financeReviewedAt = nowIso;
       if (note) updated.financeReviewNotes = note;
       auditAction = 'PR_SENT_TO_FINANCE_REVIEW';
+      recordPrApprovalEvent_(
+        updated,
+        'FINANCE_REVIEW',
+        'Finance Review',
+        'Finance Review',
+        userProfile.email,
+        actorName,
+        actorRole,
+        nowIso,
+        note
+      );
     } else if (targetStatus === 'Returned for Correction') {
       var retNote = purchaseTrim_(payload.returnNote || note);
       if (!retNote) {
@@ -5707,9 +5919,22 @@ function transitionPurchaseRequestForUser_(userProfile, payload) {
       }
       updated.returnNote = retNote;
       updated.returnedBy = userProfile.email;
+      updated.returnedByName = actorName;
+      updated.returnedRole = actorRole;
       updated.returnedAt = nowIso;
       updated.financeReviewNotes = retNote;
       auditAction = 'PR_RETURNED';
+      recordPrApprovalEvent_(
+        updated,
+        'RETURNED',
+        'Returned for Correction',
+        'Returned for Correction',
+        userProfile.email,
+        actorName,
+        actorRole,
+        nowIso,
+        retNote
+      );
     } else if (targetStatus === 'Approved') {
       var selfPrErr = enforcePurchaseSelfApprovalCheck_(
         userProfile,
@@ -5722,16 +5947,44 @@ function transitionPurchaseRequestForUser_(userProfile, payload) {
         return errorResponse_('INCOMPLETE_PR', 'Incomplete Purchase Request: department, item title, positive quantity, justification, and need by date are required before approval.');
       }
       updated.approvedBy = userProfile.email;
+      updated.approvedByName = actorName;
+      updated.approvedRole = actorRole;
       updated.approvedAt = nowIso;
       if (note) updated.financeReviewNotes = note;
       auditAction = 'PR_APPROVED';
+      recordPrApprovalEvent_(
+        updated,
+        'APPROVED',
+        'Final Approval',
+        'Approved',
+        userProfile.email,
+        actorName,
+        actorRole,
+        nowIso,
+        note
+      );
     } else if (targetStatus === 'Rejected') {
       var rejReason = purchaseTrim_(payload.rejectionReason || note);
       if (!rejReason) {
         return errorResponse_('REASON_REQUIRED', 'A rejection reason is required when rejecting a Purchase Request.');
       }
       updated.rejectionReason = rejReason;
+      updated.rejectedBy = userProfile.email;
+      updated.rejectedByName = actorName;
+      updated.rejectedRole = actorRole;
+      updated.rejectedAt = nowIso;
       auditAction = 'PR_REJECTED';
+      recordPrApprovalEvent_(
+        updated,
+        'REJECTED',
+        'Rejected',
+        'Rejected',
+        userProfile.email,
+        actorName,
+        actorRole,
+        nowIso,
+        rejReason
+      );
     } else if (targetStatus === 'Ordered') {
       var poRef = purchaseTrim_(payload.linkedPoRef);
       var poDate = parsePurchaseDateIso_(payload.poDate) || purchaseTodayIso_();
@@ -5791,6 +6044,17 @@ function transitionPurchaseRequestForUser_(userProfile, payload) {
       updated.paidAmountTotal = purchaseRound2_(payBills.reduce(function(a, b) { return a + (Number(b.paidAmount) || 0); }, 0));
     } else if (targetStatus === 'Cancelled') {
       auditAction = 'PR_CANCELLED';
+      recordPrApprovalEvent_(
+        updated,
+        'CANCELLED',
+        'Cancelled',
+        'Cancelled',
+        userProfile.email,
+        actorName,
+        actorRole,
+        nowIso,
+        note
+      );
     }
 
     updated.status = targetStatus;

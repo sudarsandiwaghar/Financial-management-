@@ -2730,6 +2730,8 @@ function addCustomPoUomForUser_(userProfile, payload) {
       }
       unified = getUnifiedPoUoms_();
       existingMatch = cleanUom;
+      if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+      if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['CAT_PO', 'CAT_PB', 'PO', 'PB', 'PR', 'BOM', 'OVERVIEW']);
     }
     return {
       ok: true,
@@ -2846,7 +2848,8 @@ function addCustomPoMouldForUser_(userProfile, payload) {
       if (saveRes && !saveRes.ok) {
         return saveRes.error || errorResponse_('PERSISTENCE_FAILED', 'Unable to save quick-create Mould.');
       }
-      if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['CAT_PO', 'CAT_PB', 'MOULD']);
+      if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+      if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['CAT_PO', 'CAT_PB', 'MOULD', 'PO', 'PB', 'PR', 'BOM', 'PROJ', 'OVERVIEW']);
       appendPurchaseAuditEvent_(userProfile, 'MOULD', mouldNo, 'PO_QUICK_MOULD_CREATED', '', 'ACTIVE', 0, mouldName, 'Quick-created Mould "' + mouldNo + '" and saved to workbook.');
     }
     return {
@@ -2970,6 +2973,8 @@ function addCustomPoDescriptionForUser_(userProfile, payload) {
       if (saveRes && !saveRes.ok) {
         return saveRes.error || errorResponse_('PERSISTENCE_FAILED', 'Unable to save quick-create Description.');
       }
+      if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+      if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['CAT_PO', 'CAT_PB', 'PO', 'PB', 'PR', 'BOM', 'OVERVIEW']);
     }
     return {
       ok: true,
