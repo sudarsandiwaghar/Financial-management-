@@ -52,7 +52,8 @@ var PURCHASE_BILL_HEADERS = [
   'Director_Authorized_By', 'Director_Authorized_At', 'Director_Note',
   'Purchase_Reviewed_By', 'Purchase_Reviewed_At', 'Purchase_Note',
   'Returned_From_Stage', 'Returned_To_Stage',
-  'Finance_Final_Approved_By', 'Finance_Final_Approved_At', 'Finance_Final_Action', 'Finance_Final_Note'
+  'Finance_Final_Approved_By', 'Finance_Final_Approved_At', 'Finance_Final_Action', 'Finance_Final_Note',
+  'Supplier_Date'
 ];
 
 var PURCHASE_REQUEST_HEADERS = [
@@ -366,6 +367,7 @@ function sanitizePurchaseBillForDeskUser_(b) {
     msmeCertificateName: b.msmeCertificateName || '',
     hasMsmeCertificate: Boolean(msmeFileId || b.msmeCertificateUrl),
     webLink: redactDriveAttachmentUrl_(b.webLink),
+    supplierDate: b.supplierDate || '',
     purchaseDate: b.purchaseDate || '',
     financeDate: b.financeDate || '',
     billDate: b.billDate || '',
@@ -969,6 +971,7 @@ function normalizeBillLifecycleFields_(b) {
   b.msmeCertificateUrl = purchaseTrim_(b.msmeCertificateUrl);
   b.msmeCertificateName = purchaseTrim_(b.msmeCertificateName);
   b.webLink = purchaseTrim_(b.webLink || b.attachmentUrl);
+  b.supplierDate = parsePurchaseDateIso_(b.supplierDate);
   b.purchaseDate = parsePurchaseDateIso_(b.purchaseDate);
   b.invoiceReceivedDate = parsePurchaseDateIso_(b.invoiceReceivedDate || b.financeDate);
   b.financeDate = parsePurchaseDateIso_(b.financeDate || b.invoiceReceivedDate);
@@ -1172,6 +1175,7 @@ function loadAllPurchaseBills_() {
       msmeCertificateUrl: purchaseTrim_(r.MSME_Certificate_URL),
       msmeCertificateName: purchaseTrim_(r.MSME_Certificate_Name),
       webLink: purchaseTrim_(r.Web_Link || r.Attachment_URL),
+      supplierDate: parsePurchaseDateIso_(r.Supplier_Date),
       purchaseDate: parsePurchaseDateIso_(r.Purchase_Date),
       invoiceReceivedDate: parsePurchaseDateIso_(r.Invoice_Received_Date || r.Finance_Date),
       financeDate: parsePurchaseDateIso_(r.Finance_Date || r.Invoice_Received_Date),
@@ -1628,7 +1632,8 @@ function billToSheetRow_(b) {
     nb.directorAuthorizedBy || '', nb.directorAuthorizedAt || '', nb.directorNote || '',
     nb.purchaseReviewedBy || '', nb.purchaseReviewedAt || '', nb.purchaseNote || '',
     nb.returnedFromStage || '', nb.returnedToStage || '',
-    nb.financeFinalApprovedBy || '', nb.financeFinalApprovedAt || '', nb.financeFinalAction || '', nb.financeFinalNote || ''
+    nb.financeFinalApprovedBy || '', nb.financeFinalApprovedAt || '', nb.financeFinalAction || '', nb.financeFinalNote || '',
+    nb.supplierDate || ''
   ];
 }
 
@@ -3978,6 +3983,11 @@ function savePurchaseBillForUser_(userProfile, payload) {
       if (billTxtErr) return billTxtErr;
     }
 
+    var rawSupplierDate = purchaseTrim_(payload.supplierDate);
+    var supplierDate = parsePurchaseDateIso_(rawSupplierDate);
+    if (rawSupplierDate && !supplierDate) {
+      return errorResponse_('INVALID_INPUT', 'Supplier Date must be a valid date in YYYY-MM-DD format.');
+    }
     var purchaseDate = parsePurchaseDateIso_(payload.purchaseDate);
     var invoiceReceivedDate = parsePurchaseDateIso_(payload.invoiceReceivedDate || payload.financeDate);
     var financeDate = parsePurchaseDateIso_(payload.financeDate || payload.invoiceReceivedDate);
@@ -4442,6 +4452,7 @@ function savePurchaseBillForUser_(userProfile, payload) {
       msmeCertificateUrl: msmeCertRes.attachmentUrl,
       msmeCertificateName: msmeCertRes.attachmentName,
       webLink: resolvedWebLink,
+      supplierDate: supplierDate,
       purchaseDate: purchaseDate,
       invoiceReceivedDate: invoiceReceivedDate,
       financeDate: financeDate,
@@ -6558,7 +6569,7 @@ function buildPurchaseBillsCsvForUser_(userProfile) {
     var deskLines = [[
       'Bill_Number', 'Customer_Name', 'Mode', 'Category', 'Department', 'Supplier_Name',
       'Supplier_GST_Number', 'GST_Certificate_URL', 'MSME_Certificate_URL',
-      'PO_Ref', 'Mould_No', 'PR_ID', 'Purchase_Date', 'Finance_Date', 'Due_Date',
+      'PO_Ref', 'Mould_No', 'PR_ID', 'Supplier_Date', 'Purchase_Date', 'Finance_Date', 'Due_Date',
       'Currency', 'Base_Amount', 'Tax_Amount', 'Total_Amount',
       'Credit_Days', 'Approval_Status', 'Review_Status'
     ].map(esc).join(',')];
@@ -6573,7 +6584,7 @@ function buildPurchaseBillsCsvForUser_(userProfile) {
         db.supplierGstNumber || '',
         db.gstCertificateFileId ? ('[Protected Drive File: ' + db.gstCertificateFileId + ']') : '',
         db.msmeCertificateFileId ? ('[Protected Drive File: ' + db.msmeCertificateFileId + ']') : '',
-        db.poRef || '', db.mouldNo || '', db.prId || '', db.purchaseDate || '', db.financeDate || '', db.dueDate || '',
+        db.poRef || '', db.mouldNo || '', db.prId || '', db.supplierDate || '', db.purchaseDate || '', db.financeDate || '', db.dueDate || '',
         db.currency || 'INR', db.baseAmount || 0, db.taxAmount || 0, db.totalAmount || 0,
         dbCredOut, db.approvalStatus || '', db.reviewStatus || 'VERIFIED'
       ].map(esc).join(','));
@@ -6610,7 +6621,7 @@ function buildPurchaseBillsCsvForUser_(userProfile) {
   var lines = [[
     'Bill_Number', 'Customer_Name', 'Mode', 'Category', 'Department', 'Supplier_Name',
     'Supplier_GST_Number', 'GST_Certificate_URL', 'MSME_Certificate_URL',
-    'PO_Ref', 'Mould_No', 'PR_ID', 'Purchase_Date', 'Finance_Date', 'Due_Date',
+    'PO_Ref', 'Mould_No', 'PR_ID', 'Supplier_Date', 'Purchase_Date', 'Finance_Date', 'Due_Date',
     'Currency', 'Base_Amount', 'Tax_Amount', 'Total_Amount', 'Paid_Amount', 'Balance_Due',
     'Approval_Status', 'Payment_Status', 'Supplier_Bill_Status', 'Credit_Period_Days',
     'Review_Status', 'Settlement_Mode', 'Settlement_Ref', 'Variance_Approved'
@@ -6623,7 +6634,7 @@ function buildPurchaseBillsCsvForUser_(userProfile) {
       b.supplierGstNumber || '',
       b.gstCertificateFileId ? ('[Protected Drive File: ' + b.gstCertificateFileId + ']') : '',
       b.msmeCertificateFileId ? ('[Protected Drive File: ' + b.msmeCertificateFileId + ']') : '',
-      b.poRef, b.mouldNo || '', b.prId, b.purchaseDate || '', b.financeDate || '', b.creditDueDate || b.dueDate || '',
+      b.poRef, b.mouldNo || '', b.prId, b.supplierDate || '', b.purchaseDate || '', b.financeDate || '', b.creditDueDate || b.dueDate || '',
       b.currency, b.baseAmount, b.taxAmount, b.totalAmount, b.paidAmount, b.balanceDue,
       b.approvalStatus, b.paymentStatus, b.supplierBillStatus || 'Open',
       b.poCreditDaysMissing ? 'MISSING' : ((b.creditDays !== null && b.creditDays !== undefined) ? b.creditDays : (b.creditPeriodDays > 0 ? b.creditPeriodDays : '')),
@@ -6681,7 +6692,7 @@ function correctPurchaseBillOcrFieldForUser_(userProfile, payload) {
     return errorResponse_('INVALID_INPUT', 'Entity ID, uncertain field key, and Finance audit review note are required.');
   }
   var allowedOcrFields = [
-    'billNumber', 'billDate', 'dueDate', 'purchaseDate', 'financeDate',
+    'billNumber', 'billDate', 'dueDate', 'supplierDate', 'purchaseDate', 'financeDate',
     'supplierName', 'customerName', 'supplierGstNumber', 'department', 'notes',
     'ocr_engine', 'ocr_verification', 'qty_mismatch', 'po_variance', 'po_number',
     'gst_no', 'multiple_gstins', 'msme_no', 'rcm_tax', 'taxable_amount', 'bill_date',
@@ -6842,6 +6853,9 @@ function correctPurchaseBillOcrFieldForUser_(userProfile, payload) {
     if (fieldKey === 'billDate' && correctedVal) {
       var parsedDt = parsePurchaseDateIso_(correctedVal);
       if (parsedDt) updated.billDate = parsedDt;
+    } else if (fieldKey === 'supplierDate' && correctedVal) {
+      var parsedSupDt = parsePurchaseDateIso_(correctedVal);
+      if (parsedSupDt) updated.supplierDate = parsedSupDt;
     } else if (fieldKey === 'dueDate' && correctedVal) {
       var parsedDue = parsePurchaseDateIso_(correctedVal);
       if (parsedDue) updated.dueDate = parsedDue;
@@ -6903,7 +6917,7 @@ var PURCHASE_IMPORT_ALLOWED_TARGETS = [
   'supplierName', 'supplierGstNumber', 'gstCertificateUrl',
   'msmeCertificateUrl', 'webLink', 'poRef', 'prId', 'nonPoReason', 'poApprovedAmount',
   'mouldNo',
-  'purchaseDate', 'financeDate', 'dueDate',
+  'supplierDate', 'purchaseDate', 'financeDate', 'dueDate',
   'baseAmount', 'taxAmount', 'totalAmount', 'currency',
   'approvalStatus', 'creditPeriodDays', 'reviewStatus'
 ];
@@ -7303,6 +7317,8 @@ function suggestPurchaseImportMapping_(headers) {
       target = 'nonPoReason';
     } else if (/^(po amount|po approved amount|po value)$/.test(norm)) {
       target = 'poApprovedAmount';
+    } else if (/^(supplier date|supplier bill date|supplier invoice date|vendor date|vendor bill date|vendor invoice date)$/.test(norm)) {
+      target = 'supplierDate';
     } else if (/^(purchase date|receiving date|received date|goods receipt date|grn date|bill date|invoice date)$/.test(norm)) {
       target = 'purchaseDate';
     } else if (/^(finance date|finance receipt date|desk date|finance received date|doc receipt date)$/.test(norm)) {
@@ -7358,6 +7374,7 @@ function normalizeImportedBillPayload_(rawObj, catalogs, policy) {
   var deptKey = validatePurchaseDepartmentKey_(out.department);
   out.department = deptKey;
 
+  out.supplierDate = parsePurchaseDateIso_(out.supplierDate);
   out.purchaseDate = parsePurchaseDateIso_(out.purchaseDate);
   out.financeDate = parsePurchaseDateIso_(out.financeDate);
   out.dueDate = parsePurchaseDateIso_(out.dueDate);
@@ -7571,6 +7588,8 @@ function parsePurchasePdfToReviewPayload_(ocrText, fileName, attachmentMeta, pdf
   var supMatch = /(?:Supplier|Vendor|From|Legal\s*Name|Trade\s*Name|Name\s*of\s*Enterprise)\s*[:\-]\s*([^\r\n]{3,90})/i.exec(text);
   var custMatch = /(?:Customer|Bill\s*To|Buyer|Consignee)\s*[:\-]\s*([^\r\n]{3,90})/i.exec(text);
   var dateMatches = text.match(/\b(\d{4}-\d{2}-\d{2}|\d{2}[.\/-]\d{2}[.\/-]\d{4})\b/g) || [];
+  var invDateMatch = /(?:Supplier|Invoice|Bill)\s*Date\s*[:\-]?\s*(\d{4}-\d{2}-\d{2}|\d{2}[.\/-]\d{2}[.\/-]\d{4})/i.exec(text);
+  var supplierDateIso = invDateMatch ? parsePurchaseDateIso_(invDateMatch[1]) : '';
   var termMatch = /(\d{1,3})\s*(?:days?|d\b)\s*(?:credit|from|net|terms)?/i.exec(text);
   var totMatch = /(?:Grand\s*Total|Total\s*Amount|Invoice\s*Total|Net\s*Payable)\s*[:\-]?\s*(?:Rs\.?|INR|₹)?\s*([0-9,]+\.\d{1,2}|[0-9,]+)/i.exec(text);
   var taxMatch = /(?:Total\s*GST|GST\s*Amount|Tax\s*Amount)\s*[:\-]?\s*(?:Rs\.?|INR|₹)?\s*([0-9,]+\.\d{1,2}|[0-9,]+)/i.exec(text);
@@ -7612,6 +7631,7 @@ function parsePurchasePdfToReviewPayload_(ocrText, fileName, attachmentMeta, pdf
     prId: prMatch ? purchaseTrim_(prMatch[1]).replace(/\s+/g, '') : '',
     mouldNo: mouldMatch ? purchaseTrim_(mouldMatch[1]) : '',
     nonPoReason: (!poMatch && fileName) ? ('PDF Upload: ' + fileName) : '',
+    supplierDate: supplierDateIso,
     purchaseDate: firstIso,
     financeDate: '',
     dueDate: '',

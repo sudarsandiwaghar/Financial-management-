@@ -15394,10 +15394,12 @@ function applyPurchaseBillsFilters(bills, f) {
     }
     if (dFrom || dTo) {
       var candDates = [];
-      if (dateField === 'PURCHASE') { if (b.purchaseDate) candDates.push(b.purchaseDate); }
+      if (dateField === 'SUPPLIER') { if (b.supplierDate) candDates.push(b.supplierDate); }
+      else if (dateField === 'PURCHASE') { if (b.purchaseDate) candDates.push(b.purchaseDate); }
       else if (dateField === 'FINANCE') { if (b.financeDate) candDates.push(b.financeDate); }
       else if (dateField === 'DUE') { if (effDue) candDates.push(effDue); }
       else {
+        if (b.supplierDate) candDates.push(b.supplierDate);
         if (b.purchaseDate) candDates.push(b.purchaseDate);
         if (b.financeDate) candDates.push(b.financeDate);
         if (effDue) candDates.push(effDue);
@@ -15440,7 +15442,7 @@ function applyPurchaseBillsFilters(bills, f) {
       var hay = [
         b.billNumber, b.customerName, b.billMode, b.category, b.department,
         b.supplierName, b.supplierGstNumber,
-        b.poRef, b.mouldNo, b.projectName, b.prId, b.nonPoReason, b.purchaseDate, b.financeDate, effDue,
+        b.poRef, b.mouldNo, b.projectName, b.prId, b.nonPoReason, b.supplierDate, b.purchaseDate, b.financeDate, effDue,
         b.reviewStatus, appSt, paySt, supBillSt,
         credDays !== null ? (credDays + ' days ' + credDays + 'd') : (b.poCreditDaysMissing ? 'missing credit days' : ''),
         b.paymentTermLabel
@@ -15644,8 +15646,8 @@ function renderPurchaseBillsTableHtml_(rows, opts) {
         ? ('<code>' + escapeHtml(billMouldVal) + '</code>' + (b.projectName ? ('<br><span style="color:var(--slate);">' + escapeHtml(b.projectName) + '</span>') : ''))
         : ('<span style="color:var(--slate);">—</span>' + (b.projectName ? ('<br><span style="color:var(--slate);">' + escapeHtml(b.projectName) + '</span>') : ''))) +
       '</td>';
-    // 10. Bill Dates (Purchase Date, Finance Date, Due Date)
-    html += '  <td style="font-size:11px;white-space:nowrap;">Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: <strong>' + escapeHtml(effDue || '—') + '</strong>' + (b.effectiveDueLabel && b.effectiveDueLabel !== '—' ? ('<br><span style="color:' + (b.isOverdue ? '#b91c1c' : 'var(--slate)') + ';">' + escapeHtml(b.effectiveDueLabel) + '</span>') : '') + '</td>';
+    // 10. Bill Dates (Supplier Date, Purchase Date, Finance Date, Due Date)
+    html += '  <td style="font-size:11px;white-space:nowrap;">Supplier: <strong>' + escapeHtml(b.supplierDate || '—') + '</strong><br>Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: <strong>' + escapeHtml(effDue || '—') + '</strong>' + (b.effectiveDueLabel && b.effectiveDueLabel !== '—' ? ('<br><span style="color:' + (b.isOverdue ? '#b91c1c' : 'var(--slate)') + ';">' + escapeHtml(b.effectiveDueLabel) + '</span>') : '') + '</td>';
     // 11. Quantity (PO-integrated billed qty & remaining PO balance)
     var rowBillQty = Number(b.billedQty || 0);
     var rowLineUoms = [];
@@ -15867,7 +15869,7 @@ function renderPurchaseBillsWorkspaceView(data) {
     html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">GST / MSME Documents</label><select id="pb-filter-cert" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ALL">All Doc States</option><option value="HAS_GST_CERT"' + (bf.certFilter === 'HAS_GST_CERT' ? ' selected' : '') + '>Has GST PDF</option><option value="MISSING_GST_CERT"' + (bf.certFilter === 'MISSING_GST_CERT' ? ' selected' : '') + '>Missing GST PDF</option><option value="HAS_MSME_CERT"' + (bf.certFilter === 'HAS_MSME_CERT' ? ' selected' : '') + '>Has MSME PDF</option><option value="MISSING_MSME_CERT"' + (bf.certFilter === 'MISSING_MSME_CERT' ? ' selected' : '') + '>Missing MSME PDF</option></select></div>';
     html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">PO / PR Link</label><select id="pb-filter-popr" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ALL">All PO / PR States</option><option value="HAS_PO"' + (bf.poPrStatus === 'HAS_PO' ? ' selected' : '') + '>Has PO Ref</option><option value="NO_PO"' + (bf.poPrStatus === 'NO_PO' ? ' selected' : '') + '>No Formal PO</option><option value="HAS_PR"' + (bf.poPrStatus === 'HAS_PR' ? ' selected' : '') + '>Has PR Linked</option><option value="NO_PR"' + (bf.poPrStatus === 'NO_PR' ? ' selected' : '') + '>PR Not Linked</option></select></div>';
     html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Mould Number</label><input type="text" id="pb-filter-mould" list="pb-filter-mould-list" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Filter Mould # (or Blank)…" value="' + escapeHtml(bf.mouldNo || '') + '" ' + ktplDataEventAttrs('keyup', 'pb-filter') + ' ' + ktplDataEventAttrs('change', 'pb-filter') + '><datalist id="pb-filter-mould-list"><option value="Blank">' + uniqueMoulds.map(function(mn) { return '<option value="' + escapeHtml(mn) + '">'; }).join('') + '</datalist></div>';
-    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date Basis</label><select id="pb-filter-datefield" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ANY"' + (bf.dateField === 'ANY' ? ' selected' : '') + '>Any Bill Date</option><option value="PURCHASE"' + (bf.dateField === 'PURCHASE' ? ' selected' : '') + '>Purchase Date</option><option value="FINANCE"' + (bf.dateField === 'FINANCE' ? ' selected' : '') + '>Finance Date</option><option value="DUE"' + (bf.dateField === 'DUE' ? ' selected' : '') + '>Due Date</option></select></div>';
+    html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date Basis</label><select id="pb-filter-datefield" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', 'pb-filter') + '><option value="ANY"' + (bf.dateField === 'ANY' ? ' selected' : '') + '>Any Bill Date</option><option value="SUPPLIER"' + (bf.dateField === 'SUPPLIER' ? ' selected' : '') + '>Supplier Date</option><option value="PURCHASE"' + (bf.dateField === 'PURCHASE' ? ' selected' : '') + '>Purchase Date</option><option value="FINANCE"' + (bf.dateField === 'FINANCE' ? ' selected' : '') + '>Finance Date</option><option value="DUE"' + (bf.dateField === 'DUE' ? ' selected' : '') + '>Due Date</option></select></div>';
     html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date From</label><input type="date" id="pb-filter-datefrom" class="form-control" style="padding:6px 8px;font-size:12px;" value="' + escapeHtml(bf.dateFrom || '') + '" ' + ktplDataEventAttrs('change', 'pb-filter') + '></div>';
     html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Date To</label><input type="date" id="pb-filter-dateto" class="form-control" style="padding:6px 8px;font-size:12px;" value="' + escapeHtml(bf.dateTo || '') + '" ' + ktplDataEventAttrs('change', 'pb-filter') + '></div>';
     html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Min Total (INR)</label><input type="number" step="0.01" id="pb-filter-minamt" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Min" value="' + escapeHtml(bf.minAmount || '') + '" ' + ktplDataEventAttrs('change', 'pb-filter') + '></div>';
@@ -16034,7 +16036,7 @@ function getActiveMorePurchaseBillFilters(f) {
   }
   if (String(f.mouldNo || '').trim()) badges.push('Mould #: ' + String(f.mouldNo).trim());
   if ((f.dateField && f.dateField !== 'ANY') || f.dateFrom || f.dateTo) {
-    var basisMap = { 'ANY': 'Date', 'PURCHASE': 'Purchase Date', 'FINANCE': 'Finance Date', 'DUE': 'Due Date' };
+    var basisMap = { 'ANY': 'Date', 'SUPPLIER': 'Supplier Date', 'PURCHASE': 'Purchase Date', 'FINANCE': 'Finance Date', 'DUE': 'Due Date' };
     var dParts = [basisMap[f.dateField || 'ANY'] || 'Date'];
     if (f.dateFrom || f.dateTo) dParts.push((f.dateFrom || '…') + ' to ' + (f.dateTo || '…'));
     badges.push(dParts.join(': '));
@@ -16366,6 +16368,7 @@ function openPurchaseBillFormModal(billId, prefill) {
     }
   }
 
+  var defSupplierDate = existing ? (existing.supplierDate || '') : (pre.supplierDate || '');
   var defPurchaseDate = existing ? (existing.purchaseDate || '') : (pre.purchaseDate || '');
   var defFinanceDate = existing ? (existing.financeDate || '') : (pre.financeDate || '');
   var defExplicitDue = (existing && existing.dueDateSource !== 'FINANCE_RECEIPT_CREDIT' && existing.dueDateSource !== 'PORTER_POLICY')
@@ -16558,10 +16561,11 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '      <div id="pbf-bom-items-box" style="margin-top:8px;"></div>';
   html += '    </div>';
 
-  // 10. Bill Dates (Purchase Date & Finance Date + Due Date)
-  html += '    <div class="pb-attr-box" style="grid-column:span 2;">';
+  // 10. Bill Dates (Supplier Date, Purchase Date, Finance Date & Due Date)
+  html += '    <div class="pb-attr-box" style="grid-column:1 / -1;">';
   html += '      <div class="pb-attr-title"><span>10. Bill Dates</span></div>';
-  html += '      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));gap:8px;align-items:start;">';
+  html += '      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(185px, 1fr));gap:8px;align-items:start;">';
+  html += '        <div><label for="pbf-supplierdate" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:4px;white-space:nowrap;">Supplier Date</label><input id="pbf-supplierdate" type="date" class="form-control" value="' + escapeHtml(defSupplierDate) + '"><span style="display:block;font-size:10px;color:var(--slate);margin-top:2px;">Date shown on the supplier\'s bill or invoice</span></div>';
   html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:4px;white-space:nowrap;">Purchase Date *</label><input id="pbf-purchasedate" type="date" class="form-control" value="' + escapeHtml(defPurchaseDate) + '" ' + ktplDataEventAttrs('input', 'pbf-purchasedate-manual') + ' ' + ktplDataEventAttrs('change', 'pbf-preview') + '><span style="display:block;font-size:10px;color:var(--slate);margin-top:2px;">Auto-filled from PO date or goods receipt</span></div>';
   html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:4px;white-space:nowrap;">Finance Received Date (Optional)</label><input id="pbf-financedate" type="date" class="form-control" value="' + escapeHtml(defFinanceDate) + '" ' + ktplDataEventAttrs('change', 'pbf-preview') + '><span style="display:block;font-size:10px;color:var(--slate);margin-top:2px;">Optional — date invoice reached Finance (drives credit due date if entered)</span></div>';
   html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:4px;white-space:nowrap;">Due Date (Optional)</label><input id="pbf-due" type="date" class="form-control" value="' + escapeHtml(defExplicitDue) + '" ' + ktplDataEventAttrs('change', 'pbf-preview') + '><div id="pbf-due-preview" style="font-size:10.5px;color:var(--navy);font-weight:600;margin-top:2px;">Due: —</div></div>';
@@ -19114,6 +19118,7 @@ function submitPurchaseBillForm(billId) {
     return;
   }
 
+  var supplierDt = g('pbf-supplierdate');
   var purchaseDt = g('pbf-purchasedate');
   var financeDt = g('pbf-financedate');
   if (!purchaseDt && !financeDt) {
@@ -19182,6 +19187,7 @@ function submitPurchaseBillForm(billId) {
     projectName: g('pbf-prjname'),
     mouldNo: g('pbf-mouldno'),
     bomStableKey: g('pbf-bomkey'),
+    supplierDate: supplierDt,
     purchaseDate: purchaseDt,
     invoiceReceivedDate: financeDt,
     financeDate: financeDt,
@@ -19317,7 +19323,8 @@ function openPurchaseBillDetailModal(billId, isDemo) {
   html += '  <div><div class="bom-readonly-label">7. MSME Certificate</div>' + modalMsmeHtml + '</div>';
   html += '  <div><div class="bom-readonly-label">8. PO / PR Link</div>' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(b.poBilledToDate) + ' / ' + formatInr(b.poApprovedAmountLive) + ')') : escapeHtml(b.nonPoReason || 'Non-PO')) + (linkedPr ? ('<br>PR: <code>' + escapeHtml(linkedPr.prId) + '</code> (' + escapeHtml(linkedPr.status) + ')') : (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '')) + '</div>';
   html += '  <div><div class="bom-readonly-label">9. Mould Number</div>' + (b.mouldNo ? ('<code>' + escapeHtml(b.mouldNo) + '</code>' + (b.projectName ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.projectName) + '</span>') : '')) : ('<span style="color:var(--slate);">—</span>' + (b.projectName ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.projectName) + '</span>') : ''))) + '</div>';
-  html += '  <div><div class="bom-readonly-label">10. Bill Dates</div>Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: ' + ((b.dueDateBasisMissing && !(b.creditDueDate || b.dueDate)) ? '<span class="bom-status-pill bom-pill-review">Review Required (Basis Missing)</span>' : ('<strong>' + escapeHtml(b.creditDueDate || b.dueDate || '—') + '</strong>')) + '</div>';
+  var entryDateDisp = b.createdAt ? String(b.createdAt).slice(0, 10) : '';
+  html += '  <div><div class="bom-readonly-label">10. Bill Dates</div>Supplier Date: <strong>' + escapeHtml(b.supplierDate || '—') + '</strong><br>Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: ' + ((b.dueDateBasisMissing && !(b.creditDueDate || b.dueDate)) ? '<span class="bom-status-pill bom-pill-review">Review Required (Basis Missing)</span>' : ('<strong>' + escapeHtml(b.creditDueDate || b.dueDate || '—') + '</strong>')) + (entryDateDisp ? ('<br><span style="font-size:10.5px;color:var(--slate);">Entered: ' + escapeHtml(entryDateDisp) + '</span>') : '') + '</div>';
   var taxSplitDetail = '';
   if (b.taxSplitMode === 'CGST_SGST' && (Number(b.cgstAmount) > 0 || Number(b.sgstAmount) > 0)) {
     taxSplitDetail = ' (CGST ' + formatInr(b.cgstAmount) + ' + SGST ' + formatInr(b.sgstAmount) + ')';
@@ -19451,8 +19458,9 @@ function openPurchaseBillDetailModal(billId, isDemo) {
       html += '</div>';
     }
 
-    // Section 3: Separate Payment Recording & Reversal (Finance-only)
+    // Section 3: Separate Payment Recording, Summary PDF & Reversal (Finance-only)
     html += '<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">';
+    html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('download-pb-pdf', b.billId, '0') + '>Download Bill Summary (PDF)</button>';
     if (canRecordPay && isApproved && b.balanceDue > 0) {
       html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-record-bill-payment', b.billId) + '>Record Payment (' + formatInr(b.balanceDue) + ' Due)</button>';
     }
@@ -19463,10 +19471,296 @@ function openPurchaseBillDetailModal(billId, isDemo) {
     html += '</div>';
   } else {
     html += renderEntityStatusHistoryHtml('BILL', b.billId, true);
-    html += '<div style="display:flex;justify-content:flex-end;gap:8px;"><span style="font-size:11.5px;color:var(--slate);align-self:center;">Demo fixtures cannot be approved or paid.</span><button class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Close</button></div>';
+    html += '<div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;"><span style="font-size:11.5px;color:var(--slate);align-self:center;">Demo fixtures cannot be approved or paid.</span><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('download-pb-pdf', b.billId, '1') + '>Download Bill Summary (PDF)</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Close</button></div>';
   }
 
   openMouldModalShell(html, '860px');
+}
+
+function downloadPurchaseBillPdf(billId, isDemo) {
+  var b = isDemo
+    ? ((PurchaseBillsState.demoBillById && PurchaseBillsState.demoBillById[billId]) || (PurchaseBillsState.billById && PurchaseBillsState.billById[billId]))
+    : ((PurchaseBillsState.billById && PurchaseBillsState.billById[billId]) || (PurchaseBillsState.demoBillById && PurchaseBillsState.demoBillById[billId]));
+  if (!b) {
+    showToast('Purchase Bill record not found.', 'error');
+    return;
+  }
+  var paymentsList = (!b.isRedactedForDesk && PurchaseBillsState.data && Array.isArray(PurchaseBillsState.data.payments))
+    ? PurchaseBillsState.data.payments.filter(function(p) { return p && p.billId === b.billId; })
+    : [];
+  generatePurchaseBillPdf(b, paymentsList);
+}
+
+function generatePurchaseBillPdf(bill, paymentsForBill) {
+  if (!bill) return;
+  var logoImg = document.querySelector('img.ktpl-brand-logo');
+  var logoSrc = logoImg ? logoImg.src : '';
+  var curCode = String(bill.currency || 'INR').toUpperCase();
+  var fmtPdfAmt = function(val) {
+    var num = Number(val);
+    if (!isFinite(num)) num = 0;
+    if (curCode === 'INR') return formatPdfCurrency(num);
+    return curCode + ' ' + num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
+  var loadJsPdf = function() {
+    return loadExternalScriptOnce(
+      'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js',
+      function() { return Boolean(window.jspdf && window.jspdf.jsPDF); }
+    ).then(function() {
+      return window.jspdf.jsPDF;
+    });
+  };
+
+  loadJsPdf().then(function(JsPDF) {
+    var doc = new JsPDF({ unit: 'pt', format: 'a4' });
+    var pageW = doc.internal.pageSize.getWidth();
+    var margin = 40;
+    var usableW = pageW - margin * 2;
+    var y = 36;
+    var isRedacted = Boolean(bill.isRedactedForDesk);
+    var appSt = bill.approvalStatus || 'PURCHASE_REVIEW';
+    var paySt = isRedacted ? '' : (bill.paymentStatus || 'Unpaid');
+    var credDays = resolvePbBillCreditDays_(bill);
+    var credLabel = bill.poCreditDaysMissing
+      ? 'Missing (Review Required)'
+      : (credDays !== null ? (credDays + ' days' + (credDays === 0 ? ' (Immediate)' : '')) : '—');
+    var entryDateStr = bill.createdAt ? String(bill.createdAt).slice(0, 10) : '—';
+    var dueDateStr = bill.creditDueDate || bill.dueDate || (bill.dueDateBasisMissing ? 'Review Required (Basis Missing)' : '—');
+    var paymentDatesStr = '—';
+    if (!isRedacted) {
+      var payDates = (Array.isArray(paymentsForBill) ? paymentsForBill : [])
+        .map(function(p) { return p && p.paymentDate ? String(p.paymentDate).slice(0, 10) : ''; })
+        .filter(Boolean);
+      paymentDatesStr = payDates.length > 0 ? payDates.join(', ') : 'Unpaid / Not recorded';
+    }
+
+    // Header band
+    var headerH = 82;
+    doc.setFillColor(236, 254, 234);
+    doc.setDrawColor(196, 216, 200);
+    doc.rect(margin, y, usableW, headerH, 'FD');
+
+    var textStartX = margin + 12;
+    if (logoSrc && logoSrc.indexOf('data:image/') === 0) {
+      try {
+        doc.addImage(logoSrc, 'JPEG', margin + 12, y + 14, 42, 52);
+        textStartX = margin + 64;
+      } catch (eImg) {}
+    }
+
+    var leftMaxW = 245;
+    doc.setTextColor(12, 97, 34);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    var brandLines = doc.splitTextToSize('KARTHIGEYA TOOLROOM PRIVATE LIMITED (KTPL)', leftMaxW);
+    doc.text(brandLines, textStartX, y + 24);
+
+    var subY = y + 24 + brandLines.length * 13 + 2;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(62, 77, 65);
+    var subText = bill.isDemoRecord
+      ? 'Purchase Bill Summary (DEMO / NOT POSTED)'
+      : 'Purchase Bill Record & Verification Summary';
+    doc.text(doc.splitTextToSize(subText, leftMaxW), textStartX, subY);
+
+    var rightEdge = pageW - margin - 14;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13.5);
+    doc.setTextColor(16, 31, 19);
+    doc.text('PURCHASE BILL', rightEdge, y + 25, { align: 'right' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(62, 77, 65);
+    doc.text('Bill No: ' + String(bill.billNumber || '—'), rightEdge, y + 42, { align: 'right' });
+    doc.text('Bill ID: ' + String(bill.billId || '—'), rightEdge, y + 55, { align: 'right' });
+    doc.text('Approval: ' + String(appSt) + (paySt ? (' | Pay: ' + paySt) : ''), rightEdge, y + 68, { align: 'right' });
+
+    y += headerH + 14;
+
+    // Dates Summary Box (explicitly separating Supplier Date from Purchase, Finance, Due, Entry & Payment dates)
+    var midX = margin + usableW / 2 + 6;
+    var dateRows = [
+      ['Supplier Date:', String(bill.supplierDate || '—'), 'Purchase Date:', String(bill.purchaseDate || '—')],
+      ['Finance Received:', String(bill.financeDate || '—'), 'Due Date:', String(dueDateStr)],
+      ['Entry / Created:', String(entryDateStr), isRedacted ? 'Credit Days:' : 'Payment Date(s):', isRedacted ? credLabel : paymentDatesStr]
+    ];
+    var dateBoxH = 26 + dateRows.length * 16 + 8;
+    doc.setDrawColor(196, 216, 200);
+    doc.setFillColor(248, 250, 248);
+    doc.rect(margin, y, usableW, dateBoxH, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(12, 97, 34);
+    doc.text('BILL & LIFECYCLE DATES (SUPPLIER DATE KEPT SEPARATE FROM ENTRY & PAYMENT DATES)', margin + 12, y + 16);
+
+    var dy = y + 34;
+    doc.setFontSize(8.5);
+    for (var dri = 0; dri < dateRows.length; dri++) {
+      var dr = dateRows[dri];
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(62, 77, 65);
+      doc.text(dr[0], margin + 12, dy);
+      doc.text(dr[2], midX, dy);
+      doc.setFont('helvetica', dri === 0 ? 'bold' : 'normal');
+      doc.setTextColor(16, 31, 19);
+      doc.text(doc.splitTextToSize(dr[1], (midX - margin - 20) - 94)[0] || '—', margin + 104, dy);
+      doc.setFont('helvetica', 'normal');
+      doc.text(doc.splitTextToSize(dr[3], (pageW - margin - 12) - (midX + 94))[0] || '—', midX + 94, dy);
+      dy += 16;
+    }
+    y += dateBoxH + 12;
+
+    // Supplier & Reference Details Box
+    var leftValW = (midX - margin - 16) - 86;
+    var rightValW = (pageW - margin - 12) - (midX + 86);
+    var detailPairs = [
+      ['Supplier:', String(bill.supplierName || '—'), 'Customer:', String(bill.customerName || '—')],
+      ['Supplier GSTIN:', String(bill.supplierGstNumber || '—'), 'Department:', String(bill.department || '—')],
+      ['Mode / Category:', String((bill.billMode === 'PO_BACKED' ? 'PO-Backed' : 'Non-PO') + ' / ' + (bill.category || '—')), 'PO / PR Link:', [bill.poRef ? ('PO: ' + bill.poRef) : '', bill.prId ? ('PR: ' + bill.prId) : ''].filter(Boolean).join(' | ') || (bill.nonPoReason || '—')],
+      ['Mould / Project:', [bill.mouldNo ? ('Mould ' + bill.mouldNo) : '', bill.projectName || ''].filter(Boolean).join(' — ') || '—', 'Credit / Terms:', credLabel + (bill.paymentTermLabel ? (' (' + bill.paymentTermLabel + ')') : '')]
+    ];
+    if (bill.supplierAddress) {
+      detailPairs.push(['Supplier Addr:', String(bill.supplierAddress), 'GRN / Review:', [bill.grnNumber ? ('GRN: ' + bill.grnNumber) : '', bill.reviewStatus || 'VERIFIED'].filter(Boolean).join(' | ')]);
+    }
+    var detailHeights = [];
+    var totalDetailH = 18;
+    doc.setFontSize(8.5);
+    for (var dpi = 0; dpi < detailPairs.length; dpi++) {
+      var dp = detailPairs[dpi];
+      var lLines = doc.splitTextToSize(dp[1], leftValW);
+      var rLines = doc.splitTextToSize(dp[3], rightValW);
+      var rowH = Math.max(16, Math.max(lLines.length, rLines.length) * 11 + 4);
+      detailHeights.push({ lLines: lLines, rLines: rLines, rowH: rowH });
+      totalDetailH += rowH;
+    }
+    totalDetailH += 6;
+
+    doc.setDrawColor(215, 224, 218);
+    doc.setFillColor(255, 255, 255);
+    doc.rect(margin, y, usableW, totalDetailH, 'FD');
+
+    var pY = y + 18;
+    for (var dpi2 = 0; dpi2 < detailPairs.length; dpi2++) {
+      var dp2 = detailPairs[dpi2];
+      var dh2 = detailHeights[dpi2];
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(62, 77, 65);
+      doc.text(dp2[0], margin + 12, pY);
+      doc.text(dp2[2], midX, pY);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(16, 31, 19);
+      doc.text(dh2.lLines, margin + 94, pY);
+      doc.text(dh2.rLines, midX + 86, pY);
+      pY += dh2.rowH;
+    }
+    y += totalDetailH + 12;
+
+    // Optional Bill Line Items Table
+    var lines = Array.isArray(bill.lines) ? bill.lines : [];
+    if (lines.length > 0) {
+      var colX = [margin, margin + 24, margin + 220, margin + 275, margin + 340, margin + 420, pageW - margin];
+      var drawBillTableHeader = function() {
+        doc.setFillColor(12, 97, 34);
+        doc.rect(margin, y, usableW, 22, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        doc.setTextColor(255, 255, 255);
+        doc.text('#', colX[0] + 6, y + 14);
+        doc.text('DESCRIPTION', colX[1] + 6, y + 14);
+        doc.text('MOULD', colX[2] + 6, y + 14);
+        doc.text('QTY', colX[4] - 6, y + 14, { align: 'right' });
+        doc.text('RATE', colX[5] - 6, y + 14, { align: 'right' });
+        doc.text('AMOUNT', colX[6] - 8, y + 14, { align: 'right' });
+        y += 22;
+      };
+      if (y + 50 > 760) { doc.addPage(); y = 40; }
+      drawBillTableHeader();
+      for (var li = 0; li < lines.length; li++) {
+        var ln = lines[li] || {};
+        var lnQty = ln.qty !== null && ln.qty !== undefined ? ln.qty : ln.billedQty;
+        var lnRate = ln.unitRate !== null && ln.unitRate !== undefined ? ln.unitRate : ln.billedUnitPrice;
+        var lnTot = ln.lineTotal !== null && ln.lineTotal !== undefined ? ln.lineTotal : (ln.billedAmount !== undefined ? ln.billedAmount : ln.taxableAmount);
+        var descLines = doc.splitTextToSize(String(ln.description || '—'), colX[2] - colX[1] - 10);
+        var rH = Math.max(22, descLines.length * 10.5 + 10);
+        if (y + rH > 740) {
+          doc.addPage();
+          y = 40;
+          drawBillTableHeader();
+        }
+        if (li % 2 === 1) {
+          doc.setFillColor(248, 250, 248);
+          doc.rect(margin, y, usableW, rH, 'F');
+        }
+        doc.setDrawColor(215, 224, 218);
+        doc.rect(margin, y, usableW, rH, 'S');
+        for (var cIdx = 1; cIdx < colX.length - 1; cIdx++) {
+          doc.line(colX[cIdx], y, colX[cIdx], y + rH);
+        }
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(16, 31, 19);
+        doc.text(String(ln.lineNo || (li + 1)), colX[0] + 6, y + 14);
+        doc.text(descLines, colX[1] + 6, y + 14);
+        doc.text(String(ln.mouldNo || '—'), colX[2] + 6, y + 14);
+        doc.text(lnQty !== null && lnQty !== undefined ? (String(lnQty) + (ln.uom ? (' ' + ln.uom) : '')) : '—', colX[4] - 6, y + 14, { align: 'right' });
+        doc.text(lnRate !== null && lnRate !== undefined ? fmtPdfAmt(lnRate) : '—', colX[5] - 6, y + 14, { align: 'right' });
+        doc.setFont('helvetica', 'bold');
+        doc.text(lnTot !== null && lnTot !== undefined ? fmtPdfAmt(lnTot) : '—', colX[6] - 8, y + 14, { align: 'right' });
+        y += rH;
+      }
+      y += 12;
+    }
+
+    // Financial Summary Box
+    if (y + 90 > 780) { doc.addPage(); y = 40; }
+    var sumBoxH = isRedacted ? 54 : 68;
+    doc.setFillColor(236, 254, 234);
+    doc.setDrawColor(196, 216, 200);
+    doc.rect(margin, y, usableW, sumBoxH, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(62, 77, 65);
+    doc.text('TAXABLE BASE: ' + fmtPdfAmt(bill.baseAmount || 0), margin + 14, y + 20);
+    var taxLbl = 'TAX' + ((bill.taxRate !== undefined && bill.taxRate !== null && bill.taxRate !== '') ? (' (' + bill.taxRate + '%)') : '') + ': ' + fmtPdfAmt(bill.taxAmount || 0);
+    doc.text(taxLbl, margin + 14, y + 36);
+    if (!isRedacted) {
+      doc.text('PAID: ' + fmtPdfAmt(bill.paidAmount || 0) + '   |   BALANCE DUE: ' + fmtPdfAmt(bill.balanceDue || 0), margin + 14, y + 54);
+    }
+
+    doc.setTextColor(12, 97, 34);
+    doc.setFontSize(11);
+    doc.text('TOTAL PAYABLE: ' + fmtPdfAmt(bill.totalAmount || 0), pageW - margin - 14, y + 24, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(62, 77, 65);
+    doc.text('Generated On: ' + new Date().toISOString().slice(0, 10), pageW - margin - 14, y + 40, { align: 'right' });
+
+    y += sumBoxH + 14;
+
+    if (bill.notes) {
+      if (y + 40 > 780) { doc.addPage(); y = 40; }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(62, 77, 65);
+      doc.text('Notes / Remarks:', margin, y);
+      y += 12;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(16, 31, 19);
+      var noteLines = doc.splitTextToSize(String(bill.notes), usableW);
+      doc.text(noteLines, margin, y);
+      y += noteLines.length * 11 + 10;
+    }
+
+    var safeNo = String(bill.billNumber || bill.billId || 'BILL').replace(/[^A-Za-z0-9_-]+/g, '_');
+    doc.save('KTPL_Purchase_Bill_' + safeNo + '.pdf');
+    showToast('Downloaded Purchase Bill Summary PDF.', 'success');
+  }).catch(function(err) {
+    showToast('Failed to generate Purchase Bill PDF: ' + (err && err.message ? err.message : 'jsPDF error'), 'error');
+  });
 }
 
 function openResolveBillVarianceUi(billId) {
@@ -21769,7 +22063,7 @@ function renderFinanceApprovalsWorkspaceView(data) {
         _amount: b.totalAmount || 0,
         _refs: [b.poRef, b.mouldNo, b.prId, b.billNumber].filter(Boolean).join(' '),
         _reason: b.rejectionReason || b.returnNote || b.holdReason || b.notes || '—',
-        _searchHay: [b.billId, b.billNumber, b.supplierName, b.department, b.poRef, b.mouldNo, b.prId, appSt, b.rejectionReason, b.returnNote, b.holdReason].join(' ')
+        _searchHay: [b.billId, b.billNumber, b.supplierName, b.supplierDate, b.department, b.poRef, b.mouldNo, b.prId, appSt, b.rejectionReason, b.returnNote, b.holdReason].join(' ')
       }));
     }
   });
@@ -21807,7 +22101,7 @@ function renderFinanceApprovalsWorkspaceView(data) {
       _date: b.billDate || (b.approvedAt ? String(b.approvedAt).split('T')[0] : ''),
       _amount: b.totalAmount || 0,
       _refs: [b.billNumber, b.poRef, b.mouldNo, b.prId].filter(Boolean).join(' '),
-      _searchHay: [b.billId, b.billNumber, b.supplierName, b.department, b.poRef, b.mouldNo, b.projectName, b.prId, b.approvalStatus, b.reviewStatus, b.nonPoReason, b.approvedBy, b.paymentStatus].join(' ')
+      _searchHay: [b.billId, b.billNumber, b.supplierName, b.supplierDate, b.department, b.poRef, b.mouldNo, b.projectName, b.prId, b.approvalStatus, b.reviewStatus, b.nonPoReason, b.approvedBy, b.paymentStatus].join(' ')
     });
   };
   if (qKey === 'pr-review') {
@@ -21958,7 +22252,7 @@ function renderFinanceApprovalsWorkspaceView(data) {
       html += '  <td><strong>' + escapeHtml(b.billNumber) + '</strong><br><code style="font-size:10.5px;">' + escapeHtml(b.billId) + '</code></td>';
       html += '  <td><strong>' + escapeHtml(b.department || 'Pending Confirmation') + '</strong><br><span style="font-size:11.5px;">' + escapeHtml(b.supplierName) + '</span></td>';
       html += '  <td style="font-size:11px;">' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code>') : ('Non-PO: ' + escapeHtml(b.nonPoReason || b.category))) + (b.mouldNo ? ('<br>Mold: <code>' + escapeHtml(b.mouldNo) + '</code>') : '') + (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '') + (b.reviewStatus === 'PO_VARIANCE_REVIEW' && !b.varianceApproved ? '<br><span style="color:#b91c1c;font-weight:700;">Variance Blocked</span>' : '') + (b.hasOpenOcrUncertainty ? '<br><span style="color:#b45309;font-weight:700;">Open OCR Field Review</span>' : '') + '</td>';
-      html += '  <td style="font-size:11px;">Bill: ' + escapeHtml(b.billDate || '—') + '<br>Due: ' + escapeHtml(b.creditDueDate || b.dueDate || '—') + '</td>';
+      html += '  <td style="font-size:11px;">Supplier: ' + escapeHtml(b.supplierDate || '—') + '<br>Bill: ' + escapeHtml(b.billDate || '—') + '<br>Due: ' + escapeHtml(b.creditDueDate || b.dueDate || '—') + '</td>';
       html += '  <td style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + formatInr(b.totalAmount) + '<br><span style="font-size:11px;color:var(--slate);">Tax: ' + formatInr(b.taxAmount || 0) + '</span></td>';
       html += '  <td><span class="bom-status-pill ' + getPurchaseApprovalPillClass(appSt) + '">' + escapeHtml(appSt) + '</span><br><span class="bom-status-pill ' + getPurchaseBillStatusPillClass(b) + '" style="margin-top:3px;">Pay: ' + escapeHtml(paySt) + '</span></td>';
       html += '  <td style="font-size:11.5px;color:var(--slate);">' + escapeHtml(blocker.blocked && blocker.message ? blocker.message : getFinanceBillNextActionLabel(b)) + '</td>';
@@ -22146,6 +22440,7 @@ var PURCHASE_IMPORT_TARGET_LABELS = {
   'nonPoReason': '8. PO / PR Link — Non-PO Reason',
   'poApprovedAmount': '8. PO / PR Link — PO Approved Amt',
   'mouldNo': '9. Mould Number',
+  'supplierDate': '10. Bill Dates — Supplier Date',
   'purchaseDate': '10. Bill Dates — Purchase Date',
   'financeDate': '10. Bill Dates — Finance Date',
   'dueDate': '10. Bill Dates — Due Date',
@@ -22299,6 +22594,7 @@ function renderPurchaseBillImportPreviewBody(data) {
       html += '    <div><label style="font-size:10.5px;font-weight:700;">6. Supplier GST #</label><input id="pbi-pdf-gst" class="form-control" value="' + escapeHtml(cand.supplierGstNumber || '') + '"></div>';
       html += '    <div><label style="font-size:10.5px;font-weight:700;">8. PO Ref / Reason</label><input id="pbi-pdf-poref" class="form-control" value="' + escapeHtml(cand.poRef || '') + '" placeholder="PO Ref"><input id="pbi-pdf-poamt" type="number" step="0.01" class="form-control" style="margin-top:4px;" value="' + escapeHtml(cand.poApprovedAmount || '') + '" placeholder="PO Approved Amt"><input id="pbi-pdf-nonpo" class="form-control" style="margin-top:4px;" value="' + escapeHtml(cand.nonPoReason || '') + '" placeholder="Non-PO Reason"></div>';
       html += '    <div><label style="font-size:10.5px;font-weight:700;">9. Mould Number</label><input id="pbi-pdf-mouldno" class="form-control" value="' + escapeHtml(cand.mouldNo || '') + '" placeholder="Mould Number"></div>';
+      html += '    <div><label style="font-size:10.5px;font-weight:700;">10. Supplier Date (Optional)</label><input id="pbi-pdf-sdate" type="date" class="form-control" value="' + escapeHtml(cand.supplierDate || '') + '"></div>';
       html += '    <div><label style="font-size:10.5px;font-weight:700;">10. Purchase Date</label><input id="pbi-pdf-pdate" type="date" class="form-control" value="' + escapeHtml(cand.purchaseDate || '') + '"></div>';
       html += '    <div><label style="font-size:10.5px;font-weight:700;">10. Finance Date (Optional)</label><input id="pbi-pdf-fdate" type="date" class="form-control" value="' + escapeHtml(cand.financeDate || '') + '"></div>';
       html += '    <div><label style="font-size:10.5px;font-weight:700;">11. Base / Tax Amt</label><input id="pbi-pdf-base" type="number" step="0.01" class="form-control" value="' + escapeHtml(cand.baseAmount || '') + '" placeholder="Base *"><input id="pbi-pdf-tax" type="number" step="0.01" class="form-control" style="margin-top:4px;" value="' + escapeHtml(cand.taxAmount || 0) + '" placeholder="Tax"></div>';
@@ -22372,7 +22668,7 @@ function renderPurchaseBillImportPreviewBody(data) {
     html += '  <td>' + escapeHtml(mr.supplierGstNumber || '—') + '</td>';
     html += '  <td>' + escapeHtml(mr.poRef || mr.prId || mr.nonPoReason || '—') + '</td>';
     html += '  <td>' + escapeHtml(mr.mouldNo || '—') + '</td>';
-    html += '  <td style="font-size:10.5px;">P:' + escapeHtml(mr.purchaseDate || '—') + '<br>F:' + escapeHtml(mr.financeDate || '—') + '<br>D:' + escapeHtml(mr.dueDate || '—') + '</td>';
+    html += '  <td style="font-size:10.5px;">S:' + escapeHtml(mr.supplierDate || '—') + '<br>P:' + escapeHtml(mr.purchaseDate || '—') + '<br>F:' + escapeHtml(mr.financeDate || '—') + '<br>D:' + escapeHtml(mr.dueDate || '—') + '</td>';
     html += '  <td style="text-align:right;">' + formatInr(mr.totalAmount || 0) + '</td>';
     var impCdDisp = mr.poCreditDaysMissing
       ? 'Missing'
@@ -22558,6 +22854,7 @@ function openPdfBillInCreateFormUi() {
   cand.poApprovedAmount = g('pbi-pdf-poamt') || cand.poApprovedAmount;
   cand.nonPoReason = g('pbi-pdf-nonpo') || cand.nonPoReason;
   cand.mouldNo = g('pbi-pdf-mouldno') || cand.mouldNo;
+  cand.supplierDate = g('pbi-pdf-sdate') || cand.supplierDate;
   cand.purchaseDate = g('pbi-pdf-pdate') || cand.purchaseDate;
   cand.financeDate = g('pbi-pdf-fdate') || cand.financeDate;
   cand.baseAmount = g('pbi-pdf-base') || cand.baseAmount;
@@ -22594,6 +22891,7 @@ function savePdfBillFromImportUi() {
   cand.poApprovedAmount = g('pbi-pdf-poamt');
   cand.nonPoReason = g('pbi-pdf-nonpo');
   cand.mouldNo = g('pbi-pdf-mouldno');
+  cand.supplierDate = g('pbi-pdf-sdate');
   cand.purchaseDate = g('pbi-pdf-pdate');
   cand.financeDate = g('pbi-pdf-fdate');
   cand.billDate = cand.purchaseDate || cand.financeDate;
@@ -27342,6 +27640,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'open-bom-edit': openBomItemEditModal(a0); break;
       case 'open-bom-technical': openBomTechnicalModal(a0); break;
       case 'open-pb-detail': openPurchaseBillDetailModal(a0, a1 === '1'); break;
+      case 'download-pb-pdf': downloadPurchaseBillPdf(a0, a1 === '1'); break;
       case 'open-pb-form': openPurchaseBillFormModal(a0); break;
       case 'open-ocr-correction': openOcrFieldCorrectionModal(a0, a1, a2, a3 === '1'); break;
       case 'open-resolve-bill-variance': openResolveBillVarianceUi(a0); break;

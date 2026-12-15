@@ -7317,6 +7317,115 @@ function runPhase3Module4BillIntegrationTests(options) {
         ', PayPostPart=' + (partialPayCleared && partialPayCleared.data && partialPayCleared.data.bill && partialPayCleared.data.bill.paymentStatus) +
         ', CooFinErr=' + (cooCannotFin && cooCannotFin.error && cooCannotFin.error.code) +
         ', AuditCount=' + auditActions.length);
+
+    // 9. Supplier Date field: separate from creation/entry, purchase, finance & payment dates; backward-compatible; exported in CSV & mapped on import
+    var supDateCreateRes = savePurchaseBillForUser_(finUser, {
+      billMode: 'NON_PO',
+      category: 'COMPONENT_SERVICE',
+      department: 'PRODUCTION',
+      supplierName: 'Local Grinder Co',
+      billNumber: 'INV-SUPDT-901',
+      supplierDate: '2026-11-25',
+      purchaseDate: '2026-12-01',
+      financeDate: '2026-12-10',
+      nonPoReason: 'Supplier invoice date separation test',
+      creditDays: 30,
+      baseAmount: 4500,
+      taxAmount: 810
+    });
+    var supDateId = supDateCreateRes && supDateCreateRes.ok ? supDateCreateRes.data.billId : '';
+    var supDateEditRes = supDateId ? savePurchaseBillForUser_(finUser, {
+      billId: supDateId,
+      billMode: 'NON_PO',
+      category: 'COMPONENT_SERVICE',
+      department: 'PRODUCTION',
+      supplierName: 'Local Grinder Co',
+      billNumber: 'INV-SUPDT-901',
+      supplierDate: '2026-11-28',
+      purchaseDate: '2026-12-01',
+      financeDate: '2026-12-10',
+      nonPoReason: 'Supplier invoice date separation test',
+      creditDays: 30,
+      baseAmount: 4500,
+      taxAmount: 810
+    }) : { ok: false };
+    var badSupDateErr = savePurchaseBillForUser_(finUser, {
+      billMode: 'NON_PO',
+      category: 'COMPONENT_SERVICE',
+      department: 'PRODUCTION',
+      supplierName: 'Local Grinder Co',
+      billNumber: 'INV-SUPDT-BAD',
+      supplierDate: 'invalid-date-val',
+      purchaseDate: '2026-12-01',
+      nonPoReason: 'Invalid supplier date rejection test',
+      baseAmount: 1000
+    });
+    var legacyNoSupDateBill = savePurchaseBillForUser_(finUser, {
+      billMode: 'NON_PO',
+      category: 'CONSUMABLES',
+      department: 'PRODUCTION',
+      supplierName: 'Local Grinder Co',
+      billNumber: 'INV-SUPDT-LEGACY',
+      purchaseDate: '2026-12-05',
+      nonPoReason: 'Older bill without Supplier Date',
+      baseAmount: 1200
+    });
+    var supDateSheetRow = supDateEditRes.ok ? billToSheetRow_(supDateEditRes.data) : [];
+    var supDateColIdx = PURCHASE_BILL_HEADERS.indexOf('Supplier_Date');
+    var supDateDeskSanitized = supDateEditRes.ok ? sanitizePurchaseBillForDeskUser_(supDateEditRes.data) : null;
+    var supDateFinCsv = buildPurchaseBillsCsvForUser_(finUser);
+    var supDateDeskCsv = buildPurchaseBillsCsvForUser_(prodDeskUser);
+    var supDateFinCsvText = (supDateFinCsv.ok && supDateFinCsv.data.csvContent) || '';
+    var supDateDeskCsvText = (supDateDeskCsv.ok && supDateDeskCsv.data.csvContent) || '';
+    var supDateImpPrev = previewPurchaseBillImportForUser_(finUser, {
+      fileName: 'bills_supplier_date.csv',
+      mimeType: 'text/csv',
+      csvText: 'Bill Number,Department,Supplier Name,Non-PO Reason,Supplier Date,Purchase Date,Finance Date,Base Amount\n' +
+        'IMP-SUPDT-1,PRODUCTION,Local Grinder Co,Calibration,2026-11-20,2026-12-02,2026-12-04,3000\n'
+    });
+    var supDateImpRow = supDateImpPrev.ok && supDateImpPrev.data.previewRows && supDateImpPrev.data.previewRows[0];
+    // Verify payment on bill keeps supplierDate unchanged and separate from paymentDate
+    if (supDateId) {
+      approveOrRejectPurchaseBillForUser_(purchUser, supDateId, 'PURCHASE_SUBMIT', 'Stage 1 ok');
+      approveOrRejectPurchaseBillForUser_(cooAllDivUser, supDateId, 'PLANT_HEAD_APPROVE', 'Stage 2 ok');
+      approveOrRejectPurchaseBillForUser_(secondFinUser, supDateId, 'FINANCE_APPROVE', 'Cleared for payment');
+    }
+    var supDatePayRes = supDateId ? recordPurchaseBillPaymentForUser_(secondFinUser, {
+      billId: supDateId,
+      paymentDate: '2026-12-18',
+      amount: 5310,
+      paymentMethod: 'NEFT_RTGS',
+      paymentReference: 'NEFT-SUPDT-901'
+    }) : { ok: false };
+
+    record('9. Supplier Date persists separately from creation/entry, purchase, finance & payment dates, exports in CSV, maps on import & handles older bills gracefully',
+      Boolean(
+        supDateCreateRes && supDateCreateRes.ok &&
+        supDateCreateRes.data.supplierDate === '2026-11-25' &&
+        supDateCreateRes.data.purchaseDate === '2026-12-01' &&
+        supDateCreateRes.data.financeDate === '2026-12-10' &&
+        supDateCreateRes.data.dueDate === '2027-01-09' &&
+        supDateEditRes && supDateEditRes.ok &&
+        supDateEditRes.data.supplierDate === '2026-11-28' &&
+        supDateEditRes.data.createdAt === supDateCreateRes.data.createdAt &&
+        supDateEditRes.data.dueDate === '2027-01-09' &&
+        badSupDateErr && !badSupDateErr.ok && badSupDateErr.error.code === 'INVALID_INPUT' &&
+        legacyNoSupDateBill && legacyNoSupDateBill.ok && legacyNoSupDateBill.data.supplierDate === '' &&
+        supDateColIdx !== -1 && supDateSheetRow.length === PURCHASE_BILL_HEADERS.length && supDateSheetRow[supDateColIdx] === '2026-11-28' &&
+        supDateDeskSanitized && supDateDeskSanitized.supplierDate === '2026-11-28' && supDateDeskSanitized.paidAmount === undefined &&
+        supDateFinCsvText.split('\n')[0].indexOf('"Supplier_Date"') !== -1 && supDateFinCsvText.indexOf('"2026-11-28"') !== -1 &&
+        supDateDeskCsvText.split('\n')[0].indexOf('"Supplier_Date"') !== -1 && supDateDeskCsvText.indexOf('"2026-11-28"') !== -1 &&
+        PURCHASE_IMPORT_ALLOWED_TARGETS.indexOf('supplierDate') !== -1 &&
+        supDateImpPrev.ok && supDateImpPrev.data.columnMapping[4] === 'supplierDate' &&
+        supDateImpRow && supDateImpRow.mappedRecord.supplierDate === '2026-11-20' && supDateImpRow.mappedRecord.purchaseDate === '2026-12-02' &&
+        supDatePayRes && supDatePayRes.ok && supDatePayRes.data.bill.supplierDate === '2026-11-28' && supDatePayRes.data.payment.paymentDate === '2026-12-18'
+      ),
+      'CreatedSupDt=' + (supDateCreateRes.data && supDateCreateRes.data.supplierDate) +
+        ', EditedSupDt=' + (supDateEditRes.data && supDateEditRes.data.supplierDate) +
+        ', DueDt=' + (supDateEditRes.data && supDateEditRes.data.dueDate) +
+        ', LegacySupDt="' + (legacyNoSupDateBill.data && legacyNoSupDateBill.data.supplierDate) + '"' +
+        ', SheetLenMatch=' + (supDateSheetRow.length === PURCHASE_BILL_HEADERS.length) +
+        ', ImpSupDt=' + (supDateImpRow && supDateImpRow.mappedRecord.supplierDate));
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];
