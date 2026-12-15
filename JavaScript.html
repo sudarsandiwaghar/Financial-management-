@@ -15752,6 +15752,7 @@ function renderPurchaseBillsWorkspaceView(data) {
     pbActionsHtml += '<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('nav-finance-approvals') + '>Approval Queues (' + (sum.financeQueueTotalCount || 0) + ') →</button>';
   }
   pbActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pr-form', '', '0') + '>+ New Purchase Request</button>';
+  pbActionsHtml += '<button type="button" class="button button-primary button-sm" id="btn-export-pb-excel-hdr" ' + ktplDataActionAttrs('export-pb-xlsx') + '>Export Purchase Bills to Excel</button>';
   pbActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('export-pb-csv') + '>Export Bills CSV</button>';
 
   var html = renderCompactExpandHeaderHtml({
@@ -15827,6 +15828,7 @@ function renderPurchaseBillsWorkspaceView(data) {
     html += '      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">';
     html += '        <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-pb-form', '') + '>+ Create Purchase Bill</button>';
     html += '        <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pb-import') + '>Upload Excel / CSV / PDF</button>';
+    html += '        <button type="button" class="button button-secondary button-sm" id="btn-export-pb-excel" ' + ktplDataActionAttrs('export-pb-xlsx') + '>Export Purchase Bills to Excel</button>';
     html += '        <button type="button" id="pb-more-filters-toggle" class="button button-secondary button-sm pb-more-filters-btn" aria-expanded="' + (moreExpanded ? 'true' : 'false') + '" aria-controls="pb-more-filters-panel" ' + ktplDataActionAttrs('toggle-pb-more-filters') + '>';
     html += '          <span>More Filters</span>';
     if (activeMore.count > 0) {
@@ -22419,6 +22421,461 @@ function exportPurchaseBillsCsvUi() {
     .api_exportPurchaseBillsCsv(AppState.sessionToken);
 }
 
+var PURCHASE_BILLS_EXCEL_HEADERS = [
+  'Bill Number',
+  'Customer Name',
+  'Mode / Category',
+  'Department',
+  'Supplier Name',
+  'Supplier GST Number & GST Certificate',
+  'MSME Certificate',
+  'PO / PR Link',
+  'Mould Number',
+  'Bill Dates',
+  'Quantity',
+  'Total / Balance Due',
+  'Approval / Payment',
+  'Supplier Bill Status',
+  'Credit Days',
+  'Review Status'
+];
+
+function sanitizePbExcelText_(val) {
+  if (val === null || val === undefined) return '';
+  var cleaned = String(val).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
+  if (/^[\s\u00A0]*[=+\-@\t\r]/.test(cleaned)) {
+    return "'" + cleaned;
+  }
+  return cleaned;
+}
+
+function formatPbExcelDate_(raw) {
+  if (raw === null || raw === undefined) return '';
+  if (raw instanceof Date) {
+    if (isNaN(raw.getTime())) return '';
+    return raw.toISOString().slice(0, 10);
+  }
+  var s = String(raw).trim();
+  if (!s) return '';
+  var isoMatch = /^(\d{4}-\d{2}-\d{2})(?:[T\s].*)?$/.exec(s);
+  if (isoMatch) return isoMatch[1];
+  return s;
+}
+
+function getPbExcelReviewLabel_(b) {
+  if (billHasReviewConditionUi(b)) return 'Review';
+  if (b && (b.reviewStatus === 'REVIEWED_CORRECTED' || b.reviewStatus === 'PO_VARIANCE_APPROVED')) return 'Reviewed';
+  if (b && (b.approvalStatus === 'CLEARED' || b.approvalStatus === 'Approved / Cleared' || b.paymentStatus === 'Paid')) return 'Cleared';
+  return 'Clear';
+}
+
+function buildPbExcelDocRefLine_(label, url, fileId, hasFileFlag, fileName) {
+  var safeUrl = url ? safeExternalUrl(url) : '';
+  if (safeUrl) {
+    return (fileName ? (fileName + ': ') : (label + ': ')) + safeUrl;
+  }
+  if (url && !safeUrl) {
+    return 'Blocked unsafe ' + label + ' link';
+  }
+  if (fileId || hasFileFlag) {
+    return (fileName || ('Protected ' + label)) + (fileId ? (' [Drive File: ' + fileId + ']') : ' [Protected Drive File]');
+  }
+  return '';
+}
+
+function getFilteredPurchaseBillsForExport_(data) {
+  var d = data || (typeof PurchaseBillsState !== 'undefined' ? PurchaseBillsState.data : null);
+  if (!d) return { ok: false, rows: [], isDemo: false, deptLabelMap: {} };
+  var tab = (typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.activeTab) ? PurchaseBillsState.activeTab : 'bills';
+  var isDemo = Boolean(tab === 'demo');
+  var sourceBills = isDemo ? ((d.demoSamples && d.demoSamples.bills) || []) : (d.bills || []);
+  var filters = (typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.billFilters) ? PurchaseBillsState.billFilters : {};
+  var filteredRows = applyPurchaseBillsFilters(sourceBills, filters);
+  var depts = (d.catalogs && Array.isArray(d.catalogs.departments)) ? d.catalogs.departments : [];
+  var deptLabelMap = {};
+  depts.forEach(function(dep) {
+    if (dep && dep.key) deptLabelMap[dep.key] = stripDivisionOrdinal(dep.label || dep.key);
+  });
+  return {
+    ok: true,
+    rows: filteredRows,
+    isDemo: isDemo,
+    activeTab: tab,
+    deptLabelMap: deptLabelMap
+  };
+}
+
+function buildPurchaseBillsExportMatrix_(bills, opts) {
+  opts = opts || {};
+  var isDemoTable = Boolean(opts.isDemo);
+  var deptLabelMap = opts.deptLabelMap || {};
+  var matrix = [PURCHASE_BILLS_EXCEL_HEADERS.slice()];
+
+  (bills || []).forEach(function(b) {
+    if (!b) return;
+    var isDemo = Boolean(isDemoTable || b.isDemoRecord || String(b.billId || '').indexOf('DEMO-') === 0);
+    var appSt = b.approvalStatus || 'PURCHASE_REVIEW';
+    var paySt = b.paymentStatus || 'Unpaid';
+    var supBillSt = b.supplierBillStatus || (paySt === 'Paid' && (Number(b.balanceDue) || 0) <= 0.005 ? 'Closed' : ((Number(b.paidAmount) || 0) > 0 ? 'Partially Paid' : 'Open'));
+    var credDays = resolvePbBillCreditDays_(b);
+    var effDue = b.creditDueDate || b.dueDate || '';
+    var deptName = deptLabelMap[b.department] || b.department || (b.departmentOcrCandidate ? ('Confirm "' + b.departmentOcrCandidate + '"') : 'Pending Confirmation');
+    var custName = String(b.customerName || '').trim();
+    var gstNo = String(b.supplierGstNumber || '').trim();
+
+    // 1. Bill Number
+    var billParts = [String(b.billNumber || '').trim()];
+    if (!isDemo && (b.attachmentFileId || b.hasAttachment || b.attachmentUrl)) {
+      var billAttLine = buildPbExcelDocRefLine_('Bill PDF', b.attachmentUrl || '', b.attachmentFileId || '', Boolean(b.hasAttachment), b.attachmentName || 'Bill PDF');
+      if (billAttLine) billParts.push(billAttLine);
+    }
+    if (isDemo) {
+      billParts.push('DEMO / NOT POSTED');
+      if (b.sourceFileName) {
+        billParts.push(String(b.sourceFileName) + (b.sourcePageCount ? (' (' + b.sourcePageCount + 'p, ' + (b.sourcePageRefs || '') + ')') : ''));
+      }
+    }
+    var colBillNo = billParts.filter(Boolean).join('\n');
+
+    // 2. Customer Name
+    var colCustomer = custName
+      ? (custName + (b.customerNameSourceRef ? ('\nSrc: ' + b.customerNameSourceRef) : ''))
+      : 'Verification Needed';
+
+    // 3. Mode / Category
+    var colModeCat = (b.billMode === 'PO_BACKED' ? 'PO-Backed' : 'Non-PO') + (b.category ? ('\n' + b.category) : '');
+
+    // 4. Department
+    var colDept = String(deptName || '');
+
+    // 5. Supplier Name
+    var colSupplier = String(b.supplierName || '') + (isDemo && b.supportingDocs && b.supportingDocs.length ? ('\n' + b.supportingDocs.length + ' supporting docs') : '');
+
+    // 6. Supplier GST Number & GST Certificate
+    var gstParts = [];
+    if (gstNo) {
+      gstParts.push(gstNo);
+      if (b.supplierGstSourceRef) gstParts.push('Src: ' + b.supplierGstSourceRef);
+    } else {
+      gstParts.push('GST Verification Needed');
+      gstParts.push('No verified GST doc');
+    }
+    if (!isDemo) {
+      var gstDocLine = buildPbExcelDocRefLine_('GST PDF', b.gstCertificateUrl || '', b.gstCertificateFileId || '', Boolean(b.hasGstCertificate), b.gstCertificateName || 'GST PDF');
+      if (gstDocLine) gstParts.push(gstDocLine);
+    } else if (b.gstCertificateUrl) {
+      var demoGstLine = buildPbExcelDocRefLine_('GST PDF', b.gstCertificateUrl, '', false, b.gstCertificateName || 'GST PDF');
+      if (demoGstLine) gstParts.push(demoGstLine);
+    }
+    var colGst = gstParts.filter(Boolean).join('\n');
+
+    // 7. MSME Certificate
+    var msmeDocLine = !isDemo
+      ? buildPbExcelDocRefLine_('MSME PDF', b.msmeCertificateUrl || '', b.msmeCertificateFileId || '', Boolean(b.hasMsmeCertificate), b.msmeCertificateName || 'MSME PDF')
+      : (b.msmeCertificateUrl ? buildPbExcelDocRefLine_('MSME PDF', b.msmeCertificateUrl, '', false, b.msmeCertificateName || 'MSME PDF') : '');
+    var colMsme = msmeDocLine || '—';
+
+    // 8. PO / PR Link
+    var poLiveRefAmt = b.poApprovedAmountLive !== undefined ? b.poApprovedAmountLive : (b.poApprovedAmount || 0);
+    var poBilledAmt = b.poBilledToDate !== undefined ? b.poBilledToDate : (b.totalAmount || 0);
+    var poParts = [
+      b.poRef
+        ? ('PO: ' + b.poRef + ' (' + formatInr(poBilledAmt) + ' / ' + formatInr(poLiveRefAmt) + ')')
+        : ('Non-PO: ' + (b.nonPoReason || b.settlementMode || 'Standard'))
+    ];
+    if (b.prId) poParts.push('PR: ' + b.prId);
+    var colPoPr = poParts.join('\n');
+
+    // 9. Mould Number (dedicated independent column)
+    var billMouldVal = String(b.mouldNo || '').trim();
+    var colMould = (billMouldVal || '—') + (b.projectName ? ('\n' + b.projectName) : '');
+
+    // 10. Bill Dates (Supplier Date, Purchase Date & Finance Date kept explicitly separate)
+    var sDateFmt = formatPbExcelDate_(b.supplierDate) || '—';
+    var pDateFmt = formatPbExcelDate_(b.purchaseDate) || '—';
+    var fDateFmt = formatPbExcelDate_(b.financeDate) || '—';
+    var dDateFmt = formatPbExcelDate_(effDue) || '—';
+    var dateParts = [
+      'Supplier: ' + sDateFmt,
+      'Purchase: ' + pDateFmt,
+      'Finance: ' + fDateFmt,
+      'Due: ' + dDateFmt
+    ];
+    if (b.effectiveDueLabel && b.effectiveDueLabel !== '—') dateParts.push(String(b.effectiveDueLabel));
+    var colDates = dateParts.join('\n');
+
+    // 11. Quantity
+    var rowBillQty = Number(b.billedQty || 0);
+    var rowLineUoms = [];
+    if (!(rowBillQty > 0) && Array.isArray(b.lines) && b.lines.length > 0) {
+      b.lines.forEach(function(ln) {
+        if (!ln) return;
+        var qv = Number(ln.billedQty !== undefined ? ln.billedQty : ln.qty) || 0;
+        if (qv > 0) rowBillQty = Math.round((rowBillQty + qv) * 100) / 100;
+        var uv = String(ln.uom || '').trim();
+        if (uv && rowLineUoms.indexOf(uv) === -1) rowLineUoms.push(uv);
+      });
+    }
+    var rowUom = String(b.billedUom || (rowLineUoms.length === 1 ? rowLineUoms[0] : '') || '').trim();
+    var rowPoTotQty = Number(b.poTotalQty || 0);
+    var rowPoRemQty = (b.poRemainingQty !== undefined && b.poRemainingQty !== null) ? Number(b.poRemainingQty) : null;
+    if (!(rowPoTotQty > 0) && Array.isArray(b.poLines) && b.poLines.length > 0) {
+      rowPoTotQty = Math.round(b.poLines.reduce(function(acc, pl) { return acc + (Number(pl && pl.poQty) || 0); }, 0) * 100) / 100;
+      rowPoRemQty = Math.round(b.poLines.reduce(function(acc, pl) { return acc + (Number(pl && (pl.remainingQty !== undefined ? pl.remainingQty : pl.poQty)) || 0); }, 0) * 100) / 100;
+      if (!rowUom && b.poLines.length === 1 && b.poLines[0] && b.poLines[0].uom) rowUom = String(b.poLines[0].uom).trim();
+    }
+    var qtyParts = [];
+    if (rowBillQty > 0) {
+      qtyParts.push(rowBillQty.toLocaleString('en-IN', { maximumFractionDigits: 2 }) + (rowUom ? (' ' + rowUom) : ''));
+      if (rowPoTotQty > 0) {
+        var remDisp = Math.max(0, Number(rowPoRemQty || 0));
+        qtyParts.push('PO: ' + rowPoTotQty.toLocaleString('en-IN', { maximumFractionDigits: 2 }) + ' · Rem: ' + remDisp.toLocaleString('en-IN', { maximumFractionDigits: 2 }));
+      }
+    } else if (rowPoTotQty > 0) {
+      qtyParts.push('PO: ' + rowPoTotQty.toLocaleString('en-IN', { maximumFractionDigits: 2 }) + ' · Rem: ' + Math.max(0, Number(rowPoRemQty || 0)).toLocaleString('en-IN', { maximumFractionDigits: 2 }));
+    }
+    var colQty = qtyParts.length ? qtyParts.join('\n') : '—';
+
+    // 12. Total / Balance Due
+    var amtParts = [
+      formatInr(b.totalAmount),
+      'Bal: ' + formatInr(b.balanceDue)
+    ];
+    if (Number(b.reverseChargeTaxAmount) > 0) {
+      amtParts.push('RCM Tax: ' + formatInr(b.reverseChargeTaxAmount));
+    }
+    var colTotalBal = amtParts.join('\n');
+
+    // 13. Approval / Payment
+    var colAppPay = appSt + '\nPay: ' + (b.isOverdue ? (paySt + ' (OVERDUE)') : paySt);
+
+    // 14. Supplier Bill Status
+    var colSupSt = supBillSt + (b.paymentTermLabel ? ('\n' + b.paymentTermLabel) : '');
+
+    // 15. Credit Days
+    var colCredit = b.poCreditDaysMissing
+      ? 'Missing'
+      : (credDays !== null
+          ? (credDays + ' days' + (credDays === 0 ? '\nImmediate' : '') + (b.poSourceType === 'KTPL_PO' ? '\nFrom PO' : ''))
+          : '—');
+
+    // 16. Review Status
+    var colReview = getPbExcelReviewLabel_(b);
+
+    matrix.push([
+      colBillNo,
+      colCustomer,
+      colModeCat,
+      colDept,
+      colSupplier,
+      colGst,
+      colMsme,
+      colPoPr,
+      colMould,
+      colDates,
+      colQty,
+      colTotalBal,
+      colAppPay,
+      colSupSt,
+      colCredit,
+      colReview
+    ].map(sanitizePbExcelText_));
+  });
+
+  return matrix;
+}
+
+function buildPurchaseBillsXlsxStylesXml_() {
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<numFmts count="2">' +
+        '<numFmt numFmtId="164" formatCode="&quot;₹&quot;#,##0.00"/>' +
+        '<numFmt numFmtId="165" formatCode="yyyy-mm-dd"/>' +
+      '</numFmts>' +
+      '<fonts count="3">' +
+        '<font><sz val="10"/><color rgb="FF1E293B"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="10"/><color rgb="FF0C6122"/><name val="Calibri"/></font>' +
+      '</fonts>' +
+      '<fills count="4">' +
+        '<fill><patternFill patternType="none"/></fill>' +
+        '<fill><patternFill patternType="gray125"/></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FF0C6122"/></patternFill></fill>' +
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFF4FAF5"/></patternFill></fill>' +
+      '</fills>' +
+      '<borders count="3">' +
+        '<border><left/><right/><top/><bottom/><diagonal/></border>' +
+        '<border><left style="thin"><color rgb="FFCBD5E1"/></left><right style="thin"><color rgb="FFCBD5E1"/></right><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border>' +
+        '<border><left style="thin"><color rgb="FF0C6122"/></left><right style="thin"><color rgb="FF0C6122"/></right><top style="medium"><color rgb="FF0C6122"/></top><bottom style="medium"><color rgb="FF0C6122"/></bottom><diagonal/></border>' +
+      '</borders>' +
+      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+      '<cellXfs count="12">' +
+        /* 0  */ '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+        /* 1  */ '<xf numFmtId="0" fontId="1" fillId="2" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        /* 2  */ '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top" wrapText="1"/></xf>' +
+        /* 3  */ '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="top" wrapText="1"/></xf>' +
+        /* 4  */ '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="top" wrapText="1"/></xf>' +
+        /* 5  */ '<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top" wrapText="1"/></xf>' +
+        /* 6  */ '<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="top" wrapText="1"/></xf>' +
+        /* 7  */ '<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="top" wrapText="1"/></xf>' +
+        /* 8  */ '<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="top" wrapText="1"/></xf>' +
+        /* 9  */ '<xf numFmtId="164" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="top" wrapText="1"/></xf>' +
+        /* 10 */ '<xf numFmtId="165" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top" wrapText="1"/></xf>' +
+        /* 11 */ '<xf numFmtId="165" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top" wrapText="1"/></xf>' +
+      '</cellXfs>' +
+    '</styleSheet>';
+}
+
+function buildPurchaseBillsXlsxWorkbookBytes_(bills, opts) {
+  var matrix = buildPurchaseBillsExportMatrix_(bills, opts);
+  var colMeta = [
+    { align: 'left',  minW: 18, maxW: 36 }, // 1. Bill Number
+    { align: 'left',  minW: 18, maxW: 34 }, // 2. Customer Name
+    { align: 'left',  minW: 16, maxW: 26 }, // 3. Mode / Category
+    { align: 'left',  minW: 16, maxW: 28 }, // 4. Department
+    { align: 'left',  minW: 20, maxW: 36 }, // 5. Supplier Name
+    { align: 'left',  minW: 26, maxW: 44 }, // 6. Supplier GST Number & GST Certificate
+    { align: 'left',  minW: 18, maxW: 40 }, // 7. MSME Certificate
+    { align: 'left',  minW: 22, maxW: 40 }, // 8. PO / PR Link
+    { align: 'left',  minW: 15, maxW: 32 }, // 9. Mould Number
+    { align: 'left',  minW: 24, maxW: 32 }, // 10. Bill Dates
+    { align: 'right', minW: 15, maxW: 28 }, // 11. Quantity
+    { align: 'right', minW: 18, maxW: 28 }, // 12. Total / Balance Due
+    { align: 'left',  minW: 20, maxW: 30 }, // 13. Approval / Payment
+    { align: 'left',  minW: 16, maxW: 26 }, // 14. Supplier Bill Status
+    { align: 'left',  minW: 13, maxW: 20 }, // 15. Credit Days
+    { align: 'center', minW: 13, maxW: 20 } // 16. Review Status
+  ];
+
+  var colMaxLen = PURCHASE_BILLS_EXCEL_HEADERS.map(function(h) { return String(h || '').length; });
+  var rowsXml = [];
+
+  var makeStrCell = function(rNum, cIdx, val, sIdx) {
+    var ref = xlsxColLetters_(cIdx) + rNum;
+    return '<c r="' + ref + '" t="inlineStr" s="' + sIdx + '"><is><t xml:space="preserve">' + escapeXmlText_(val) + '</t></is></c>';
+  };
+
+  // Row 1: Header Row
+  var hdrCells = PURCHASE_BILLS_EXCEL_HEADERS.map(function(h, cIdx) {
+    return makeStrCell(1, cIdx, h, 1);
+  });
+  rowsXml.push('<row r="1" ht="28" customHeight="1">' + hdrCells.join('') + '</row>');
+
+  // Rows 2..N+1: Data Rows
+  for (var ri = 1; ri < matrix.length; ri++) {
+    var rNum = ri + 1;
+    var rowVals = matrix[ri];
+    var isOdd = (ri % 2 === 1);
+    var maxLineCount = 1;
+    var cells = [];
+    for (var ci = 0; ci < PURCHASE_BILLS_EXCEL_HEADERS.length; ci++) {
+      var cellVal = String(rowVals[ci] !== undefined && rowVals[ci] !== null ? rowVals[ci] : '');
+      var lines = cellVal.split('\n');
+      if (lines.length > maxLineCount) maxLineCount = lines.length;
+      lines.forEach(function(ln) {
+        if (ln.length > colMaxLen[ci]) colMaxLen[ci] = ln.length;
+      });
+      var meta = colMeta[ci] || { align: 'left' };
+      var styleIdx;
+      if (ci === 9) {
+        styleIdx = isOdd ? 11 : 10;
+      } else if (ci === 11) {
+        styleIdx = isOdd ? 9 : 8;
+      } else if (meta.align === 'right') {
+        styleIdx = isOdd ? 7 : 4;
+      } else if (meta.align === 'center') {
+        styleIdx = isOdd ? 6 : 3;
+      } else {
+        styleIdx = isOdd ? 5 : 2;
+      }
+      cells.push(makeStrCell(rNum, ci, cellVal, styleIdx));
+    }
+    var rowHt = Math.max(22, maxLineCount * 15 + 6);
+    rowsXml.push('<row r="' + rNum + '" ht="' + rowHt + '" customHeight="1">' + cells.join('') + '</row>');
+  }
+
+  var colsXml = '<cols>' + colMeta.map(function(meta, idx) {
+    var w = Math.max(meta.minW, Math.min(meta.maxW, colMaxLen[idx] + 4));
+    return '<col min="' + (idx + 1) + '" max="' + (idx + 1) + '" width="' + w + '" customWidth="1"/>';
+  }).join('') + '</cols>';
+
+  var lastColLtr = xlsxColLetters_(PURCHASE_BILLS_EXCEL_HEADERS.length - 1);
+  var lastRowNum = Math.max(1, matrix.length);
+  var sheetXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
+      '<sheetFormatPr defaultRowHeight="22"/>' +
+      colsXml +
+      '<sheetData>' + rowsXml.join('') + '</sheetData>' +
+      '<autoFilter ref="A1:' + lastColLtr + lastRowNum + '"/>' +
+      '<pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/>' +
+    '</worksheet>';
+
+  var sheetTitle = (opts && opts.isDemo) ? 'Purchase Bills (Demo)' : 'Purchase Bills';
+  var workbookXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheets><sheet name="' + escapeXmlText_(sheetTitle) + '" sheetId="1" r:id="rId1"/></sheets>' +
+    '</workbook>';
+  var rootRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+    '</Relationships>';
+  var wbRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+    '</Relationships>';
+  var contentTypesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+    '</Types>';
+
+  return buildStoredZipUint8Array_([
+    { name: '[Content_Types].xml', data: contentTypesXml },
+    { name: '_rels/.rels', data: rootRelsXml },
+    { name: 'xl/workbook.xml', data: workbookXml },
+    { name: 'xl/_rels/workbook.xml.rels', data: wbRelsXml },
+    { name: 'xl/styles.xml', data: buildPurchaseBillsXlsxStylesXml_() },
+    { name: 'xl/worksheets/sheet1.xml', data: sheetXml }
+  ]);
+}
+
+function exportPurchaseBillsExcelUi() {
+  if (typeof canUserAccessPurchaseBills === 'function' && !canUserAccessPurchaseBills()) {
+    showToast('You do not have permission to export Purchase Bills.', 'error');
+    return null;
+  }
+  var dataset = getFilteredPurchaseBillsForExport_();
+  if (!dataset.ok) {
+    showToast('Purchase Bills data is not loaded yet. Please wait for sync or retry.', 'error');
+    return null;
+  }
+  if (!dataset.rows || dataset.rows.length === 0) {
+    showToast('No Purchase Bills match the active search and filters to export.', 'error');
+    return null;
+  }
+  var bytes = buildPurchaseBillsXlsxWorkbookBytes_(dataset.rows, {
+    isDemo: dataset.isDemo,
+    deptLabelMap: dataset.deptLabelMap
+  });
+  var stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  var filename = (dataset.isDemo ? 'KTPL_Purchase_Bills_Demo_' : 'KTPL_Purchase_Bills_') + stamp + '.xlsx';
+  var blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  triggerClientFileDownload(blob, filename);
+  showToast('Exported ' + dataset.rows.length + ' Purchase Bill(s) to Excel (.xlsx).', 'success');
+  return {
+    ok: true,
+    filename: filename,
+    rowCount: dataset.rows.length,
+    headers: PURCHASE_BILLS_EXCEL_HEADERS.slice(),
+    bytes: bytes
+  };
+}
+
 var PurchaseBillImportState = {
   preview: null,
   selectedInclude: {}
@@ -27552,6 +28009,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'load-pb-view': loadPurchaseBillsView(); break;
       case 'open-pb-import': openPurchaseBillImportModal(); break;
       case 'open-pr-form': openPurchaseRequestFormModal(a0 || '', a1 === '1'); break;
+      case 'export-pb-xlsx': exportPurchaseBillsExcelUi(); break;
       case 'export-pb-csv': exportPurchaseBillsCsvUi(); break;
       case 'set-pb-tab': setPurchaseBillsTab(a0); break;
       case 'toggle-pb-more-filters': togglePurchaseBillMoreFilters(); break;
