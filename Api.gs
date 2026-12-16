@@ -23,7 +23,7 @@ function doGet(e) {
   template.initialPoVerifyToken = /^[A-Za-z0-9_-]{1,80}$/.test(rawVt) ? rawVt : '';
   template.initialPoVerifyRev = /^[0-9]{1,4}$/.test(rawRev) ? rawRev : '';
   var output = template.evaluate()
-    .setTitle(isPublicVerify ? 'KTPL Purchase Order Verification' : 'Financial Management Dashboard')
+    .setTitle(isPublicVerify ? 'KTPL Purchase Order Verification' : 'KTPL Financial Management Dashboard')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
   var faviconUrl = (typeof getKtplFaviconUrl_ === 'function') ? getKtplFaviconUrl_() : '';
