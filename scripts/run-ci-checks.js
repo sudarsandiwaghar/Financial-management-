@@ -25,6 +25,7 @@ function checkSyntax() {
     .replace("<?!= include('Stylesheet'); ?>", () => cssHtml)
     .replace("<?!= include('JavaScript'); ?>", () => jsHtml)
     .replace('<?!= getKtplLogoDataUri(); ?>', () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=')
+    .split('<?!= getKtplFaviconDataUri(); ?>').join('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=')
     .replace('<?!= getKtplWatermarkDataUri(); ?>', () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=')
     .replace('<?!= getKtplTeamDataUri(); ?>', () => 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/')
     .replace('<?!= getKtplQualityTeamDataUri(); ?>', () => 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/');
@@ -54,7 +55,7 @@ function checkSyntax() {
 function verifyGlobalRpcSurfaceAllowlist() {
   const exactAllow = new Set([
     'doGet', 'include', 'authOAuthCallback',
-    'getKtplLogoDataUri', 'getFinanceProcessImageDataUri', 'getKtplBuildingDataUri', 'getKtplWatermarkDataUri',
+    'getKtplLogoDataUri', 'getKtplFaviconDataUri', 'getFinanceProcessImageDataUri', 'getKtplBuildingDataUri', 'getKtplWatermarkDataUri',
     'getKtplTeamDataUri', 'getKtplQualityTeamDataUri',
     'reportStagingPasswordFormatAndPbkdf2Summary', 'runStagingPbkdf2IterationBenchmark',
     'runAllAccessPolicyTests', 'runFullIntegrationTestSuiteForHarness', 'verifyLiveWorkbookConnection',
@@ -97,6 +98,7 @@ function runSuites() {
       .replace("<?!= include('Stylesheet'); ?>", () => `<style>\n${cssHtml}\n</style>`)
       .replace("<?!= include('JavaScript'); ?>", () => `<script>\n${jsHtml}\n</script>`)
       .replace('<?!= getKtplLogoDataUri(); ?>', () => gas.getKtplLogoDataUri())
+      .split('<?!= getKtplFaviconDataUri(); ?>').join(gas.getKtplFaviconDataUri())
       .replace('<?!= getKtplTeamDataUri(); ?>', () => gas.getKtplTeamDataUri())
       .replace('<?!= getKtplQualityTeamDataUri(); ?>', () => gas.getKtplQualityTeamDataUri());
     const manifestJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'appsscript.json'), 'utf8'));

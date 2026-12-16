@@ -26,6 +26,14 @@ function doGet(e) {
     .setTitle(isPublicVerify ? 'KTPL Purchase Order Verification' : 'Manufacturing Strategic Reporting Portal')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
+  var faviconUrl = (typeof getKtplFaviconUrl_ === 'function') ? getKtplFaviconUrl_() : '';
+  if (faviconUrl && typeof output.setFaviconUrl === 'function') {
+    try {
+      output.setFaviconUrl(faviconUrl);
+    } catch (favErr) {
+      Logger.log('Api: setFaviconUrl skipped: ' + favErr.message);
+    }
+  }
   return output;
 }
 

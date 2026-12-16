@@ -748,9 +748,12 @@ function createGasContext() {
       }),
       createTemplateFromFile: (name) => ({
         evaluate: () => ({
+          _faviconUrl: '',
           setTitle: function() { return this; },
           addMetaTag: function() { return this; },
           setXFrameOptionsMode: function() { return this; },
+          setFaviconUrl: function(url) { this._faviconUrl = String(url || ''); return this; },
+          getFaviconUrl: function() { return this._faviconUrl; },
           getContent: () => fs.readFileSync(path.join(projectDirectory, name + '.html'), 'utf8')
         })
       })
@@ -1037,6 +1040,7 @@ function buildRenderedIndexHtml() {
 </script>`;
   page = replaceTemplate(page, "<?!= include('JavaScript'); ?>", googleScriptShim + '<script src="/preview.js"></script>');
   page = replaceTemplate(page, '<?!= getKtplLogoDataUri(); ?>', gas.getKtplLogoDataUri());
+  page = replaceTemplate(page, '<?!= getKtplFaviconDataUri(); ?>', gas.getKtplFaviconDataUri());
   page = replaceTemplate(page, '<?!= getKtplBuildingDataUri(); ?>', gas.getKtplBuildingDataUri());
   page = replaceTemplate(page, '<?!= getKtplWatermarkDataUri(); ?>', gas.getKtplWatermarkDataUri());
   page = replaceTemplate(page, '<?!= getKtplTeamDataUri(); ?>', gas.getKtplTeamDataUri());
@@ -1079,6 +1083,22 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, getSecurityHeaders({ 'Content-Type': 'text/html; charset=utf-8' }));
     res.end(buildRenderedIndexHtml());
     return;
+  }
+  if (req.method === 'GET' && reqUrl.pathname === '/favicon.ico') {
+    const icoPath = path.join(projectDirectory, 'favicon.ico');
+    if (fs.existsSync(icoPath)) {
+      res.writeHead(200, getSecurityHeaders({ 'Content-Type': 'image/x-icon', 'Cache-Control': 'public, max-age=3600' }));
+      res.end(fs.readFileSync(icoPath));
+      return;
+    }
+  }
+  if (req.method === 'GET' && reqUrl.pathname === '/favicon.png') {
+    const pngPath = path.join(projectDirectory, 'favicon.png');
+    if (fs.existsSync(pngPath)) {
+      res.writeHead(200, getSecurityHeaders({ 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=3600' }));
+      res.end(fs.readFileSync(pngPath));
+      return;
+    }
   }
   if (req.method === 'GET' && reqUrl.pathname === '/preview.css') {
     const css = unwrapPartial(fs.readFileSync(path.join(projectDirectory, 'Stylesheet.html'), 'utf8'), 'style');

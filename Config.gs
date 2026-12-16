@@ -118,6 +118,7 @@ var PROP_KEYS = {
   PO_GSN_COUNTER:           'PO_GSN_COUNTER',           // Monotonic unique PO GSN sequence counter
   PO_VERIFICATION_HMAC_SECRET: 'PO_VERIFICATION_HMAC_SECRET', // Server-only secret for tamper-resistant public PO QR tokens
   WEB_APP_PUBLIC_URL:       'WEB_APP_PUBLIC_URL',       // Canonical deployed /exec Web App URL for public QR links
+  KTPL_FAVICON_URL:         'KTPL_FAVICON_URL',         // Optional HTTPS .png/.ico URL override for GAS HtmlOutput.setFaviconUrl()
   PURCHASE_SYNC_RECOVERY_QUEUE: 'PURCHASE_SYNC_RECOVERY_QUEUE', // Cross-workbook sync recovery queue
   AUTHORIZED_DIRECTOR_EMAILS:'AUTHORIZED_DIRECTOR_EMAILS', // Optional explicit email allowlist for final Directors PO approval
   SUPPLIER_PROFILES_STORE:  'SUPPLIER_PROFILES_STORE',  // Bounded cache backed by Supplier_Profiles sheet

@@ -172,7 +172,7 @@ function extractFinanceOrderDisplayYear_(createdVal, periodVal, refVal) {
 function getFinanceOrderUtilizationRecords_() {
   // 1. Check CacheService first (< 5ms response time)
   var cache = CacheService.getScriptCache();
-  var cacheKey = 'mfg_finance_order_records_v4';
+  var cacheKey = 'mfg_finance_order_records_v5';
   if (cache) {
     try {
       var cached = cache.get(cacheKey);
@@ -248,19 +248,6 @@ function getFinanceOrderUtilizationRecords_() {
           }
 
           if (records.length > 0) {
-            // Ensure all 11 plant divisions are represented by merging sample records for any missing department
-            var coveredDepts = {};
-            for (var cd = 0; cd < records.length; cd++) {
-              coveredDepts[records[cd].department] = true;
-            }
-            var samples = getSampleFinanceOrderUtilizationRecords_();
-            for (var s = 0; s < samples.length; s++) {
-              if (!coveredDepts[samples[s].department]) {
-                records.push(samples[s]);
-                coveredDepts[samples[s].department] = true;
-              }
-            }
-
             if (cache) {
               try {
                 cache.put(cacheKey, JSON.stringify(records), CACHE_TTL.SHEET_METADATA);
