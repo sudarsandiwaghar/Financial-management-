@@ -11,7 +11,7 @@
   <meta name="ktpl-verify-token" content="<?= initialPoVerifyToken ?>">
   <meta name="ktpl-verify-rev" content="<?= initialPoVerifyRev ?>">
   <meta name="description" content="KTPL Financial & Tooling Management Portal — Role-governed purchase requests, supplier bills, approvals, and plant division analytics for Karthigeya Toolroom Private Limited.">
-  <title>KTPL Financial Management Portal | Karthigeya Toolroom Pvt. Ltd.</title>
+  <title>Financial Management Dashboard</title>
 
   <!-- Browser Tab Favicon (KTPL Green Circle + Orange K Emblem) -->
   <link rel="icon" type="image/png" sizes="64x64" href="<?!= getKtplFaviconDataUri(); ?>">
@@ -633,9 +633,6 @@
               <span class="ktpl-sync-dot" aria-hidden="true"></span>
               <span id="ktpl-sync-status-text">Auto-sync: 45s</span>
             </span>
-            <button type="button" class="button button-secondary button-sm" id="ktpl-auto-sync-toggle" data-ktpl-action="toggle-auto-sync" title="Pause or resume automatic page updates">
-              Pause Sync
-            </button>
             <button type="button" class="button button-secondary button-sm" data-ktpl-action="refresh-current-view" title="Refresh latest data from Google Sheets" style="display:inline-flex;align-items:center;gap:6px;">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
               <span>Sync Data</span>

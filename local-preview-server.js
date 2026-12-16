@@ -31,6 +31,7 @@ const GS_LOAD_ORDER = [
   'SalesProjectTracker.gs',
   'FinanceAlerts.gs',
   'Reports.gs',
+  'PresentationCleanup.gs',
   'Tests.gs',
   'Api.gs'
 ];

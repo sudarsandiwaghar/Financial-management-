@@ -87,9 +87,7 @@ var AppState = {
   oauthConfigInFlight: false,
   oauthMessageListenerBound: false,
   pendingOAuthTx: null,
-  autoRefreshPaused: (function() {
-    try { return typeof sessionStorage !== 'undefined' && sessionStorage && sessionStorage.getItem('ktpl_auto_sync_paused') === '1'; } catch (e) { return false; }
-  })(),
+  autoRefreshPaused: false,
   lastGlobalSyncAt: 0
 };
 
@@ -194,7 +192,7 @@ function isSalesMilestonesSyncView_() {
 }
 
 function isAutoRefreshPauseDisabled_() {
-  return Boolean(isDesignatedSalesMilestoneEditEmployeeUi_() || isSalesMilestonesSyncView_());
+  return true;
 }
 
 function isAutoRefreshCurrentlyPaused_() {

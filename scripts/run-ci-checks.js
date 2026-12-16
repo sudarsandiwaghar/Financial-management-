@@ -66,7 +66,8 @@ function verifyGlobalRpcSurfaceAllowlist() {
     'runPhase3Module3PoWorkflowTests', 'runPhase3Module4BillIntegrationTests', 'runPurchaseOrderEndToEndTests',
     'runAutoSyncAndCachingTests', 'runQrHardeningAndPasswordMigrationTests', 'runOwaspAsvsSecurityTests',
     'runEmployeeMilestoneReadOnlyTests',
-    'inspectOrCleanQrHardeningTestStagingRows', 'cleanExplicitStagingManualTestPo', 'runManualPoCleanupDryRun'
+    'inspectOrCleanQrHardeningTestStagingRows', 'cleanExplicitStagingManualTestPo', 'runManualPoCleanupDryRun',
+    'inspectLivePresentationCleanup', 'runLivePresentationCleanup', 'verifyLivePresentationState', 'restoreLivePresentationBackup'
   ]);
   const gsFiles = fs.readdirSync(repoRoot).filter((f) => f.endsWith('.gs')).sort();
   const unexpected = [];
