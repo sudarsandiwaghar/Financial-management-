@@ -5579,13 +5579,16 @@ function runPhase3Module2DesignBomTests(options) {
     var finUser = { authenticated: true, email: 'fin.m2@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
     var purchUser = { authenticated: true, email: 'purch.m2@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
 
-    // 1. Design accesses technical BOM ONLY (strict confidential price redaction); non-Design/non-Finance blocked
+    var empBomUser = { authenticated: true, email: 'emp.m2@karthigeya.com', role: 'EMPLOYEE', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+    // 1. Authorized non-employee users view technical BOM read-only (price redacted for non-Finance); Finance gets full costing; Employee stays FORBIDDEN
     var uploadRemoved = (typeof api_getDesignBomWorkspace === 'undefined') &&
       (typeof api_uploadDesignBom === 'undefined') &&
       (typeof getDesignBomUploadWorkspaceForUser === 'undefined') &&
       (typeof uploadDesignBomRowsForUser === 'undefined');
+    rootGlobal.resolveCurrentUser_ = function() { return empBomUser; };
+    var empBomDeny = getBomCostingWorkspaceData_({ sessionToken: 'tok-emp' });
     rootGlobal.resolveCurrentUser_ = function() { return prodUser; };
-    var prodBomDeny = getBomCostingWorkspaceData_({ sessionToken: 'tok-prod' });
+    var prodBomWs = getBomCostingWorkspaceData_({ sessionToken: 'tok-prod' });
     rootGlobal.resolveCurrentUser_ = function() { return rndUser; };
     var rndTechWs = getBomCostingWorkspaceData_({ sessionToken: 'tok-rnd' });
     var rndSampleRow = ((rndTechWs && rndTechWs.data && rndTechWs.data.rows) || []).filter(function(r) {
@@ -5593,6 +5596,8 @@ function runPhase3Module2DesignBomTests(options) {
     })[0];
     var rndZeroPriceLeaks = Boolean(
       rndTechWs && rndTechWs.ok && rndTechWs.data && rndTechWs.data.userRoleScope === 'DESIGN' &&
+      rndTechWs.data.permissions && rndTechWs.data.permissions.canEditTechnicalBom === false &&
+      rndTechWs.data.permissions.canImportTechnicalBom === false &&
       rndTechWs.data.summary && rndTechWs.data.summary.confidentialPricingRedacted === true &&
       rndTechWs.data.summary.estimatedBomCostTotal === undefined &&
       rndTechWs.data.headerMeta.approvedBudget === undefined &&
@@ -5603,14 +5608,24 @@ function runPhase3Module2DesignBomTests(options) {
       rndSampleRow.extendedCost === undefined && rndSampleRow.committedAmount === undefined &&
       rndSampleRow.actualSpend === undefined && rndSampleRow.financeNotes === undefined
     );
+    var prodReadOnlyRedacted = Boolean(
+      prodBomWs && prodBomWs.ok && prodBomWs.data &&
+      prodBomWs.data.permissions && prodBomWs.data.permissions.canViewTechnicalBom === true &&
+      prodBomWs.data.permissions.canEditTechnicalBom === false &&
+      prodBomWs.data.permissions.canImportTechnicalBom === false &&
+      prodBomWs.data.summary && prodBomWs.data.summary.confidentialPricingRedacted === true
+    );
     rootGlobal.resolveCurrentUser_ = function() { return finUser; };
     var finBomWs = getBomCostingWorkspaceData_({ sessionToken: 'tok-fin' });
-    record('1. Design reads technical BOM with confidential price redaction while Production stays FORBIDDEN and Finance gets full costing',
+    record('1. Non-employee users view technical BOM read-only with price redaction while Purchase Head holds upload/edit rights and Employee stays FORBIDDEN',
       Boolean(uploadRemoved &&
-        prodBomDeny && !prodBomDeny.ok && prodBomDeny.error.code === 'FORBIDDEN' &&
+        empBomDeny && !empBomDeny.ok && empBomDeny.error.code === 'FORBIDDEN' &&
+        prodReadOnlyRedacted &&
         rndZeroPriceLeaks &&
-        finBomWs && finBomWs.ok && finBomWs.data),
-      'UploadRemoved=' + uploadRemoved + ', ProdDeny=' + (prodBomDeny.error && prodBomDeny.error.code) + ', RndRedacted=' + rndZeroPriceLeaks);
+        finBomWs && finBomWs.ok && finBomWs.data &&
+        finBomWs.data.permissions.canImportTechnicalBom === false &&
+        finBomWs.data.permissions.canEditTechnicalBom === false),
+      'UploadRemoved=' + uploadRemoved + ', EmpDeny=' + (empBomDeny.error && empBomDeny.error.code) + ', ProdReadOnly=' + prodReadOnlyRedacted + ', RndRedacted=' + rndZeroPriceLeaks);
 
     // 2. Authoritative 3283_D5-SHELL_BOM_23MAR26.xlsx structure, compound qty & missing-qty accuracy
     var itemRows = ((finBomWs && finBomWs.data && finBomWs.data.rows) || []).filter(function(r) {
@@ -5637,25 +5652,27 @@ function runPhase3Module2DesignBomTests(options) {
         deskItem.extendedCost === 0 && deskItem.unitRate === undefined && deskItem.targetPrice === undefined),
       'DeskBomCount=' + deskBom.length);
 
-    // 4. BOM Upload preview: Design imports technical columns only (price cols redacted & price mapping FORBIDDEN)
-    var badFmtPrev = previewBomImportForUser_(finUser, { fileName: 'scan.pdf', fileKind: 'PDF' });
+    // 4. BOM Upload preview & RBAC: only Purchase Dept Head can preview/upload/import BOMs (with price redaction & price mapping FORBIDDEN)
+    var badFmtPrev = previewBomImportForUser_(purchUser, { fileName: 'scan.pdf', fileKind: 'PDF' });
     var prodUploadDeny = previewBomImportForUser_(prodUser, { fileName: 'extra.csv', csvText: 'P NO.,DESCRIPTION,QTY\n901,SPECIAL PIN,2' });
-    var rndPriceColPrev = previewBomImportForUser_(rndUser, {
+    var rndUploadDeny = previewBomImportForUser_(rndUser, { fileName: 'extra.csv', csvText: 'P NO.,DESCRIPTION,QTY\n901,SPECIAL PIN,2' });
+    var finUploadDeny = previewBomImportForUser_(finUser, { fileName: 'extra.csv', csvText: 'P NO.,DESCRIPTION,QTY\n901,SPECIAL PIN,2' });
+    var purchPriceColPrev = previewBomImportForUser_(purchUser, {
       fileName: 'design_with_prices.csv',
       csvText: 'P NO.,DESCRIPTION,QTY,Target Price,Finance Rate\n902,COOLING BAFFLE,3,450,520'
     });
-    var rndPriceMapDeny = previewBomImportForUser_(rndUser, {
+    var purchPriceMapDeny = previewBomImportForUser_(purchUser, {
       fileName: 'design_map_price.csv',
       csvText: 'P NO.,DESCRIPTION,QTY,Rate\n902,COOLING BAFFLE,3,520',
       columnMapping: { 0: 'itemNo', 1: 'description', 2: 'qtyRaw', 3: 'unitRate' }
     });
-    var rndPricePayloadDeny = confirmBomImportForUser_(rndUser, {
+    var purchPricePayloadDeny = confirmBomImportForUser_(purchUser, {
       fileName: 'design_confirm_price.csv',
       confirmImport: true,
       confirmDuplicatePolicyAck: true,
       rows: [{ include: true, mappedRecord: { itemNo: '902', description: 'COOLING BAFFLE', qtyRaw: '3', unitRate: 520, targetPrice: 450 } }]
     });
-    var csvPrev = previewBomImportForUser_(finUser, {
+    var csvPrev = previewBomImportForUser_(purchUser, {
       fileName: 'bom_additions.csv',
       csvText: 'Part Item,Comp Desc,Qty Req,Size Spec,Grade,Cond,Note,Group,Job No\n' +
         '1,CAVITY BOLSTER,1,700 X 700 X 300,C-45,FINISHED SIZE,MOULD BASE,MOULD BASE,3283\n' +
@@ -5663,16 +5680,18 @@ function runPhase3Module2DesignBomTests(options) {
         '901,SPECIAL SPRUE PIN,4,20 X 120,H-13,HARDENED,IMPORTED TEST,CUSTOM INSERTS,3283\n',
       columnMapping: { 0: 'itemNo', 1: 'description', 2: 'qtyRaw', 3: 'finishedSize', 4: 'material', 5: 'condition', 6: 'remarks', 7: 'bomSection', 8: 'jobNumber' }
     });
-    var unconfirmedImp = confirmBomImportForUser_(finUser, { fileName: 'bom_additions.csv', confirmImport: false, confirmDuplicatePolicyAck: false, rows: [] });
+    var unconfirmedImp = confirmBomImportForUser_(purchUser, { fileName: 'bom_additions.csv', confirmImport: false, confirmDuplicatePolicyAck: false, rows: [] });
     rootGlobal.resolveCurrentUser_ = function() { return { authenticated: false }; };
     var unauthPrevApi = api_previewBomImport({ fileName: 'extra.csv', csvText: 'DESCRIPTION,QTY\nPIN,1' }, 'invalid-token');
-    rootGlobal.resolveCurrentUser_ = function() { return finUser; };
-    record('4. BOM Upload enforces formats, allows Design technical preview with price redaction, and blocks Design price mapping/import',
+    rootGlobal.resolveCurrentUser_ = function() { return purchUser; };
+    record('4. BOM Upload enforces formats, restricts BOM upload/import to Purchase Head, redacts pricing, and blocks price mapping',
       Boolean(badFmtPrev && !badFmtPrev.ok && badFmtPrev.error.code === 'UNSUPPORTED_FILE_FORMAT' &&
         prodUploadDeny && !prodUploadDeny.ok && prodUploadDeny.error.code === 'FORBIDDEN' &&
-        rndPriceColPrev && rndPriceColPrev.ok && rndPriceColPrev.data.matrix[1][3] === '' && rndPriceColPrev.data.matrix[1][4] === '' &&
-        rndPriceMapDeny && !rndPriceMapDeny.ok && rndPriceMapDeny.error.code === 'FORBIDDEN' &&
-        rndPricePayloadDeny && !rndPricePayloadDeny.ok && rndPricePayloadDeny.error.code === 'FORBIDDEN' &&
+        rndUploadDeny && !rndUploadDeny.ok && rndUploadDeny.error.code === 'FORBIDDEN' &&
+        finUploadDeny && !finUploadDeny.ok && finUploadDeny.error.code === 'FORBIDDEN' &&
+        purchPriceColPrev && purchPriceColPrev.ok && purchPriceColPrev.data.matrix[1][3] === '' && purchPriceColPrev.data.matrix[1][4] === '' &&
+        purchPriceMapDeny && !purchPriceMapDeny.ok && purchPriceMapDeny.error.code === 'FORBIDDEN' &&
+        purchPricePayloadDeny && !purchPricePayloadDeny.ok && purchPricePayloadDeny.error.code === 'FORBIDDEN' &&
         unauthPrevApi && !unauthPrevApi.ok && unauthPrevApi.error.code === 'UNAUTHENTICATED' &&
         unconfirmedImp && !unconfirmedImp.ok && unconfirmedImp.error.code === 'CONFIRMATION_REQUIRED' &&
         csvPrev && csvPrev.ok && csvPrev.data &&
@@ -5683,14 +5702,14 @@ function runPhase3Module2DesignBomTests(options) {
       'PrevCounts=' + JSON.stringify(csvPrev && csvPrev.data && csvPrev.data.counts));
 
     // 5. Confirmed BOM import creates backup, adds uploaded item without overwriting 3283, surfaces in BOM & PO catalog
-    var confirmImp = confirmBomImportForUser_(finUser, {
+    var confirmImp = confirmBomImportForUser_(purchUser, {
       fileName: 'bom_additions.csv',
       duplicateMode: 'SKIP_EXISTING',
       confirmImport: true,
       confirmDuplicatePolicyAck: true,
       rows: (csvPrev && csvPrev.data && csvPrev.data.previewRows) || []
     });
-    var replayImp = confirmBomImportForUser_(finUser, {
+    var replayImp = confirmBomImportForUser_(purchUser, {
       fileName: 'bom_additions.csv',
       duplicateMode: 'SKIP_EXISTING',
       confirmImport: true,
@@ -5741,13 +5760,13 @@ function runPhase3Module2DesignBomTests(options) {
       stableKey: uploadedBomRow ? uploadedBomRow.stableKey : '',
       targetPrice: 500
     }, { sessionToken: 'tok-rnd' });
-    rootGlobal.resolveCurrentUser_ = function() { return finUser; };
-    var updPrev = previewBomImportForUser_(finUser, {
+    rootGlobal.resolveCurrentUser_ = function() { return purchUser; };
+    var updPrev = previewBomImportForUser_(purchUser, {
       fileName: 'bom_update.csv',
       duplicateMode: 'UPDATE_SOURCE_KEEP_COSTING',
       csvText: 'P NO.,DESCRIPTION,QTY,FINISHED SIZE,MATERIAL,CONDITION,REMARKS,BOM Section,Job No.\n901,SPECIAL SPRUE PIN,6,22 X 125,H-13,NITRIDED,REV-B TEST,CUSTOM INSERTS,3283\n'
     });
-    var updConfirm = confirmBomImportForUser_(finUser, {
+    var updConfirm = confirmBomImportForUser_(purchUser, {
       fileName: 'bom_update.csv',
       duplicateMode: 'UPDATE_SOURCE_KEEP_COSTING',
       confirmImport: true,
@@ -5770,19 +5789,29 @@ function runPhase3Module2DesignBomTests(options) {
         updated901.unitRate === 1250 && updated901.approvalStatus === 'Approved' && updated901.extendedCost === 7500),
       'Target=' + (updated901 && updated901.targetPrice) + ', Actual=' + (updated901 && updated901.actualPrice) + ', FinRate=' + (updated901 && updated901.unitRate));
 
-    // 7. Design user maintains technical BOM & sees ZERO confidential prices via API/Export/PO/Bills after prices saved
-    var rndTechCreate = saveBomTechnicalItemForUser_(rndUser, {
+    // 7. Purchase Head maintains technical BOM; Design/Finance cannot edit technical BOM; Design sees ZERO confidential prices everywhere
+    var rndTechEditDeny = saveBomTechnicalItemForUser_(rndUser, {
+      itemNo: '905',
+      description: 'BLOCKED DESIGN CREATE',
+      qtyRaw: '2+2'
+    });
+    var finTechEditDeny = saveBomTechnicalItemForUser_(finUser, {
+      itemNo: '905',
+      description: 'BLOCKED FIN CREATE',
+      qtyRaw: '2+2'
+    });
+    var purchTechCreate = saveBomTechnicalItemForUser_(purchUser, {
       itemNo: '905',
       description: 'GUIDE BUSH DESIGN TEST',
       qtyRaw: '2+2',
       finishedSize: '40 X 65',
       material: 'EN-353',
       condition: 'CASE HARDENED',
-      remarks: 'DESIGN ENTRY',
+      remarks: 'PURCHASE HEAD ENTRY',
       bomSection: 'GUIDE ELEMENTS',
       jobNumber: '3283'
     });
-    var rndTechUpdate = saveBomTechnicalItemForUser_(rndUser, {
+    var purchTechUpdate = saveBomTechnicalItemForUser_(purchUser, {
       stableKey: uploadedBomRow ? uploadedBomRow.stableKey : '',
       itemNo: '901',
       description: 'SPECIAL SPRUE PIN',
@@ -5790,19 +5819,19 @@ function runPhase3Module2DesignBomTests(options) {
       finishedSize: '24 X 130',
       material: 'H-13',
       condition: 'NITRIDED',
-      remarks: 'DESIGN TECH UPDATE',
+      remarks: 'PURCHASE HEAD TECH UPDATE',
       bomSection: 'CUSTOM INSERTS',
       jobNumber: '3283'
     });
-    var rndTechPriceInjectDeny = saveBomTechnicalItemForUser_(rndUser, {
+    var purchTechPriceInjectDeny = saveBomTechnicalItemForUser_(purchUser, {
       itemNo: '906',
       description: 'BLOCKED PRICE INJECT',
       qtyRaw: '1',
       unitRate: 999
     });
     rootGlobal.resolveCurrentUser_ = function() { return finUser; };
-    var finAfterDesignEdit = getBomCostingWorkspaceData_({ sessionToken: 'tok-fin' });
-    var row901AfterDesign = ((finAfterDesignEdit && finAfterDesignEdit.data && finAfterDesignEdit.data.rows) || []).filter(function(r) {
+    var finAfterTechEdit = getBomCostingWorkspaceData_({ sessionToken: 'tok-fin' });
+    var row901AfterTech = ((finAfterTechEdit && finAfterTechEdit.data && finAfterTechEdit.data.rows) || []).filter(function(r) {
       return r && uploadedBomRow && r.stableKey === uploadedBomRow.stableKey;
     })[0];
     rootGlobal.resolveCurrentUser_ = function() { return rndUser; };
@@ -5817,12 +5846,14 @@ function runPhase3Module2DesignBomTests(options) {
     var rndPoCsvDeny = buildPurchaseOrdersCsvForUser_(rndUser, {});
     var rndPoQrDeny = getPoVerificationRecordForUser_(rndUser, 'KTPL/PUR/001/26-27');
     var rndBillDeny = getPurchaseBillsWorkspaceData_(rndUser);
-    record('7. Design updates technical BOM safely, exports technical CSV only, and is blocked from confidential prices everywhere',
-      Boolean(rndTechCreate && rndTechCreate.ok && rndTechCreate.data.quantity === 4 && rndTechCreate.data.unitRate === undefined &&
-        rndTechUpdate && rndTechUpdate.ok && rndTechUpdate.data.finishedSize === '24 X 130' &&
-        rndTechPriceInjectDeny && !rndTechPriceInjectDeny.ok && rndTechPriceInjectDeny.error.code === 'FORBIDDEN' &&
-        row901AfterDesign && row901AfterDesign.finishedSize === '24 X 130' &&
-        row901AfterDesign.targetPrice === 1180 && row901AfterDesign.actualPrice === 1215 && row901AfterDesign.unitRate === 1250 &&
+    record('7. Purchase Head edits technical BOM safely while Design/Finance stay read-only on technical BOM and Design sees zero prices',
+      Boolean(rndTechEditDeny && !rndTechEditDeny.ok && rndTechEditDeny.error.code === 'FORBIDDEN' &&
+        finTechEditDeny && !finTechEditDeny.ok && finTechEditDeny.error.code === 'FORBIDDEN' &&
+        purchTechCreate && purchTechCreate.ok && purchTechCreate.data.quantity === 4 && purchTechCreate.data.unitRate === undefined &&
+        purchTechUpdate && purchTechUpdate.ok && purchTechUpdate.data.finishedSize === '24 X 130' &&
+        purchTechPriceInjectDeny && !purchTechPriceInjectDeny.ok && purchTechPriceInjectDeny.error.code === 'FORBIDDEN' &&
+        row901AfterTech && row901AfterTech.finishedSize === '24 X 130' &&
+        row901AfterTech.targetPrice === 1180 && row901AfterTech.actualPrice === 1215 && row901AfterTech.unitRate === 1250 &&
         rndRow901 && rndRow901.targetPrice === undefined && rndRow901.actualPrice === undefined && rndRow901.unitRate === undefined && rndRow901.extendedCost === undefined &&
         rndCsvTech && rndCsvTech.ok && rndCsvTech.data.exportScope === 'TECHNICAL_ONLY' &&
         rndCsvTech.data.csvText.indexOf('Finance Unit Rate') === -1 && rndCsvTech.data.csvText.indexOf('Target Price') === -1 && rndCsvTech.data.csvText.indexOf('1250') === -1 &&
@@ -9575,8 +9606,8 @@ function runOwaspAsvsSecurityTests(options) {
     bomSheetMock.getRange(1, 1, 1, BOM_3283_EXTENDED_HEADERS.length).setValues([BOM_3283_EXTENDED_HEADERS]);
     mockWb.insertSheet(BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS);
     var impLogSheet = mockWb.insertSheet(BOM_COSTING_CONFIG.SHEETS.IMPORT_LOG);
-    var rndBomUser = { authenticated: true, email: 'sales.asvs@example.invalid', role: 'DEPARTMENT_HEAD', division: 'RND', isAdmin: false, accessibleDivisions: ['RND'] };
-    var bomImpRes = confirmBomImportForUser_(rndBomUser, {
+    var purchBomUser = { authenticated: true, email: 'purch.asvs@example.invalid', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', isPurchaseDesk: true, isAdmin: false, accessibleDivisions: [] };
+    var bomImpRes = confirmBomImportForUser_(purchBomUser, {
       confirmImport: true,
       confirmDuplicatePolicyAck: true,
       fileName: '=cmd|\' /C calc\'!A0.xlsx',
@@ -12216,6 +12247,251 @@ function runPoBomPdfAndPrAutofillTests(options) {
         renderedHtml.indexOf('function applyExtractedPrDataToForm_') !== -1
       ),
       'Verified PR PDF/Excel auto-fill UI and parser functions');
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+function runBomUploadAliasSectionDupAndRbacTests(options) {
+  var opts = options || {};
+  var renderedHtml = String(opts.renderedHtml || '');
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(name, passed, details) {
+    results.push({ testName: name, name: name, passed: Boolean(passed), details: details || '', detail: details || '' });
+  };
+
+  var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : this;
+  var origResolveUser = rootGlobal.resolveCurrentUser_;
+  var origSpreadsheetApp = rootGlobal.SpreadsheetApp;
+
+  try {
+    var purchHead = {
+      authenticated: true,
+      email: 'purchase.head@karthigeya.com',
+      role: 'DEPARTMENT_HEAD',
+      division: 'SUPPLY_CHAIN',
+      accessibleDivisions: [],
+      isPurchaseDesk: true,
+      isAdmin: false
+    };
+    var finUser = { authenticated: true, email: 'finance.ktpl@kartikageya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+    var rndUser = { authenticated: true, email: 'design.rnd@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'RND', accessibleDivisions: ['RND'], isAdmin: false };
+    var prodUser = { authenticated: true, email: 'prod.head@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+    var cooUser = { authenticated: true, email: 'coo@karthigeya.com', role: 'COO', division: '', accessibleDivisions: [], isAdmin: false };
+
+    // Build isolated BOM workbook mock
+    var mockWb = (typeof createIsolatedMockSpreadsheet_ === 'function')
+      ? createIsolatedMockSpreadsheet_('MockBomUploadWb')
+      : null;
+    if (mockWb && rootGlobal.SpreadsheetApp) {
+      rootGlobal.SpreadsheetApp = Object.assign({}, origSpreadsheetApp || {}, {
+        openById: function() { return mockWb; }
+      });
+      var itemsSheet = mockWb.insertSheet(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS);
+      itemsSheet.getRange(1, 1, 1, BOM_3283_EXTENDED_HEADERS.length).setValues([BOM_3283_EXTENDED_HEADERS]);
+      mockWb.insertSheet(BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS);
+      mockWb.insertSheet(BOM_COSTING_CONFIG.SHEETS.IMPORT_LOG);
+      PropertiesService.getScriptProperties().setProperty(BOM_COSTING_CONFIG.PROP_WORKBOOK_ID, 'MockBomUploadWbId');
+    }
+
+    // 1. Multi-section + Finished Size alias mapping across multi-sheet payload (sheetMatrices)
+    var sheetMatrices = [
+      {
+        sheetName: 'Mould-5501',
+        matrix: [
+          ['PROJECT / MOULD NO: 5501', '', '', '', '', '', ''],
+          ['SECTION: MOULD BASE', '', '', '', '', '', ''],
+          ['P NO.', 'Part Description', 'Qty', 'Finished Size', 'Material', 'Remarks'],
+          ['1', 'TOP CLAMPING PLATE', '1', '550 x 450 x 45', 'C-45', 'FINISH MACHINED'],
+          ['2', 'CORE RETAINER PLATE', '2', '500 x 400 x 90', 'P-20', 'POCKETED'],
+          ['SECTION: EJECTION SYSTEM', '', '', '', '', '', ''],
+          ['11', 'EJECTOR PIN', '12', 'Dia 6 x 250', 'H-13', 'NITRIDED']
+        ]
+      },
+      {
+        sheetName: 'Cooling',
+        matrix: [
+          ['Job No: 5501', '', '', '', '', ''],
+          ['Section: COOLING CIRCUIT', '', '', '', '', ''],
+          ['Part No', 'Item Name', 'Nos', 'Finished Size', 'Grade', 'Note'],
+          ['21', 'O-RING SEAL', '8', 'ID 18 x 3', 'VITON', 'STD'],
+          ['TOTAL ITEMS: 4', '', '', '', '', '']
+        ]
+      }
+    ];
+    rootGlobal.resolveCurrentUser_ = function() { return purchHead; };
+    var xlsxPrev = previewBomImportForUser_(purchHead, {
+      fileName: 'mould_5501_multi_section.xlsx',
+      duplicateMode: 'SKIP_EXISTING',
+      sheetMatrices: sheetMatrices
+    });
+    var xlsxRows = (xlsxPrev && xlsxPrev.data && xlsxPrev.data.previewRows) || [];
+    var hasFinishedSizeMapped = xlsxPrev && xlsxPrev.ok &&
+      Object.keys(xlsxPrev.data.columnMapping || {}).some(function(idx) {
+        return xlsxPrev.data.columnMapping[idx] === 'finishedSize';
+      });
+    var allFourSectionsParsed = xlsxRows.length === 4 &&
+      xlsxRows[0].mappedRecord.bomSection === 'MOULD BASE' &&
+      xlsxRows[0].mappedRecord.finishedSize === '550 x 450 x 45' &&
+      xlsxRows[2].mappedRecord.bomSection === 'EJECTION SYSTEM' &&
+      xlsxRows[3].mappedRecord.bomSection === 'COOLING CIRCUIT';
+    var confirmXlsx = confirmBomImportForUser_(purchHead, {
+      fileName: 'mould_5501_multi_section.xlsx',
+      duplicateMode: 'SKIP_EXISTING',
+      confirmImport: true,
+      confirmDuplicatePolicyAck: true,
+      rows: xlsxRows
+    });
+    record('1. Multi-sheet & multi-section workbook imports all 4 items across 3 sections with Finished Size mapped & headings excluded',
+      Boolean(hasFinishedSizeMapped && allFourSectionsParsed &&
+        confirmXlsx && confirmXlsx.ok && confirmXlsx.data.importedCount === 4 &&
+        (Number(confirmXlsx.data.skippedDuplicateCount || 0) + Number(confirmXlsx.data.skippedUncheckedCount || 0)) === 0),
+      'Rows=' + xlsxRows.length + ', Imported=' + (confirmXlsx && confirmXlsx.data && confirmXlsx.data.importedCount));
+
+    // 2. Uploaded multi-section items appear grouped under sections in BOTH BOM & Costing AND Create PO BOM selector
+    var bomWsAfter = getBomCostingWorkspaceData_({ sessionToken: 'tok-purch' });
+    var wsRows = (bomWsAfter && bomWsAfter.data && bomWsAfter.data.rows) || [];
+    var ws5501Items = wsRows.filter(function(r) { return r && r.rowType === BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM && r.jobNumber === '5501'; });
+    var ws5501Headings = wsRows.filter(function(r) { return r && r.rowType === BOM_COSTING_CONFIG.ROW_TYPE.SECTION_HEADING && r.jobNumber === '5501'; });
+    var poWsAfter = getPurchaseOrdersWorkspaceData_(purchHead);
+    var poBom5501 = ((poWsAfter && poWsAfter.data && poWsAfter.data.catalogs && poWsAfter.data.catalogs.bomItems) || []).filter(function(b) {
+      return b && b.mouldNo === '5501';
+    });
+    record('2. Uploaded items appear grouped under section headings in BOM & Costing AND inside Create PO BOM selector',
+      Boolean(ws5501Items.length === 4 && ws5501Headings.length >= 3 && poBom5501.length === 4 &&
+        poBom5501.some(function(b) { return b.section === 'MOULD BASE' && b.finishedSize === '550 x 450 x 45'; }) &&
+        poBom5501.some(function(b) { return b.section === 'EJECTION SYSTEM'; }) &&
+        poBom5501.some(function(b) { return b.section === 'COOLING CIRCUIT'; })),
+      'BomItems=' + ws5501Items.length + ', Headings=' + ws5501Headings.length + ', PoCatalog=' + poBom5501.length);
+
+    // 3. Incomplete CSV with semicolon delimiter, inch quotes (10"), Finished Size alias, missing fields + duplicate detection
+    var incCsv = [
+      'Job No;BOM Section;Item No;Component Description;Finished Size;Material;Qty Req',
+      '5501;MOULD BASE;1;TOP CLAMPING PLATE;550 x 450 x 45;C-45;1',
+      '5501;ACCESSORIES;31;INSULATION PLATE 10";;;',
+      '5501;ACCESSORIES;31;INSULATION PLATE 10";;;',
+      '5501;ACCESSORIES;;EYEBOLT M16;;C-45;2'
+    ].join('\n');
+    var incPrev = previewBomImportForUser_(purchHead, {
+      fileName: 'incomplete_dups.csv',
+      duplicateMode: 'SKIP_EXISTING',
+      csvText: incCsv
+    });
+    var pRows = (incPrev && incPrev.data && incPrev.data.previewRows) || [];
+    var incConfirm = confirmBomImportForUser_(purchHead, {
+      fileName: 'incomplete_dups.csv',
+      duplicateMode: 'SKIP_EXISTING',
+      confirmImport: true,
+      confirmDuplicatePolicyAck: true,
+      rows: pRows
+    });
+    var bomWsInc = getBomCostingWorkspaceData_({ sessionToken: 'tok-purch' });
+    var row31 = ((bomWsInc && bomWsInc.data && bomWsInc.data.rows) || []).filter(function(r) {
+      return r && r.jobNumber === '5501' && r.itemNo === '31';
+    });
+    var rowEyebolt = ((bomWsInc && bomWsInc.data && bomWsInc.data.rows) || []).filter(function(r) {
+      return r && r.jobNumber === '5501' && r.description === 'EYEBOLT M16';
+    });
+    record('3. Incomplete CSV allows missing optional fields (needsReview), preserves blanks, skips existing & in-file duplicates',
+      Boolean(incPrev && incPrev.ok &&
+        incPrev.data.counts.existingCount === 1 &&
+        incPrev.data.counts.duplicateInFileCount === 1 &&
+        incConfirm && incConfirm.ok &&
+        incConfirm.data.importedCount === 2 &&
+        (Number(incConfirm.data.skippedDuplicateCount || 0) + Number(incConfirm.data.skippedUncheckedCount || 0)) === 2 &&
+        incConfirm.data.reviewCount >= 2 &&
+        row31.length === 1 && row31[0].description === 'INSULATION PLATE 10"' &&
+        row31[0].material === '' && row31[0].finishedSize === '' &&
+        rowEyebolt.length === 1 && rowEyebolt[0].itemNo === ''),
+      'Counts=' + JSON.stringify(incConfirm && incConfirm.data));
+
+    // 4. Native XLSX binary parse fallback (parseXlsxBlobToMatrix_) handles multiple sheets & formula errors cleanly
+    var fakeXlsxContentTypes = '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>';
+    var fakeWorkbookXml = '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/><sheet name="BOM" sheetId="2" r:id="rId2"/></sheets></workbook>';
+    var fakeWorkbookRels = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>';
+    var fakeSheet1 = '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Index</t></is></c></row></sheetData></worksheet>';
+    var fakeSheet2 = '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+      '<row r="1"><c r="A1" t="inlineStr"><is><t>P NO.</t></is></c><c r="B1" t="inlineStr"><is><t>DESCRIPTION</t></is></c><c r="C1" t="inlineStr"><is><t>Finished Size</t></is></c></row>' +
+      '<row r="2"><c r="A2" t="inlineStr"><is><t>51</t></is></c><c r="B2" t="inlineStr"><is><t>LOCATING RING</t></is></c><c r="C2" t="inlineStr"><is><t>Dia 100</t></is></c></row>' +
+      '</sheetData></worksheet>';
+    var zipBlobs = [
+      Utilities.newBlob(fakeXlsxContentTypes, 'application/xml', '[Content_Types].xml'),
+      Utilities.newBlob(fakeWorkbookXml, 'application/xml', 'xl/workbook.xml'),
+      Utilities.newBlob(fakeWorkbookRels, 'application/xml', 'xl/_rels/workbook.xml.rels'),
+      Utilities.newBlob(fakeSheet1, 'application/xml', 'xl/worksheets/sheet1.xml'),
+      Utilities.newBlob(fakeSheet2, 'application/xml', 'xl/worksheets/sheet2.xml')
+    ];
+    var origUnzip = Utilities.unzip;
+    var xlsxZipBlob;
+    if (typeof Utilities.zip === 'function') {
+      xlsxZipBlob = Utilities.zip(zipBlobs, 'bom_multi_sheet.xlsx');
+    } else {
+      xlsxZipBlob = Utilities.newBlob('PK', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'bom_multi_sheet.xlsx');
+      Utilities.unzip = function() { return zipBlobs; };
+    }
+    var parsedBinaryXlsx = [];
+    try {
+      parsedBinaryXlsx = (typeof parseXlsxBlobToMatrix_ === 'function')
+        ? parseXlsxBlobToMatrix_(xlsxZipBlob)
+        : [];
+    } finally {
+      Utilities.unzip = origUnzip;
+    }
+    record('4. Binary XLSX fallback resolves workbook rels & picks richest BOM worksheet with Finished Size header',
+      Boolean(Array.isArray(parsedBinaryXlsx) &&
+        parsedBinaryXlsx.length === 2 &&
+        parsedBinaryXlsx[0][2] === 'Finished Size' &&
+        parsedBinaryXlsx[1][1] === 'LOCATING RING'),
+      'ParsedRows=' + (Array.isArray(parsedBinaryXlsx) ? parsedBinaryXlsx.length : 0));
+
+    // 5. Strict Purchase Department Head RBAC across server + UI
+    var blockedUsers = [finUser, rndUser, prodUser, cooUser];
+    var allNonPurchBlocked = blockedUsers.every(function(u) {
+      rootGlobal.resolveCurrentUser_ = function() { return u; };
+      var p1 = previewBomImportForUser_(u, { fileName: 'test.csv', csvText: 'DESCRIPTION\nPART' });
+      var p2 = confirmBomImportForUser_(u, { fileName: 'test.csv', confirmImport: true, confirmDuplicatePolicyAck: true, rows: [] });
+      var p3 = saveBomTechnicalItemForUser_(u, { itemNo: '99', description: 'NO ACCESS' });
+      var viewWs = getBomCostingWorkspaceData_({ sessionToken: 'tok-view' });
+      return p1 && !p1.ok && p1.error.code === 'FORBIDDEN' &&
+        p2 && !p2.ok && p2.error.code === 'FORBIDDEN' &&
+        p3 && !p3.ok && p3.error.code === 'FORBIDDEN' &&
+        viewWs && viewWs.ok &&
+        viewWs.data.permissions.canImportTechnicalBom === false &&
+        viewWs.data.permissions.canEditTechnicalBom === false;
+    });
+    record('5. Server strictly restricts BOM upload/add/edit to Purchase Department Head while allowing Finance/R&D/Prod/COO read-only view',
+      allNonPurchBlocked,
+      'AllNonPurchBlocked=' + allNonPurchBlocked);
+
+    if (renderedHtml) {
+      record('6. Frontend wires client multi-sheet XLSX parser, section headings in PO BOM selector, upload triggers, and Purchase Head UI gate',
+        Boolean(
+          renderedHtml.indexOf('function isUserPurchaseDepartmentHeadUi_()') !== -1 &&
+          renderedHtml.indexOf('po-bom-section-heading-row') !== -1 &&
+          renderedHtml.indexOf("ktplDataActionAttrs('bom-open-upload-modal', 'from-po-form')") !== -1 &&
+          renderedHtml.indexOf("ktplDataActionAttrs('bom-open-upload-modal', 'from-po-dash')") !== -1 &&
+          renderedHtml.indexOf('window.XLSX.utils.sheet_to_json') !== -1 &&
+          renderedHtml.indexOf('st.sheetMatrices = sheetMats') !== -1
+        ),
+        'Verified frontend BOM upload, PO BOM section grouping & Purchase Head RBAC hooks');
+    }
+  } finally {
+    rootGlobal.resolveCurrentUser_ = origResolveUser;
+    if (origSpreadsheetApp) rootGlobal.SpreadsheetApp = origSpreadsheetApp;
   }
 
   var total = results.length;

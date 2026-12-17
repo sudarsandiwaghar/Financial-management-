@@ -253,7 +253,7 @@ function parseXmlDom(xmlStr) {
 
   const root = { fullName: '__root__', shortName: '__root__', attrs: {}, children: [], text: '' };
   const stack = [root];
-  const tokenRx = /<(\/)?([^\s>/]+)([^>]*)(\/)?>|([^<]+)/g;
+  const tokenRx = /<(\/)?([^\s>/]+)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/)?>|([^<]+)/g;
   let m;
   while ((m = tokenRx.exec(cleaned)) !== null) {
     if (m[5] !== undefined) {

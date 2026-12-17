@@ -1842,6 +1842,12 @@ function extractBomItemsFromSheetSafe_(sheet, items, seenKeys, stats) {
     if (projVal === 'OCR_HEADER_UNVERIFIED' || partVal === 'OCR_PART_UNVERIFIED') continue;
     seenKeys[key] = true;
     var desc = idxDesc >= 0 ? purchaseTrim_(row[idxDesc]) : '';
+    var rawQtyCell = idxQty >= 0 ? row[idxQty] : '';
+    var sourceQtyStr = idxSourceQty >= 0 ? purchaseTrim_(row[idxSourceQty]) : purchaseTrim_(rawQtyCell);
+    var qtyNum = (typeof parseBomSourceQuantity_ === 'function')
+      ? parseBomSourceQuantity_(rawQtyCell !== '' && rawQtyCell !== null ? rawQtyCell : sourceQtyStr)
+      : (idxQty >= 0 ? parseMouldNum_(rawQtyCell) : 0);
+    if (qtyNum === null || !(qtyNum > 0)) qtyNum = 0;
     var unitRate = idxUnitRate >= 0 ? parseMouldNum_(row[idxUnitRate]) : 0;
     var extCost = idxExtCost >= 0 ? parseMouldNum_(row[idxExtCost]) : 0;
     if (!(extCost > 0) && unitRate > 0 && qtyNum > 0) {
@@ -1853,12 +1859,6 @@ function extractBomItemsFromSheetSafe_(sheet, items, seenKeys, stats) {
     var jobVal = idxJob >= 0 ? purchaseTrim_(row[idxJob]) : '';
     var mouldVal = idxMould >= 0 ? purchaseTrim_(row[idxMould]) : '';
     if (!mouldVal && jobVal) mouldVal = jobVal;
-    var rawQtyCell = idxQty >= 0 ? row[idxQty] : '';
-    var sourceQtyStr = idxSourceQty >= 0 ? purchaseTrim_(row[idxSourceQty]) : purchaseTrim_(rawQtyCell);
-    var qtyNum = (typeof parseBomSourceQuantity_ === 'function')
-      ? parseBomSourceQuantity_(rawQtyCell !== '' && rawQtyCell !== null ? rawQtyCell : sourceQtyStr)
-      : (idxQty >= 0 ? parseMouldNum_(rawQtyCell) : 0);
-    if (qtyNum === null || !(qtyNum > 0)) qtyNum = 0;
     var isValidatedForPo = Boolean(desc && ocrStatus !== 'REVIEW_REQUIRED' && ocrStatus !== 'UNCERTAIN_HEADER');
     items.push({
       stableKey: key,
@@ -7415,7 +7415,7 @@ function parseXlsxBlobToMatrix_(blob) {
   } catch (eZip) {
     throw new Error('Malformed .xlsx: corrupted ZIP archive.');
   }
-  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 100) {
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 500) {
     throw new Error('Malformed .xlsx: archive entry count invalid.');
   }
   var byName = {};
@@ -7472,79 +7472,130 @@ function parseXlsxBlobToMatrix_(blob) {
     }
   }
 
-  var sheetEntry = byName['xl/worksheets/sheet1.xml'];
-  if (!sheetEntry) {
-    var keys = Object.keys(byName).sort();
-    for (var k = 0; k < keys.length; k++) {
-      if (keys[k].indexOf('xl/worksheets/sheet') === 0 && keys[k].slice(-4) === '.xml') {
-        sheetEntry = byName[keys[k]];
-        break;
+  var candidateSheetEntries = [];
+  if (byName['xl/workbook.xml'] && byName['xl/_rels/workbook.xml.rels']) {
+    try {
+      var relDoc = parseSafeXlsxXml_(byName['xl/_rels/workbook.xml.rels'].getDataAsString('UTF-8'), 'workbook.xml.rels');
+      var ridToPath = {};
+      var relKids = relDoc.getRootElement().getChildren();
+      for (var rli = 0; rli < relKids.length; rli++) {
+        var rIdAttr = relKids[rli].getAttribute('Id');
+        var rTgtAttr = relKids[rli].getAttribute('Target');
+        if (rIdAttr && rTgtAttr) {
+          var rawTgt = String(rTgtAttr.getValue() || '').replace(/^\/+/, '');
+          ridToPath[rIdAttr.getValue()] = rawTgt.indexOf('xl/') === 0 ? rawTgt : ('xl/' + rawTgt);
+        }
+      }
+      var wbDoc = parseSafeXlsxXml_(byName['xl/workbook.xml'].getDataAsString('UTF-8'), 'workbook.xml');
+      var wbKids = wbDoc.getRootElement().getChildren();
+      for (var wki = 0; wki < wbKids.length; wki++) {
+        if (wbKids[wki].getName() === 'sheets') {
+          var shKids = wbKids[wki].getChildren();
+          for (var ski = 0; ski < shKids.length; ski++) {
+            var shAttrs = shKids[ski].getAttributes ? shKids[ski].getAttributes() : [];
+            var shRid = '';
+            for (var ai = 0; ai < shAttrs.length; ai++) {
+              if (shAttrs[ai].getName() === 'id') { shRid = shAttrs[ai].getValue(); break; }
+            }
+            var shPath = shRid ? ridToPath[shRid] : '';
+            if (shPath && byName[shPath] && candidateSheetEntries.indexOf(byName[shPath]) === -1) {
+              candidateSheetEntries.push(byName[shPath]);
+            }
+          }
+        }
+      }
+    } catch (eWbMap) {
+      if (eWbMap && String(eWbMap.message || '').indexOf('Malformed .xlsx:') === 0) throw eWbMap;
+    }
+  }
+  if (candidateSheetEntries.length === 0) {
+    if (byName['xl/worksheets/sheet1.xml']) candidateSheetEntries.push(byName['xl/worksheets/sheet1.xml']);
+    var allKeysSorted = Object.keys(byName).sort();
+    for (var k = 0; k < allKeysSorted.length; k++) {
+      if (allKeysSorted[k].indexOf('xl/worksheets/sheet') === 0 && allKeysSorted[k].slice(-4) === '.xml') {
+        if (candidateSheetEntries.indexOf(byName[allKeysSorted[k]]) === -1) {
+          candidateSheetEntries.push(byName[allKeysSorted[k]]);
+        }
       }
     }
   }
-  if (!sheetEntry) throw new Error('No worksheet found inside .xlsx workbook.');
+  if (candidateSheetEntries.length === 0) throw new Error('No worksheet found inside .xlsx workbook.');
 
-  var wsDoc = parseSafeXlsxXml_(sheetEntry.getDataAsString('UTF-8'), 'worksheet XML');
-  var wsRoot = wsDoc.getRootElement();
-  var sheetData = null;
-  var wsChildren = wsRoot.getChildren();
-  for (var wc = 0; wc < wsChildren.length; wc++) {
-    if (wsChildren[wc].getName() === 'sheetData') { sheetData = wsChildren[wc]; break; }
-  }
-  if (!sheetData) return [];
+  var parseSingleSheetEntry = function(entry) {
+    var wsDoc = parseSafeXlsxXml_(entry.getDataAsString('UTF-8'), 'worksheet XML');
+    var wsRoot = wsDoc.getRootElement();
+    var sheetData = null;
+    var wsChildren = wsRoot.getChildren();
+    for (var wc = 0; wc < wsChildren.length; wc++) {
+      if (wsChildren[wc].getName() === 'sheetData') { sheetData = wsChildren[wc]; break; }
+    }
+    if (!sheetData) return [];
+
+    var outMat = [];
+    var rowEls = sheetData.getChildren();
+    if (rowEls.length > 5000) {
+      throw new Error('Malformed .xlsx: worksheet exceeds maximum 5,000 row safety limit.');
+    }
+    for (var ri = 0; ri < rowEls.length; ri++) {
+      var rowOut = [];
+      var cEls = rowEls[ri].getChildren();
+      for (var ci = 0; ci < cEls.length; ci++) {
+        var cEl = cEls[ci];
+        var refAttr = cEl.getAttribute('r');
+        var colIdx = rowOut.length;
+        if (refAttr) {
+          var mRef = /^([A-Z]{1,3})\d{1,6}$/i.exec(refAttr.getValue());
+          if (!mRef) throw new Error('Malformed .xlsx: invalid cell reference coordinate.');
+          colIdx = excelColLettersToIndex_(mRef[1].toUpperCase());
+        }
+        if (colIdx > 100) {
+          throw new Error('Malformed .xlsx: column coordinate exceeds safe 100-column limit.');
+        }
+        while (rowOut.length <= colIdx) rowOut.push('');
+
+        var tAttr = cEl.getAttribute('t');
+        var cellType = tAttr ? tAttr.getValue() : '';
+        var sAttr = cEl.getAttribute('s');
+        var styleIdx = sAttr ? sAttr.getValue() : '';
+
+        var val = '';
+        var cKids = cEl.getChildren();
+        var vText = '';
+        var isText = '';
+        for (var ck = 0; ck < cKids.length; ck++) {
+          if (cKids[ck].getName() === 'v') vText = cKids[ck].getText() || '';
+          else if (cKids[ck].getName() === 'is') isText = collectXmlElementText_(cKids[ck]);
+        }
+        if (cellType === 's') {
+          var sPos = parseInt(vText, 10);
+          val = (isFinite(sPos) && sharedStrings[sPos] !== undefined) ? sharedStrings[sPos] : '';
+        } else if (cellType === 'inlineStr' || cellType === 'str') {
+          val = isText || vText;
+        } else if (cellType === 'b') {
+          val = vText === '1' ? 'TRUE' : 'FALSE';
+        } else if (cellType === 'e') {
+          val = '';
+        } else if (vText !== '' && styleIdx && dateStyleSet[styleIdx] && /^\d+(\.\d+)?$/.test(vText)) {
+          val = excelSerialToIso_(vText) || vText;
+        } else {
+          val = vText;
+        }
+        rowOut[colIdx] = val;
+      }
+      if (rowOut.some(function(cell) { return purchaseTrim_(cell) !== ''; })) {
+        outMat.push(rowOut);
+      }
+    }
+    return outMat;
+  };
 
   var matrix = [];
-  var rowEls = sheetData.getChildren();
-  if (rowEls.length > 5000) {
-    throw new Error('Malformed .xlsx: worksheet exceeds maximum 5,000 row safety limit.');
-  }
-  for (var ri = 0; ri < rowEls.length; ri++) {
-    var rowOut = [];
-    var cEls = rowEls[ri].getChildren();
-    for (var ci = 0; ci < cEls.length; ci++) {
-      var cEl = cEls[ci];
-      var refAttr = cEl.getAttribute('r');
-      var colIdx = rowOut.length;
-      if (refAttr) {
-        var mRef = /^([A-Z]{1,3})\d{1,6}$/i.exec(refAttr.getValue());
-        if (!mRef) throw new Error('Malformed .xlsx: invalid cell reference coordinate.');
-        colIdx = excelColLettersToIndex_(mRef[1].toUpperCase());
-      }
-      if (colIdx > 100) {
-        throw new Error('Malformed .xlsx: column coordinate exceeds safe 100-column limit.');
-      }
-      while (rowOut.length <= colIdx) rowOut.push('');
-
-      var tAttr = cEl.getAttribute('t');
-      var cellType = tAttr ? tAttr.getValue() : '';
-      var sAttr = cEl.getAttribute('s');
-      var styleIdx = sAttr ? sAttr.getValue() : '';
-
-      var val = '';
-      var cKids = cEl.getChildren();
-      var vText = '';
-      var isText = '';
-      for (var ck = 0; ck < cKids.length; ck++) {
-        if (cKids[ck].getName() === 'v') vText = cKids[ck].getText() || '';
-        else if (cKids[ck].getName() === 'is') isText = collectXmlElementText_(cKids[ck]);
-      }
-      if (cellType === 's') {
-        var sPos = parseInt(vText, 10);
-        val = (isFinite(sPos) && sharedStrings[sPos] !== undefined) ? sharedStrings[sPos] : '';
-      } else if (cellType === 'inlineStr' || cellType === 'str') {
-        val = isText || vText;
-      } else if (cellType === 'b') {
-        val = vText === '1' ? 'TRUE' : 'FALSE';
-      } else if (vText !== '' && styleIdx && dateStyleSet[styleIdx] && /^\d+(\.\d+)?$/.test(vText)) {
-        val = excelSerialToIso_(vText) || vText;
-      } else {
-        val = vText;
-      }
-      rowOut[colIdx] = val;
+  for (var si = 0; si < candidateSheetEntries.length; si++) {
+    var parsedSheet = parseSingleSheetEntry(candidateSheetEntries[si]);
+    if (parsedSheet.length > matrix.length) {
+      matrix = parsedSheet;
     }
-    if (rowOut.some(function(cell) { return purchaseTrim_(cell) !== ''; })) {
-      matrix.push(rowOut);
-    }
+    if (matrix.length >= 2) break;
   }
   return matrix;
 }

@@ -550,8 +550,26 @@ function isCostingUser_(userProfile) {
 }
 
 /**
- * Separates technical BOM (Design), Target Price (Costing), Actual Price (Purchase),
- * and Finance Rate (Finance / Authorized Rate Editor) strictly on the server.
+ * Identifies the Purchase Department Head (Supply Chain / Procurement Desk Head)
+ * who is uniquely authorized to upload BOM files, add BOM rows, and edit technical BOM rows.
+ */
+function isPurchaseDepartmentHead_(userProfile) {
+  if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
+    return false;
+  }
+  if (userProfile.isEmployee === true || userProfile.role === 'EMPLOYEE' || isEmployeeMilestoneOnlyScope_(userProfile)) {
+    return false;
+  }
+  if (userProfile.role !== 'DEPARTMENT_HEAD') return false;
+  if (userProfile.isAdmin === true || canAccessDivision_(userProfile, 'FINANCE')) return false;
+  return Boolean(userProfile.isPurchaseDesk === true || userProfile.division === 'SUPPLY_CHAIN');
+}
+
+/**
+ * Separates technical BOM ownership (Purchase Department Head), Target Price (Costing),
+ * Actual Price (Purchase), and Finance Rate (Finance / Authorized Rate Editor) strictly on the server.
+ * Only Purchase Department Head can upload files, add rows, or edit BOM rows; all other non-employee
+ * users may view the BOM table read-only without modifying it.
  */
 function getBomWorkflowCapabilities_(userProfile) {
   var auth = Boolean(userProfile && userProfile.authenticated && userProfile.role && ROLES[userProfile.role]);
@@ -559,6 +577,7 @@ function getBomWorkflowCapabilities_(userProfile) {
     return {
       isDesign: false,
       isPurchase: false,
+      isPurchaseHead: false,
       isFinance: false,
       isCosting: false,
       isRateEditor: false,
@@ -580,22 +599,31 @@ function getBomWorkflowCapabilities_(userProfile) {
     };
   }
   var isFin = Boolean(auth && (userProfile.isAdmin === true || canAccessDivision_(userProfile, 'FINANCE')));
-  var isPurch = Boolean(auth && userProfile.isPurchaseDesk === true && !isFin);
+  var isPurchaseHead = isPurchaseDepartmentHead_(userProfile);
+  var isPurch = Boolean(auth && (isPurchaseHead || (userProfile.isPurchaseDesk === true && !isFin)));
   var isDesign = isDesignUser_(userProfile);
   var isRate = Boolean(auth && !isDesign && !isPurch && isAuthorizedRateEditor_(userProfile));
   var isCosting = Boolean(auth && !isDesign && isCostingUser_(userProfile));
+  var canViewBom = Boolean(
+    auth && (
+      isFin || isDesign || isPurch || isPurchaseHead || isRate || isCosting ||
+      userProfile.role === 'COO' || userProfile.role === 'BOARD' || userProfile.role === 'CEO' ||
+      userProfile.isAdmin === true || Boolean(userProfile.division)
+    )
+  );
 
   return {
     isDesign: isDesign,
     isPurchase: isPurch,
+    isPurchaseHead: isPurchaseHead,
     isFinance: isFin,
     isCosting: isCosting,
     isRateEditor: isRate,
-    canAccessBomWorkspace: Boolean(auth && (isFin || isDesign || isRate || isCosting)),
-    canViewTechnicalBom: Boolean(auth && (isFin || isDesign || isPurch || isRate || isCosting)),
-    canEditTechnicalBom: Boolean(auth && (isDesign || isFin)),
-    canImportTechnicalBom: Boolean(auth && (isDesign || isFin)),
-    canExportTechnicalBom: Boolean(auth && (isDesign || isFin)),
+    canAccessBomWorkspace: canViewBom,
+    canViewTechnicalBom: canViewBom,
+    canEditTechnicalBom: Boolean(auth && isPurchaseHead),
+    canImportTechnicalBom: Boolean(auth && isPurchaseHead),
+    canExportTechnicalBom: Boolean(auth && (isPurchaseHead || isFin || isDesign || isRate || isCosting || userProfile.role === 'CEO' || userProfile.role === 'BOARD' || userProfile.isAdmin === true)),
     canViewTargetPrice: Boolean(auth && !isDesign && isCosting),
     canEditTargetPrice: Boolean(auth && !isDesign && isCosting),
     canViewActualPrice: Boolean(auth && !isDesign && (isFin || isPurch || isCosting)),
@@ -623,7 +651,7 @@ function enforceBomWorkspaceAccess_(userProfile) {
       ok: false,
       error: {
         code: 'FORBIDDEN',
-        message: 'BOM access requires Design (R&D) or Finance / Costing authorization.'
+        message: 'BOM access requires an authorized non-restricted portal account.'
       }
     };
   }

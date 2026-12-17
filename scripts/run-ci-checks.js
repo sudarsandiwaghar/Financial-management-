@@ -66,7 +66,7 @@ function verifyGlobalRpcSurfaceAllowlist() {
     'runPhase3Module3PoWorkflowTests', 'runPhase3Module4BillIntegrationTests', 'runPurchaseOrderEndToEndTests',
     'runAutoSyncAndCachingTests', 'runQrHardeningAndPasswordMigrationTests', 'runOwaspAsvsSecurityTests',
     'runEmployeeMilestoneReadOnlyTests', 'runBusinessDevelopmentPoLinkTests', 'runBusinessDevelopmentCustomerProjectFieldsTests', 'runPublicQrGrnFlowTests',
-    'runPoIssuanceEmailTests', 'runPoQuotationAttachmentTests', 'runFinanceBusinessDevelopmentAccessTests', 'runPoBomPdfAndPrAutofillTests', 'authorizeMailAppPermissions',
+    'runPoIssuanceEmailTests', 'runPoQuotationAttachmentTests', 'runFinanceBusinessDevelopmentAccessTests', 'runPoBomPdfAndPrAutofillTests', 'runBomUploadAliasSectionDupAndRbacTests', 'authorizeMailAppPermissions',
     'inspectOrCleanQrHardeningTestStagingRows', 'cleanExplicitStagingManualTestPo', 'runManualPoCleanupDryRun',
     'inspectLivePresentationCleanup', 'runLivePresentationCleanup', 'verifyLivePresentationState', 'restoreLivePresentationBackup'
   ]);
@@ -140,7 +140,8 @@ function runSuites() {
       ['runPoIssuanceEmailTests', () => gas.runPoIssuanceEmailTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runPoQuotationAttachmentTests', () => gas.runPoQuotationAttachmentTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runFinanceBusinessDevelopmentAccessTests', () => gas.runFinanceBusinessDevelopmentAccessTests({ isIsolatedSandbox: true, renderedHtml })],
-      ['runPoBomPdfAndPrAutofillTests', () => gas.runPoBomPdfAndPrAutofillTests({ isIsolatedSandbox: true, renderedHtml })]
+      ['runPoBomPdfAndPrAutofillTests', () => gas.runPoBomPdfAndPrAutofillTests({ isIsolatedSandbox: true, renderedHtml })],
+      ['runBomUploadAliasSectionDupAndRbacTests', () => gas.runBomUploadAliasSectionDupAndRbacTests({ isIsolatedSandbox: true, renderedHtml })]
     ];
 
     const results = [];

@@ -7553,7 +7553,21 @@ function getBomCostingWorkspaceData_(options) {
       appendWorkspaceBomRow(src, saved, false);
     }
 
-    var uploadedList = sheetIdx.customUploadedItems || [];
+    var uploadedList = (sheetIdx.customUploadedItems || []).slice();
+    if (uploadedList.length > 1) {
+      var upSecOrder = {};
+      var upOrderIdx = 0;
+      uploadedList.forEach(function(u) {
+        var gk = normalizeBomMatchToken_((u && u.jobNumber) || 'CUSTOM') + '||' + normalizeBomMatchToken_((u && (u.bomSection || u.section)) || 'UPLOADED BOM');
+        if (upSecOrder[gk] === undefined) upSecOrder[gk] = upOrderIdx++;
+      });
+      uploadedList.sort(function(a, b) {
+        var ga = normalizeBomMatchToken_((a && a.jobNumber) || 'CUSTOM') + '||' + normalizeBomMatchToken_((a && (a.bomSection || a.section)) || 'UPLOADED BOM');
+        var gb = normalizeBomMatchToken_((b && b.jobNumber) || 'CUSTOM') + '||' + normalizeBomMatchToken_((b && (b.bomSection || b.section)) || 'UPLOADED BOM');
+        if (upSecOrder[ga] !== upSecOrder[gb]) return upSecOrder[ga] - upSecOrder[gb];
+        return (Number(a && a.sheetRowNumber) || 0) - (Number(b && b.sheetRowNumber) || 0);
+      });
+    }
     for (var ui = 0; ui < uploadedList.length; ui++) {
       var upItem = uploadedList[ui];
       appendWorkspaceBomRow(upItem, upItem, true);
@@ -7766,7 +7780,7 @@ function saveBomTechnicalItemForUser_(userProfile, payload, options) {
     if (typeof emitRbacDeniedEvent_ === 'function') {
       emitRbacDeniedEvent_('BOM_TECHNICAL_WRITE_DENIED', userProfile, 'BOM_TECHNICAL', '', 'Unauthorized user attempted technical BOM edit.', 'WARN');
     }
-    return bomError_('FORBIDDEN', 'Only Design (R&D) or authorized Finance users can create or edit technical BOM items.');
+    return bomError_('FORBIDDEN', 'Only the Purchase Department Head can add or edit BOM items.');
   }
   if (!payload || typeof payload !== 'object') {
     return bomError_('INVALID_INPUT', 'Technical BOM payload is required.');
@@ -7900,9 +7914,11 @@ function saveBomTechnicalItemForUser_(userProfile, payload, options) {
       writeCell(targetRow, colMap.condition, condVal, true);
       writeCell(targetRow, colMap.remarks, remVal, true);
       writeCell(targetRow, colMap.cadSizeRef, cadRef, true);
-      writeCell(targetRow, colMap.originalOcrText, 'UPDATED_FROM_BOM_UPLOAD:' + (userProfile.email || 'design'), true);
+      writeCell(targetRow, colMap.originalOcrText, 'UPDATED_FROM_BOM_UPLOAD:' + (userProfile.email || 'purchase'), true);
       writeCell(targetRow, colMap.importTimestamp, nowIso, true);
       SpreadsheetApp.flush();
+      if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+      if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'PR', 'PROJ', 'OVERVIEW']);
 
       return {
         ok: true,
@@ -8970,21 +8986,22 @@ function migrateBomWorkbookTo3283ReferenceForUser_(userProfile, options) {
 // ─── 14. In-Workspace BOM Upload Preview, Mapping, Duplicate Control & Import ─
 
 var BOM_IMPORT_ALLOWED_TARGETS = [
-  'itemNo', 'description', 'qtyRaw', 'finishedSize', 'material', 'condition', 'remarks',
+  'itemNo', 'description', 'qtyRaw', 'uom', 'finishedSize', 'material', 'condition', 'remarks',
   'bomSection', 'jobNumber', 'projectName', 'partNumber', 'sourcePage', 'revisionDate', 'cadSizeRef', 'stableKey'
 ];
 
 var BOM_IMPORT_TARGET_LABELS = {
-  itemNo: 'P NO. (Source Item No.)',
+  itemNo: 'P NO. (Item No.)',
   description: 'DESCRIPTION *',
-  qtyRaw: 'QTY (Source Qty)',
-  finishedSize: 'FINISHED SIZE',
+  qtyRaw: 'QTY (Quantity)',
+  uom: 'UOM (Unit)',
+  finishedSize: 'Size (Finished Size)',
   material: 'MATERIAL',
   condition: 'CONDITION',
   remarks: 'REMARKS',
   bomSection: 'BOM Section',
-  jobNumber: 'Job No.',
-  projectName: 'Part Name',
+  jobNumber: 'Job / Mould No.',
+  projectName: 'Part / Project Name',
   partNumber: 'Part Number',
   sourcePage: 'Page No.',
   revisionDate: 'Revision / Date',
@@ -8996,12 +9013,28 @@ function normalizeBomMatchToken_(v) {
   return outerTrim_(v).toLowerCase().replace(/\s+/g, ' ');
 }
 
+function normalizeBomDimensionToken_(v) {
+  return outerTrim_(v).toLowerCase().replace(/\s*[x×\*]\s*/g, 'x').replace(/\s+/g, ' ');
+}
+
 function buildBomImportSignature_(jobNumber, itemNo, description, finishedSize, material) {
   return normalizeBomMatchToken_(jobNumber) + '|' +
     normalizeBomMatchToken_(itemNo) + '|' +
     normalizeBomMatchToken_(description) + '|' +
-    normalizeBomMatchToken_(finishedSize) + '|' +
+    normalizeBomDimensionToken_(finishedSize) + '|' +
     normalizeBomMatchToken_(material);
+}
+
+function buildBomNaturalSectionItemKey_(jobNumber, projectName, partNumber, bomSection, itemNo) {
+  var itemTok = normalizeBomMatchToken_(itemNo);
+  if (!itemTok) return '';
+  var scopeTok = normalizeBomMatchToken_(jobNumber) || normalizeBomMatchToken_(projectName) || 'custom';
+  if (scopeTok === 'custom' && normalizeBomMatchToken_(projectName)) {
+    scopeTok = normalizeBomMatchToken_(projectName);
+  }
+  var partTok = normalizeBomMatchToken_(partNumber);
+  var secTok = normalizeBomMatchToken_(bomSection);
+  return scopeTok + '|' + partTok + '|' + secTok + '|' + itemTok;
 }
 
 function shortBomHashHex_(text) {
@@ -9014,52 +9047,82 @@ function shortBomHashHex_(text) {
   return ('00000000' + h.toString(16).toUpperCase()).slice(-8);
 }
 
-function buildProposedUploadedBomKey_(jobNumber, itemNo, description) {
+function buildProposedUploadedBomKey_(jobNumber, itemNo, description, bomSection) {
   var jobSlug = outerTrim_(jobNumber).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 12) || 'BOM';
   var itemSlug = outerTrim_(itemNo).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 12) || 'X';
-  var sigHash = shortBomHashHex_(buildBomImportSignature_(jobSlug, itemNo, description));
+  var sigHash = shortBomHashHex_(buildBomImportSignature_(jobSlug, itemNo, description, '', '') + '|' + normalizeBomMatchToken_(bomSection));
   return 'BOM-UP-' + jobSlug + '-' + itemSlug + '-' + sigHash;
+}
+
+function classifyBomHeaderAlias_(rawHeader, existingTargets) {
+  var h = outerTrim_(rawHeader);
+  if (!h) return '';
+  if (typeof isConfidentialPriceHeaderName_ === 'function' && isConfidentialPriceHeaderName_(h)) return '';
+  var norm = h.toLowerCase().replace(/[^a-z0-9#]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!norm) return '';
+
+  if (/^(stable key|bom stable key|bom key)$/.test(norm)) return 'stableKey';
+  if (/^(p no|pno|p\.? no\.?|part sl no|part item no|item no|item number|item #|source item number|sl no|sr no|s no|sl #|sr #|pos|balloon no|find no|bom item no|#)$/.test(norm) ||
+      /\b(p no|sl no|sr no|s no|item no|item number|balloon no|source item number)\b/.test(norm)) {
+    return 'itemNo';
+  }
+  if (/^(finished size|finished size as printed|finish size|size|part size|dimensions?|dim|spec size|nominal size|cut size|raw size|overall size|l x w x h|size mm)$/.test(norm) ||
+      /\b(finished size|finish size|dimensions?|overall size|cut size)\b/.test(norm)) {
+    return 'finishedSize';
+  }
+  if (/^(cad ref|cad ref non print|cad size|cad al|cad dim)$/.test(norm)) {
+    return 'cadSizeRef';
+  }
+  if (/^(qty|quantity|req qty|required qty|bom qty|order qty|source qty|source qty as printed|no of off|nos|no s|pcs|count)$/.test(norm) ||
+      (/\b(qty|quantity)\b/.test(norm) && !/\b(allocated|remaining|billed|received)\b/.test(norm))) {
+    return 'qtyRaw';
+  }
+  if (/^(uom|u o m|unit|units|unit of measure)$/.test(norm)) {
+    return 'uom';
+  }
+  if (/^(material|matl|mat|grade|material grade|material spec|raw material|alloy|steel grade|rm spec)$/.test(norm) ||
+      /\b(material|grade|alloy)\b/.test(norm)) {
+    return 'material';
+  }
+  if (/^(condition|heat treatment|h t|hardness|hrc|surface condition|surface finish|temper)$/.test(norm) ||
+      /\b(condition|heat treatment|hardness)\b/.test(norm)) {
+    return 'condition';
+  }
+  if (/^(bom section|section|sub assembly|subassy|assembly|group|category|block|stage|module)$/.test(norm) ||
+      /\b(bom section|sub assembly)\b/.test(norm)) {
+    return 'bomSection';
+  }
+  if (/^(description|item description|part description|component|component name|item name|particulars|nomenclature|material description|item|part details)$/.test(norm) ||
+      (/\b(description|particulars|nomenclature|component)\b/.test(norm) && !/\b(project|mould|mold|section|category)\b/.test(norm))) {
+    return 'description';
+  }
+  if (/^(remarks?|notes?|comments?|order status|procurement status)$/.test(norm)) {
+    return 'remarks';
+  }
+  if (/^(job no|job number|job #|mould no|mold no|mould number|mold number|tool no|tool number|job)$/.test(norm)) {
+    return 'jobNumber';
+  }
+  if (/^(part name|project name|project|mould name|mold name|customer part)$/.test(norm)) {
+    if (!existingTargets || existingTargets.description) return 'projectName';
+    return 'projectName';
+  }
+  if (/^(part number|part no|drawing no|drg no|dwg no)$/.test(norm)) {
+    return 'partNumber';
+  }
+  if (/^(page|page no|source page|sheet|block no)$/.test(norm)) {
+    return 'sourcePage';
+  }
+  if (/^(rev|rev no|revision|revision date|rev date)$/.test(norm)) {
+    return 'revisionDate';
+  }
+  return '';
 }
 
 function suggestBomImportColumnMapping_(headers) {
   var mapping = {};
   var usedTargets = {};
   for (var i = 0; i < headers.length; i++) {
-    var h = outerTrim_(headers[i]);
-    if (!h) { mapping[i] = ''; continue; }
-    var norm = h.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-    var target = '';
-    if (/^(p no|pno|part item no|item no|item number|source item number|sl no|sr no|s no)$/.test(norm)) {
-      target = 'itemNo';
-    } else if (/^(description|item description|part description|component|item name)$/.test(norm)) {
-      target = 'description';
-    } else if (/^(qty|quantity|source qty|source qty as printed|nos|no s)$/.test(norm)) {
-      target = 'qtyRaw';
-    } else if (/^(finished size|finished size as printed|size|dimensions|spec size)$/.test(norm)) {
-      target = 'finishedSize';
-    } else if (/^(material|matl|grade|material spec)$/.test(norm)) {
-      target = 'material';
-    } else if (/^(condition|heat treatment|hardness|surface condition)$/.test(norm)) {
-      target = 'condition';
-    } else if (/^(remarks|remark|notes|comment|comments)$/.test(norm)) {
-      target = 'remarks';
-    } else if (/^(bom section|section|assembly|sub assembly|group)$/.test(norm)) {
-      target = 'bomSection';
-    } else if (/^(job no|job number|mould no|mold no|job)$/.test(norm)) {
-      target = 'jobNumber';
-    } else if (/^(part name|project name|project|mould name)$/.test(norm)) {
-      target = 'projectName';
-    } else if (/^(part number|part no|drawing no|drg no)$/.test(norm)) {
-      target = 'partNumber';
-    } else if (/^(page|page no|source page)$/.test(norm)) {
-      target = 'sourcePage';
-    } else if (/^(rev|revision|revision date|rev date)$/.test(norm)) {
-      target = 'revisionDate';
-    } else if (/^(cad ref|cad ref non print|cad size)$/.test(norm)) {
-      target = 'cadSizeRef';
-    } else if (/^(stable key|bom stable key|bom key)$/.test(norm)) {
-      target = 'stableKey';
-    }
+    var target = classifyBomHeaderAlias_(headers[i], usedTargets);
     if (target && !usedTargets[target]) {
       usedTargets[target] = true;
       mapping[i] = target;
@@ -9067,7 +9130,287 @@ function suggestBomImportColumnMapping_(headers) {
       mapping[i] = '';
     }
   }
+  if (!usedTargets.description) {
+    for (var j = 0; j < headers.length; j++) {
+      var nm = outerTrim_(headers[j]).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      if (nm === 'part name' || nm === 'name' || nm === 'title') {
+        mapping[j] = 'description';
+        usedTargets.description = true;
+        break;
+      }
+    }
+  }
   return mapping;
+}
+
+function detectBomTabularHeaderRow_(matrix, customMap) {
+  if (!Array.isArray(matrix) || matrix.length === 0) return { rowIdx: 0, headers: [], mapping: {} };
+  if (customMap && Object.keys(customMap).length > 0) {
+    var hdr0 = (Array.isArray(matrix[0]) ? matrix[0] : []).map(function(h) { return outerTrim_(h); });
+    return { rowIdx: 0, headers: hdr0, mapping: customMap };
+  }
+  var maxScan = Math.min(matrix.length, 40);
+  var bestIdx = 0;
+  var bestScore = -1;
+  var bestMapping = {};
+  var bestHeaders = [];
+
+  for (var r = 0; r < maxScan; r++) {
+    var row = Array.isArray(matrix[r]) ? matrix[r] : [];
+    var nonEmptyCount = 0;
+    for (var c = 0; c < row.length; c++) {
+      if (outerTrim_(row[c]) !== '') nonEmptyCount++;
+    }
+    if (nonEmptyCount < 2) continue;
+    var hdrCand = row.map(function(h) { return outerTrim_(h); });
+    var mapCand = suggestBomImportColumnMapping_(hdrCand);
+    var mappedCount = 0;
+    var hasDesc = false;
+    var score = 0;
+    Object.keys(mapCand).forEach(function(k) {
+      var t = mapCand[k];
+      if (!t) return;
+      mappedCount++;
+      if (t === 'description') { hasDesc = true; score += 4; }
+      else if (t === 'itemNo' || t === 'qtyRaw' || t === 'finishedSize' || t === 'material') score += 2;
+      else score += 1;
+    });
+    if (hasDesc && mappedCount >= 2 && score > bestScore) {
+      bestScore = score;
+      bestIdx = r;
+      bestMapping = mapCand;
+      bestHeaders = hdrCand;
+    }
+  }
+
+  if (bestScore < 0) {
+    var fallbackHdr = (Array.isArray(matrix[0]) ? matrix[0] : []).map(function(h) { return outerTrim_(h); });
+    return { rowIdx: 0, headers: fallbackHdr, mapping: suggestBomImportColumnMapping_(fallbackHdr) };
+  }
+  return { rowIdx: bestIdx, headers: bestHeaders, mapping: bestMapping };
+}
+
+function extractBomPreHeaderMetadata_(matrix, limitRowIdx) {
+  var meta = { partName: '', partNumber: '', jobNumber: '', bomSection: '', revisionDate: '', sourcePage: '' };
+  var lim = Math.min(matrix.length, Math.max(0, limitRowIdx || 0));
+  for (var r = 0; r < lim; r++) {
+    var row = Array.isArray(matrix[r]) ? matrix[r] : [];
+    for (var c = 0; c < row.length; c++) {
+      var raw = outerTrim_(row[c]);
+      if (!raw) continue;
+      // Inline "Label: Value" inside single cell
+      var mJob = raw.match(/\b(?:job\.?\s*no\.?|job\s*number|mould\s*no\.?|mold\s*no\.?|tool\s*no\.?)\s*[:\-]\s*([A-Za-z0-9_\-\/]+)/i);
+      if (mJob && mJob[1] && !meta.jobNumber) meta.jobNumber = outerTrim_(mJob[1]);
+      var mPartNo = raw.match(/\b(?:part\s*number|part\s*no\.?|drawing\s*no\.?|drg\s*no\.?)\s*[:\-]\s*([^\|\n\r]+)/i);
+      if (mPartNo && mPartNo[1] && !meta.partNumber) meta.partNumber = outerTrim_(mPartNo[1]);
+      var mPartNm = raw.match(/\b(?:part\s*name|project\s*name|mould\s*name|mold\s*name)\s*[:\-]\s*([^\|\n\r]+)/i);
+      if (mPartNm && mPartNm[1] && !meta.partName) meta.partName = outerTrim_(mPartNm[1]);
+      var mSec = raw.match(/^(?:section|bom\s*section)\s*[:\-]\s*(.+)$/i);
+      if (mSec && mSec[1] && !meta.bomSection) meta.bomSection = outerTrim_(mSec[1]);
+
+      // Label in cell C, value in next non-empty cell to right
+      var normLbl = raw.toLowerCase().replace(/[:\-]+$/, '').replace(/\s+/g, ' ').trim();
+      var nextCell = '';
+      for (var nc = c + 1; nc < Math.min(row.length, c + 4); nc++) {
+        var ncv = outerTrim_(row[nc]);
+        if (ncv && ncv !== ':' && ncv !== '-') { nextCell = ncv; break; }
+      }
+      if (nextCell) {
+        if (/^(job no|job number|mould no|mold no|tool no)$/.test(normLbl) && !meta.jobNumber) meta.jobNumber = nextCell;
+        else if (/^(part name|project name|mould name|mold name)$/.test(normLbl) && !meta.partName) meta.partName = nextCell;
+        else if (/^(part number|part no|drawing no|drg no)$/.test(normLbl) && !meta.partNumber) meta.partNumber = nextCell;
+        else if (/^(section|bom section)$/.test(normLbl) && !meta.bomSection) meta.bomSection = nextCell;
+        else if (/^(rev|revision|rev no|rev date)$/.test(normLbl) && !meta.revisionDate) meta.revisionDate = nextCell;
+      }
+    }
+  }
+  return meta;
+}
+
+function isBomFooterOrRepeatHeaderRow_(rowArr, activeMap, headers) {
+  var nonEmpty = [];
+  for (var i = 0; i < rowArr.length; i++) {
+    var v = outerTrim_(rowArr[i]);
+    if (v) nonEmpty.push(v);
+  }
+  if (nonEmpty.length === 0) return true;
+  var firstU = nonEmpty[0].toUpperCase();
+  if (/^(PREPARED BY|CHECKED BY|APPROVED BY|FILE PATH|NOTE\s*:|>>\s*STRIKE|>>\s*ALL DIM|>>\s*ANY MODIF|TOTAL\b|SUBTOTAL\b|GRAND TOTAL\b)/.test(firstU)) {
+    return true;
+  }
+  // Detect repeated header row across multi-page/multi-section exports
+  var matchHdrCols = 0;
+  var mappedTotal = 0;
+  Object.keys(activeMap || {}).forEach(function(ciKey) {
+    if (!activeMap[ciKey]) return;
+    mappedTotal++;
+    var cVal = outerTrim_(rowArr[Number(ciKey)]).toLowerCase();
+    var hVal = outerTrim_(headers[Number(ciKey)]).toLowerCase();
+    if (cVal && hVal && cVal === hVal) matchHdrCols++;
+  });
+  if (mappedTotal >= 2 && matchHdrCols >= Math.min(3, mappedTotal)) {
+    return true;
+  }
+  return false;
+}
+
+function extractSectionHeadingFromTabularRow_(rowArr, activeMap) {
+  var nonEmpty = [];
+  for (var c = 0; c < rowArr.length; c++) {
+    var val = outerTrim_(rowArr[c]);
+    if (val) nonEmpty.push({ col: c, val: val });
+  }
+  if (nonEmpty.length === 0) return '';
+
+  var descColIdx = -1;
+  var mapped = {};
+  Object.keys(activeMap || {}).forEach(function(k) {
+    var role = activeMap[k];
+    if (role) {
+      mapped[role] = outerTrim_(rowArr[Number(k)]);
+      if (role === 'description') descColIdx = Number(k);
+    }
+  });
+
+  var primaryText = mapped.description || nonEmpty[0].val;
+  var explicitPrefix = primaryText.match(/^(?:SECTION|SUB[\s\-]*ASSEMBLY|PART\s*SECTION)\s*[:\-]\s*(.+)$/i);
+  if (explicitPrefix && explicitPrefix[1]) {
+    return outerTrim_(explicitPrefix[1]);
+  }
+  var firstPrefix = nonEmpty[0].val.match(/^(?:SECTION|SUB[\s\-]*ASSEMBLY|PART\s*SECTION)\s*[:\-]\s*(.+)$/i);
+  if (firstPrefix && firstPrefix[1] && nonEmpty.length <= 2) {
+    return outerTrim_(firstPrefix[1]);
+  }
+
+  // Only treat single non-numeric cells as section headings when they sit OUTSIDE the Description
+  // item column (e.g. leftmost col before Description) with zero item quantity/size/material/uom data,
+  // so an incomplete item row that only has Description populated is still imported for review.
+  var hasItemDetails = Boolean(mapped.qtyRaw || mapped.finishedSize || mapped.material || mapped.condition || mapped.uom || /^\d+(?:\.\d+)?$/.test(mapped.itemNo || ''));
+  if (!hasItemDetails && nonEmpty.length === 1 && !/^\d+$/.test(nonEmpty[0].val) && nonEmpty[0].val.length <= 80) {
+    var singleCol = nonEmpty[0].col;
+    if ((descColIdx < 0 || singleCol !== descColIdx) && !/^(PREPARED BY|CHECKED BY|APPROVED BY|NOTE:|FILE PATH|REV\s+)/i.test(nonEmpty[0].val)) {
+      return nonEmpty[0].val;
+    }
+  }
+  if (!hasItemDetails && !mapped.description && mapped.itemNo && !/^\d+$/.test(mapped.itemNo) && nonEmpty.length === 1) {
+    return mapped.itemNo;
+  }
+  return '';
+}
+
+function parseBomCsvToMatrixLenient_(csvText) {
+  var raw = String(csvText === null || csvText === undefined ? '' : csvText);
+  if (raw.length > 2000000) {
+    throw new Error('Malformed CSV: text exceeds maximum 2,000,000 character safety limit.');
+  }
+  if (typeof KTPL_CONTROL_CHARS_RE !== 'undefined' && KTPL_CONTROL_CHARS_RE.test(raw)) {
+    throw new Error('Malformed CSV: contains unsupported binary or NUL control characters.');
+  }
+  var text = raw.replace(/^\uFEFF/, '');
+  var firstNonEmptyLine = '';
+  var splitLinesPreview = text.split(/\r?\n/);
+  for (var li = 0; li < splitLinesPreview.length; li++) {
+    if (outerTrim_(splitLinesPreview[li]) !== '') {
+      firstNonEmptyLine = splitLinesPreview[li];
+      break;
+    }
+  }
+  var countSepOutsideQuotes = function(lineStr, sepChar) {
+    var cnt = 0;
+    var inQ = false;
+    for (var i = 0; i < lineStr.length; i++) {
+      var ch = lineStr.charAt(i);
+      if (ch === '"') inQ = !inQ;
+      else if (!inQ && ch === sepChar) cnt++;
+    }
+    return cnt;
+  };
+  var delimiter = ',';
+  if (firstNonEmptyLine) {
+    var commaCnt = countSepOutsideQuotes(firstNonEmptyLine, ',');
+    var semiCnt = countSepOutsideQuotes(firstNonEmptyLine, ';');
+    var tabCnt = countSepOutsideQuotes(firstNonEmptyLine, '\t');
+    if (commaCnt === 0 && semiCnt > 0 && semiCnt >= tabCnt) delimiter = ';';
+    else if (commaCnt === 0 && tabCnt > 0) delimiter = '\t';
+  }
+
+  var rows = [];
+  var row = [];
+  var field = '';
+  var inQuotes = false;
+  for (var i = 0; i < text.length; i++) {
+    var ch = text.charAt(i);
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < text.length && text.charAt(i + 1) === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      if (field.length === 0) {
+        inQuotes = true;
+      } else {
+        // Engineering BOM descriptions/sizes often include unquoted inch marks like 10" or 1/2"
+        field += '"';
+      }
+    } else if (ch === delimiter) {
+      row.push(field);
+      if (row.length > 100) {
+        throw new Error('Malformed CSV: row exceeds maximum 100 column limit.');
+      }
+      field = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && i + 1 < text.length && text.charAt(i + 1) === '\n') i++;
+      row.push(field);
+      rows.push(row);
+      if (rows.length > 5000) {
+        throw new Error('Malformed CSV: file exceeds maximum 5,000 row limit.');
+      }
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  if (field !== '' || row.length > 0) {
+    row.push(field);
+    if (row.length > 100) {
+      throw new Error('Malformed CSV: row exceeds maximum 100 column limit.');
+    }
+    rows.push(row);
+  }
+  return rows.filter(function(r) {
+    return r.some(function(c) { return outerTrim_(c) !== ''; });
+  });
+}
+
+function parseBomSourceQtyLenient_(qtyRaw) {
+  var s = outerTrim_(qtyRaw);
+  if (!s) return { qtyNum: null, qtyRaw: '', valid: true };
+  if (/^(—|–|-|n\/a|na|nil|tbd|blank|\?)$/i.test(s)) {
+    return { qtyNum: null, qtyRaw: '', valid: true };
+  }
+  if (typeof parseBomSourceQuantity_ === 'function') {
+    var parsed = parseBomSourceQuantity_(s);
+    if (parsed !== null && isFinite(parsed) && parsed > 0) {
+      return { qtyNum: parsed, qtyRaw: s, valid: true };
+    }
+  }
+  // Extract leading number from strings like "2 Nos", "4 Pcs", "1 Set"
+  var stripped = s.replace(/\s*(?:nos?|no\.?'?s?|pcs?|pieces?|sets?|kgs?|mtrs?|ltrs?|units?|ea)\s*$/i, '').trim();
+  if (/^\d+(?:\.\d+)?$/.test(stripped) && Number(stripped) > 0) {
+    return { qtyNum: Number(stripped), qtyRaw: s, valid: true };
+  }
+  var num = Number(s);
+  if (isFinite(num) && num > 0) {
+    return { qtyNum: num, qtyRaw: s, valid: true };
+  }
+  return { qtyNum: null, qtyRaw: s, valid: false };
 }
 
 function isKtplBlockBomMatrix_(matrix) {
@@ -9247,23 +9590,36 @@ function buildExistingBomLookupForImport_() {
   var byKey = {};
   var bySig = {};
   var byNoDescSig = {};
+  var byNaturalKey = {};
 
   if (typeof getBom3283ReferenceDataset_ === 'function') {
     var ref = getBom3283ReferenceDataset_();
-    var refJob = (ref && ref.meta && ref.meta.jobNumber) ? ref.meta.jobNumber : '3283';
+    var refMeta = (ref && ref.meta) || {};
+    var refJob = refMeta.jobNumber || '3283';
+    var refPart = refMeta.partNumber || '';
+    var refProj = refMeta.partName || '';
     ((ref && ref.items) || []).forEach(function(it) {
       if (!it || !it.stableKey) return;
       var entry = {
         stableKey: it.stableKey,
         jobNumber: refJob,
+        projectName: refProj,
+        partNumber: refPart,
+        bomSection: it.section || '',
         itemNo: it.pNo || '',
-        description: it.description || ''
+        description: it.description || '',
+        finishedSize: it.finishedSize || '',
+        material: it.material || ''
       };
       byKey[it.stableKey] = entry;
       var sig = buildBomImportSignature_(refJob, it.pNo, it.description, it.finishedSize, it.material);
       if (!bySig[sig]) bySig[sig] = entry;
       var noJobSig = buildBomImportSignature_('', it.pNo, it.description, it.finishedSize, it.material);
       if (!byNoDescSig[noJobSig]) byNoDescSig[noJobSig] = entry;
+      var natFull = buildBomNaturalSectionItemKey_(refJob, refProj, refPart, entry.bomSection, entry.itemNo);
+      var natNoPart = buildBomNaturalSectionItemKey_(refJob, refProj, '', entry.bomSection, entry.itemNo);
+      if (natFull && !byNaturalKey[natFull]) byNaturalKey[natFull] = entry;
+      if (natNoPart && !byNaturalKey[natNoPart]) byNaturalKey[natNoPart] = entry;
     });
   }
 
@@ -9277,6 +9633,9 @@ function buildExistingBomLookupForImport_() {
       var entry = {
         stableKey: ov.stableKey,
         jobNumber: ov.jobNumber || '',
+        projectName: ov.projectName || '',
+        partNumber: ov.partNumber || '',
+        bomSection: ov.bomSection || '',
         itemNo: ov.itemNo || '',
         description: ov.description || '',
         finishedSize: ov.finishedSize || '',
@@ -9287,10 +9646,14 @@ function buildExistingBomLookupForImport_() {
       if (sig !== '||||' && !bySig[sig]) bySig[sig] = entry;
       var noJobSig = buildBomImportSignature_('', entry.itemNo, entry.description, entry.finishedSize, entry.material);
       if (noJobSig !== '||||' && !byNoDescSig[noJobSig]) byNoDescSig[noJobSig] = entry;
+      var natFull = buildBomNaturalSectionItemKey_(entry.jobNumber, entry.projectName, entry.partNumber, entry.bomSection, entry.itemNo);
+      var natNoPart = buildBomNaturalSectionItemKey_(entry.jobNumber, entry.projectName, '', entry.bomSection, entry.itemNo);
+      if (natFull && !byNaturalKey[natFull]) byNaturalKey[natFull] = entry;
+      if (natNoPart && !byNaturalKey[natNoPart]) byNaturalKey[natNoPart] = entry;
     });
   } catch (eReadIdx) {}
 
-  return { byKey: byKey, bySig: bySig, byNoDescSig: byNoDescSig };
+  return { byKey: byKey, bySig: bySig, byNoDescSig: byNoDescSig, byNaturalKey: byNaturalKey };
 }
 
 function isConfidentialPriceHeaderName_(hdr) {
@@ -9307,12 +9670,12 @@ function previewBomImportForUser_(userProfile, payload) {
     if (typeof emitRbacDeniedEvent_ === 'function') {
       emitRbacDeniedEvent_('BOM_IMPORT_DENIED', userProfile, 'BOM_IMPORT', '', 'Unauthorized role attempted BOM upload preview.', 'WARN');
     }
-    return bomError_('FORBIDDEN', 'Only Design (R&D) or authorized Finance users can upload or preview technical BOM files.');
+    return bomError_('FORBIDDEN', 'Only the Purchase Department Head can upload or preview BOM files.');
   }
 
   payload = payload || {};
   if (!caps.canImportPricingData && payload.includePricingData === true) {
-    return bomError_('FORBIDDEN', 'Design users cannot import Target Price, Actual Price, or Finance Rate data.');
+    return bomError_('FORBIDDEN', 'Confidential pricing columns cannot be imported via technical BOM upload.');
   }
   if (!caps.canImportPricingData && payload.columnMapping && typeof payload.columnMapping === 'object') {
     var mapVals = Object.keys(payload.columnMapping).map(function(k) { return outerTrim_(payload.columnMapping[k]); });
@@ -9320,9 +9683,9 @@ function previewBomImportForUser_(userProfile, payload) {
       var mv = mapVals[mi];
       if (mv && BOM_IMPORT_ALLOWED_TARGETS.indexOf(mv) === -1) {
         if (typeof emitRbacDeniedEvent_ === 'function') {
-          emitRbacDeniedEvent_('BOM_PRICE_IMPORT_DENIED', userProfile, 'BOM_IMPORT', mv, 'Design user attempted confidential price column mapping "' + mv + '".', 'HIGH');
+          emitRbacDeniedEvent_('BOM_PRICE_IMPORT_DENIED', userProfile, 'BOM_IMPORT', mv, 'Attempted confidential price column mapping "' + mv + '".', 'HIGH');
         }
-        return bomError_('FORBIDDEN', 'Column target "' + mv + '" is confidential pricing/rate data and cannot be mapped by Design users.');
+        return bomError_('FORBIDDEN', 'Column target "' + mv + '" is confidential pricing/rate data and cannot be mapped via BOM upload.');
       }
     }
   }
@@ -9332,7 +9695,7 @@ function previewBomImportForUser_(userProfile, payload) {
   if (!fileKind && !payload.base64Data && payload.csvText) {
     fileKind = 'CSV';
   }
-  if (!Array.isArray(payload.matrix) && !(fileKind === 'CSV' && payload.csvText !== undefined && payload.csvText !== null && String(payload.csvText) !== '')) {
+  if (!Array.isArray(payload.matrix) && !Array.isArray(payload.sheetMatrices) && !(fileKind === 'CSV' && payload.csvText !== undefined && payload.csvText !== null && String(payload.csvText) !== '')) {
     if (typeof validateUploadedFileContent_ === 'function' && payload.base64Data) {
       var bomVal = validateUploadedFileContent_({
         fileName: fileName,
@@ -9353,20 +9716,25 @@ function previewBomImportForUser_(userProfile, payload) {
     else if (/\.xlsx$/i.test(fileName) || mimeType.indexOf('spreadsheetml') !== -1) fileKind = 'XLSX';
   }
   if (fileKind !== 'CSV' && fileKind !== 'XLSX') {
-    return bomError_('UNSUPPORTED_FILE_FORMAT', 'Unsupported BOM file format. Please upload an Excel (.xlsx) or CSV (.csv) file matching the BOM table.');
+    return bomError_('UNSUPPORTED_FILE_FORMAT', 'Unsupported BOM file format. Please upload an Excel (.xlsx) or CSV (.csv) file.');
   }
   if (fileName && !/\.(xlsx|csv)$/i.test(fileName)) {
     return bomError_('UNSUPPORTED_FILE_FORMAT', 'Unsupported extension "' + fileName + '". Only .xlsx and .csv files are supported for BOM upload.');
   }
 
+  var sheetMatrices = Array.isArray(payload.sheetMatrices)
+    ? payload.sheetMatrices.map(function(s) {
+        return s ? { sheetName: s.sheetName || '', matrix: Array.isArray(s.matrix) ? s.matrix : (Array.isArray(s.rows) ? s.rows : []) } : null;
+      }).filter(function(s) { return s && Array.isArray(s.matrix) && s.matrix.length >= 2; })
+    : null;
   var matrix = Array.isArray(payload.matrix) ? payload.matrix : null;
+  if (!matrix && sheetMatrices && sheetMatrices.length > 0) {
+    matrix = sheetMatrices[0].matrix;
+  }
   if (!matrix) {
     try {
       if (fileKind === 'CSV' && payload.csvText !== undefined && payload.csvText !== null && String(payload.csvText) !== '') {
-        if (typeof parseCsvToMatrix_ !== 'function') {
-          return bomError_('PARSER_UNAVAILABLE', 'CSV parser helper is unavailable.');
-        }
-        matrix = parseCsvToMatrix_(String(payload.csvText));
+        matrix = parseBomCsvToMatrixLenient_(String(payload.csvText));
       } else if (payload.base64Data) {
         var b64Str = String(payload.base64Data);
         if (b64Str.length > 7000000) {
@@ -9382,7 +9750,7 @@ function previewBomImportForUser_(userProfile, payload) {
           fileName || ('bom_upload.' + fileKind.toLowerCase())
         );
         if (fileKind === 'CSV') {
-          matrix = parseCsvToMatrix_(blob.getDataAsString('UTF-8'));
+          matrix = parseBomCsvToMatrixLenient_(blob.getDataAsString('UTF-8'));
         } else {
           if (typeof parseXlsxBlobToMatrix_ !== 'function') {
             return bomError_('PARSER_UNAVAILABLE', 'Excel (.xlsx) parser helper is unavailable.');
@@ -9394,7 +9762,7 @@ function previewBomImportForUser_(userProfile, payload) {
       }
     } catch (eParse) {
       Logger.log('BomCostingWorkbook: previewBomImportForUser parse error: ' + (eParse && eParse.message ? eParse.message : eParse));
-      return bomError_('MALFORMED_IMPORT_FILE', 'Unable to parse uploaded CSV or Excel workbook.');
+      return bomError_('MALFORMED_IMPORT_FILE', 'Unable to parse uploaded CSV or Excel workbook. Check that the file is a valid .xlsx or .csv file.');
     }
   }
 
@@ -9406,67 +9774,127 @@ function previewBomImportForUser_(userProfile, payload) {
     ? 'UPDATE_SOURCE_KEEP_COSTING'
     : 'SKIP_EXISTING';
 
-  var isBlockFormat = !payload.forceTabularMapping && isKtplBlockBomMatrix_(matrix);
-  var formatDetected = isBlockFormat ? 'KTPL_BLOCK_BOM' : 'TABULAR_BOM';
+  var matricesToParse = (sheetMatrices && sheetMatrices.length > 1)
+    ? sheetMatrices
+    : [{ sheetName: '', matrix: matrix }];
+
+  var firstSheetIsBlock = !payload.forceTabularMapping && isKtplBlockBomMatrix_(matrix);
+  var formatDetected = firstSheetIsBlock ? 'KTPL_BLOCK_BOM' : 'TABULAR_BOM';
   var headers = [];
   var activeMap = {};
+  var normalizedTableMatrix = [];
   var rawCandidates = [];
   var detectedMeta = { partName: '', partNumber: '', jobNumber: '' };
+  var sectionHeadingsSkipped = 0;
 
-  if (isBlockFormat) {
-    var blkParsed = parseKtplBlockBomMatrixRows_(matrix);
-    detectedMeta = blkParsed.meta || detectedMeta;
-    rawCandidates = blkParsed.rows || [];
+  if (firstSheetIsBlock) {
+    matricesToParse.forEach(function(sheetEntry) {
+      var blkParsed = parseKtplBlockBomMatrixRows_(sheetEntry.matrix);
+      var m = blkParsed.meta || {};
+      if (!detectedMeta.partName && m.partName) detectedMeta.partName = m.partName;
+      if (!detectedMeta.partNumber && m.partNumber) detectedMeta.partNumber = m.partNumber;
+      if (!detectedMeta.jobNumber && m.jobNumber) detectedMeta.jobNumber = m.jobNumber;
+      (blkParsed.rows || []).forEach(function(br) {
+        rawCandidates.push(br);
+      });
+    });
     headers = ['P NO.', 'DESCRIPTION', 'QTY', 'FINISHED SIZE', 'MATERIAL', 'CONDITION', 'REMARKS', 'BOM Section', 'Page No.', 'Rev'];
     activeMap = { 0: 'itemNo', 1: 'description', 2: 'qtyRaw', 3: 'finishedSize', 4: 'material', 5: 'condition', 6: 'remarks', 7: 'bomSection', 8: 'sourcePage', 9: 'revisionDate' };
     if (rawCandidates.length === 0) {
       return bomError_('WORKBOOK_STRUCTURE_MISMATCH', 'Detected KTPL BOM template headers, but found 0 valid BOM item rows.');
     }
   } else {
-    var hdrRow = Array.isArray(matrix[0]) ? matrix[0] : [];
-    headers = hdrRow.map(function(h) { return outerTrim_(h); });
-    if (!caps.canImportPricingData && Array.isArray(headers)) {
-      var redactedColIndices = [];
-      for (var hci = 0; hci < headers.length; hci++) {
-        if (isConfidentialPriceHeaderName_(headers[hci])) {
-          redactedColIndices.push(hci);
+    var parseTabularSingleMatrix = function(mat, sheetNameLabel, customMapOverride) {
+      var det = detectBomTabularHeaderRow_(mat, customMapOverride);
+      var hRowIdx = det.rowIdx;
+      var sHeaders = det.headers.slice();
+      var sMeta = extractBomPreHeaderMetadata_(mat, hRowIdx);
+      if (!detectedMeta.partName && sMeta.partName) detectedMeta.partName = sMeta.partName;
+      if (!detectedMeta.partNumber && sMeta.partNumber) detectedMeta.partNumber = sMeta.partNumber;
+      if (!detectedMeta.jobNumber && sMeta.jobNumber) detectedMeta.jobNumber = sMeta.jobNumber;
+
+      var workMat = mat.slice(hRowIdx);
+      if (!caps.canImportPricingData && Array.isArray(sHeaders)) {
+        var redactedColIndices = [];
+        for (var hci = 0; hci < sHeaders.length; hci++) {
+          if (isConfidentialPriceHeaderName_(sHeaders[hci])) {
+            redactedColIndices.push(hci);
+          }
+        }
+        if (redactedColIndices.length > 0) {
+          workMat = workMat.map(function(rowArr, rIdx) {
+            if (!Array.isArray(rowArr)) return rowArr;
+            var copy = rowArr.slice();
+            redactedColIndices.forEach(function(ci) {
+              copy[ci] = (rIdx === 0) ? (sHeaders[ci] + ' [Redacted]') : '';
+            });
+            return copy;
+          });
+          sHeaders = workMat[0].map(function(h) { return outerTrim_(h); });
         }
       }
-      if (redactedColIndices.length > 0) {
-        matrix = matrix.map(function(rowArr, rIdx) {
-          if (!Array.isArray(rowArr)) return rowArr;
-          var copy = rowArr.slice();
-          redactedColIndices.forEach(function(ci) {
-            copy[ci] = (rIdx === 0) ? (headers[ci] + ' [Redacted]') : '';
-          });
-          return copy;
-        });
-        headers = matrix[0].map(function(h) { return outerTrim_(h); });
+
+      var suggested = suggestBomImportColumnMapping_(sHeaders);
+      var sMap = {};
+      for (var ci = 0; ci < sHeaders.length; ci++) {
+        var reqT = (customMapOverride && customMapOverride.hasOwnProperty(ci)) ? outerTrim_(customMapOverride[ci]) : suggested[ci];
+        if (!caps.canImportPricingData && isConfidentialPriceHeaderName_(sHeaders[ci])) {
+          reqT = '';
+        }
+        sMap[ci] = BOM_IMPORT_ALLOWED_TARGETS.indexOf(reqT) !== -1 ? reqT : '';
       }
-    }
-    var suggested = suggestBomImportColumnMapping_(headers);
-    var customMap = payload.columnMapping || null;
-    for (var ci = 0; ci < headers.length; ci++) {
-      var reqT = (customMap && customMap.hasOwnProperty(ci)) ? outerTrim_(customMap[ci]) : suggested[ci];
-      if (!caps.canImportPricingData && isConfidentialPriceHeaderName_(headers[ci])) {
-        reqT = '';
+      if (headers.length === 0) {
+        headers = sHeaders;
+        activeMap = sMap;
+        normalizedTableMatrix = workMat.slice(0, 2001);
       }
-      activeMap[ci] = BOM_IMPORT_ALLOWED_TARGETS.indexOf(reqT) !== -1 ? reqT : '';
-    }
-    var mappedDesc = Object.keys(activeMap).some(function(k) { return activeMap[k] === 'description'; });
-    var maxDataRows = Math.min(matrix.length, 301);
-    for (var ri = 1; ri < maxDataRows; ri++) {
-      var rArr = matrix[ri] || [];
-      if (!rArr.some(function(cell) { return outerTrim_(cell) !== ''; })) continue;
-      var rec = { rowNumber: ri + 1 };
-      for (var cj = 0; cj < headers.length; cj++) {
-        var tField = activeMap[cj];
-        if (!tField) continue;
-        rec[tField] = outerTrim_(rArr[cj]);
+      var hasDescCol = Object.keys(sMap).some(function(k) { return sMap[k] === 'description'; });
+      if (!hasDescCol) return { mappedDesc: false };
+
+      var curSection = sMeta.bomSection || (sheetNameLabel ? sheetNameLabel.toUpperCase() : '');
+      var maxDataRows = Math.min(workMat.length, 2001);
+      for (var ri = 1; ri < maxDataRows; ri++) {
+        var rArr = workMat[ri] || [];
+        if (!rArr.some(function(cell) { return outerTrim_(cell) !== ''; })) continue;
+        if (isBomFooterOrRepeatHeaderRow_(rArr, sMap, sHeaders)) continue;
+
+        var secHeading = extractSectionHeadingFromTabularRow_(rArr, sMap);
+        if (secHeading) {
+          curSection = secHeading;
+          sectionHeadingsSkipped++;
+          continue;
+        }
+
+        var rec = { rowNumber: hRowIdx + ri + 1 };
+        for (var cj = 0; cj < sHeaders.length; cj++) {
+          var tField = sMap[cj];
+          if (!tField) continue;
+          rec[tField] = outerTrim_(rArr[cj]);
+        }
+        if (!rec.bomSection && curSection) rec.bomSection = curSection;
+        if (!rec.sourcePage && (sMeta.sourcePage || sheetNameLabel)) rec.sourcePage = sMeta.sourcePage || sheetNameLabel;
+        if (!rec.jobNumber && (sMeta.jobNumber || detectedMeta.jobNumber)) rec.jobNumber = sMeta.jobNumber || detectedMeta.jobNumber;
+        if (!rec.projectName && (sMeta.partName || detectedMeta.partName)) rec.projectName = sMeta.partName || detectedMeta.partName;
+        if (!rec.partNumber && (sMeta.partNumber || detectedMeta.partNumber)) rec.partNumber = sMeta.partNumber || detectedMeta.partNumber;
+        if (!rec.revisionDate && sMeta.revisionDate) rec.revisionDate = sMeta.revisionDate;
+        rawCandidates.push(rec);
       }
-      rawCandidates.push(rec);
-    }
-    if (!mappedDesc) {
+      return { mappedDesc: true };
+    };
+
+    var anyMappedDesc = false;
+    matricesToParse.forEach(function(sheetEntry, sIdx) {
+      if (sheetEntry.matrix && isKtplBlockBomMatrix_(sheetEntry.matrix) && !payload.forceTabularMapping) {
+        var blk = parseKtplBlockBomMatrixRows_(sheetEntry.matrix);
+        (blk.rows || []).forEach(function(br) { rawCandidates.push(br); });
+        anyMappedDesc = true;
+      } else {
+        var tabRes = parseTabularSingleMatrix(sheetEntry.matrix, sheetEntry.sheetName || '', sIdx === 0 ? (payload.columnMapping || null) : null);
+        if (tabRes.mappedDesc) anyMappedDesc = true;
+      }
+    });
+
+    if (!anyMappedDesc) {
       return {
         ok: true,
         data: {
@@ -9476,32 +9904,41 @@ function previewBomImportForUser_(userProfile, payload) {
           mappingIncomplete: true,
           mappingError: 'Please map the column containing BOM item DESCRIPTION below before applying the import.',
           headers: headers,
-          matrix: matrix.slice(0, 301),
+          matrix: (normalizedTableMatrix.length > 0 ? normalizedTableMatrix : matrix).slice(0, 2001),
           columnMapping: activeMap,
           allowedTargets: BOM_IMPORT_ALLOWED_TARGETS.slice(),
           targetLabels: BOM_IMPORT_TARGET_LABELS,
           metadataDetected: detectedMeta,
           duplicateMode: duplicateMode,
-          counts: { totalRows: rawCandidates.length, readyCount: 0, existingCount: 0, duplicateInFileCount: 0, errorCount: rawCandidates.length },
+          counts: { totalRows: rawCandidates.length, readyCount: 0, existingCount: 0, duplicateInFileCount: 0, reviewCount: 0, errorCount: rawCandidates.length, sectionHeadingsCount: sectionHeadingsSkipped },
           previewRows: []
         }
       };
     }
     if (rawCandidates.length === 0) {
-      return bomError_('EMPTY_IMPORT', 'No non-empty data rows found below the header row.');
+      return bomError_('EMPTY_IMPORT', 'No valid BOM item rows were found in the uploaded file.');
     }
   }
 
   var existingLookup = buildExistingBomLookupForImport_();
-  var inFileSeen = {};
+  var inFileSeenSigs = {};
+  var inFileSeenKeys = {};
+  var inFileSeenNatural = {};
   var previewRows = [];
-  var counts = { totalRows: rawCandidates.length, readyCount: 0, existingCount: 0, duplicateInFileCount: 0, errorCount: 0 };
+  var counts = { totalRows: rawCandidates.length, readyCount: 0, existingCount: 0, duplicateInFileCount: 0, reviewCount: 0, errorCount: 0, sectionHeadingsCount: sectionHeadingsSkipped };
 
   for (var pi = 0; pi < rawCandidates.length; pi++) {
     var cand = rawCandidates[pi] || {};
     var pNo = outerTrim_(cand.itemNo);
     var desc = outerTrim_(cand.description);
-    var qtyRaw = outerTrim_(cand.qtyRaw);
+    var parsedQty = parseBomSourceQtyLenient_(cand.qtyRaw);
+    var qtyRaw = parsedQty.qtyRaw;
+    var qtyNum = parsedQty.qtyNum;
+    var finSize = outerTrim_(cand.finishedSize);
+    var matVal = outerTrim_(cand.material);
+    var condVal = outerTrim_(cand.condition);
+    var remVal = outerTrim_(cand.remarks);
+    var uomVal = outerTrim_(cand.uom) || "No's";
     var jobNo = outerTrim_(cand.jobNumber) || detectedMeta.jobNumber || 'CUSTOM';
     var projName = outerTrim_(cand.projectName) || detectedMeta.partName || '';
     var partNo = outerTrim_(cand.partNumber) || detectedMeta.partNumber || '';
@@ -9510,40 +9947,55 @@ function previewBomImportForUser_(userProfile, payload) {
 
     var errs = [];
     var warns = [];
-    var qtyNum = null;
+    var missingFields = [];
     if (!desc) {
       errs.push('Missing Description.');
     }
-    if (qtyRaw !== '') {
-      qtyNum = (typeof parseBomSourceQuantity_ === 'function') ? parseBomSourceQuantity_(qtyRaw) : Number(qtyRaw);
-      if (qtyNum === null || !isFinite(qtyNum) || qtyNum <= 0) {
-        errs.push('Invalid non-positive or non-numeric QTY "' + qtyRaw + '".');
-        qtyNum = null;
-      }
-    } else {
-      warns.push('Blank source QTY (preserved verbatim as blank; PO creation requires explicit quantity).');
+    if (qtyRaw !== '' && !parsedQty.valid) {
+      // Allow row to stay reviewable rather than blocking whole file; flag for review
+      missingFields.push('QTY (' + qtyRaw + ')');
+      warns.push('Unrecognized QTY "' + qtyRaw + '" — left numeric qty blank for manual review.');
+      qtyRaw = '';
+      qtyNum = null;
+    } else if (qtyRaw === '') {
+      missingFields.push('QTY');
+      warns.push('Blank source QTY (needs review before PO creation).');
     }
+    if (!pNo) missingFields.push('P No.');
+    if (!finSize) missingFields.push('Size');
+    if (!matVal) missingFields.push('Material');
 
-    var sig = buildBomImportSignature_(jobNo, pNo, desc, outerTrim_(cand.finishedSize), outerTrim_(cand.material));
-    var noJobSig = buildBomImportSignature_('', pNo, desc, outerTrim_(cand.finishedSize), outerTrim_(cand.material));
+    var sig = buildBomImportSignature_(jobNo, pNo, desc, finSize, matVal);
+    var noJobSig = buildBomImportSignature_('', pNo, desc, finSize, matVal);
+    var natFull = buildBomNaturalSectionItemKey_(jobNo, projName, partNo, sec, pNo);
+    var natNoPart = buildBomNaturalSectionItemKey_(jobNo, projName, '', sec, pNo);
+
     var matchedExisting = (reqKey && existingLookup.byKey[reqKey]) ||
+      (natFull && existingLookup.byNaturalKey && existingLookup.byNaturalKey[natFull]) ||
       existingLookup.bySig[sig] ||
+      (natNoPart && existingLookup.byNaturalKey && existingLookup.byNaturalKey[natNoPart] && (!partNo || !existingLookup.byNaturalKey[natNoPart].partNumber) ? existingLookup.byNaturalKey[natNoPart] : null) ||
       (jobNo === 'CUSTOM' ? existingLookup.byNoDescSig[noJobSig] : null) ||
       null;
 
+    var inFileDupRow = (reqKey && inFileSeenKeys[reqKey]) ||
+      (natFull && inFileSeenNatural[natFull]) ||
+      inFileSeenSigs[sig] ||
+      0;
+
     var status = 'READY';
     var includeRow = true;
-    var proposedKey = matchedExisting ? matchedExisting.stableKey : (reqKey || buildProposedUploadedBomKey_(jobNo, pNo, desc));
+    var proposedKey = matchedExisting ? matchedExisting.stableKey : (reqKey || buildProposedUploadedBomKey_(jobNo, pNo, desc, sec));
+    var needsReview = missingFields.length > 0;
 
     if (errs.length > 0) {
       status = 'ERROR';
       includeRow = false;
       counts.errorCount++;
-    } else if (inFileSeen[sig]) {
+    } else if (inFileDupRow) {
       status = 'DUPLICATE_IN_FILE';
       includeRow = false;
       counts.duplicateInFileCount++;
-      warns.push('Duplicate of uploaded row #' + inFileSeen[sig] + ' — unchecked to prevent accidental duplicate import.');
+      warns.push('Duplicate of uploaded row #' + inFileDupRow + ' — skipped to prevent duplicate BOM rows.');
     } else if (matchedExisting) {
       status = 'EXISTING_MATCH';
       includeRow = (duplicateMode === 'UPDATE_SOURCE_KEEP_COSTING');
@@ -9551,20 +10003,31 @@ function previewBomImportForUser_(userProfile, payload) {
       warns.push(
         duplicateMode === 'UPDATE_SOURCE_KEEP_COSTING'
           ? ('Matches existing ' + matchedExisting.stableKey + ' — will update source BOM columns while preserving Finance costing & PO links.')
-          : ('Matches existing ' + matchedExisting.stableKey + ' — will be skipped under "Skip Existing Matches".')
+          : ('Duplicate of existing ' + matchedExisting.stableKey + ' — skipped (existing record kept unchanged).')
       );
     } else {
       counts.readyCount++;
+      if (needsReview) {
+        counts.reviewCount++;
+        if (missingFields.some(function(f) { return f !== 'QTY'; })) {
+          warns.push('Incomplete row (blank: ' + missingFields.join(', ') + ') — ready to import for review.');
+        }
+      }
     }
 
-    if (desc && !inFileSeen[sig]) {
-      inFileSeen[sig] = cand.rowNumber || (pi + 1);
+    if (desc && !inFileDupRow) {
+      var seenRowNum = cand.rowNumber || (pi + 1);
+      inFileSeenSigs[sig] = seenRowNum;
+      if (reqKey) inFileSeenKeys[reqKey] = seenRowNum;
+      if (natFull) inFileSeenNatural[natFull] = seenRowNum;
     }
 
     previewRows.push({
       rowNumber: cand.rowNumber || (pi + 1),
       include: includeRow,
       status: status,
+      needsReview: needsReview && status === 'READY',
+      missingFields: missingFields,
       errors: errs,
       warnings: warns,
       matchedStableKey: matchedExisting ? matchedExisting.stableKey : '',
@@ -9575,15 +10038,16 @@ function previewBomImportForUser_(userProfile, payload) {
         description: desc,
         qtyRaw: qtyRaw,
         quantity: qtyNum,
-        finishedSize: outerTrim_(cand.finishedSize),
-        material: outerTrim_(cand.material),
-        condition: outerTrim_(cand.condition),
-        remarks: outerTrim_(cand.remarks),
+        uom: uomVal,
+        finishedSize: finSize,
+        material: matVal,
+        condition: condVal,
+        remarks: remVal,
         bomSection: sec,
         jobNumber: jobNo,
         projectName: projName,
         partNumber: partNo,
-        sourcePage: outerTrim_(cand.sourcePage) || (isBlockFormat ? 'Block' : 'Uploaded'),
+        sourcePage: outerTrim_(cand.sourcePage) || (firstSheetIsBlock ? 'Block' : 'Uploaded'),
         revisionDate: outerTrim_(cand.revisionDate),
         cadSizeRef: outerTrim_(cand.cadSizeRef),
         docType: outerTrim_(cand.docType) || 'UPLOADED BOM'
@@ -9600,13 +10064,13 @@ function previewBomImportForUser_(userProfile, payload) {
       mappingIncomplete: false,
       mappingError: '',
       headers: headers,
-      matrix: isBlockFormat ? [] : matrix.slice(0, 301),
+      matrix: firstSheetIsBlock ? [] : (normalizedTableMatrix.length > 0 ? normalizedTableMatrix : matrix).slice(0, 2001),
       columnMapping: activeMap,
       allowedTargets: BOM_IMPORT_ALLOWED_TARGETS.slice(),
       targetLabels: BOM_IMPORT_TARGET_LABELS,
       metadataDetected: detectedMeta,
       duplicateMode: duplicateMode,
-      duplicatePolicyExplanation: 'Matching checks Stable Key first, then normalized (Job No. + P NO. + Description). Repeated rows inside the same file are automatically flagged and excluded. Existing BOM rows outside this file are never cleared.',
+      duplicatePolicyExplanation: 'Duplicates are checked by Stable Key, by (Job/Mould + Part No + Section + P No.), and by normalized item details both against existing BOM rows and within the uploaded file.',
       counts: counts,
       previewRows: previewRows
     }
@@ -9621,7 +10085,7 @@ function confirmBomImportForUser_(userProfile, payload) {
     if (typeof emitRbacDeniedEvent_ === 'function') {
       emitRbacDeniedEvent_('BOM_IMPORT_DENIED', userProfile, 'BOM_IMPORT', '', 'Unauthorized role attempted BOM import confirmation.', 'WARN');
     }
-    return bomError_('FORBIDDEN', 'Only Design (R&D) or authorized Finance users can confirm technical BOM imports.');
+    return bomError_('FORBIDDEN', 'Only the Purchase Department Head can confirm BOM file imports.');
   }
 
   payload = payload || {};
@@ -9697,8 +10161,40 @@ function confirmBomImportForUser_(userProfile, payload) {
     var skippedDuplicateCount = 0;
     var skippedUncheckedCount = 0;
     var failedCount = 0;
+    var reviewCount = 0;
     var batchSeenSigs = {};
+    var batchSeenKeys = {};
+    var batchSeenNaturals = {};
     var rowsToAppend = [];
+    var savedRowsOut = [];
+    var existingByNatural = {};
+    Object.keys(liveIdx.byKey || {}).forEach(function(k) {
+      var ov = liveIdx.byKey[k];
+      if (!ov) return;
+      var nk = buildBomNaturalSectionItemKey_(ov.jobNumber, ov.projectName, ov.partNumber, ov.bomSection, ov.itemNo);
+      if (nk && !existingByNatural[nk]) existingByNatural[nk] = ov;
+      var nkNoPart = buildBomNaturalSectionItemKey_(ov.jobNumber, ov.projectName, '', ov.bomSection, ov.itemNo);
+      if (nkNoPart && !existingByNatural[nkNoPart]) existingByNatural[nkNoPart] = ov;
+    });
+    if (typeof getBom3283ReferenceDataset_ === 'function') {
+      var refDs = getBom3283ReferenceDataset_();
+      var refMeta = (refDs && refDs.meta) || {};
+      ((refDs && refDs.items) || []).forEach(function(it) {
+        if (!it || !it.stableKey) return;
+        var entry3283 = liveIdx.byKey[it.stableKey] || {
+          stableKey: it.stableKey,
+          jobNumber: refMeta.jobNumber || '3283',
+          projectName: refMeta.partName || '',
+          partNumber: refMeta.partNumber || '',
+          bomSection: it.section || '',
+          itemNo: it.pNo || '',
+          description: it.description || ''
+        };
+        if (!liveIdx.byKey[it.stableKey]) liveIdx.byKey[it.stableKey] = entry3283;
+        var nk3 = buildBomNaturalSectionItemKey_(entry3283.jobNumber, entry3283.projectName, entry3283.partNumber, entry3283.bomSection, entry3283.itemNo);
+        if (nk3 && !existingByNatural[nk3]) existingByNatural[nk3] = entry3283;
+      });
+    }
 
     function writeSheetCell(rowNum, colIdx, value, isText) {
       if (!colIdx) return;
@@ -9716,7 +10212,10 @@ function confirmBomImportForUser_(userProfile, payload) {
       var rec = entry.mappedRecord || entry;
       var pNo = outerTrim_(rec.itemNo);
       var desc = outerTrim_(rec.description);
-      var qtyRaw = outerTrim_(rec.qtyRaw);
+      var parsedQ = parseBomSourceQtyLenient_(rec.qtyRaw !== undefined ? rec.qtyRaw : rec.quantity);
+      var qtyRaw = parsedQ.qtyRaw;
+      var qtyNum = parsedQ.qtyNum;
+      var uomVal = outerTrim_(rec.uom) || "No's";
       var jobNo = outerTrim_(rec.jobNumber) || 'CUSTOM';
       var projName = outerTrim_(rec.projectName);
       var partNo = outerTrim_(rec.partNumber);
@@ -9749,26 +10248,28 @@ function confirmBomImportForUser_(userProfile, payload) {
         }
       }
 
-      var qtyNum = null;
-      if (qtyRaw !== '') {
-        qtyNum = (typeof parseBomSourceQuantity_ === 'function') ? parseBomSourceQuantity_(qtyRaw) : Number(qtyRaw);
-        if (qtyNum === null || !isFinite(qtyNum) || qtyNum <= 0) {
-          failedCount++;
-          continue;
-        }
+      if (qtyRaw !== '' && !parsedQ.valid) {
+        qtyRaw = '';
+        qtyNum = null;
       }
 
       var sig = buildBomImportSignature_(jobNo, pNo, desc, finSize, matVal);
-      if (batchSeenSigs[sig]) {
+      var natFull = buildBomNaturalSectionItemKey_(jobNo, projName, partNo, secVal, pNo);
+      var natNoPart = buildBomNaturalSectionItemKey_(jobNo, projName, '', secVal, pNo);
+      if (batchSeenSigs[sig] || (natFull && batchSeenNaturals[natFull]) || (rec.stableKey && batchSeenKeys[rec.stableKey])) {
         skippedDuplicateCount++;
         continue;
       }
       batchSeenSigs[sig] = true;
+      if (natFull) batchSeenNaturals[natFull] = true;
+      if (rec.stableKey) batchSeenKeys[rec.stableKey] = true;
 
       var matched = (entry.matchedStableKey && liveIdx.byKey[entry.matchedStableKey]) ||
         (rec.stableKey && liveIdx.byKey[rec.stableKey]) ||
+        (natFull && existingByNatural[natFull]) ||
         liveIdx.bySig[sig] ||
         liveIdx.bySig[buildBomImportSignature_(jobNo, pNo, desc, '', '')] ||
+        (natNoPart && existingByNatural[natNoPart] && (!partNo || !existingByNatural[natNoPart].partNumber) ? existingByNatural[natNoPart] : null) ||
         null;
 
       if (matched) {
@@ -9797,16 +10298,39 @@ function confirmBomImportForUser_(userProfile, payload) {
           writeSheetCell(targetRow, colMap.originalOcrText, 'UPDATED_FROM_BOM_UPLOAD:' + outerTrim_(payload.fileName), true);
           writeSheetCell(targetRow, colMap.importTimestamp, nowIso, true);
           updatedCount++;
+          savedRowsOut.push(sanitizeBomRowForCapabilities_({
+            stableKey: matched.stableKey,
+            rowType: BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM,
+            projectName: projName || matched.projectName,
+            partNumber: partNo || matched.partNumber,
+            jobNumber: jobNo || matched.jobNumber,
+            bomSection: secVal,
+            sourcePage: pageVal,
+            revisionDate: revVal,
+            itemNo: pNo,
+            description: desc,
+            qtyRaw: qtyRaw,
+            quantity: qtyNum,
+            uom: uomVal,
+            finishedSize: finSize,
+            material: matVal,
+            condition: condVal,
+            remarks: remVal,
+            isUploadedItem: Boolean(matched.stableKey.indexOf('BOM-UP-') === 0)
+          }, caps));
         } else {
           skippedDuplicateCount++;
         }
         continue;
       }
 
-      var newKey = buildProposedUploadedBomKey_(jobNo, pNo, desc);
+      var newKey = buildProposedUploadedBomKey_(jobNo, pNo, desc, secVal);
       while (liveIdx.byKey[newKey]) {
         newKey = newKey + '-' + (importedCount + 1);
       }
+
+      var isIncompleteRow = Boolean(qtyNum === null || !finSize || !matVal || !pNo);
+      if (isIncompleteRow) reviewCount++;
 
       var newByHeader = {
         'Stable Key': newKey,
@@ -9830,7 +10354,7 @@ function confirmBomImportForUser_(userProfile, payload) {
         'Import Timestamp': nowIso,
         'Finance Unit Rate': '',
         'Currency': '',
-        'Pricing Basis / UOM': '',
+        'Pricing Basis / UOM': uomVal !== "No's" ? uomVal : '',
         'Conversion Factor (UOM per BOM Qty)': '',
         'Supplier or Quote Reference': '',
         'Costing Status': qtyNum !== null ? 'UNCOSTED' : 'MISSING_QTY',
@@ -9854,7 +10378,28 @@ function confirmBomImportForUser_(userProfile, payload) {
         rowOut[hc] = (typeof sanitizeSpreadsheetCell_ === 'function') ? sanitizeSpreadsheetCell_(valOut) : valOut;
       }
       rowsToAppend.push(rowOut);
-      liveIdx.byKey[newKey] = { stableKey: newKey, jobNumber: jobNo, itemNo: pNo, description: desc };
+      liveIdx.byKey[newKey] = { stableKey: newKey, jobNumber: jobNo, projectName: projName, partNumber: partNo, bomSection: secVal, itemNo: pNo, description: desc };
+      if (natFull) existingByNatural[natFull] = liveIdx.byKey[newKey];
+      savedRowsOut.push(sanitizeBomRowForCapabilities_({
+        stableKey: newKey,
+        rowType: BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM,
+        projectName: projName,
+        partNumber: partNo,
+        jobNumber: jobNo,
+        bomSection: secVal,
+        sourcePage: pageVal,
+        revisionDate: revVal,
+        itemNo: pNo,
+        description: desc,
+        qtyRaw: qtyRaw,
+        quantity: qtyNum,
+        uom: uomVal,
+        finishedSize: finSize,
+        material: matVal,
+        condition: condVal,
+        remarks: remVal,
+        isUploadedItem: true
+      }, caps));
       importedCount++;
     }
 
@@ -9911,14 +10456,16 @@ function confirmBomImportForUser_(userProfile, payload) {
     if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'PR', 'PROJ', 'OVERVIEW']);
     return {
       ok: true,
-      message: 'BOM import applied (backup: ' + (backupSheetName || 'initial') + '): ' + importedCount + ' added, ' + updatedCount + ' updated, ' + skippedDuplicateCount + ' duplicate(s) skipped.',
+      message: 'BOM import applied (backup: ' + (backupSheetName || 'initial') + '): ' + importedCount + ' added, ' + updatedCount + ' updated, ' + skippedDuplicateCount + ' duplicate(s) skipped' + (reviewCount > 0 ? (', ' + reviewCount + ' needing review') : '') + '.',
       data: {
         backupSheetName: backupSheetName,
         importedCount: importedCount,
         updatedCount: updatedCount,
         skippedDuplicateCount: skippedDuplicateCount,
         skippedUncheckedCount: skippedUncheckedCount,
-        failedCount: failedCount
+        reviewCount: reviewCount,
+        failedCount: failedCount,
+        savedRows: savedRowsOut
       }
     };
   } catch (err) {
