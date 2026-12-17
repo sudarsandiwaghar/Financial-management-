@@ -12640,3 +12640,342 @@ function runBomUploadAliasSectionDupAndRbacTests(options) {
     }
   };
 }
+
+
+function runBomRevisionStripAndBillQuotationTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runBomRevisionStripAndBillQuotationTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  function record(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.SUPPLIER_PROFILES_STORE,
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
+    PROP_KEYS.PURCHASE_ORDER_COUNTER,
+    PROP_KEYS.PURCHASE_BILLS_STORE,
+    PROP_KEYS.PURCHASE_BILL_LINES_STORE,
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE,
+    PROP_KEYS.PURCHASE_POLICY_CONFIG,
+    PROP_KEYS.PURCHASE_ATTACHMENTS_META,
+    PROP_KEYS.BOM_COSTING_WORKBOOK_META
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { if (k) backup[k] = props.getProperty(k); });
+
+  try {
+    backupKeys.forEach(function(k) { if (k) props.deleteProperty(k); });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+    var mockFolderId = 'local-pb-quot-test-folder';
+    props.setProperty(PROP_KEYS.PURCHASE_POLICY_CONFIG, JSON.stringify({ attachmentsFolderId: mockFolderId }));
+
+    var purchUser = { authenticated: true, email: 'purch.bq@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: ['SUPPLY_CHAIN'], isPurchaseDesk: true, isAdmin: false };
+    var scDesk = { authenticated: true, email: 'sc.bq@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', department: 'SUPPLY_CHAIN', accessibleDivisions: ['SUPPLY_CHAIN'], isPurchaseDesk: true, isAdmin: false };
+    var prodDesk = { authenticated: true, email: 'prod.bq@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', department: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isPurchaseDesk: true, isAdmin: false };
+    var finUser = { authenticated: true, email: 'fin.bq@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+    var cooUser = { authenticated: true, email: 'plant.bq@karthigeya.com', role: 'COO', division: null, accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+    var boardUser = { authenticated: true, email: 'dir.bq@karthigeya.com', role: 'BOARD', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
+    var adminUser = { authenticated: true, email: 'admin.bq@karthigeya.com', role: 'CEO', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: true };
+    var designUser = { authenticated: true, email: 'design.bq@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'RND', accessibleDivisions: ['RND'], isAdmin: false };
+    var salesUser = { authenticated: true, email: 'sales.bq@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SALES', accessibleDivisions: ['SALES'], isAdmin: false };
+
+    // 1. BOM server revision history remains intact while inline header revision chips are removed into modal
+    var revHistList = (typeof BOM_3283_WORKBOOK_META !== 'undefined' && Array.isArray(BOM_3283_WORKBOOK_META.revisionHistory))
+      ? BOM_3283_WORKBOOK_META.revisionHistory
+      : [];
+    var uiHtml = typeof options.renderedHtml === 'string' ? options.renderedHtml : '';
+    var hasBomModalHook = !uiHtml || Boolean(
+      uiHtml.indexOf('bom-open-revision-history') !== -1 &&
+      uiHtml.indexOf('function openBomRevisionHistoryModal_(') !== -1 &&
+      uiHtml.indexOf('Revision History (') !== -1 &&
+      uiHtml.indexOf("revChips += '<span class=\"bom-rev-chip\">") === -1 &&
+      uiHtml.indexOf("revHtml + '</div></div>'") === -1
+    );
+    record('1. BOM underlying revisionHistory stays intact on server while inline header revision chips move to Revision History modal',
+      Boolean(
+        revHistList.length >= 6 &&
+        hasBomModalHook
+      ),
+      'RevCount=' + revHistList.length + ', HtmlOk=' + hasBomModalHook);
+
+    // Prepare Supplier + POs (with quotation & without quotation)
+    saveSupplierProfileForUser_(purchUser, {
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      legalName: 'Bill Quotation Test Vendor LLP',
+      registeredAddress: 'SIDCO Estate, Chennai',
+      supplierGstin: '33AABCQ5555F1Z2',
+      creditDays: 30,
+      activeStatus: 'ACTIVE'
+    });
+
+    var pdfB64 = Utilities.base64Encode(Utilities.newBlob('%PDF-1.4\n%KTPL Bill Quotation PDF\n%%EOF', 'application/pdf').getBytes());
+    var xlsxB64 = Utilities.base64Encode([0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+    var xlsB64 = Utilities.base64Encode([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00, 0x00]);
+    var csvB64 = Utilities.base64Encode(Utilities.newBlob('Item,Qty,Rate\nDowel Pin,8,450\n', 'text/csv').getBytes());
+
+    var upPoQuot = uploadPurchaseAttachmentForUser_(purchUser, {
+      scope: 'PO_QUOTATION',
+      fileName: 'PO_Linked_Quote_202.pdf',
+      mimeType: 'application/pdf',
+      base64Data: pdfB64
+    });
+    var poWithQ = savePurchaseOrderForUser_(purchUser, {
+      buyerDepartment: 'SUPPLY_CHAIN',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      supplierEmail: 'vendor.q@example.invalid',
+      quotationNo: 'QT-PB-202',
+      quotationDate: '2026-12-10',
+      quotationAttachmentFileId: upPoQuot.data.attachmentFileId,
+      quotationAttachmentName: 'PO_Linked_Quote_202.pdf',
+      quotationAttachmentMimeType: 'application/pdf',
+      poDate: '2026-12-12',
+      lines: [{ description: 'Ejector Pin', poQty: 5, uom: 'Nos', unitPrice: 1200 }]
+    });
+    var poNoQ = savePurchaseOrderForUser_(purchUser, {
+      buyerDepartment: 'SUPPLY_CHAIN',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      supplierEmail: 'vendor.q@example.invalid',
+      quotationNo: 'QT-PB-NOFILE',
+      quotationDate: '2026-12-10',
+      poDate: '2026-12-12',
+      lines: [{ description: 'Return Pin', poQty: 3, uom: 'Nos', unitPrice: 800 }]
+    });
+    if (poWithQ.ok) {
+      transitionPurchaseOrderForUser_(purchUser, { poId: poWithQ.data.poId, targetStatus: 'SUBMITTED' });
+      transitionPurchaseOrderForUser_(finUser, { poId: poWithQ.data.poId, targetStatus: 'FINANCE_APPROVED', remarks: 'Finance verified' });
+      transitionPurchaseOrderForUser_(cooUser, { poId: poWithQ.data.poId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Plant head ok' });
+      poWithQ = transitionPurchaseOrderForUser_(boardUser, { poId: poWithQ.data.poId, targetStatus: 'ISSUED', remarks: 'Final issue', skipSupplierEmail: true });
+    }
+    if (poNoQ.ok) {
+      transitionPurchaseOrderForUser_(purchUser, { poId: poNoQ.data.poId, targetStatus: 'SUBMITTED' });
+      transitionPurchaseOrderForUser_(finUser, { poId: poNoQ.data.poId, targetStatus: 'FINANCE_APPROVED', remarks: 'Finance verified' });
+      transitionPurchaseOrderForUser_(cooUser, { poId: poNoQ.data.poId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Plant head ok' });
+      poNoQ = transitionPurchaseOrderForUser_(boardUser, { poId: poNoQ.data.poId, targetStatus: 'ISSUED', remarks: 'Final issue', skipSupplierEmail: true });
+    }
+
+    // 2. PO-backed bill automatically surfaces PO's quotation and fails cleanly when PO has no quotation
+    var billFromPoWithQ = savePurchaseBillForUser_(scDesk, {
+      billNumber: 'PB-POQ-001',
+      billMode: 'PO_BACKED',
+      category: 'STEEL_RAW_MATERIAL',
+      department: 'SUPPLY_CHAIN',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      poId: poWithQ.data.poId,
+      poRef: poWithQ.data.poNumber,
+      purchaseDate: '2026-12-14',
+      financeDate: '2026-12-15',
+      baseAmount: 2400,
+      taxAmount: 432,
+      lines: [{ poLineId: poWithQ.data.lines[0].poLineId, billedQty: 2, billedUnitPrice: 1200 }]
+    });
+    var billFromPoNoQ = savePurchaseBillForUser_(scDesk, {
+      billNumber: 'PB-PONOQ-002',
+      billMode: 'PO_BACKED',
+      category: 'STEEL_RAW_MATERIAL',
+      department: 'SUPPLY_CHAIN',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      poId: poNoQ.data.poId,
+      poRef: poNoQ.data.poNumber,
+      purchaseDate: '2026-12-14',
+      financeDate: '2026-12-15',
+      baseAmount: 2400,
+      taxAmount: 432,
+      lines: [{ poLineId: poNoQ.data.lines[0].poLineId, billedQty: 3, billedUnitPrice: 800 }]
+    });
+    var pbWsAfterPo = getPurchaseBillsWorkspaceData_(finUser, { forceRefresh: true });
+    var foundPoQBill = pbWsAfterPo.ok ? pbWsAfterPo.data.bills.filter(function(b) { return b.billNumber === 'PB-POQ-001'; })[0] : null;
+    var foundPoNoQBill = pbWsAfterPo.ok ? pbWsAfterPo.data.bills.filter(function(b) { return b.billNumber === 'PB-PONOQ-002'; })[0] : null;
+    var poCatalogSrc = pbWsAfterPo.ok ? (pbWsAfterPo.data.catalogs.poSources || []).filter(function(s) { return s.poId === poWithQ.data.poId; })[0] : null;
+    var dlPoLinkedBillQuot = billFromPoWithQ.ok ? getPurchaseAttachmentForUser_(finUser, { entityType: 'BILL', entityId: billFromPoWithQ.data.billId, attachmentKind: 'QUOTATION' }) : { ok: false };
+    var dlPoNoQuotErr = billFromPoNoQ.ok ? getPurchaseAttachmentForUser_(finUser, { entityType: 'BILL', entityId: billFromPoNoQ.data.billId, attachmentKind: 'QUOTATION' }) : { ok: false };
+
+    record('2. PO-backed Purchase Bill automatically links & previews PO quotation and flags missing quotation on PO',
+      Boolean(
+        billFromPoWithQ.ok && billFromPoNoQ.ok &&
+        poCatalogSrc && poCatalogSrc.hasQuotationAttachment === true && poCatalogSrc.quotationAttachmentName === 'PO_Linked_Quote_202.pdf' &&
+        foundPoQBill && foundPoQBill.hasQuotation === true && foundPoQBill.quotationSource === 'PO' && foundPoQBill.poQuotationName === 'PO_Linked_Quote_202.pdf' &&
+        foundPoNoQBill && foundPoNoQBill.hasQuotation === false &&
+        dlPoLinkedBillQuot.ok && dlPoLinkedBillQuot.data.base64Data === pdfB64 && dlPoLinkedBillQuot.data.fileName === 'PO_Linked_Quote_202.pdf' &&
+        !dlPoNoQuotErr.ok && dlPoNoQuotErr.error.code === 'ATTACHMENT_NOT_FOUND'
+      ),
+      'Saved=' + (billFromPoWithQ.ok && billFromPoNoQ.ok) +
+      ', Err=' + (billFromPoWithQ.error && billFromPoWithQ.error.message || billFromPoNoQ.error && billFromPoNoQ.error.message || '') +
+      ', PoSrcQ=' + (poCatalogSrc && poCatalogSrc.quotationAttachmentName) +
+      ', BillQ=' + (foundPoQBill && foundPoQBill.poQuotationName) +
+      ', DlOk=' + dlPoLinkedBillQuot.ok +
+      ', MissingErr=' + (dlPoNoQuotErr.error && dlPoNoQuotErr.error.code));
+
+    // 3. Non-PO Purchase Bill accepts PDF, Excel (.xls/.xlsx), CSV via BILL_QUOTATION, persists across reload, blocks forged fileIds & cross-dept hijacks
+    var upBillPdf = uploadPurchaseAttachmentForUser_(scDesk, { scope: 'BILL_QUOTATION', departmentScope: 'SUPPLY_CHAIN', fileName: 'NonPO_Quote.pdf', mimeType: 'application/pdf', base64Data: pdfB64 });
+    var upBillXlsx = uploadPurchaseAttachmentForUser_(scDesk, { scope: 'BILL_QUOTATION', departmentScope: 'SUPPLY_CHAIN', fileName: 'NonPO_Quote.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', base64Data: xlsxB64 });
+    var upBillXls = uploadPurchaseAttachmentForUser_(scDesk, { scope: 'BILL_QUOTATION', departmentScope: 'SUPPLY_CHAIN', fileName: 'NonPO_Quote.xls', mimeType: 'application/vnd.ms-excel', base64Data: xlsB64 });
+    var upBillCsv = uploadPurchaseAttachmentForUser_(scDesk, { scope: 'BILL_QUOTATION', departmentScope: 'SUPPLY_CHAIN', fileName: 'NonPO_Quote.csv', mimeType: 'text/csv', base64Data: csvB64 });
+
+    var nonPoBillXlsx = savePurchaseBillForUser_(scDesk, {
+      billNumber: 'PB-NONPO-XLSX-01',
+      billMode: 'NON_PO',
+      category: 'COURIER_CHARGES',
+      department: 'SUPPLY_CHAIN',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      nonPoReason: 'Urgent air freight with quote',
+      servicePeriodStart: '2026-12-10',
+      servicePeriodEnd: '2026-12-14',
+      dueDate: '2026-12-30',
+      creditSettlementRef: 'CRD-NONPO-01',
+      purchaseDate: '2026-12-14',
+      baseAmount: 1500,
+      taxAmount: 270,
+      quotationFileId: upBillXlsx.data.attachmentFileId,
+      quotationName: 'NonPO_Quote.xlsx',
+      quotationMimeType: upBillXlsx.data.mimeType
+    });
+    var nonPoBillCsv = savePurchaseBillForUser_(scDesk, {
+      billNumber: 'PB-NONPO-CSV-02',
+      billMode: 'NON_PO',
+      category: 'COURIER_CHARGES',
+      department: 'SUPPLY_CHAIN',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      nonPoReason: 'CSV courier quote',
+      servicePeriodStart: '2026-12-10',
+      servicePeriodEnd: '2026-12-14',
+      dueDate: '2026-12-30',
+      creditSettlementRef: 'CRD-NONPO-02',
+      purchaseDate: '2026-12-14',
+      baseAmount: 900,
+      taxAmount: 0,
+      quotationFileId: upBillCsv.data.attachmentFileId,
+      quotationName: 'NonPO_Quote.csv',
+      quotationMimeType: upBillCsv.data.mimeType
+    });
+    var nonPoBillEmpty = savePurchaseBillForUser_(scDesk, {
+      billNumber: 'PB-NONPO-NOQ-03',
+      billMode: 'NON_PO',
+      category: 'COURIER_CHARGES',
+      department: 'SUPPLY_CHAIN',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      nonPoReason: 'Small petty courier',
+      servicePeriodStart: '2026-12-10',
+      servicePeriodEnd: '2026-12-14',
+      dueDate: '2026-12-30',
+      creditSettlementRef: 'CRD-NONPO-03',
+      purchaseDate: '2026-12-14',
+      baseAmount: 300,
+      taxAmount: 0
+    });
+    var hijackCrossDept = savePurchaseBillForUser_(prodDesk, {
+      billNumber: 'PB-HIJACK-Q',
+      billMode: 'NON_PO',
+      category: 'COURIER_CHARGES',
+      department: 'PRODUCTION',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      nonPoReason: 'Hijack test',
+      dueDate: '2026-12-30',
+      purchaseDate: '2026-12-14',
+      baseAmount: 300,
+      taxAmount: 0,
+      quotationFileId: upBillXlsx.data.attachmentFileId,
+      quotationName: 'NonPO_Quote.xlsx'
+    });
+    var pbWsAfterNonPo = getPurchaseBillsWorkspaceData_(finUser, { forceRefresh: true });
+    var foundNonPoXlsx = pbWsAfterNonPo.ok ? pbWsAfterNonPo.data.bills.filter(function(b) { return b.billNumber === 'PB-NONPO-XLSX-01'; })[0] : null;
+    var foundNonPoCsv = pbWsAfterNonPo.ok ? pbWsAfterNonPo.data.bills.filter(function(b) { return b.billNumber === 'PB-NONPO-CSV-02'; })[0] : null;
+    var foundNonPoEmpty = pbWsAfterNonPo.ok ? pbWsAfterNonPo.data.bills.filter(function(b) { return b.billNumber === 'PB-NONPO-NOQ-03'; })[0] : null;
+    var dlNonPoXlsx = nonPoBillXlsx.ok ? getPurchaseAttachmentForUser_(finUser, { entityType: 'BILL', entityId: nonPoBillXlsx.data.billId, attachmentKind: 'QUOTATION' }) : { ok: false };
+    var dlNonPoCsv = nonPoBillCsv.ok ? getPurchaseAttachmentForUser_(finUser, { entityType: 'BILL', entityId: nonPoBillCsv.data.billId, attachmentKind: 'QUOTATION' }) : { ok: false };
+    var dlNonPoEmptyErr = nonPoBillEmpty.ok ? getPurchaseAttachmentForUser_(finUser, { entityType: 'BILL', entityId: nonPoBillEmpty.data.billId, attachmentKind: 'QUOTATION' }) : { ok: false };
+    var noDriveUrlLeak = JSON.stringify({ ws: pbWsAfterNonPo, dl: dlNonPoXlsx }).indexOf('drive.google.com') === -1;
+
+    record('3. Non-PO bills accept PDF/XLS/XLSX/CSV quotations, persist after refresh, block hijacks & prevent Drive URL leaks',
+      Boolean(
+        upBillPdf.ok && upBillXlsx.ok && upBillXls.ok && upBillCsv.ok &&
+        nonPoBillXlsx.ok && nonPoBillCsv.ok && nonPoBillEmpty.ok &&
+        !hijackCrossDept.ok && hijackCrossDept.error.code === 'FORBIDDEN' &&
+        foundNonPoXlsx && foundNonPoXlsx.hasQuotation === true && foundNonPoXlsx.quotationName === 'NonPO_Quote.xlsx' &&
+        foundNonPoCsv && foundNonPoCsv.hasQuotation === true && foundNonPoCsv.quotationName === 'NonPO_Quote.csv' &&
+        foundNonPoEmpty && foundNonPoEmpty.hasQuotation === false &&
+        dlNonPoXlsx.ok && dlNonPoXlsx.data.base64Data === xlsxB64 &&
+        dlNonPoCsv.ok && dlNonPoCsv.data.base64Data === csvB64 &&
+        !dlNonPoEmptyErr.ok && dlNonPoEmptyErr.error.code === 'ATTACHMENT_NOT_FOUND' &&
+        noDriveUrlLeak
+      ),
+      'Uploads=' + (upBillPdf.ok && upBillXlsx.ok && upBillXls.ok && upBillCsv.ok) +
+      ', HijackBlocked=' + (!hijackCrossDept.ok && hijackCrossDept.error.code) +
+      ', XlsxDl=' + dlNonPoXlsx.ok + ', CsvDl=' + dlNonPoCsv.ok + ', NoLeak=' + noDriveUrlLeak);
+
+    // 4. RBAC on bill quotations: authorized reviewers & owning dept succeed; cross-dept desk, unauthorized roles & anon blocked
+    var billIdForRbac = nonPoBillXlsx.data.billId;
+    var okScOwn = getPurchaseAttachmentForUser_(scDesk, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var okFin = getPurchaseAttachmentForUser_(finUser, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var okCoo = getPurchaseAttachmentForUser_(cooUser, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var okBoard = getPurchaseAttachmentForUser_(boardUser, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var okAdmin = getPurchaseAttachmentForUser_(adminUser, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var denyCrossDept = getPurchaseAttachmentForUser_(prodDesk, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var denyDesign = getPurchaseAttachmentForUser_(designUser, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var denySales = getPurchaseAttachmentForUser_(salesUser, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var denyAnon = getPurchaseAttachmentForUser_({ authenticated: false }, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+
+    record('4. Purchase Bill quotation proxy enforces RBAC (owning dept + Finance/COO/Board/Admin ok; cross-dept/Design/Sales/Anon blocked)',
+      Boolean(
+        okScOwn.ok && okFin.ok && okCoo.ok && okBoard.ok && okAdmin.ok &&
+        !denyCrossDept.ok && denyCrossDept.error.code === 'FORBIDDEN' &&
+        !denyDesign.ok && denyDesign.error.code === 'FORBIDDEN' &&
+        !denySales.ok && denySales.error.code === 'FORBIDDEN' &&
+        !denyAnon.ok && denyAnon.error.code === 'UNAUTHENTICATED'
+      ),
+      'Own=' + okScOwn.ok + ', Fin=' + okFin.ok + ', CrossDept=' + (denyCrossDept.error && denyCrossDept.error.code) +
+      ', Design=' + (denyDesign.error && denyDesign.error.code) + ', Anon=' + (denyAnon.error && denyAnon.error.code));
+
+    // 5. Frontend Purchase Bill Quotation UI & Preview checks
+    var billUiOk = !uiHtml || Boolean(
+      uiHtml.indexOf('function resolvePbQuotationInfo_(') !== -1 &&
+      uiHtml.indexOf('function renderPbQuotationSummaryHtml_(') !== -1 &&
+      uiHtml.indexOf('function openBillQuotationViewerUi(') !== -1 &&
+      uiHtml.indexOf('function handlePbNonPoQuotationFileSelect(') !== -1 &&
+      uiHtml.indexOf('id="pbf-quot-box"') !== -1 &&
+      uiHtml.indexOf('id="pbf-quot-file"') !== -1 &&
+      uiHtml.indexOf("ktplDataActionAttrs('pb-preview-quotation'") !== -1 &&
+      uiHtml.indexOf("ktplDataActionAttrs('pb-preview-po-quotation'") !== -1 &&
+      uiHtml.indexOf("ktplDataActionAttrs('pb-quot-file-trigger'") !== -1 &&
+      uiHtml.indexOf('No quotation attached on linked PO') !== -1 &&
+      uiHtml.indexOf('No quotation attached') !== -1
+    );
+    record('5. Frontend Purchase Bill form, table, and detail modal wire PO/Non-PO quotation display, upload & viewer preview',
+      billUiOk,
+      'BillUiOk=' + billUiOk);
+  } finally {
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}

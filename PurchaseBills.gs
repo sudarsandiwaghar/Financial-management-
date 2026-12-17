@@ -53,7 +53,8 @@ var PURCHASE_BILL_HEADERS = [
   'Purchase_Reviewed_By', 'Purchase_Reviewed_At', 'Purchase_Note',
   'Returned_From_Stage', 'Returned_To_Stage',
   'Finance_Final_Approved_By', 'Finance_Final_Approved_At', 'Finance_Final_Action', 'Finance_Final_Note',
-  'Supplier_Date'
+  'Supplier_Date',
+  'Quotation_File_ID', 'Quotation_URL', 'Quotation_Name', 'Quotation_MIME_Type'
 ];
 
 var PURCHASE_REQUEST_HEADERS = [
@@ -312,9 +313,15 @@ function sanitizePurchaseAttachmentFieldsForClient_(rec) {
   if (!out.msmeCertificateFileId && out.msmeCertificateUrl) {
     out.msmeCertificateFileId = extractDriveFileIdFromRef_('', out.msmeCertificateUrl);
   }
+  if (!out.quotationFileId && out.quotationUrl) {
+    out.quotationFileId = extractDriveFileIdFromRef_('', out.quotationUrl);
+  }
+  out.hasBillQuotation = Boolean(out.quotationFileId || out.quotationUrl);
+  out.hasQuotation = Boolean(out.hasQuotation || (out.billMode === 'PO_BACKED' ? out.poQuotationFileId : (out.quotationFileId || out.quotationUrl)));
   out.attachmentUrl = redactDriveAttachmentUrl_(out.attachmentUrl);
   out.gstCertificateUrl = redactDriveAttachmentUrl_(out.gstCertificateUrl);
   out.msmeCertificateUrl = redactDriveAttachmentUrl_(out.msmeCertificateUrl);
+  out.quotationUrl = redactDriveAttachmentUrl_(out.quotationUrl);
   out.webLink = redactDriveAttachmentUrl_(out.webLink);
   return out;
 }
@@ -328,6 +335,7 @@ function sanitizePurchaseBillForDeskUser_(b) {
   var attFileId = b.attachmentFileId || extractDriveFileIdFromRef_('', b.attachmentUrl);
   var gstFileId = b.gstCertificateFileId || extractDriveFileIdFromRef_('', b.gstCertificateUrl);
   var msmeFileId = b.msmeCertificateFileId || extractDriveFileIdFromRef_('', b.msmeCertificateUrl);
+  var quotFileId = b.quotationFileId || extractDriveFileIdFromRef_('', b.quotationUrl);
   return {
     billId: b.billId,
     billMode: b.billMode,
@@ -402,6 +410,19 @@ function sanitizePurchaseBillForDeskUser_(b) {
     attachmentUrl: '',
     attachmentName: b.attachmentName || '',
     hasAttachment: Boolean(attFileId || b.attachmentUrl),
+    quotationSource: b.quotationSource || (b.billMode === 'PO_BACKED' ? 'PO' : 'BILL'),
+    quotationFileId: quotFileId || '',
+    quotationUrl: '',
+    quotationName: b.quotationName || '',
+    quotationMimeType: b.quotationMimeType || '',
+    hasQuotation: Boolean(b.hasQuotation),
+    hasBillQuotation: Boolean(quotFileId || b.quotationUrl),
+    poQuotationNo: b.poQuotationNo || '',
+    poQuotationDate: b.poQuotationDate || '',
+    poQuotationFileId: b.poQuotationFileId || '',
+    poQuotationName: b.poQuotationName || '',
+    poQuotationMimeType: b.poQuotationMimeType || '',
+    effectivePoIdForQuotation: b.effectivePoIdForQuotation || b.poId || '',
     notes: b.notes || '',
     returnNote: b.returnNote || '',
     returnedBy: b.returnedBy || '',
@@ -623,7 +644,8 @@ function verifyAttachmentLinkOwnership_(fileId, userProfile, targetDept, current
     var bIds = [
       b.attachmentFileId || extractDriveFileIdFromRef_('', b.attachmentUrl),
       b.gstCertificateFileId || extractDriveFileIdFromRef_('', b.gstCertificateUrl),
-      b.msmeCertificateFileId || extractDriveFileIdFromRef_('', b.msmeCertificateUrl)
+      b.msmeCertificateFileId || extractDriveFileIdFromRef_('', b.msmeCertificateUrl),
+      b.quotationFileId || extractDriveFileIdFromRef_('', b.quotationUrl)
     ].filter(Boolean);
     if (bIds.indexOf(fid) !== -1) {
       if (!isFinance && ((b.department && targetDept && b.department !== targetDept) ||
@@ -970,6 +992,10 @@ function normalizeBillLifecycleFields_(b) {
   b.msmeCertificateFileId = purchaseTrim_(b.msmeCertificateFileId);
   b.msmeCertificateUrl = purchaseTrim_(b.msmeCertificateUrl);
   b.msmeCertificateName = purchaseTrim_(b.msmeCertificateName);
+  b.quotationFileId = purchaseTrim_(b.quotationFileId);
+  b.quotationUrl = purchaseTrim_(b.quotationUrl);
+  b.quotationName = purchaseTrim_(b.quotationName);
+  b.quotationMimeType = purchaseTrim_(b.quotationMimeType);
   b.webLink = purchaseTrim_(b.webLink || b.attachmentUrl);
   b.supplierDate = parsePurchaseDateIso_(b.supplierDate);
   b.purchaseDate = parsePurchaseDateIso_(b.purchaseDate);
@@ -1174,6 +1200,10 @@ function loadAllPurchaseBills_() {
       msmeCertificateFileId: purchaseTrim_(r.MSME_Certificate_File_ID),
       msmeCertificateUrl: purchaseTrim_(r.MSME_Certificate_URL),
       msmeCertificateName: purchaseTrim_(r.MSME_Certificate_Name),
+      quotationFileId: purchaseTrim_(r.Quotation_File_ID),
+      quotationUrl: purchaseTrim_(r.Quotation_URL),
+      quotationName: purchaseTrim_(r.Quotation_Name),
+      quotationMimeType: purchaseTrim_(r.Quotation_MIME_Type),
       webLink: purchaseTrim_(r.Web_Link || r.Attachment_URL),
       supplierDate: parsePurchaseDateIso_(r.Supplier_Date),
       purchaseDate: parsePurchaseDateIso_(r.Purchase_Date),
@@ -1633,7 +1663,8 @@ function billToSheetRow_(b) {
     nb.purchaseReviewedBy || '', nb.purchaseReviewedAt || '', nb.purchaseNote || '',
     nb.returnedFromStage || '', nb.returnedToStage || '',
     nb.financeFinalApprovedBy || '', nb.financeFinalApprovedAt || '', nb.financeFinalAction || '', nb.financeFinalNote || '',
-    nb.supplierDate || ''
+    nb.supplierDate || '',
+    nb.quotationFileId || '', nb.quotationUrl || '', nb.quotationName || '', nb.quotationMimeType || ''
   ];
 }
 
@@ -2090,6 +2121,12 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         paymentTerms: rec.paymentTerms || '',
         creditDays: rawRecCredit,
         creditDaysMissing: recCreditMissing,
+        quotationNo: rec.quotationNo || '',
+        quotationDate: rec.quotationDate || '',
+        quotationAttachmentFileId: rec.quotationAttachmentFileId || '',
+        quotationAttachmentName: rec.quotationAttachmentName || '',
+        quotationAttachmentMimeType: rec.quotationAttachmentMimeType || '',
+        hasQuotationAttachment: Boolean(rec.quotationAttachmentFileId && rec.quotationAttachmentName),
         updatedAt: rec.updatedAt || '',
         lines: Array.isArray(rec.lines) ? rec.lines : [],
         totalReceivedQty: rec.totalReceivedQty || 0,
@@ -2229,6 +2266,12 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
             paymentTerms: kpo.paymentTerms,
             creditDays: kpo.creditDays,
             creditDaysMissing: Boolean(kpo.creditDaysMissing),
+            quotationNo: kpo.quotationNo || '',
+            quotationDate: kpo.quotationDate || '',
+            quotationAttachmentFileId: kpo.quotationAttachmentFileId || '',
+            quotationAttachmentName: kpo.quotationAttachmentName || '',
+            quotationAttachmentMimeType: kpo.quotationAttachmentMimeType || '',
+            hasQuotationAttachment: Boolean(kpo.quotationAttachmentFileId && kpo.quotationAttachmentName),
             updatedAt: kpo.updatedAt || '',
             totalReceivedQty: kpo.totalReceivedQty || 0,
             remainingToReceiveQty: kpo.remainingToReceiveQty !== undefined ? kpo.remainingToReceiveQty : (kpo.totalPoQty || 0),
@@ -2841,13 +2884,21 @@ function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectB
   clone.billedQty = sumBillLineQty > 0 ? sumBillLineQty : explicitBillQty;
   clone.billedUom = lineUoms.length === 1 ? lineUoms[0] : (purchaseTrim_(clone.billedUom) || (lineUoms.length > 1 ? 'Mixed' : ''));
 
-  if (clone.poRef) {
+  if (clone.poRef || clone.poId) {
     var poNorm = normalizePurchaseMatchKey_(clone.poRef);
-    var poMeta = poMap[poNorm];
+    var poMeta = (poNorm && poMap[poNorm]) ||
+      (clone.poId && catalogsOpt && catalogsOpt.poById && catalogsOpt.poById[clone.poId]) ||
+      null;
+    if (poMeta && !clone.poId && poMeta.poId) clone.poId = poMeta.poId;
     clone.poBilledToDate = poMeta ? poMeta.billedToDate : total;
     clone.poApprovedAmountLive = poMeta ? poMeta.poAmount : (Number(clone.poApprovedAmount) || 0);
     clone.poRemainingBalance = purchaseRound2_(clone.poApprovedAmountLive - clone.poBilledToDate);
     if (poMeta) {
+      clone.poQuotationNo = poMeta.quotationNo || '';
+      clone.poQuotationDate = poMeta.quotationDate || '';
+      clone.poQuotationFileId = poMeta.quotationAttachmentFileId || '';
+      clone.poQuotationName = poMeta.quotationAttachmentName || '';
+      clone.poQuotationMimeType = poMeta.quotationAttachmentMimeType || '';
       clone.poStatus = poMeta.status || clone.poStatus || '';
       clone.poCreditDaysMissing = Boolean(poMeta.creditDaysMissing);
       clone.poCreditDays = poMeta.creditDaysMissing ? null : poMeta.creditDays;
@@ -2912,6 +2963,28 @@ function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectB
     clone.poTotalQty = 0;
     clone.poBilledQtyTotal = 0;
     clone.poRemainingQty = 0;
+    clone.poQuotationNo = '';
+    clone.poQuotationDate = '';
+    clone.poQuotationFileId = '';
+    clone.poQuotationName = '';
+    clone.poQuotationMimeType = '';
+  }
+
+  if (clone.billMode === 'PO_BACKED' || clone.poRef) {
+    var hasPoQuot = Boolean(clone.poQuotationFileId && clone.poQuotationName);
+    clone.quotationSource = 'PO';
+    clone.effectivePoIdForQuotation = clone.poId || '';
+    clone.quotationName = hasPoQuot ? clone.poQuotationName : '';
+    clone.quotationMimeType = hasPoQuot ? (clone.poQuotationMimeType || '') : '';
+    clone.hasQuotation = hasPoQuot;
+  } else {
+    var hasNonPoQuot = Boolean(clone.quotationFileId || clone.quotationUrl);
+    clone.quotationSource = 'BILL';
+    clone.effectivePoIdForQuotation = '';
+    clone.hasQuotation = hasNonPoQuot;
+    if (hasNonPoQuot && !clone.quotationName) {
+      clone.quotationName = 'Supplier Quotation';
+    }
   }
 
   clone.isDemoRecord = Boolean(clone.isDemoRecord);
@@ -3216,6 +3289,12 @@ function getPurchaseBillsWorkspaceData_(userProfile, syncOpts) {
           paymentTerms: po.paymentTerms || '',
           creditDays: po.creditDaysMissing ? null : po.creditDays,
           creditDaysMissing: Boolean(po.creditDaysMissing),
+          quotationNo: po.quotationNo || '',
+          quotationDate: po.quotationDate || '',
+          quotationAttachmentFileId: po.quotationAttachmentFileId || '',
+          quotationAttachmentName: po.quotationAttachmentName || '',
+          quotationAttachmentMimeType: po.quotationAttachmentMimeType || '',
+          hasQuotationAttachment: Boolean(po.quotationAttachmentFileId && po.quotationAttachmentName),
           totalPoQty: po.totalPoQty || 0,
           totalBilledQty: po.totalBilledQty || 0,
           remainingPoQty: po.remainingPoQty !== undefined ? po.remainingPoQty : (po.totalPoQty || 0),
@@ -4223,14 +4302,30 @@ function savePurchaseBillForUser_(userProfile, payload) {
       attachmentName: payload.msmeCertificateName
     });
     if (!msmeCertRes.ok) return msmeCertRes.error;
+    var quotRes = (billMode === 'NON_PO')
+      ? validateAttachmentInput_({
+          attachmentFileId: payload.quotationFileId,
+          attachmentUrl: payload.quotationUrl,
+          attachmentName: payload.quotationName
+        })
+      : { ok: true, attachmentFileId: '', attachmentUrl: '', attachmentName: '' };
+    if (!quotRes.ok) return quotRes.error;
+    if (billMode === 'NON_PO' && (quotRes.attachmentFileId || quotRes.attachmentUrl) && payload.quotationName) {
+      var billQuotNameCheck = purchaseTrim_(payload.quotationName);
+      if (billQuotNameCheck && !/\.(pdf|xls|xlsx|csv)$/i.test(billQuotNameCheck)) {
+        return errorResponse_('INVALID_ATTACHMENT', 'Quotation file must be PDF (.pdf), Excel (.xls/.xlsx), or CSV (.csv).');
+      }
+    }
     var existingAttIds = existingBill ? [
       existingBill.attachmentFileId || extractDriveFileIdFromRef_('', existingBill.attachmentUrl),
       existingBill.gstCertificateFileId || extractDriveFileIdFromRef_('', existingBill.gstCertificateUrl),
-      existingBill.msmeCertificateFileId || extractDriveFileIdFromRef_('', existingBill.msmeCertificateUrl)
+      existingBill.msmeCertificateFileId || extractDriveFileIdFromRef_('', existingBill.msmeCertificateUrl),
+      existingBill.quotationFileId || extractDriveFileIdFromRef_('', existingBill.quotationUrl)
     ].filter(Boolean) : [];
     var attOwnerErr = verifyAttachmentLinkOwnership_(attRes.attachmentFileId, userProfile, department, 'BILL', editBillId, existingAttIds, bills, prs) ||
       verifyAttachmentLinkOwnership_(gstCertRes.attachmentFileId, userProfile, department, 'BILL', editBillId, existingAttIds, bills, prs) ||
-      verifyAttachmentLinkOwnership_(msmeCertRes.attachmentFileId, userProfile, department, 'BILL', editBillId, existingAttIds, bills, prs);
+      verifyAttachmentLinkOwnership_(msmeCertRes.attachmentFileId, userProfile, department, 'BILL', editBillId, existingAttIds, bills, prs) ||
+      verifyAttachmentLinkOwnership_(quotRes.attachmentFileId, userProfile, department, 'BILL', editBillId, existingAttIds, bills, prs);
     if (attOwnerErr) return attOwnerErr;
 
     var webLinkRes = validateWebLinkUrl_(payload.webLink);
@@ -4590,6 +4685,10 @@ function savePurchaseBillForUser_(userProfile, payload) {
       attachmentFileId: attRes.attachmentFileId,
       attachmentUrl: attRes.attachmentUrl,
       attachmentName: attRes.attachmentName,
+      quotationFileId: quotRes.attachmentFileId,
+      quotationUrl: quotRes.attachmentUrl,
+      quotationName: (quotRes.attachmentFileId || quotRes.attachmentUrl) ? quotRes.attachmentName : '',
+      quotationMimeType: (quotRes.attachmentFileId || quotRes.attachmentUrl) ? purchaseTrim_(payload.quotationMimeType).toLowerCase() : '',
       notes: purchaseTrim_(payload.notes),
       approvalNote: '',
       rejectionReason: '',
@@ -4647,7 +4746,7 @@ function savePurchaseBillForUser_(userProfile, payload) {
         })
       : null;
     bindAttachmentMetaToRecord_(
-      [attRes.attachmentFileId, gstCertRes.attachmentFileId, msmeCertRes.attachmentFileId],
+      [attRes.attachmentFileId, gstCertRes.attachmentFileId, msmeCertRes.attachmentFileId, quotRes.attachmentFileId],
       'BILL', record.billId, record.department);
     var updatedBills = loadAllPurchaseBills_();
     var syncWarnings = [];
@@ -6429,6 +6528,8 @@ function uploadPurchaseAttachmentForUser_(userProfile, payload) {
   payload = payload || {};
   var scope = purchaseTrim_(payload.scope).toUpperCase() || 'BILL';
   var isPoQuotationScope = (scope === 'PO_QUOTATION');
+  var isBillQuotationScope = (scope === 'BILL_QUOTATION');
+  var isQuotationUpload = (isPoQuotationScope || isBillQuotationScope);
   if (isPoQuotationScope) {
     if (typeof enforcePurchaseOrdersAccess_ === 'function') {
       var poAccessErr = enforcePurchaseOrdersAccess_(userProfile);
@@ -6457,24 +6558,24 @@ function uploadPurchaseAttachmentForUser_(userProfile, payload) {
   var fileName = purchaseTrim_(payload.fileName);
   var mimeType = purchaseTrim_(payload.mimeType).toLowerCase();
   var b64 = purchaseTrim_(payload.base64Data);
-  if (isPoQuotationScope && fileName && (!mimeType || mimeType === 'application/octet-stream')) {
+  if (isQuotationUpload && fileName && (!mimeType || mimeType === 'application/octet-stream')) {
     if (/\.pdf$/i.test(fileName)) mimeType = 'application/pdf';
     else if (/\.xlsx$/i.test(fileName)) mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
     else if (/\.xls$/i.test(fileName)) mimeType = 'application/vnd.ms-excel';
     else if (/\.csv$/i.test(fileName)) mimeType = 'text/csv';
   }
-  var allowedMimes = isPoQuotationScope
+  var allowedMimes = isQuotationUpload
     ? ['application/pdf', 'text/csv', 'application/csv', 'text/plain', 'application/vnd.ms-excel',
        'application/msexcel', 'application/x-msexcel', 'application/x-ms-excel', 'application/xls',
        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
     : ['application/pdf', 'image/png', 'image/jpeg', 'text/csv',
        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'];
-  var allowedKinds = isPoQuotationScope ? ['PDF', 'XLS', 'XLSX', 'CSV'] : ['PDF', 'PNG', 'JPEG', 'CSV', 'XLSX'];
+  var allowedKinds = isQuotationUpload ? ['PDF', 'XLS', 'XLSX', 'CSV'] : ['PDF', 'PNG', 'JPEG', 'CSV', 'XLSX'];
 
   if (!fileName || !b64 || allowedMimes.indexOf(mimeType) === -1) {
     return errorResponse_(
       'INVALID_ATTACHMENT',
-      isPoQuotationScope
+      isQuotationUpload
         ? 'Provide a valid PDF (.pdf), Excel (.xls/.xlsx), or CSV (.csv) quotation file.'
         : 'Provide a valid PDF, PNG, JPEG, CSV, or XLSX attachment.'
     );
@@ -6504,7 +6605,7 @@ function uploadPurchaseAttachmentForUser_(userProfile, payload) {
       return errorResponse_('FILE_TOO_LARGE', 'Attachment exceeds 5 MB upload limit.');
     }
   }
-  if (isPoQuotationScope) {
+  if (isQuotationUpload) {
     if (resolvedFileKind === 'PDF') mimeType = 'application/pdf';
     else if (resolvedFileKind === 'XLSX') mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
     else if (resolvedFileKind === 'XLS') mimeType = 'application/vnd.ms-excel';
@@ -6663,8 +6764,14 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
   } else if (entityType === 'BILL') {
     var billDeskErr = enforcePurchaseBillsDeskAccess_(userProfile);
     if (billDeskErr) return billDeskErr;
-    var deskDept = isFinance ? '' : getPurchaseDeskDepartmentScope_(userProfile);
-    if (!isFinance && !deskDept) {
+    var isQuotationReq = (attachmentKind === 'QUOTATION' || attachmentKind === 'BILL_QUOTATION');
+    var isStageReviewerBill = Boolean(
+      isFinance ||
+      (typeof canApprovePurchaseBillPlantHead_ === 'function' && canApprovePurchaseBillPlantHead_(userProfile)) ||
+      (typeof canApprovePurchaseBillDirector_ === 'function' && canApprovePurchaseBillDirector_(userProfile))
+    );
+    var deskDept = isStageReviewerBill ? '' : getPurchaseDeskDepartmentScope_(userProfile);
+    if (!isStageReviewerBill && !deskDept) {
       return errorResponse_('FORBIDDEN', 'Purchase Desk account requires an assigned department scope.');
     }
     var bills = loadAllPurchaseBills_();
@@ -6673,7 +6780,18 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
       if (bills[bi] && bills[bi].billId === entityId) { targetBill = bills[bi]; break; }
     }
     if (!targetBill) return errorResponse_('NOT_FOUND', 'Purchase Bill "' + entityId + '" was not found.');
-    if (!isFinance && targetBill.department !== deskDept) {
+    var isStage1PurchRev = Boolean(
+      isQuotationReq &&
+      (userProfile.isAdmin === true || userProfile.division === 'SUPPLY_CHAIN') &&
+      typeof canPurchaseReviewPurchaseBill_ === 'function' &&
+      canPurchaseReviewPurchaseBill_(userProfile) &&
+      (function() {
+        var stB = getEffectiveBillApprovalStatus_(targetBill);
+        return stB === 'PURCHASE_REVIEW' ||
+          (stB === 'RETURNED_FOR_CORRECTION' && (!targetBill.returnedToStage || targetBill.returnedToStage === 'PURCHASE_REVIEW'));
+      })()
+    );
+    if (!isStageReviewerBill && targetBill.department !== deskDept && !isStage1PurchRev) {
       return errorResponse_('FORBIDDEN', 'You cannot download attachments for another department\'s Purchase Bill.');
     }
     if (attachmentKind === 'GST' || attachmentKind === 'GST_CERT') {
@@ -6682,6 +6800,45 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
     } else if (attachmentKind === 'MSME' || attachmentKind === 'MSME_CERT') {
       expectedFileId = extractDriveFileIdFromRef_(targetBill.msmeCertificateFileId, targetBill.msmeCertificateUrl);
       expectedFileName = targetBill.msmeCertificateName || 'msme-certificate.pdf';
+    } else if (isQuotationReq) {
+      if (targetBill.billMode === 'PO_BACKED' || targetBill.poRef || targetBill.poId) {
+        var billOrders = (typeof loadAllPurchaseOrders_ === 'function') ? loadAllPurchaseOrders_() : [];
+        var billPoNorm = normalizePurchaseMatchKey_(targetBill.poRef);
+        var linkedBillPo = null;
+        for (var bpi = 0; bpi < billOrders.length; bpi++) {
+          var candPo = billOrders[bpi];
+          if (!candPo) continue;
+          if ((targetBill.poId && candPo.poId === targetBill.poId) ||
+              (billPoNorm && normalizePurchaseMatchKey_(candPo.poNumber || candPo.poRef) === billPoNorm)) {
+            linkedBillPo = candPo;
+            break;
+          }
+        }
+        if (!linkedBillPo || !linkedBillPo.quotationAttachmentFileId) {
+          return errorResponse_('ATTACHMENT_NOT_FOUND', 'No quotation attached to the Purchase Order linked to this bill.');
+        }
+        expectedFileId = extractDriveFileIdFromRef_(linkedBillPo.quotationAttachmentFileId, '');
+        expectedFileName = linkedBillPo.quotationAttachmentName || 'po-quotation';
+        expectedMimeType = linkedBillPo.quotationAttachmentMimeType || '';
+        poContextMeta = {
+          poNumber: linkedBillPo.poNumber || linkedBillPo.poId,
+          billNumber: targetBill.billNumber || targetBill.billId,
+          quotationNo: linkedBillPo.quotationNo || '',
+          quotationDate: linkedBillPo.quotationDate || '',
+          supplierName: linkedBillPo.supplierName || targetBill.supplierName || ''
+        };
+      } else {
+        expectedFileId = extractDriveFileIdFromRef_(targetBill.quotationFileId, targetBill.quotationUrl);
+        expectedFileName = targetBill.quotationName || 'bill-quotation';
+        expectedMimeType = targetBill.quotationMimeType || '';
+        poContextMeta = {
+          billNumber: targetBill.billNumber || targetBill.billId,
+          supplierName: targetBill.supplierName || ''
+        };
+        if (!expectedFileId) {
+          return errorResponse_('ATTACHMENT_NOT_FOUND', 'No quotation attached to this Purchase Bill.');
+        }
+      }
     } else {
       expectedFileId = extractDriveFileIdFromRef_(targetBill.attachmentFileId, targetBill.attachmentUrl || targetBill.webLink);
       expectedFileName = targetBill.attachmentName || 'bill-attachment.pdf';
@@ -6797,10 +6954,11 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
     base64Data: Utilities.base64Encode(bytes || [])
   };
   if (poContextMeta) {
-    outData.poNumber = poContextMeta.poNumber;
-    outData.quotationNo = poContextMeta.quotationNo;
-    outData.quotationDate = poContextMeta.quotationDate;
-    outData.supplierName = poContextMeta.supplierName;
+    if (poContextMeta.poNumber) outData.poNumber = poContextMeta.poNumber;
+    if (poContextMeta.billNumber) outData.billNumber = poContextMeta.billNumber;
+    if (poContextMeta.quotationNo) outData.quotationNo = poContextMeta.quotationNo;
+    if (poContextMeta.quotationDate) outData.quotationDate = poContextMeta.quotationDate;
+    if (poContextMeta.supplierName) outData.supplierName = poContextMeta.supplierName;
   }
   return {
     ok: true,

@@ -14938,6 +14938,9 @@ function renderBomCostingView(data) {
   if (canImportBom) {
     bomActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-open-upload-modal') + '>Upload BOM (.xlsx / .csv)</button>';
   }
+  if (Array.isArray(meta.revisionHistory) && meta.revisionHistory.length > 0) {
+    bomActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-open-revision-history') + '>Revision History (' + meta.revisionHistory.length + ')</button>';
+  }
   if (canExportBom) {
     bomActionsHtml += '<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('export-bom-xlsx') + '>⬇ Export BOM Workbook (.xlsx)</button>';
     bomActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('export-bom-csv') + '>⬇ Export BOM CSV</button>';
@@ -14965,17 +14968,12 @@ function renderBomCostingView(data) {
     html += '</div>';
   }
 
-  // Source Workbook Document Header & Revision Log Strip
-  var revChips = (meta.revisionHistory || []).map(function(rv) {
-    var dTxt = rv.date ? rv.date : (rv.blockNote || 'No date');
-    return '<span class="bom-status-pill bom-pill-neutral" style="font-size:11px;">REV ' + escapeHtml(rv.rev) + ': ' + escapeHtml(dTxt) + '</span>';
-  }).join(' ');
+  // Source Workbook Document Header (revision history remains in BOM Details / Revision History modal)
   html += '<div class="bom-section-card" style="padding:12px 16px;margin-bottom:14px;">';
-  html += '  <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;">';
+  html += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">';
   html += '    <div>';
   html += '      <div style="font-size:12px;font-weight:750;color:var(--navy);">BILL OF MATERIAL — ' + escapeHtml(hdrMeta.partName || 'D5 - SHELL-PAINTED') + ' <span style="font-weight:500;color:var(--slate);">(' + escapeHtml(hdrMeta.docRef || meta.docRef || 'DIN/STR/F/07') + ')</span></div>';
   html += '    </div>';
-  html += '    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">' + revChips + '</div>';
   html += '  </div>';
   html += '</div>';
 
@@ -15812,6 +15810,38 @@ function exportBomCsvUi() {
     .api_exportBomCsv({ includePricing: Boolean(perms.canExportPricingData) }, AppState.sessionToken);
 }
 
+function openBomRevisionHistoryModal_() {
+  var data = (typeof BomCostState !== 'undefined' && BomCostState.data) ? BomCostState.data : {};
+  var meta = data.workbookMeta || {};
+  var hdrMeta = data.headerMeta || {};
+  var revList = Array.isArray(meta.revisionHistory) ? meta.revisionHistory : [];
+  var lastImp = data.lastImport || null;
+  var html = '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:12px;">';
+  html += '  <div><h3 style="margin:0;color:var(--navy);">BOM Revision History &amp; Document Details</h3><div style="font-size:11.5px;color:var(--slate);">' + escapeHtml((hdrMeta.partName || meta.partName || 'D5 - SHELL-PAINTED') + ' · Doc Ref: ' + (hdrMeta.docRef || meta.docRef || 'DIN/STR/F/07')) + '</div></div>';
+  html += '  <button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  html += '</div>';
+  html += '<div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(170px, 1fr));gap:8px;margin-bottom:12px;padding:10px 12px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;font-size:12px;">';
+  html += '  <div><span style="color:var(--slate);font-size:10.5px;font-weight:700;display:block;">Part Name</span><strong>' + escapeHtml(hdrMeta.partName || meta.partName || '—') + '</strong></div>';
+  html += '  <div><span style="color:var(--slate);font-size:10.5px;font-weight:700;display:block;">Part Number</span><strong>' + escapeHtml(hdrMeta.partNumber || meta.partNumber || '—') + '</strong></div>';
+  html += '  <div><span style="color:var(--slate);font-size:10.5px;font-weight:700;display:block;">Job / Mould No.</span><strong>' + escapeHtml(hdrMeta.jobNumber || meta.jobNumber || '—') + '</strong></div>';
+  html += '  <div><span style="color:var(--slate);font-size:10.5px;font-weight:700;display:block;">Source File</span><code>' + escapeHtml(meta.sourceFileName || '3283_D5-SHELL_BOM_23MAR26.xlsx') + '</code></div>';
+  html += '</div>';
+  if (revList.length > 0) {
+    html += '<table class="util-table" style="margin:0 0 12px 0;font-size:12px;"><thead><tr><th>Revision</th><th>Date</th><th>Reference / Block Note</th></tr></thead><tbody>';
+    revList.forEach(function(rv) {
+      html += '<tr><td><span class="bom-status-pill bom-pill-neutral">REV ' + escapeHtml(rv.rev || '—') + '</span></td><td><strong>' + escapeHtml(rv.date || '—') + '</strong></td><td>' + escapeHtml(rv.blockNote || '—') + '</td></tr>';
+    });
+    html += '</tbody></table>';
+  } else {
+    html += '<div style="padding:12px;color:var(--slate);font-size:12px;">No workbook revision entries recorded.</div>';
+  }
+  if (lastImp && (lastImp.runId || lastImp.importTime)) {
+    html += '<div style="font-size:11.5px;color:var(--slate);margin-bottom:10px;">Latest Import Run: <code>' + escapeHtml(lastImp.runId || '—') + '</code> · ' + escapeHtml(lastImp.status || '') + (lastImp.importTime ? (' · ' + escapeHtml(lastImp.importTime)) : '') + '</div>';
+  }
+  html += '<div style="display:flex;justify-content:flex-end;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Close</button></div>';
+  openMouldModalShell(html, '720px');
+}
+
 function openBomTechnicalModal(stableKey) {
   if (!isUserPurchaseDepartmentHeadUi_()) {
     showToast('Only the Purchase Department Head or a Super Admin can add or edit BOM rows.', 'error');
@@ -16515,13 +16545,58 @@ function getPrStatusPillClass(status) {
   return 'bom-pill-uncosted';
 }
 
+function resolvePbQuotationInfo_(b) {
+  if (!b) return { hasQuotation: false, source: 'NONE', fileName: '', isPoLinked: false };
+  var isPo = b.billMode === 'PO_BACKED';
+  var fName = isPo
+    ? String(b.poQuotationName || b.quotationName || '').trim()
+    : String(b.quotationName || '').trim();
+  var fId = isPo
+    ? String(b.poQuotationFileId || b.quotationFileId || '').trim()
+    : String(b.quotationFileId || '').trim();
+  var fUrl = isPo ? '' : String(b.quotationUrl || '').trim();
+  var hasQ = Boolean(b.hasQuotation || fId || fUrl);
+  return {
+    hasQuotation: hasQ,
+    isPoLinked: isPo,
+    source: b.quotationSource || (isPo ? 'PO' : 'BILL'),
+    fileId: fId,
+    url: fUrl,
+    fileName: fName || (hasQ ? 'Quotation Attachment' : ''),
+    quotationNo: String(b.poQuotationNo || '').trim(),
+    quotationDate: String(b.poQuotationDate || '').trim()
+  };
+}
+
+function renderPbQuotationSummaryHtml_(b, isDemo) {
+  var q = resolvePbQuotationInfo_(b);
+  var h = '<div style="margin-top:4px;padding-top:4px;border-top:1px dashed #e2e8f0;font-size:10.5px;">';
+  if (!q.hasQuotation) {
+    h += '<span style="color:var(--slate);">' + (q.isPoLinked ? 'No quotation attached on linked PO' : 'No quotation attached') + '</span></div>';
+    return h;
+  }
+  var prefix = q.isPoLinked ? 'PO Quot:' : 'Quotation:';
+  h += '<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">';
+  h += '<span style="color:#065f46;font-weight:600;">' + escapeHtml(prefix) + '</span> ';
+  h += '<span style="max-width:165px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--navy);" title="' + escapeHtml(q.fileName) + '">' + escapeHtml(q.fileName) + '</span>';
+  if (!isDemo) {
+    if (q.fileId) {
+      h += '<button type="button" class="button button-secondary button-sm" style="padding:1px 7px;font-size:10px;line-height:1.4;" ' + ktplDataActionAttrs('pb-preview-quotation', b.billId, '0') + '>Preview</button>';
+    } else if (q.url) {
+      h += renderSafeExternalLinkHtml(q.url, 'Preview ↗');
+    }
+  }
+  h += '</div></div>';
+  return h;
+}
+
 function renderPurchaseBillsTableHtml_(rows, opts) {
   opts = opts || {};
   var isDemoTable = Boolean(opts.isDemo);
   var deptLabelMap = opts.deptLabelMap || {};
   var tableId = opts.tableId || (isDemoTable ? 'pb-demo-register-table' : 'pb-register-table');
   var html = '<div class="util-table-wrap"><table class="util-table" id="' + escapeHtml(tableId) + '"><thead><tr>';
-  html += '  <th>Bill Number</th><th>Customer Name</th><th>Mode / Category</th><th>Department</th><th>Supplier Name</th><th>Supplier GST Number &amp; GST Certificate</th><th>MSME Certificate</th><th>PO / PR Link</th><th>Mould Number</th><th>Bill Dates</th><th style="text-align:right;">Quantity</th><th style="text-align:right;">Total / Balance Due</th><th>Approval / Payment</th><th>Supplier Bill Status</th><th>Credit Days</th><th>Review Status</th><th style="text-align:right;">Action</th>';
+  html += '  <th>Bill Number</th><th>Customer Name</th><th>Mode / Category</th><th>Department</th><th>Supplier Name</th><th>Supplier GST Number &amp; GST Certificate</th><th>MSME Certificate</th><th>PO / PR Link &amp; Quotation</th><th>Mould Number</th><th>Bill Dates</th><th style="text-align:right;">Quantity</th><th style="text-align:right;">Total / Balance Due</th><th>Approval / Payment</th><th>Supplier Bill Status</th><th>Credit Days</th><th>Review Status</th><th style="text-align:right;">Action</th>';
   html += '</tr></thead><tbody>';
   (rows || []).forEach(function(b) {
     var isDemo = Boolean(isDemoTable || b.isDemoRecord || String(b.billId || '').indexOf('DEMO-') === 0);
@@ -16616,12 +16691,13 @@ function renderPurchaseBillsTableHtml_(rows, opts) {
       }) + '</div>';
     }
     html += '  </td>';
-    // 8. PO / PR Link (link reference only — Mould Number separated into column 9)
+    // 8. PO / PR Link & Supplier Quotation (Mould Number separated into column 9)
     var poLiveRefAmt = b.poApprovedAmountLive !== undefined ? b.poApprovedAmountLive : (b.poApprovedAmount || 0);
     var poBilledAmt = b.poBilledToDate !== undefined ? b.poBilledToDate : (b.totalAmount || 0);
     html += '  <td style="font-size:11px;">' +
       (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(poBilledAmt) + ' / ' + formatInr(poLiveRefAmt) + ')') : ('Non-PO: ' + escapeHtml(b.nonPoReason || b.settlementMode || 'Standard'))) +
-      (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '') + '</td>';
+      (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '') +
+      renderPbQuotationSummaryHtml_(b, isDemo) + '</td>';
     // 9. Mould Number (dedicated independent column)
     var billMouldVal = String(b.mouldNo || '').trim();
     html += '  <td style="font-size:11px;">' +
@@ -17312,6 +17388,11 @@ function openPurchaseBillFormModal(billId, prefill) {
   var defAttUrl = existing ? (existing.attachmentUrl || existing.webLink || '') : (pre.attachmentUrl || pre.webLink || '');
   var defAttId = existing ? (existing.attachmentFileId || '') : (pre.attachmentFileId || '');
   var defAttName = existing ? (existing.attachmentName || '') : (pre.attachmentName || '');
+  var defQuotUrl = existing ? (existing.quotationUrl || '') : (pre.quotationUrl || '');
+  var defQuotId = existing ? (existing.quotationFileId || '') : (pre.quotationFileId || '');
+  var defQuotName = existing ? (existing.quotationName || '') : (pre.quotationName || '');
+  var defQuotMime = existing ? (existing.quotationMimeType || '') : (pre.quotationMimeType || '');
+  PurchaseBillsState.formQuotationPreview = null;
 
   var defPoId = existing ? (existing.poId || '') : (pre.poId || '');
   var defPoRef = existing ? existing.poRef : (pre.poRef || '');
@@ -17512,9 +17593,9 @@ function openPurchaseBillFormModal(billId, prefill) {
     return out.join('');
   })();
 
-  // 8. PO / PR Link (full width group — Mould Number separated into box 9)
+  // 8. PO / PR Link & Supplier Quotation (full width group — Mould Number separated into box 9)
   html += '    <div class="pb-attr-box" style="grid-column:1 / -1;">';
-  html += '      <div class="pb-attr-title"><span>8. PO / PR Link</span></div>';
+  html += '      <div class="pb-attr-title"><span>8. PO / PR Link &amp; Supplier Quotation</span></div>';
   html += '      <div id="pbf-po-section">';
   html += '        <div class="admin-form-grid" style="grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));gap:8px;">';
   html += '          <div class="form-group" style="margin-bottom:0;"><label for="pbf-poref">PO Reference (Approved / Issued KTPL PO) *</label><div class="pb-po-picker" id="pbf-po-picker"><div class="pb-po-input-wrap"><input id="pbf-poref" type="text" class="form-control" autocomplete="off" value="' + escapeHtml(defPoRef) + '" placeholder="Search saved PO no., supplier, or mould" ' + ktplDataEventAttrs('focus', 'open-pb-po-dropdown') + ' ' + ktplDataEventAttrs('input', 'pbf-po-search') + ' ' + ktplDataEventAttrs('change', 'pbf-po-exact') + ' ' + ktplDataEventAttrs('keydown', 'pbf-po-keydown') + ' aria-autocomplete="list" aria-controls="pbf-po-dropdown" aria-expanded="false"><button type="button" class="pb-po-toggle-btn" tabindex="-1" aria-label="Toggle purchase order options" ' + ktplDataActionAttrs('toggle-pb-po-dropdown') + '>▾</button></div><div id="pbf-po-dropdown" class="pb-po-dropdown" role="listbox" style="display:none;"></div></div></div>';
@@ -17536,6 +17617,18 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '          <div class="form-group" style="margin-bottom:0;"><label>Service Period End</label><input id="pbf-svc-end" type="date" class="form-control" value="' + escapeHtml(existing ? existing.servicePeriodEnd : '') + '" ' + ktplDataEventAttrs('change', 'pbf-preview') + '></div>';
   html += '          <div class="form-group" style="margin-bottom:0;"><label>Credit / Settlement Ref</label><input id="pbf-credit-ref" class="form-control" value="' + escapeHtml(existing ? existing.creditSettlementRef : '') + '" placeholder="Courier consignment ref"></div>';
   html += '          <div class="form-group" style="margin-bottom:0;"><label>Linked Purchase Request</label><select id="pbf-prid-nonpo" class="form-control" ' + ktplDataEventAttrs('change', 'sync-pr-link') + '><option value="">-- None --</option>' + prs.map(function(r) { return '<option value="' + escapeHtml(r.prId) + '"' + (defPrId === r.prId ? ' selected' : '') + '>' + escapeHtml(r.prId + (r.mouldNo ? (' [Mold ' + r.mouldNo + ']') : '') + ' — ' + r.itemTitle + ' (' + r.status + ')') + '</option>'; }).join('') + '</select></div>';
+  html += '        </div>';
+  html += '        <div id="pbf-quot-box" style="margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#f8fafc;">';
+  html += '          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">';
+  html += '            <div style="font-size:11.5px;font-weight:700;color:var(--navy);">Supplier Quotation File <span style="font-weight:500;color:var(--slate);font-size:10.5px;">(PDF, Excel .xls/.xlsx, or CSV · max 5 MB)</span></div>';
+  html += '            <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('pb-quot-file-trigger') + '>' + (defQuotId || defQuotUrl || defQuotName ? 'Replace Quotation' : 'Choose Quotation File') + '</button>';
+  html += '          </div>';
+  html += '          <input id="pbf-quot-file" type="file" accept=".pdf,.xls,.xlsx,.csv" style="display:none;" ' + ktplDataEventAttrs('change', 'pb-quot-file-select') + '>';
+  html += '          <input id="pbf-quot-id" type="hidden" value="' + escapeHtml(defQuotId) + '">';
+  html += '          <input id="pbf-quot-url" type="hidden" value="' + escapeHtml(defQuotUrl) + '">';
+  html += '          <input id="pbf-quot-name" type="hidden" value="' + escapeHtml(defQuotName) + '">';
+  html += '          <input id="pbf-quot-mime" type="hidden" value="' + escapeHtml(defQuotMime) + '">';
+  html += '          <div id="pbf-quot-slot" style="font-size:11.5px;"></div>';
   html += '        </div>';
   html += '      </div>';
   html += '      <input id="pbf-prid" type="hidden" value="' + escapeHtml(defPrId) + '">';
@@ -17650,6 +17743,7 @@ function openPurchaseBillFormModal(billId, prefill) {
   togglePurchaseBillModeFields();
   var initPoMatch = findExactPbPoEntry_(defPoId || defPoRef);
   refreshPbPoSelectionPanel_(initPoMatch);
+  refreshPbNonPoQuotationSlot_();
   renderPbPoLineItemsBox_(initPoMatch, existing && Array.isArray(existing.lines) ? existing.lines : null);
   if (!existing && !(Number(defBase) > 0)) {
     if (initPoMatch) {
@@ -17966,6 +18060,18 @@ function refreshPbPoSelectionPanel_(item) {
     });
     mh += '<div style="margin-top:5px;color:#334155;"><strong>PO Lines:</strong> ' + lineSnips.join(' · ') + (item.lines.length > 4 ? (' + ' + (item.lines.length - 4) + ' more') : '') + '</div>';
   }
+  mh += '<div style="margin-top:6px;padding-top:6px;border-top:1px dashed #bbf7d0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">';
+  if (item.hasQuotationAttachment || item.quotationAttachmentFileId || item.quotationAttachmentName) {
+    var poQName = item.quotationAttachmentName || 'PO Quotation';
+    var poQMeta = (item.quotationNo ? (' · Ref ' + item.quotationNo) : '') + (item.quotationDate ? (' (' + item.quotationDate + ')') : '');
+    mh += '  <span><strong>PO Supplier Quotation:</strong> <span style="color:#065f46;font-weight:600;">' + escapeHtml(poQName) + '</span>' + escapeHtml(poQMeta) + '</span>';
+    if (item.poId) {
+      mh += '  <button type="button" class="button button-secondary button-sm" style="padding:2px 9px;font-size:11px;" ' + ktplDataActionAttrs('pb-preview-po-quotation', item.poId) + '>Preview</button>';
+    }
+  } else {
+    mh += '  <span style="color:var(--slate);"><strong>PO Supplier Quotation:</strong> No quotation attached on linked PO</span>';
+  }
+  mh += '</div>';
   var priorList = Array.isArray(item._autoFillPriorBills) ? item._autoFillPriorBills : (Array.isArray(item.priorBills) ? item.priorBills : []);
   if (priorList.length > 0) {
     var priorSnips = priorList.slice(0, 5).map(function(pb) {
@@ -20188,6 +20294,10 @@ function submitPurchaseBillForm(billId) {
     attachmentUrl: attUrlVal,
     attachmentFileId: g('pbf-att-id'),
     attachmentName: g('pbf-att-name'),
+    quotationFileId: g('pbf-quot-id'),
+    quotationUrl: g('pbf-quot-url'),
+    quotationName: g('pbf-quot-name'),
+    quotationMimeType: g('pbf-quot-mime'),
     poRef: g('pbf-poref'),
     poApprovedAmount: g('pbf-poamt'),
     varianceApproved: Boolean(document.getElementById('pbf-var-ok') && !document.getElementById('pbf-var-ok').disabled && document.getElementById('pbf-var-ok').checked),
@@ -20335,7 +20445,7 @@ function openPurchaseBillDetailModal(billId, isDemo) {
     : (b.msmeCertificateUrl ? renderSafeExternalLinkHtml(b.msmeCertificateUrl, b.msmeCertificateName || 'View MSME Certificate PDF ↗') : '—');
   html += '  <div><div class="bom-readonly-label">6. Supplier GST &amp; Certificate</div>' + (b.supplierGstNumber ? ('<code>' + escapeHtml(b.supplierGstNumber) + '</code>' + (b.supplierGstSourceRef ? ('<br><span style="font-size:10.5px;color:var(--slate);">Src: ' + escapeHtml(b.supplierGstSourceRef) + '</span>') : '')) : '<span class="bom-status-pill bom-pill-uncosted">GST Verification Needed</span><br><span style="font-size:10.5px;color:var(--slate);">No verified GST doc</span>') + (modalGstHtml ? ('<br>' + modalGstHtml) : '') + '</div>';
   html += '  <div><div class="bom-readonly-label">7. MSME Certificate</div>' + modalMsmeHtml + '</div>';
-  html += '  <div><div class="bom-readonly-label">8. PO / PR Link</div>' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(b.poBilledToDate) + ' / ' + formatInr(b.poApprovedAmountLive) + ')') : escapeHtml(b.nonPoReason || 'Non-PO')) + (linkedPr ? ('<br>PR: <code>' + escapeHtml(linkedPr.prId) + '</code> (' + escapeHtml(linkedPr.status) + ')') : (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '')) + '</div>';
+  html += '  <div><div class="bom-readonly-label">8. PO / PR Link &amp; Quotation</div>' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(b.poBilledToDate) + ' / ' + formatInr(b.poApprovedAmountLive) + ')') : escapeHtml(b.nonPoReason || 'Non-PO')) + (linkedPr ? ('<br>PR: <code>' + escapeHtml(linkedPr.prId) + '</code> (' + escapeHtml(linkedPr.status) + ')') : (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '')) + renderPbQuotationSummaryHtml_(b, demoFlag) + '</div>';
   html += '  <div><div class="bom-readonly-label">9. Mould Number</div>' + (b.mouldNo ? ('<code>' + escapeHtml(b.mouldNo) + '</code>' + (b.projectName ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.projectName) + '</span>') : '')) : ('<span style="color:var(--slate);">—</span>' + (b.projectName ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.projectName) + '</span>') : ''))) + '</div>';
   var entryDateDisp = b.createdAt ? String(b.createdAt).slice(0, 10) : '';
   html += '  <div><div class="bom-readonly-label">10. Bill Dates</div>Supplier Date: <strong>' + escapeHtml(b.supplierDate || '—') + '</strong><br>Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: ' + ((b.dueDateBasisMissing && !(b.creditDueDate || b.dueDate)) ? '<span class="bom-status-pill bom-pill-review">Review Required (Basis Missing)</span>' : ('<strong>' + escapeHtml(b.creditDueDate || b.dueDate || '—') + '</strong>')) + (entryDateDisp ? ('<br><span style="font-size:10.5px;color:var(--slate);">Entered: ' + escapeHtml(entryDateDisp) + '</span>') : '') + '</div>';
@@ -27360,7 +27470,7 @@ function openPoQuotationInNewTabUi_() {
     ? String(window.location.hostname).toLowerCase()
     : '';
   if (qv.fileKind === 'PDF') {
-    if ((winHost === 'localhost' || winHost === '127.0.0.1') && qv.poId && qv.poId !== '__DRAFT__') {
+    if ((winHost === 'localhost' || winHost === '127.0.0.1') && qv.poId && qv.poId !== '__DRAFT__' && !qv.billId) {
       window.open(window.location.origin + '/__po-quotation/' + encodeURIComponent(qv.poId), '_blank', 'noopener');
       return;
     }
@@ -27408,6 +27518,7 @@ function renderPoQuotationViewerModalBody_() {
   h += '    <div style="display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;">';
   h += '      <span class="po-quot-type-pill ' + fInfo.cls + '">' + escapeHtml(fInfo.badge) + '</span>';
   h += '      <strong style="color:var(--navy);font-size:14.5px;word-break:break-all;">' + escapeHtml(qv.fileName || 'Quotation Attachment') + '</strong>';
+  if (qv.billNumber) h += '      <span class="bom-status-pill bom-pill-neutral" style="font-size:10.5px;">Bill: ' + escapeHtml(qv.billNumber) + '</span>';
   if (qv.poNumber) h += '      <span class="bom-status-pill bom-pill-neutral" style="font-size:10.5px;">PO: ' + escapeHtml(qv.poNumber) + '</span>';
   if (qv.quotationNo) h += '      <span class="bom-status-pill bom-pill-neutral" style="font-size:10.5px;">Quotation: ' + escapeHtml(qv.quotationNo) + (qv.quotationDate ? (' (' + escapeHtml(qv.quotationDate) + ')') : '') + '</span>';
   h += '    </div>';
@@ -27473,6 +27584,8 @@ function displayLoadedPoQuotationPayload_(data) {
   qv.fileName = data.fileName || 'quotation';
   qv.mimeType = data.mimeType || fInfo.canonicalMime;
   qv.fileKind = fInfo.kind;
+  qv.billId = data.billId || qv.billId || '';
+  qv.billNumber = data.billNumber || qv.billNumber || '';
   qv.poNumber = data.poNumber || '';
   qv.quotationNo = data.quotationNo || '';
   qv.quotationDate = data.quotationDate || '';
@@ -27552,6 +27665,8 @@ function displayLoadedPoQuotationPayload_(data) {
 function openPoQuotationViewerUi(poId) {
   var qv = PurchaseOrdersState.quotationViewer;
   qv.open = true;
+  qv.billId = '';
+  qv.billNumber = '';
   qv.poId = String(poId || '').trim();
   qv.loading = true;
   qv.error = '';
@@ -27615,6 +27730,205 @@ function openPoQuotationViewerUi(poId) {
       entityId: qv.poId,
       attachmentKind: 'PO_QUOTATION'
     }, AppState.sessionToken);
+}
+
+function openBillQuotationViewerUi(billId) {
+  var bId = String(billId || '').trim();
+  var bill = PurchaseBillsState.billById && PurchaseBillsState.billById[bId];
+  if (!bill) {
+    showToast('Purchase Bill record not found.', 'error');
+    return;
+  }
+  var qInfo = resolvePbQuotationInfo_(bill);
+  if (!qInfo.hasQuotation) {
+    showToast(qInfo.isPoLinked ? 'No quotation attached on linked PO.' : 'No quotation attached to this bill.', 'info');
+    return;
+  }
+  if (!qInfo.fileId && qInfo.url) {
+    window.open(qInfo.url, '_blank', 'noopener');
+    return;
+  }
+  var qv = PurchaseOrdersState.quotationViewer;
+  qv.open = true;
+  qv.billId = bId;
+  qv.billNumber = bill.billNumber || bId;
+  qv.poId = bill.effectivePoIdForQuotation || bill.poId || '';
+  qv.loading = true;
+  qv.error = '';
+  qv.sheets = [];
+  qv.activeSheetIdx = 0;
+  qv.searchQuery = '';
+  qv.fileName = qInfo.fileName || 'Quotation';
+  qv.mimeType = qInfo.isPoLinked ? (bill.poQuotationMimeType || '') : (bill.quotationMimeType || '');
+  qv.poNumber = bill.poRef || '';
+  qv.quotationNo = qInfo.quotationNo || '';
+  qv.quotationDate = qInfo.quotationDate || '';
+  renderPoQuotationViewerModalBody_();
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok || !res.data || !res.data.base64Data) {
+        qv.loading = false;
+        qv.error = (res && res.error && res.error.message) ? res.error.message : 'Unable to open quotation attachment.';
+        renderPoQuotationViewerModalBody_();
+        return;
+      }
+      res.data.billId = bId;
+      res.data.billNumber = bill.billNumber || bId;
+      displayLoadedPoQuotationPayload_(res.data);
+    })
+    .withFailureHandler(function(err) {
+      qv.loading = false;
+      qv.error = 'Failed to load quotation attachment: ' + (err && err.message ? err.message : 'Server error.');
+      renderPoQuotationViewerModalBody_();
+    })
+    .api_downloadPurchaseAttachment({
+      entityType: 'BILL',
+      entityId: bId,
+      attachmentKind: 'QUOTATION'
+    }, AppState.sessionToken);
+}
+
+function openPbPoQuotationPreviewFromFormUi_(poId) {
+  if (!poId) {
+    showToast('Select a linked PO first to preview its quotation.', 'info');
+    return;
+  }
+  openPoQuotationViewerUi(poId);
+}
+
+function refreshPbNonPoQuotationSlot_(statusMsg, statusIsErr) {
+  var slot = document.getElementById('pbf-quot-slot');
+  if (!slot) return;
+  var fId = String((document.getElementById('pbf-quot-id') || {}).value || '').trim();
+  var fUrl = String((document.getElementById('pbf-quot-url') || {}).value || '').trim();
+  var fName = String((document.getElementById('pbf-quot-name') || {}).value || '').trim();
+  var fMime = String((document.getElementById('pbf-quot-mime') || {}).value || '').trim();
+  var trigBtn = document.querySelector('[data-ktpl-action="pb-quot-file-trigger"]');
+  if (trigBtn) {
+    trigBtn.textContent = (fId || fUrl || fName) ? 'Replace Quotation' : 'Choose Quotation File';
+  }
+  var html = '';
+  if (fId || fUrl || fName) {
+    var fInfo = classifyPoQuotationFileType_(fName || 'quotation', fMime) || { badge: 'FILE', cls: 'po-quot-type-csv' };
+    html += '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">';
+    html += '  <span class="po-quot-type-pill ' + fInfo.cls + '">' + escapeHtml(fInfo.badge) + '</span>';
+    html += '  <strong style="color:var(--navy);word-break:break-all;">' + escapeHtml(fName || 'Quotation Attached') + '</strong>';
+    if (fId || (PurchaseBillsState.formQuotationPreview && PurchaseBillsState.formQuotationPreview.base64Data) || fUrl) {
+      html += '  <button type="button" class="button button-secondary button-sm" style="padding:2px 9px;font-size:11px;" ' + ktplDataActionAttrs('pb-preview-form-quot') + '>Preview</button>';
+    }
+    html += '  <button type="button" class="button button-secondary button-sm" style="padding:2px 9px;font-size:11px;color:#b91c1c;" ' + ktplDataActionAttrs('pb-quot-file-remove') + '>Remove</button>';
+    html += '</div>';
+  } else {
+    html += '<span style="color:var(--slate);">No quotation attached</span>';
+  }
+  if (statusMsg) {
+    html += '<div style="margin-top:4px;font-size:11px;color:' + (statusIsErr ? '#b91c1c' : '#065f46') + ';">' + escapeHtml(statusMsg) + '</div>';
+  }
+  slot.innerHTML = html;
+}
+
+function handlePbNonPoQuotationFileSelect(fileInput) {
+  var file = fileInput && fileInput.files && fileInput.files[0];
+  if (!file) return;
+  var check = validatePoQuotationClientFile_(file);
+  if (!check.ok) {
+    fileInput.value = '';
+    refreshPbNonPoQuotationSlot_(check.error, true);
+    showToast(check.error, 'error');
+    return;
+  }
+  refreshPbNonPoQuotationSlot_('Uploading quotation "' + file.name + '" to private Drive folder…', false);
+  var reader = new FileReader();
+  reader.onload = function() {
+    var resultStr = String(reader.result || '');
+    var commaIdx = resultStr.indexOf(',');
+    var b64 = commaIdx >= 0 ? resultStr.slice(commaIdx + 1) : resultStr;
+    var deptScope = String((document.getElementById('pbf-dept') || {}).value || '');
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res || !res.ok || !res.data) {
+          var errMsg = (res && res.error && res.error.message) ? res.error.message : 'Unable to upload quotation file.';
+          fileInput.value = '';
+          refreshPbNonPoQuotationSlot_(errMsg, true);
+          showToast(errMsg, 'error');
+          return;
+        }
+        var d = res.data;
+        var setV = function(id, val) { var el = document.getElementById(id); if (el) el.value = val || ''; };
+        setV('pbf-quot-id', d.attachmentFileId);
+        setV('pbf-quot-url', d.attachmentUrl || '');
+        setV('pbf-quot-name', d.attachmentName || file.name);
+        setV('pbf-quot-mime', d.mimeType || check.canonicalMime);
+        PurchaseBillsState.formQuotationPreview = {
+          fileName: d.attachmentName || file.name,
+          mimeType: d.mimeType || check.canonicalMime,
+          base64Data: b64
+        };
+        refreshPbNonPoQuotationSlot_('Quotation attached cleanly. Save the Purchase Bill to persist.', false);
+      })
+      .withFailureHandler(function(err) {
+        var msg = 'Quotation upload failed: ' + (err && err.message ? err.message : 'Server error.');
+        fileInput.value = '';
+        refreshPbNonPoQuotationSlot_(msg, true);
+        showToast(msg, 'error');
+      })
+      .api_uploadPurchaseAttachment({
+        fileName: file.name,
+        mimeType: file.type || check.canonicalMime,
+        base64Data: b64,
+        scope: 'BILL_QUOTATION',
+        departmentScope: deptScope
+      }, AppState.sessionToken);
+  };
+  reader.onerror = function() {
+    fileInput.value = '';
+    refreshPbNonPoQuotationSlot_('Unable to read the selected file.', true);
+  };
+  reader.readAsDataURL(file);
+}
+
+function removePbNonPoQuotationUi_() {
+  ['pbf-quot-id', 'pbf-quot-url', 'pbf-quot-name', 'pbf-quot-mime', 'pbf-quot-file'].forEach(function(id) {
+    var el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  PurchaseBillsState.formQuotationPreview = null;
+  refreshPbNonPoQuotationSlot_('Quotation removed. Save the Purchase Bill to apply.', false);
+}
+
+function openPbFormQuotationPreviewUi_() {
+  var lp = PurchaseBillsState.formQuotationPreview;
+  var fName = String((document.getElementById('pbf-quot-name') || {}).value || '').trim();
+  var fMime = String((document.getElementById('pbf-quot-mime') || {}).value || '').trim();
+  var fId = String((document.getElementById('pbf-quot-id') || {}).value || '').trim();
+  var fUrl = String((document.getElementById('pbf-quot-url') || {}).value || '').trim();
+  var bId = String((document.getElementById('pbf-id') || {}).value || '').trim();
+  var bNo = String((document.getElementById('pbf-billno') || {}).value || '').trim();
+  if (lp && lp.base64Data) {
+    var qv = PurchaseOrdersState.quotationViewer;
+    qv.open = true;
+    qv.billId = bId || '__DRAFT__';
+    qv.billNumber = bNo || 'DRAFT';
+    qv.poId = '';
+    displayLoadedPoQuotationPayload_({
+      fileName: lp.fileName || fName || 'Quotation',
+      mimeType: lp.mimeType || fMime,
+      base64Data: lp.base64Data,
+      billId: qv.billId,
+      billNumber: qv.billNumber
+    });
+    return;
+  }
+  if (fId && bId && PurchaseBillsState.billById && PurchaseBillsState.billById[bId]) {
+    openBillQuotationViewerUi(bId);
+    return;
+  }
+  if (fUrl) {
+    window.open(fUrl, '_blank', 'noopener');
+    return;
+  }
+  showToast('No quotation attached yet.', 'info');
 }
 
 function buildPoLineBomDetailsTextClient_(l) {
@@ -31204,6 +31518,7 @@ var AppPwaState = {
       case 'nav-bom-costing': navigateToBomCostingView(); break;
       case 'nav-purchase-orders': navigateToPurchaseOrdersView(); break;
       case 'nav-purchase-bills': navigateToPurchaseBillsView(); break;
+      case 'bom-open-revision-history': openBomRevisionHistoryModal_(); break;
       case 'bom-migrate-3283': confirmMigrateBom3283Ui(); break;
       case 'bom-open-upload-modal':
         if (a0 === 'from-po-form') {
@@ -31464,6 +31779,11 @@ var AppPwaState = {
       case 'open-bom-edit': openBomItemEditModal(a0); break;
       case 'open-bom-technical': openBomTechnicalModal(a0); break;
       case 'open-pb-detail': openPurchaseBillDetailModal(a0, a1 === '1'); break;
+      case 'pb-preview-quotation': openBillQuotationViewerUi(a0); break;
+      case 'pb-preview-po-quotation': openPbPoQuotationPreviewFromFormUi_(a0); break;
+      case 'pb-preview-form-quot': openPbFormQuotationPreviewUi_(); break;
+      case 'pb-quot-file-trigger': var qfEl = document.getElementById('pbf-quot-file'); if (qfEl) qfEl.click(); break;
+      case 'pb-quot-file-remove': removePbNonPoQuotationUi_(); break;
       case 'download-pb-pdf': downloadPurchaseBillPdf(a0, a1 === '1'); break;
       case 'open-pb-form': openPurchaseBillFormModal(a0); break;
       case 'open-ocr-correction': openOcrFieldCorrectionModal(a0, a1, a2, a3 === '1'); break;
@@ -31549,6 +31869,7 @@ var AppPwaState = {
       case 'pr-clear-missing-note': if (a0 && String(el.value || '').trim()) clearPrMissingFieldNote_(a0); break;
       case 'register-bill-cert-upload': handleRegisterBillCertUpload(el, a0, a1); break;
       case 'purchase-file-upload': handlePurchaseFileUpload(el, a0, a1); break;
+      case 'pb-quot-file-select': handlePbNonPoQuotationFileSelect(el); break;
       case 'category-filter': handleCategoryFilterChange(a0, el.value); break;
       case 'date-filter': handleDateChange(a0); break;
       case 'ov-fin-year': setOverviewFinancialYear(el.value); break;
