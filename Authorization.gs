@@ -8,6 +8,21 @@
  * Frontend UI hiding is never treated as a security boundary.
  */
 
+var EXTRA_DIVISION_ACCESS_BY_EMAIL = {
+  'finance.ktpl@karthigeya.com': ['SALES'],
+  'finance.ktpl@kartikageya.com': ['SALES']
+};
+
+function getExtraAuthorizedDivisionsForEmail_(email) {
+  var normalized = String(email || '').trim().toLowerCase();
+  if (!normalized || !EXTRA_DIVISION_ACCESS_BY_EMAIL[normalized]) {
+    return [];
+  }
+  return EXTRA_DIVISION_ACCESS_BY_EMAIL[normalized].filter(function(dk) {
+    return Boolean(dk && DIVISIONS[dk]);
+  });
+}
+
 function getAccessibleDivisions_(roleKey, divisionKey, options) {
   if (!roleKey || !ROLES[roleKey]) {
     return [];
@@ -35,10 +50,17 @@ function getAccessibleDivisions_(roleKey, divisionKey, options) {
   }
 
   if (roleKey === 'DEPARTMENT_HEAD') {
+    var assigned = [];
     if (divisionKey && DIVISIONS[divisionKey]) {
-      return [divisionKey];
+      assigned.push(divisionKey);
     }
-    return [];
+    var extras = getExtraAuthorizedDivisionsForEmail_(opts.email);
+    for (var ei = 0; ei < extras.length; ei++) {
+      if (assigned.indexOf(extras[ei]) === -1) {
+        assigned.push(extras[ei]);
+      }
+    }
+    return assigned;
   }
 
   if (roleKey === 'EMPLOYEE') {
@@ -664,22 +686,26 @@ function getSalesAndProjectRoleCapabilities_(userProfile) {
   var isFinance = Boolean(canAccessDivision_(u, 'FINANCE'));
   var isProjectTeam = Boolean(u.isProjectTeam === true);
   var isPurchaseOnly = isStrictPurchaseOnlyScope_(u);
+  var hasExplicitSalesAccess = Boolean(
+    u.division === 'SALES' ||
+    (u.role === 'DEPARTMENT_HEAD' && getExtraAuthorizedDivisionsForEmail_(u.email).indexOf('SALES') !== -1 && isSales)
+  );
 
-  var hasSalesWrite = Boolean((isAdmin || isCeo || (u.division === 'SALES' && !isBoardDirector)) && !isPurchaseOnly && !isProjectTeam);
+  var hasSalesWrite = Boolean((isAdmin || isCeo || (hasExplicitSalesAccess && !isBoardDirector)) && !isPurchaseOnly && !isProjectTeam);
   var hasFinanceWrite = Boolean((isAdmin || isCeo || (u.division === 'FINANCE' && !isBoardDirector)) && !isPurchaseOnly && !isProjectTeam);
-  var canViewFin = Boolean(!isProjectTeam || isAdmin || isCeo || isBoardDirector || isPlantHead || isFinance || u.division === 'SALES');
+  var canViewFin = Boolean(!isProjectTeam || isAdmin || isCeo || isBoardDirector || isPlantHead || isFinance || hasExplicitSalesAccess);
   var canViewTracker = Boolean(!isPurchaseOnly && (isAdmin || isCeo || isBoardDirector || isPlantHead || isSales || isFinance || isProjectTeam));
 
   return {
     canViewSalesTracker: canViewTracker,
-    canViewEcn: Boolean(isAdmin || isCeo || isBoardDirector || u.division === 'SALES' || isFinance),
+    canViewEcn: Boolean(isAdmin || isCeo || isBoardDirector || hasExplicitSalesAccess || isFinance),
     canViewFinancialAmounts: canViewFin,
     canCreateSalesProject: hasSalesWrite,
     canEditSalesMasterFields: hasSalesWrite,
     canEditPaymentTerms: Boolean(hasSalesWrite || (isPlantHead && !isBoardDirector)),
     canRecordSalesPayments: Boolean(hasSalesWrite || hasFinanceWrite),
-    canUpdateOperationalMilestones: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || (u.division === 'SALES' && !isBoardDirector)),
-    canSyncDepartmentMilestones: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || u.division === 'SALES' || isFinance),
+    canUpdateOperationalMilestones: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || (hasExplicitSalesAccess && !isBoardDirector)),
+    canSyncDepartmentMilestones: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || hasExplicitSalesAccess || isFinance),
     canEditFinanceHandover: hasFinanceWrite,
     canOverrideProtectedLocks: Boolean(isAdmin || isCeo),
     isReadOnlyDirector: isBoardDirector,

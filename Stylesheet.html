@@ -3906,6 +3906,30 @@
   .bom-pill-costed   { background: var(--surface-container); color: var(--primary); border: 1px solid var(--primary-border); }
   .bom-pill-uncosted { background: var(--secondary-tint); color: var(--secondary); border: 1px solid var(--secondary-border); }
   .bom-pill-neutral  { background: var(--surface-muted); color: var(--slate); border: 1px solid var(--line); }
+  /* PO supplier field status badges: wrap inside their card instead of overflowing */
+  #po-sup-email-status-slot,
+  #po-gstin-status-slot,
+  #po-pan-status-slot,
+  #po-addr-status-slot {
+    max-width: 100%;
+    min-width: 0;
+  }
+  #po-sup-email-status-slot .bom-status-pill,
+  #po-gstin-status-slot .bom-status-pill,
+  #po-pan-status-slot .bom-status-pill,
+  #po-addr-status-slot .bom-status-pill {
+    display: inline-block;
+    max-width: 100%;
+    box-sizing: border-box;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    line-height: 1.4;
+    padding: 3px 10px;
+    border-radius: 8px;
+    text-align: left;
+    vertical-align: top;
+  }
   .bom-readonly-box {
     background: var(--surface-subtle);
     border: 1px solid var(--line);
@@ -4638,6 +4662,86 @@
   @media (max-width: 480px) {
     .bom-filter-grid { grid-template-columns: 1fr; }
     .pb-more-filters-box { padding: 10px; }
+  }
+
+  /* ─── Purchase Request Auto-Fill Upload & Missing Field Notes ───────── */
+  .pr-autofill-card {
+    margin-bottom: 12px;
+    padding: 11px 14px;
+    border: 1px dashed #93c5fd;
+    border-radius: 10px;
+    background: #f0f9ff;
+  }
+  .pr-autofill-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .pr-autofill-title {
+    font-size: 12.5px;
+    font-weight: 800;
+    color: #0c4a6e;
+  }
+  .pr-autofill-sub {
+    font-size: 11.5px;
+    color: #334155;
+    margin-top: 2px;
+    line-height: 1.4;
+  }
+  .pr-autofill-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .pr-autofill-status {
+    margin-top: 8px;
+    padding: 7px 10px;
+    border-radius: 7px;
+    background: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    color: #065f46;
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+  .pr-autofill-status.is-loading {
+    background: #eff6ff;
+    border-color: #bfdbfe;
+    color: #1e40af;
+  }
+  .pr-autofill-err {
+    margin-top: 8px;
+    padding: 7px 10px;
+    border-radius: 7px;
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #991b1b;
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+  .pr-field-label-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .pr-missing-note {
+    display: inline-block;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #b45309;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    border-radius: 4px;
+    padding: 1px 6px;
+    line-height: 1.35;
+    margin-top: 3px;
+  }
+  .pr-field-label-row .pr-missing-note {
+    margin-top: 0;
   }
 
   /* ─── Purchase Request Bill-Style Item Table & Totals ──────────────── */
@@ -5959,6 +6063,287 @@
     color: var(--slate);
     font-size: 11px;
     font-weight: 500;
+  }
+  .po-email-status-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    margin-top: 4px;
+  }
+  .po-email-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+  .po-email-sent {
+    background: #dcfce7;
+    color: #166534;
+    border: 1px solid #86efac;
+  }
+  .po-email-not-sent {
+    background: #f1f5f9;
+    color: #475569;
+    border: 1px solid #cbd5e1;
+  }
+  .po-email-failed {
+    background: #fee2e2;
+    color: #991b1b;
+    border: 1px solid #fca5a5;
+  }
+  .po-email-status-ts {
+    font-size: 9.8px;
+    color: #475569;
+    font-family: var(--font-mono);
+    line-height: 1.2;
+  }
+  .po-email-action-btn:disabled,
+  .po-email-action-btn[disabled] {
+    opacity: 0.52;
+    cursor: not-allowed;
+    pointer-events: auto;
+    background: #f1f5f9;
+    color: #64748b;
+    border-color: #cbd5e1;
+  }
+  .po-quot-upload-wrap {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border: 1px dashed #94a3b8;
+    border-radius: 8px;
+    background: #f8fafc;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .po-quot-upload-wrap.has-file {
+    border-style: solid;
+    border-color: #86efac;
+    background: #f0fdf4;
+  }
+  .po-quot-upload-wrap.has-error {
+    border-style: solid;
+    border-color: #fca5a5;
+    background: #fef2f2;
+  }
+  .po-quot-upload-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 5px;
+  }
+  .po-quot-upload-label {
+    font-size: 10.8px;
+    font-weight: 700;
+    color: var(--navy);
+  }
+  .po-quot-upload-hint {
+    font-size: 10px;
+    color: var(--slate);
+  }
+  .po-quot-file-chip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 6px 8px;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+  }
+  .po-quot-file-info {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+  .po-quot-type-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.3px;
+    flex-shrink: 0;
+  }
+  .po-quot-type-pdf { background: #fee2e2; color: #991b1b; }
+  .po-quot-type-excel { background: #dcfce7; color: #166534; }
+  .po-quot-type-csv { background: #dbeafe; color: #1e40af; }
+  .po-quot-file-name {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #0369a1;
+    text-decoration: underline;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .po-quot-doc-link {
+    color: #0369a1;
+    font-weight: 600;
+    text-decoration: underline;
+    word-break: break-word;
+    cursor: pointer;
+  }
+  .po-quot-doc-link:hover {
+    color: #0c4a6e;
+  }
+  .po-quot-missing {
+    color: #64748b;
+    font-style: italic;
+  }
+  .po-quot-viewer-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 12050;
+    background: rgba(15, 23, 42, 0.65);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+    backdrop-filter: blur(2px);
+  }
+  .po-quot-viewer-card {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    width: min(1080px, 96vw);
+    max-height: 92vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 24px 56px rgba(15, 23, 42, 0.34);
+  }
+  .po-quot-viewer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 12px 16px;
+    background: #f8fafc;
+    border-bottom: 1px solid var(--line);
+  }
+  .po-quot-viewer-body {
+    padding: 14px 16px;
+    overflow: auto;
+    flex: 1;
+    background: #ffffff;
+  }
+  .po-quot-pdf-frame {
+    width: 100%;
+    height: 74vh;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: #f8fafc;
+  }
+  .po-quot-pdf-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    margin-bottom: 10px;
+    background: #f8fafc;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font-size: 12px;
+  }
+  .po-quot-pdf-stage {
+    max-height: 70vh;
+    overflow: auto;
+    padding: 16px;
+    background: #e2e8f0;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+  }
+  .po-quot-pdf-page-card {
+    background: #ffffff;
+    border-radius: 4px;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.16);
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    max-width: 100%;
+  }
+  .po-quot-pdf-page-card canvas {
+    display: block;
+    max-width: 100%;
+    height: auto;
+  }
+  .po-quot-pdf-page-caption {
+    margin-top: 4px;
+    font-size: 10.5px;
+    color: #64748b;
+    font-family: var(--font-mono);
+  }
+  .po-quot-sheet-tabs {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .po-quot-sheet-tab {
+    padding: 4px 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #f8fafc;
+    color: var(--navy);
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .po-quot-sheet-tab.active {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #ffffff;
+  }
+  .po-quot-table-wrap {
+    max-height: 66vh;
+    overflow: auto;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+  }
+  .po-quot-preview-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .po-quot-preview-table th,
+  .po-quot-preview-table td {
+    border: 1px solid #e2e8f0;
+    padding: 5px 8px;
+    text-align: left;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-width: 320px;
+  }
+  .po-quot-preview-table thead th {
+    position: sticky;
+    top: 0;
+    background: #f1f5f9;
+    color: var(--navy);
+    font-weight: 700;
+    z-index: 1;
+  }
+  .po-quot-preview-table tbody tr:nth-child(even) {
+    background: #f8fafc;
   }
   .ktpl-modal-card {
     position: relative;

@@ -79,6 +79,7 @@ var PROP_KEYS = {
   COO_RESTRICTED_DIVISIONS: 'COO_RESTRICTED_DIVISIONS',
   ADMIN_EMAILS:             'ADMIN_EMAILS',
   PURCHASE_DESK_EMAILS:     'PURCHASE_DESK_EMAILS',
+  PURCHASE_TEAM_EMAIL:      'PURCHASE_TEAM_EMAIL',      // Configured Purchase team CC email for issued PO dispatch
   STRICT_SALES_EMAILS:      'STRICT_SALES_EMAILS',
   AUTHORIZED_RATE_EDITORS:  'AUTHORIZED_RATE_EDITORS',
   AUTHORIZED_COSTING_EDITORS:'AUTHORIZED_COSTING_EDITORS',
@@ -945,6 +946,7 @@ function validateUploadedFileContent_(opts) {
     PNG: { mimes: ['image/png'], exts: [/\.png$/i], label: 'PNG (.png)' },
     JPEG: { mimes: ['image/jpeg', 'image/jpg'], exts: [/\.jpe?g$/i], label: 'JPEG (.jpg/.jpeg)' },
     CSV: { mimes: ['text/csv', 'application/csv', 'text/plain', 'application/vnd.ms-excel'], exts: [/\.csv$/i], label: 'CSV (.csv)' },
+    XLS: { mimes: ['application/vnd.ms-excel', 'application/msexcel', 'application/x-msexcel', 'application/x-ms-excel', 'application/xls', 'application/x-xls'], exts: [/\.xls$/i], label: 'Excel (.xls)' },
     XLSX: { mimes: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/zip', 'application/x-zip-compressed'], exts: [/\.xlsx$/i], label: 'Excel (.xlsx)' }
   };
 
@@ -954,7 +956,17 @@ function validateUploadedFileContent_(opts) {
   for (var si = 0; si < specKeys.length; si++) {
     var sk = specKeys[si];
     if (fileName && specs[sk].exts.some(function(re) { return re.test(fileName); })) extKind = sk;
-    if (mimeType && specs[sk].mimes.indexOf(mimeType) !== -1) mimeKind = sk;
+  }
+  if (extKind && mimeType && specs[extKind].mimes.indexOf(mimeType) !== -1) {
+    mimeKind = extKind;
+  } else if (mimeType) {
+    for (var smi = 0; smi < specKeys.length; smi++) {
+      var skm = specKeys[smi];
+      if (specs[skm].mimes.indexOf(mimeType) !== -1) {
+        mimeKind = skm;
+        break;
+      }
+    }
   }
 
   var reqKind = String(opts.fileKind || '').trim().toUpperCase();
@@ -1016,6 +1028,11 @@ function validateUploadedFileContent_(opts) {
   } else if (reqKind === 'JPEG') {
     if (bytes.length < 3 || b0 !== 0xFF || b1 !== 0xD8 || b2 !== 0xFF) {
       return { ok: false, error: errorResponse_('INVALID_FILE_SIGNATURE', 'Uploaded JPEG failed file signature validation.') };
+    }
+  } else if (reqKind === 'XLS') {
+    if (bytes.length < 8 || b0 !== 0xD0 || b1 !== 0xCF || b2 !== 0x11 || b3 !== 0xE0 ||
+        (bytes[4] & 0xff) !== 0xA1 || (bytes[5] & 0xff) !== 0xB1 || (bytes[6] & 0xff) !== 0x1A || (bytes[7] & 0xff) !== 0xE1) {
+      return { ok: false, error: errorResponse_('INVALID_FILE_SIGNATURE', 'Uploaded legacy Excel (.xls) file failed OLE2 signature validation.') };
     }
   } else if (reqKind === 'XLSX') {
     if (bytes.length < 4 || b0 !== 0x50 || b1 !== 0x4B || b2 !== 0x03 || b3 !== 0x04) {
@@ -1255,6 +1272,50 @@ function getPurchaseDeskEmails_() {
   var raw = getScriptProp_(PROP_KEYS.PURCHASE_DESK_EMAILS);
   var stored = raw ? raw.split(',') : [];
   return normalizeEmailListDedup_(stored, []);
+}
+
+/**
+ * Validates a single email address strictly (no commas, whitespace, header-injection
+ * newlines, or malformed local/domain parts).
+ */
+function isValidStrictEmailAddress_(email) {
+  if (typeof email !== 'string') return false;
+  var clean = email.trim();
+  if (!clean || clean.length > 254) return false;
+  if (/[\r\n\t\s,;<>\\"'()]/.test(clean)) return false;
+  var atIdx = clean.indexOf('@');
+  if (atIdx <= 0 || atIdx !== clean.lastIndexOf('@')) return false;
+  var localPart = clean.slice(0, atIdx);
+  var domainPart = clean.slice(atIdx + 1);
+  if (localPart.length > 64 || domainPart.length < 3 || domainPart.length > 253) return false;
+  if (localPart.charAt(0) === '.' || localPart.charAt(localPart.length - 1) === '.' || localPart.indexOf('..') !== -1) return false;
+  if (domainPart.indexOf('..') !== -1) return false;
+  return /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/.test(clean);
+}
+
+/**
+ * Resolves the configured Purchase team CC email address(es) for issued PO emails.
+ * Checks Script Property PURCHASE_TEAM_EMAIL first, falling back to KTPL_COMPANY_PROFILE.email.
+ */
+function getConfiguredPurchaseTeamEmail_() {
+  var raw = getScriptProp_(PROP_KEYS.PURCHASE_TEAM_EMAIL);
+  if (raw && typeof raw === 'string') {
+    var parts = raw.split(',');
+    var valid = [];
+    for (var i = 0; i < parts.length; i++) {
+      var candidate = String(parts[i] || '').trim().toLowerCase();
+      if (candidate && isValidStrictEmailAddress_(candidate) && valid.indexOf(candidate) === -1) {
+        valid.push(candidate);
+      }
+    }
+    if (valid.length > 0) {
+      return valid.join(', ');
+    }
+  }
+  var fallback = (typeof KTPL_COMPANY_PROFILE !== 'undefined' && KTPL_COMPANY_PROFILE && KTPL_COMPANY_PROFILE.email)
+    ? String(KTPL_COMPANY_PROFILE.email).trim().toLowerCase()
+    : '';
+  return isValidStrictEmailAddress_(fallback) ? fallback : '';
 }
 
 function getStrictSalesEmails_() {

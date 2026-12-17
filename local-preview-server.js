@@ -118,6 +118,18 @@ function createBlob(data, contentType, name) {
     setName: (n) => { blobName = String(n || 'blob'); return blobObj; },
     getContentType: () => mime,
     setContentType: (m) => { mime = String(m || mime); return blobObj; },
+    getAs: (targetMime) => {
+      const nextMime = String(targetMime || mime);
+      if (nextMime === 'application/pdf' && mime !== 'application/pdf') {
+        const pdfName = blobName.replace(/\.[^.]+$/, '') + '.pdf';
+        const pdfBuf = Buffer.concat([
+          Buffer.from('%PDF-1.4\n% KTPL Local Preview Rendered PDF\n', 'utf8'),
+          buf
+        ]);
+        return createBlob(pdfBuf, 'application/pdf', pdfName);
+      }
+      return createBlob(Buffer.from(buf), nextMime, blobName);
+    },
     copyBlob: () => createBlob(Buffer.from(buf), mime, blobName),
     _getBuffer: () => buf
   };
@@ -679,7 +691,9 @@ function createGasContext() {
       }
     },
     DriveApp: {
-      createFile: (blobOrName, content, mimeType) => {
+      Access: { PRIVATE: 'PRIVATE', DOMAIN: 'DOMAIN', ANYONE: 'ANYONE' },
+      Permission: { NONE: 'NONE', VIEW: 'VIEW', EDIT: 'EDIT' },
+      createFile: (blobOrName, content, mimeType, folderIdOpt) => {
         const id = 'local-drive-' + crypto.randomUUID().slice(0, 12);
         let fileName = 'file.bin';
         let mime = mimeType || 'application/octet-stream';
@@ -698,6 +712,7 @@ function createGasContext() {
           mimeType: mime,
           base64: buf.toString('base64'),
           url: '/__drive/' + id,
+          folderId: String(folderIdOpt || ''),
           createdAt: new Date().toISOString(),
           trashed: false
         };
@@ -712,9 +727,21 @@ function createGasContext() {
       },
       getFolderById: (id) => ({
         getId: () => String(id || 'root'),
+        getName: () => String(id || 'root'),
         getUrl: () => '/__drive-folder/' + String(id || 'root'),
-        createFile: (blob) => ctx.DriveApp.createFile(blob)
-      })
+        setSharing: () => {},
+        createFile: (blob) => ctx.DriveApp.createFile(blob, undefined, undefined, String(id || 'root'))
+      }),
+      createFolder: (name) => {
+        const fid = 'local-folder-' + crypto.randomUUID().slice(0, 10);
+        return {
+          getId: () => fid,
+          getName: () => String(name || 'Folder'),
+          getUrl: () => '/__drive-folder/' + fid,
+          setSharing: () => {},
+          createFile: (blob) => ctx.DriveApp.createFile(blob, undefined, undefined, fid)
+        };
+      }
     },
     Drive: {
       Files: {
@@ -724,11 +751,52 @@ function createGasContext() {
       }
     },
     MailApp: {
-      getRemainingDailyQuota: () => 100,
+      getRemainingDailyQuota: () => {
+        const rawQ = process.env.KTPL_LOCAL_MAIL_QUOTA;
+        if (rawQ !== undefined && rawQ !== '' && Number.isFinite(Number(rawQ))) {
+          return Math.max(0, Math.floor(Number(rawQ)));
+        }
+        return 100;
+      },
       sendEmail: (opts) => {
-        dbState.sentEmails.unshift({ ...(opts || {}), sentAt: new Date().toISOString() });
+        if (String(process.env.KTPL_LOCAL_MAIL_FAIL || '').toLowerCase() === 'true') {
+          throw new Error('Simulated local MailApp delivery failure (KTPL_LOCAL_MAIL_FAIL=true).');
+        }
+        const safeOpts = opts || {};
+        const serializedAttachments = Array.isArray(safeOpts.attachments)
+          ? safeOpts.attachments.map((att, idx) => {
+              if (!att) return null;
+              const attName = (typeof att.getName === 'function' ? att.getName() : att.name) || ('attachment_' + (idx + 1) + '.bin');
+              const attMime = (typeof att.getContentType === 'function' ? att.getContentType() : att.mimeType) || 'application/octet-stream';
+              const buf = typeof att._getBuffer === 'function'
+                ? att._getBuffer()
+                : (typeof att.getBytes === 'function' ? fromByteArray(att.getBytes()) : Buffer.from('', 'utf8'));
+              const driveFile = ctx.DriveApp.createFile(createBlob(buf, attMime, attName));
+              return {
+                name: attName,
+                mimeType: attMime,
+                sizeBytes: buf.length,
+                fileId: driveFile.getId(),
+                downloadUrl: driveFile.getUrl()
+              };
+            }).filter(Boolean)
+          : [];
+        const record = {
+          to: safeOpts.to || '',
+          subject: safeOpts.subject || '',
+          body: safeOpts.body || '',
+          name: safeOpts.name || '',
+          attachments: serializedAttachments,
+          sentAt: new Date().toISOString()
+        };
+        if (safeOpts.cc) record.cc = safeOpts.cc;
+        dbState.sentEmails.unshift(record);
         if (dbState.sentEmails.length > 100) dbState.sentEmails.length = 100;
         schedulePersist();
+        if (process.env.NODE_ENV !== 'test' && require.main === module) {
+          console.log('[LocalMailApp] Sent email -> To: ' + record.to + ' | Subject: ' + record.subject +
+            (serializedAttachments.length ? (' | Attachment: ' + serializedAttachments.map((a) => a.name).join(', ')) : ''));
+        }
       }
     },
     ScriptApp: {
@@ -767,6 +835,13 @@ function createGasContext() {
       getName: () => rec.name,
       getMimeType: () => rec.mimeType,
       getUrl: () => rec.url,
+      getParents: () => {
+        let used = !rec.folderId;
+        return {
+          hasNext: () => !used,
+          next: () => { used = true; return { getId: () => rec.folderId }; }
+        };
+      },
       setSharing: () => {},
       setTrashed: (t) => { rec.trashed = Boolean(t); schedulePersist(); },
       getBlob: () => createBlob(Buffer.from(rec.base64, 'base64'), rec.mimeType, rec.name)
@@ -959,8 +1034,10 @@ function ensureLocalPreviewAuth() {
   if (statusMap[previewEmail] !== 'ACTIVE') statusMap[previewEmail] = 'ACTIVE';
 
   const seededEmployees = [
-    { email: 'employee1@karthigeya.com', envVar: 'KTPL_EMPLOYEE1_PASSWORD', prefix: 'Emp1!' },
-    { email: 'employee2@karthigeya.com', envVar: 'KTPL_EMPLOYEE2_PASSWORD', prefix: 'Emp2!' }
+    { email: 'employee1@karthigeya.com', envVar: 'KTPL_EMPLOYEE1_PASSWORD', prefix: 'Emp1!', role: 'EMPLOYEE', division: 'SALES', label: 'Employee' },
+    { email: 'employee2@karthigeya.com', envVar: 'KTPL_EMPLOYEE2_PASSWORD', prefix: 'Emp2!', role: 'EMPLOYEE', division: 'SALES', label: 'Employee' },
+    { email: 'finance.ktpl@karthigeya.com', envVar: 'KTPL_FINANCE_PREVIEW_PASSWORD', prefix: 'Fin!', role: 'DEPARTMENT_HEAD', division: 'FINANCE', label: 'Finance & Accounts' },
+    { email: 'finance.ktpl@kartikageya.com', envVar: 'KTPL_FINANCE_PREVIEW_PASSWORD', prefix: 'Fin!', role: 'DEPARTMENT_HEAD', division: 'FINANCE', label: 'Finance & Accounts (Alias)' }
   ];
 
   const createdCreds = [];
@@ -974,15 +1051,15 @@ function ensureLocalPreviewAuth() {
   }
 
   for (const emp of seededEmployees) {
-    if (!roleMap[emp.email]) roleMap[emp.email] = 'EMPLOYEE';
-    if (!divMap[emp.email]) divMap[emp.email] = 'SALES';
+    if (!roleMap[emp.email]) roleMap[emp.email] = emp.role || 'EMPLOYEE';
+    if (!divMap[emp.email]) divMap[emp.email] = emp.division || 'SALES';
     if (!statusMap[emp.email]) statusMap[emp.email] = 'ACTIVE';
     const empEnvPass = String(process.env[emp.envVar] || '').trim();
     if (empEnvPass || !pwdMap[emp.email]) {
       const empPass = empEnvPass || (emp.prefix + crypto.randomBytes(5).toString('hex'));
       if (typeof gas.hashPassword_ === 'function') {
         pwdMap[emp.email] = gas.hashPassword_(empPass);
-        createdCreds.push({ label: 'Employee', email: emp.email, password: empPass });
+        createdCreds.push({ label: emp.label || 'Employee', email: emp.email, password: empPass });
       }
     }
   }
@@ -1014,6 +1091,8 @@ function buildRenderedIndexHtml(reqUrlObj) {
   let page = fs.readFileSync(path.join(projectDirectory, 'Index.html'), 'utf8');
   const sp = reqUrlObj && reqUrlObj.searchParams ? reqUrlObj.searchParams : null;
   const verifyModeRaw = sp && sp.get('verify') ? String(sp.get('verify')).trim().toLowerCase() : '';
+  const viewModeRaw = sp && sp.get('view') ? String(sp.get('view')).trim().toLowerCase() : '';
+  const rawPoQuotId = (viewModeRaw === 'po-quotation' && sp && sp.get('poId')) ? String(sp.get('poId')).trim() : '';
   const rawGsn = sp && sp.get('gsn') ? String(sp.get('gsn')).trim() : '';
   const rawVt = sp && sp.get('vt') ? String(sp.get('vt')).trim() : '';
   const rawRev = sp && sp.get('rev') ? String(sp.get('rev')).trim() : '';
@@ -1023,10 +1102,12 @@ function buildRenderedIndexHtml(reqUrlObj) {
   const initRef = /^[A-Za-z0-9/_:-]{1,80}$/.test(rawGsn || rawLegacy) ? (rawGsn || rawLegacy) : '';
   const initVt = /^[A-Za-z0-9_-]{1,80}$/.test(rawVt) ? rawVt : '';
   const initRev = /^[0-9]{1,4}$/.test(rawRev) ? rawRev : '';
+  const initPoQuotId = /^[A-Za-z0-9_-]{3,80}$/.test(rawPoQuotId) ? rawPoQuotId : '';
   page = replaceTemplate(page, '<?= initialPoVerifyMode ?>', initMode);
   page = replaceTemplate(page, '<?= initialPoVerifyRef ?>', initRef);
   page = replaceTemplate(page, '<?= initialPoVerifyToken ?>', initVt);
   page = replaceTemplate(page, '<?= initialPoVerifyRev ?>', initRev);
+  page = replaceTemplate(page, '<?= initialPoQuotationId ?>', initPoQuotId);
   const pwaHeadLinks = '<link rel="manifest" href="/manifest.webmanifest">\n  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">';
   page = replaceTemplate(page, '<link rel="apple-touch-icon" href="<?!= getKtplFaviconDataUri(); ?>">', pwaHeadLinks);
   page = replaceTemplate(page, "<?!= include('Stylesheet'); ?>", '<link rel="stylesheet" href="/preview.css">');
@@ -1203,6 +1284,64 @@ const server = http.createServer((req, res) => {
       'Cache-Control': 'no-store'
     }));
     res.end(Buffer.from(rec.base64, 'base64'));
+    return;
+  }
+
+  if (req.method === 'GET' && (reqUrl.pathname === '/__po-quotation' || reqUrl.pathname.startsWith('/__po-quotation/'))) {
+    const rawPoId = reqUrl.pathname.startsWith('/__po-quotation/')
+      ? decodeURIComponent(reqUrl.pathname.slice('/__po-quotation/'.length))
+      : String(reqUrl.searchParams.get('poId') || '').trim();
+    const poId = /^[A-Za-z0-9_-]{3,80}$/.test(rawPoId) ? rawPoId : '';
+    if (!poId) {
+      res.writeHead(400, getSecurityHeaders({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }));
+      res.end('Invalid Purchase Order ID.');
+      return;
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    const authHdr = String(req.headers.authorization || '');
+    const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
+    const token = bearer || cookies.ktpl_preview_sess || reqUrl.searchParams.get('token') || '';
+    const user = token ? gas.resolveCurrentUser_(token) : null;
+    if (!user || !user.authenticated) {
+      res.writeHead(302, getSecurityHeaders({
+        Location: '/?view=po-quotation&poId=' + encodeURIComponent(poId),
+        'Cache-Control': 'no-store'
+      }));
+      res.end();
+      return;
+    }
+    const attRes = gas.getPurchaseAttachmentForUser_(user, {
+      entityType: 'PO',
+      entityId: poId,
+      attachmentKind: 'PO_QUOTATION'
+    });
+    if (!attRes || !attRes.ok || !attRes.data) {
+      const code = (attRes && attRes.error && attRes.error.code) || 'ERROR';
+      const status = code === 'FORBIDDEN' ? 403 : (code === 'UNAUTHENTICATED' ? 401 : 404);
+      const msg = (attRes && attRes.error && attRes.error.message) || 'Quotation attachment unavailable.';
+      const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      res.writeHead(status, getSecurityHeaders({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }));
+      res.end('<!doctype html><html><body style="font-family:system-ui,sans-serif;padding:32px;color:#0f172a;"><h2>' +
+        (status === 403 ? 'Access Denied' : 'Quotation Not Available') + '</h2><p>' + esc(msg) +
+        '</p><p><a href="/">← Return to KTPL Portal</a></p></body></html>');
+      return;
+    }
+    const mime = String(attRes.data.mimeType || '').toLowerCase();
+    const fname = String(attRes.data.fileName || 'quotation').replace(/["\r\n\\/:*?<>|]+/g, '_');
+    if (mime === 'application/pdf' || /\.pdf$/i.test(fname)) {
+      res.writeHead(200, getSecurityHeaders({
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': 'inline; filename="' + fname + '"',
+        'Cache-Control': 'no-store'
+      }));
+      res.end(Buffer.from(attRes.data.base64Data, 'base64'));
+      return;
+    }
+    res.writeHead(302, getSecurityHeaders({
+      Location: '/?view=po-quotation&poId=' + encodeURIComponent(poId),
+      'Cache-Control': 'no-store'
+    }));
+    res.end();
     return;
   }
 
@@ -1528,6 +1667,12 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (req.method === 'GET' && reqUrl.pathname === '/__sent-emails') {
+    res.writeHead(200, getSecurityHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }));
+    res.end(JSON.stringify({ ok: true, count: dbState.sentEmails.length, emails: dbState.sentEmails }, null, 2));
+    return;
+  }
+
   if (req.method === 'POST' && reqUrl.pathname === '/__api') {
     const contentType = String(req.headers['content-type'] || '').toLowerCase();
     if (!contentType.includes('application/json')) {
@@ -1575,6 +1720,16 @@ const server = http.createServer((req, res) => {
 });
 
 function startServer(port = PORT, host = HOST) {
+  try {
+    const props = gas.PropertiesService.getScriptProperties();
+    const rawPol = props.getProperty('PURCHASE_POLICY_CONFIG');
+    const pol = rawPol ? JSON.parse(rawPol) : {};
+    if (!pol || !pol.attachmentsFolderId) {
+      pol.attachmentsFolderId = 'local-purchase-attachments-folder';
+      props.setProperty('PURCHASE_POLICY_CONFIG', JSON.stringify(pol));
+      persistDbNow();
+    }
+  } catch (ePol) {}
   return server.listen(port, host, () => {
     const wbId = gas.getWorkbookId_();
     const wb = dbState.workbooks[wbId];

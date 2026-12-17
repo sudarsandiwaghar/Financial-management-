@@ -6331,23 +6331,125 @@ function updatePurchasePolicyConfigForUser_(userProfile, payload) {
   return { ok: true, data: next, message: 'Purchase policy settings updated.' };
 }
 
+function provisionPrivatePurchaseAttachmentsFolderForUser_(userProfile) {
+  var authErr = (typeof enforceFinancePolicyAdminAccess_ === 'function')
+    ? enforceFinancePolicyAdminAccess_(userProfile, 'provision private Drive attachments folder')
+    : enforceDivisionAccess_(userProfile, 'FINANCE');
+  if (authErr) return authErr;
+
+  if (typeof DriveApp === 'undefined' || !DriveApp || typeof DriveApp.createFolder !== 'function') {
+    return errorResponse_('DRIVE_UNAVAILABLE', 'Google Drive service is unavailable in this environment.');
+  }
+
+  var current = getPurchasePolicyConfig_();
+  if (current && current.attachmentsFolderId) {
+    try {
+      var existingFolder = DriveApp.getFolderById(current.attachmentsFolderId);
+      if (existingFolder) {
+        return {
+          ok: true,
+          data: {
+            attachmentsFolderId: current.attachmentsFolderId,
+            folderName: typeof existingFolder.getName === 'function' ? existingFolder.getName() : 'KTPL_Purchase_Attachments_Private',
+            alreadyConfigured: true
+          },
+          message: 'Private Drive attachments folder is already configured.'
+        };
+      }
+    } catch (eExist) {}
+  }
+
+  var folderName = 'KTPL_Purchase_Attachments_Private';
+  var folder = null;
+  try {
+    folder = DriveApp.createFolder(folderName);
+  } catch (eCreate) {
+    return errorResponse_('DRIVE_FOLDER_CREATE_FAILED', 'Unable to create private Drive folder: ' + (eCreate && eCreate.message ? eCreate.message : 'Drive error'));
+  }
+  if (!folder || typeof folder.getId !== 'function') {
+    return errorResponse_('DRIVE_FOLDER_CREATE_FAILED', 'Drive folder creation returned no folder ID.');
+  }
+
+  if (typeof folder.setSharing === 'function' && DriveApp.Access && DriveApp.Permission) {
+    try {
+      folder.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+    } catch (eAcl) {
+      Logger.log('PurchaseBills: folder setSharing warning: ' + eAcl.message);
+    }
+  }
+
+  var newFolderId = String(folder.getId() || '').trim();
+  var next = {
+    porterCycleDays: current.porterCycleDays || 15,
+    dueSoonWindowDays: current.dueSoonWindowDays || 7,
+    defaultCurrency: current.defaultCurrency || 'INR',
+    attachmentsFolderId: newFolderId,
+    connectBillsToThresholdAlerts: false,
+    updatedBy: userProfile.email,
+    updatedAt: purchaseNowIso_()
+  };
+
+  savePurchaseJsonProp_(PROP_KEYS.PURCHASE_POLICY_CONFIG, next);
+  if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PB', 'PO', 'CAT_PB']);
+  appendPurchaseAuditEvent_(userProfile, 'POLICY', 'PURCHASE_POLICY', 'ATTACHMENTS_FOLDER_PROVISIONED',
+    '', newFolderId, 0, '',
+    'Provisioned private Drive attachments folder "' + folderName + '".');
+  if (typeof recordSecurityEvent_ === 'function') {
+    recordSecurityEvent_({
+      category: 'ADMIN',
+      eventType: 'PURCHASE_POLICY_UPDATED',
+      severity: 'HIGH',
+      outcome: 'SUCCESS',
+      actor: userProfile.email,
+      actorKnown: true,
+      actorRole: userProfile.role,
+      division: userProfile.division || '',
+      targetEntity: 'PURCHASE_POLICY',
+      resourceId: 'PURCHASE_POLICY',
+      summary: 'Provisioned private Drive attachments folder for Purchase & PO uploads.',
+      meta: { attachmentsFolderConfigured: true }
+    });
+  }
+
+  return {
+    ok: true,
+    data: {
+      attachmentsFolderId: newFolderId,
+      folderName: folderName,
+      alreadyConfigured: false
+    },
+    message: 'Private Drive folder "' + folderName + '" created and configured. You can now upload quotation files.'
+  };
+}
+
 function uploadPurchaseAttachmentForUser_(userProfile, payload) {
   var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
 
   payload = payload || {};
   var scope = purchaseTrim_(payload.scope).toUpperCase() || 'BILL';
-  if (scope === 'PR' && typeof canAccessPurchaseRequests_ === 'function' && !canAccessPurchaseRequests_(userProfile)) {
+  var isPoQuotationScope = (scope === 'PO_QUOTATION');
+  if (isPoQuotationScope) {
+    if (typeof enforcePurchaseOrdersAccess_ === 'function') {
+      var poAccessErr = enforcePurchaseOrdersAccess_(userProfile);
+      if (poAccessErr) return poAccessErr;
+    }
+    var poCaps = (typeof getPoRoleCapabilities_ === 'function') ? getPoRoleCapabilities_(userProfile) : {};
+    if (!poCaps.canCreatePo && !poCaps.canEditPo && !poCaps.canAmendPo) {
+      return errorResponse_('FORBIDDEN', 'Only Purchase Department, Finance Department, or Super Admins can upload PO quotation files.');
+    }
+  } else if (scope === 'PR' && typeof canAccessPurchaseRequests_ === 'function' && !canAccessPurchaseRequests_(userProfile)) {
     return errorResponse_('FORBIDDEN', 'Purchase Requests are not enabled for your account scope.');
-  }
-  if (scope !== 'PR' && !canAccessPurchaseBillsDesk_(userProfile)) {
+  } else if (scope !== 'PR' && !canAccessPurchaseBillsDesk_(userProfile)) {
     return errorResponse_('FORBIDDEN', 'Only Finance, Executive, or authorized Purchase Desk users can upload Purchase Bill attachments.');
   }
 
   var isFinance = canAccessPurchaseFinance_(userProfile);
   var uploaderDept = isFinance
     ? ''
-    : (scope === 'PR' ? validatePurchaseDepartmentKey_(userProfile.division) : getPurchaseDeskDepartmentScope_(userProfile));
+    : (isPoQuotationScope
+        ? (validatePurchaseDepartmentKey_(userProfile.division) || getPurchaseDeskDepartmentScope_(userProfile) || 'SUPPLY_CHAIN')
+        : (scope === 'PR' ? validatePurchaseDepartmentKey_(userProfile.division) : getPurchaseDeskDepartmentScope_(userProfile)));
   if (!isFinance && !uploaderDept) {
     return errorResponse_('FORBIDDEN', 'Department upload requires an assigned division / department scope.');
   }
@@ -6355,19 +6457,36 @@ function uploadPurchaseAttachmentForUser_(userProfile, payload) {
   var fileName = purchaseTrim_(payload.fileName);
   var mimeType = purchaseTrim_(payload.mimeType).toLowerCase();
   var b64 = purchaseTrim_(payload.base64Data);
-  var allowedMimes = ['application/pdf', 'image/png', 'image/jpeg', 'text/csv',
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'];
+  if (isPoQuotationScope && fileName && (!mimeType || mimeType === 'application/octet-stream')) {
+    if (/\.pdf$/i.test(fileName)) mimeType = 'application/pdf';
+    else if (/\.xlsx$/i.test(fileName)) mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    else if (/\.xls$/i.test(fileName)) mimeType = 'application/vnd.ms-excel';
+    else if (/\.csv$/i.test(fileName)) mimeType = 'text/csv';
+  }
+  var allowedMimes = isPoQuotationScope
+    ? ['application/pdf', 'text/csv', 'application/csv', 'text/plain', 'application/vnd.ms-excel',
+       'application/msexcel', 'application/x-msexcel', 'application/x-ms-excel', 'application/xls',
+       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
+    : ['application/pdf', 'image/png', 'image/jpeg', 'text/csv',
+       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'];
+  var allowedKinds = isPoQuotationScope ? ['PDF', 'XLS', 'XLSX', 'CSV'] : ['PDF', 'PNG', 'JPEG', 'CSV', 'XLSX'];
 
   if (!fileName || !b64 || allowedMimes.indexOf(mimeType) === -1) {
-    return errorResponse_('INVALID_ATTACHMENT', 'Provide a valid PDF, PNG, JPEG, CSV, or XLSX attachment.');
+    return errorResponse_(
+      'INVALID_ATTACHMENT',
+      isPoQuotationScope
+        ? 'Provide a valid PDF (.pdf), Excel (.xls/.xlsx), or CSV (.csv) quotation file.'
+        : 'Provide a valid PDF, PNG, JPEG, CSV, or XLSX attachment.'
+    );
   }
   var bytes = null;
+  var resolvedFileKind = '';
   if (typeof validateUploadedFileContent_ === 'function') {
     var upCheck = validateUploadedFileContent_({
       fileName: fileName,
       mimeType: mimeType,
       base64Data: b64,
-      allowedKinds: ['PDF', 'PNG', 'JPEG', 'CSV', 'XLSX'],
+      allowedKinds: allowedKinds,
       requireExtension: true,
       requireBase64: true
     });
@@ -6375,6 +6494,7 @@ function uploadPurchaseAttachmentForUser_(userProfile, payload) {
       return upCheck.error;
     }
     bytes = upCheck.bytes;
+    resolvedFileKind = upCheck.fileKind || '';
   } else {
     if (b64.length > 7000000) {
       return errorResponse_('FILE_TOO_LARGE', 'Attachment exceeds 5 MB upload limit.');
@@ -6383,6 +6503,12 @@ function uploadPurchaseAttachmentForUser_(userProfile, payload) {
     if (bytes.length > 5 * 1024 * 1024) {
       return errorResponse_('FILE_TOO_LARGE', 'Attachment exceeds 5 MB upload limit.');
     }
+  }
+  if (isPoQuotationScope) {
+    if (resolvedFileKind === 'PDF') mimeType = 'application/pdf';
+    else if (resolvedFileKind === 'XLSX') mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    else if (resolvedFileKind === 'XLS') mimeType = 'application/vnd.ms-excel';
+    else if (resolvedFileKind === 'CSV') mimeType = 'text/csv';
   }
 
   // Fail closed when the designated private attachments folder is not configured
@@ -6446,6 +6572,8 @@ function uploadPurchaseAttachmentForUser_(userProfile, payload) {
       attachmentFileId: fileId,
       attachmentUrl: '',
       attachmentName: file.getName(),
+      mimeType: mimeType,
+      fileKind: resolvedFileKind || '',
       hasAttachment: true,
       privacyMode: 'PRIVATE_AUTHENTICATED'
     }
@@ -6463,12 +6591,12 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
 
   payload = payload || {};
   var entityType = purchaseTrim_(payload.entityType).toUpperCase();
-  var entityId = purchaseTrim_(payload.entityId || payload.billId || payload.prId);
+  var entityId = purchaseTrim_(payload.entityId || payload.poId || payload.billId || payload.prId);
   var attachmentKind = purchaseTrim_(payload.attachmentKind || payload.kind || entityType).toUpperCase();
   var requestedFileId = purchaseTrim_(payload.fileId || payload.attachmentFileId);
 
-  if ((entityType !== 'BILL' && entityType !== 'PR' && entityType !== 'GRN') || !entityId) {
-    return errorResponse_('INVALID_INPUT', 'Attachment download requires a valid entityType (BILL, PR, or GRN) and entityId.');
+  if ((entityType !== 'BILL' && entityType !== 'PR' && entityType !== 'GRN' && entityType !== 'PO') || !entityId) {
+    return errorResponse_('INVALID_INPUT', 'Attachment access requires a valid entityType (BILL, PR, GRN, or PO) and entityId.');
   }
   if (entityId.indexOf('DEMO-') === 0) {
     return errorResponse_('DEMO_ISOLATED', 'Demo Sample fixtures have no downloadable live Drive files.');
@@ -6477,8 +6605,33 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
   var isFinance = canAccessPurchaseFinance_(userProfile);
   var expectedFileId = '';
   var expectedFileName = '';
+  var expectedMimeType = '';
+  var poContextMeta = null;
 
-  if (entityType === 'GRN') {
+  if (entityType === 'PO') {
+    if (typeof enforcePurchaseOrdersAccess_ === 'function') {
+      var poReadErr = enforcePurchaseOrdersAccess_(userProfile);
+      if (poReadErr) return poReadErr;
+    }
+    var poOrdersList = (typeof loadAllPurchaseOrders_ === 'function') ? loadAllPurchaseOrders_() : [];
+    var targetPo = null;
+    for (var poi = 0; poi < poOrdersList.length; poi++) {
+      if (poOrdersList[poi] && poOrdersList[poi].poId === entityId) { targetPo = poOrdersList[poi]; break; }
+    }
+    if (!targetPo) return errorResponse_('NOT_FOUND', 'Purchase Order "' + entityId + '" was not found.');
+    expectedFileId = extractDriveFileIdFromRef_(targetPo.quotationAttachmentFileId, '');
+    expectedFileName = targetPo.quotationAttachmentName || '';
+    expectedMimeType = targetPo.quotationAttachmentMimeType || '';
+    poContextMeta = {
+      poNumber: targetPo.poNumber || targetPo.poId,
+      quotationNo: targetPo.quotationNo || '',
+      quotationDate: targetPo.quotationDate || '',
+      supplierName: targetPo.supplierName || ''
+    };
+    if (!expectedFileId) {
+      return errorResponse_('ATTACHMENT_NOT_FOUND', 'No quotation attached to this Purchase Order.');
+    }
+  } else if (entityType === 'GRN') {
     var canPoEditor = (typeof isPurchaseOrdersEditorRole_ === 'function') && isPurchaseOrdersEditorRole_(userProfile);
     if (!isFinance && !canPoEditor && !canAccessPurchaseBillsDesk_(userProfile)) {
       return errorResponse_('FORBIDDEN', 'Authenticated Finance or Purchase Desk authorization is required to access GRN supplier invoices.');
@@ -6633,16 +6786,25 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
       summary: 'Authenticated download of ' + attachmentKind + ' attachment for ' + entityType + ' ' + entityId + '.'
     });
   }
+  var resolvedOutName = (typeof file.getName === 'function' ? file.getName() : '') || expectedFileName || 'attachment.pdf';
+  var resolvedOutMime = expectedMimeType || (blob && typeof blob.getContentType === 'function' ? blob.getContentType() : '') || 'application/pdf';
+  var outData = {
+    entityType: entityType,
+    entityId: entityId,
+    attachmentKind: attachmentKind,
+    fileName: resolvedOutName,
+    mimeType: resolvedOutMime,
+    base64Data: Utilities.base64Encode(bytes || [])
+  };
+  if (poContextMeta) {
+    outData.poNumber = poContextMeta.poNumber;
+    outData.quotationNo = poContextMeta.quotationNo;
+    outData.quotationDate = poContextMeta.quotationDate;
+    outData.supplierName = poContextMeta.supplierName;
+  }
   return {
     ok: true,
-    data: {
-      entityType: entityType,
-      entityId: entityId,
-      attachmentKind: attachmentKind,
-      fileName: (typeof file.getName === 'function' ? file.getName() : '') || expectedFileName || 'attachment.pdf',
-      mimeType: (blob && typeof blob.getContentType === 'function' ? blob.getContentType() : '') || 'application/pdf',
-      base64Data: Utilities.base64Encode(bytes || [])
-    }
+    data: outData
   };
 }
 

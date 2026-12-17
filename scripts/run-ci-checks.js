@@ -66,6 +66,7 @@ function verifyGlobalRpcSurfaceAllowlist() {
     'runPhase3Module3PoWorkflowTests', 'runPhase3Module4BillIntegrationTests', 'runPurchaseOrderEndToEndTests',
     'runAutoSyncAndCachingTests', 'runQrHardeningAndPasswordMigrationTests', 'runOwaspAsvsSecurityTests',
     'runEmployeeMilestoneReadOnlyTests', 'runBusinessDevelopmentPoLinkTests', 'runBusinessDevelopmentCustomerProjectFieldsTests', 'runPublicQrGrnFlowTests',
+    'runPoIssuanceEmailTests', 'runPoQuotationAttachmentTests', 'runFinanceBusinessDevelopmentAccessTests', 'runPoBomPdfAndPrAutofillTests', 'authorizeMailAppPermissions',
     'inspectOrCleanQrHardeningTestStagingRows', 'cleanExplicitStagingManualTestPo', 'runManualPoCleanupDryRun',
     'inspectLivePresentationCleanup', 'runLivePresentationCleanup', 'verifyLivePresentationState', 'restoreLivePresentationBackup'
   ]);
@@ -135,7 +136,11 @@ function runSuites() {
       ['runEmployeeMilestoneReadOnlyTests', () => gas.runEmployeeMilestoneReadOnlyTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runBusinessDevelopmentPoLinkTests', () => gas.runBusinessDevelopmentPoLinkTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runBusinessDevelopmentCustomerProjectFieldsTests', () => gas.runBusinessDevelopmentCustomerProjectFieldsTests({ isIsolatedSandbox: true, renderedHtml })],
-      ['runPublicQrGrnFlowTests', () => gas.runPublicQrGrnFlowTests({ isIsolatedSandbox: true, renderedHtml })]
+      ['runPublicQrGrnFlowTests', () => gas.runPublicQrGrnFlowTests({ isIsolatedSandbox: true, renderedHtml })],
+      ['runPoIssuanceEmailTests', () => gas.runPoIssuanceEmailTests({ isIsolatedSandbox: true, renderedHtml })],
+      ['runPoQuotationAttachmentTests', () => gas.runPoQuotationAttachmentTests({ isIsolatedSandbox: true, renderedHtml })],
+      ['runFinanceBusinessDevelopmentAccessTests', () => gas.runFinanceBusinessDevelopmentAccessTests({ isIsolatedSandbox: true, renderedHtml })],
+      ['runPoBomPdfAndPrAutofillTests', () => gas.runPoBomPdfAndPrAutofillTests({ isIsolatedSandbox: true, renderedHtml })]
     ];
 
     const results = [];

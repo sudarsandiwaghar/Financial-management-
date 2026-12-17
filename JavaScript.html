@@ -1750,6 +1750,10 @@ function initPortalStartup_() {
         var initPubRef = getMetaContent_('ktpl-verify-ref');
         var initPubVt = getMetaContent_('ktpl-verify-token');
         var initPubRev = getMetaContent_('ktpl-verify-rev');
+        var initPoQuotId = getMetaContent_('ktpl-po-quotation-id');
+        if (initPoQuotId && typeof PurchaseOrdersState !== 'undefined') {
+          PurchaseOrdersState.pendingQuotationPoId = initPoQuotId;
+        }
         if (initPubMode === 'public' || (initPubRef && initPubVt)) {
           PurchaseOrdersState.pendingPublicQrVerify = { gsn: initPubRef, vt: initPubVt, rev: initPubRev };
         } else if (initPubRef && typeof PurchaseOrdersState !== 'undefined') {
@@ -1758,6 +1762,11 @@ function initPortalStartup_() {
         if (typeof window !== 'undefined' && window.location && !PurchaseOrdersState.pendingPublicQrVerify) {
           var sMap = parseQueryMap_(window.location.search);
           var wHMap = parseQueryMap_(window.location.hash);
+          var wView = String(sMap.view || wHMap.view || '').trim().toLowerCase();
+          var wPoId = String(sMap.poId || wHMap.poId || '').trim();
+          if (wView === 'po-quotation' && /^[A-Za-z0-9_-]{3,80}$/.test(wPoId) && typeof PurchaseOrdersState !== 'undefined') {
+            PurchaseOrdersState.pendingQuotationPoId = wPoId;
+          }
           var wMode = String(sMap.verify || wHMap.verify || '').trim().toLowerCase();
           var wGsn = String(sMap.gsn || wHMap.gsn || '').trim();
           var wVt = String(sMap.vt || wHMap.vt || '').trim();
@@ -1773,6 +1782,16 @@ function initPortalStartup_() {
           google.script.url.getLocation(function(loc) {
             var p = (loc && loc.parameter) ? loc.parameter : {};
             var hMap = parseQueryMap_(loc && loc.hash ? loc.hash : '');
+            var qView = String(p.view || hMap.view || '').trim().toLowerCase();
+            var qPoId = String(p.poId || hMap.poId || '').trim();
+            if (qView === 'po-quotation' && /^[A-Za-z0-9_-]{3,80}$/.test(qPoId) && typeof PurchaseOrdersState !== 'undefined') {
+              PurchaseOrdersState.pendingQuotationPoId = qPoId;
+              if (AppState && AppState.user && AppState.user.authenticated && typeof openPoQuotationViewerUi === 'function') {
+                PurchaseOrdersState.pendingQuotationPoId = '';
+                openPoQuotationViewerUi(qPoId);
+              }
+              return;
+            }
             var vMode = String(p.verify || hMap.verify || '').trim().toLowerCase();
             var qGsn = String(p.gsn || hMap.gsn || '').trim();
             var qVt = String(p.vt || hMap.vt || '').trim();
@@ -1888,7 +1907,9 @@ function initPortalStartup_() {
         })
         .api_getPortalBootstrap(AppState.sessionToken);
     } else {
-      if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.pendingQrVerifyRef) {
+      if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.pendingQuotationPoId) {
+        showSignInError('PO_QUOTATION_AUTH_REQUIRED', 'Please sign in with an authorized KTPL account to view the quotation attachment for Purchase Order ' + PurchaseOrdersState.pendingQuotationPoId + '.');
+      } else if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.pendingQrVerifyRef) {
         showSignInError('PO_VERIFY_AUTH_REQUIRED', 'Please sign in with an authorized KTPL account to verify PO reference ' + PurchaseOrdersState.pendingQrVerifyRef + '.');
       } else {
         // Show Public Landing Page initially
@@ -3379,6 +3400,11 @@ function onProfileLoaded(response) {
     var pendingRef = PurchaseOrdersState.pendingQrVerifyRef;
     PurchaseOrdersState.pendingQrVerifyRef = '';
     openPoQrVerifyModal(pendingRef);
+  }
+  if (typeof PurchaseOrdersState !== 'undefined' && PurchaseOrdersState.pendingQuotationPoId && typeof openPoQuotationViewerUi === 'function') {
+    var pendingQuotPoId = PurchaseOrdersState.pendingQuotationPoId;
+    PurchaseOrdersState.pendingQuotationPoId = '';
+    openPoQuotationViewerUi(pendingQuotPoId);
   }
   } catch (eProf) {
     if (typeof console !== 'undefined' && typeof console.warn === 'function') {
@@ -5076,6 +5102,15 @@ function navigateToDivision(divisionKey) {
   if (isUserSalesMilestoneOnly_() && divisionKey !== 'SALES') {
     showToast('Employee accounts have read-only access strictly to Sales → Milestone.', 'error');
     divisionKey = 'SALES';
+  } else if (!isUserSalesMilestoneOnly_() && AppState && AppState.user && Array.isArray(AppState.user.accessibleDivisions)) {
+    var canOpenDiv = AppState.user.accessibleDivisions.some(function(item) {
+      var k = (typeof item === 'object' && item !== null && item.key) ? item.key : String(item);
+      return k === divisionKey;
+    });
+    if (!canOpenDiv) {
+      showToast('You do not have access to the selected division.', 'error');
+      return;
+    }
   }
 
   AppState.currentView = 'division';
@@ -16468,6 +16503,7 @@ function renderPurchaseBillsWorkspaceView(data) {
     pbActionsHtml += '<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('nav-finance-approvals') + '>Approval Queues (' + (sum.financeQueueTotalCount || 0) + ') →</button>';
   }
   pbActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pr-form', '', '0') + '>+ New Purchase Request</button>';
+  pbActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pr-form-upload', '', '0') + '>Upload PR (PDF / Excel)</button>';
   pbActionsHtml += '<button type="button" class="button button-primary button-sm" id="btn-export-pb-excel-hdr" ' + ktplDataActionAttrs('export-pb-xlsx') + '>Export Purchase Bills to Excel</button>';
   pbActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('export-pb-csv') + '>Export Bills CSV</button>';
 
@@ -16705,8 +16741,11 @@ function renderPurchaseBillsWorkspaceView(data) {
       html += '  <form ' + ktplDataEventAttrs('submit', 'submit-pb-policy') + ' style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;">';
       html += '    <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);">Porter Cycle Days</label><input id="pb-policy-porter" type="number" min="1" max="180" class="form-control" style="width:130px;" value="' + escapeHtml(policy.porterCycleDays || 15) + '"></div>';
       html += '    <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);">Due-Soon Window (Days)</label><input id="pb-policy-duesoon" type="number" min="1" max="60" class="form-control" style="width:150px;" value="' + escapeHtml(policy.dueSoonWindowDays || 7) + '"></div>';
-      html += '    <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);">Drive Attachments Folder ID (Optional)</label><input id="pb-policy-folder" class="form-control" style="width:260px;" value="' + escapeHtml(policy.attachmentsFolderId || '') + '" placeholder="Google Drive Folder ID"></div>';
+      html += '    <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);">Drive Attachments Folder ID (Required for Uploads)</label><input id="pb-policy-folder" class="form-control" style="width:260px;" value="' + escapeHtml(policy.attachmentsFolderId || '') + '" placeholder="Google Drive Folder ID"></div>';
       html += '    <button type="submit" class="button button-primary button-sm">Save Policy</button>';
+      if (!policy.attachmentsFolderId) {
+        html += '    <button type="button" id="pb-btn-provision-folder" class="button button-secondary button-sm" ' + ktplDataActionAttrs('provision-attachments-folder', 'policy') + '>Auto-Create Private Drive Folder</button>';
+      }
       html += '  </form>';
     } else {
       html += '  <div style="font-size:12px;color:var(--slate);">Porter Cycle: <strong>' + escapeHtml(policy.porterCycleDays || 15) + ' days</strong> · Due-Soon Window: <strong>' + escapeHtml(policy.dueSoonWindowDays || 7) + ' days</strong> (Finance authorization required to modify policy).</div>';
@@ -20935,7 +20974,8 @@ function renderDeptPrView(data) {
   html += '    <p class="view-header-desc" style="margin-top:4px;">Save Drafts, submit requests to Finance, revise Returned requests, and track status history. Confidential vendor rates &amp; other departments\' bills remain server-isolated.</p>';
   html += '  </div>';
   html += '  <div class="view-header-actions" style="display:flex;gap:8px;flex-wrap:wrap;">';
-  html += '    <button class="button button-primary button-sm" ' + ktplDataActionAttrs('open-pr-form', '', '1') + '>+ New Purchase Request</button>';
+  html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('open-pr-form-upload', '', '1') + '>Upload PDF / Excel</button>';
+  html += '    <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('open-pr-form', '', '1') + '>+ New Purchase Request</button>';
   html += '  </div>';
   html += '</div>';
   html += '<div id="dept-pr-refresh-slot">' + renderAutoRefreshNoticeHtml('dept-pr', 'loadDeptPrView') + '</div>';
@@ -21296,7 +21336,8 @@ function getAvailablePrItemCatalog(sourceData) {
   return Object.keys(map).sort().map(function(k) { return map[k]; });
 }
 
-function openPurchaseRequestFormModal(prId, fromDeptView) {
+function openPurchaseRequestFormModal(prId, fromDeptView, opts) {
+  var openOpts = opts || {};
   var sourceData = fromDeptView ? DeptPrState.data : PurchaseBillsState.data;
   var cats = (sourceData && sourceData.catalogs) || {};
   var depts = cats.departments || [{ key: (AppState.user && AppState.user.division) || 'IT', label: (AppState.user && AppState.user.division) || 'Department' }];
@@ -21329,8 +21370,10 @@ function openPurchaseRequestFormModal(prId, fromDeptView) {
   PrFormState = {
     items: initialItems,
     catalog: getAvailablePrItemCatalog(sourceData),
+    availableDepts: depts,
     fromDeptView: Boolean(fromDeptView),
-    existing: existing
+    existing: existing,
+    autoFillMeta: null
   };
 
   var html = '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px;">';
@@ -21341,9 +21384,24 @@ function openPurchaseRequestFormModal(prId, fromDeptView) {
     html += '<div class="fa-action-banner fa-banner-info" style="font-size:12px;"><div><strong>Returned by Finance for Correction:</strong> ' + escapeHtml(existing.returnNote) + '</div></div>';
   }
   html += '<div id="pr-form-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:12px;color:#991b1b;font-size:12.5px;"></div>';
+  html += '<div class="pr-autofill-card" id="prf-autofill-card">';
+  html += '  <div class="pr-autofill-head">';
+  html += '    <div>';
+  html += '      <div class="pr-autofill-title">Auto-Fill from PDF or Excel</div>';
+  html += '      <div class="pr-autofill-sub">Upload a PDF (<code>.pdf</code>) or Excel (<code>.xls</code>, <code>.xlsx</code>) file to extract matching fields and line items. Any missing field stays blank for manual review.</div>';
+  html += '    </div>';
+  html += '    <div class="pr-autofill-controls">';
+  html += '      <input type="file" id="prf-autofill-file" accept=".pdf,.xls,.xlsx" style="display:none;" aria-label="Upload PDF or Excel file to auto-fill Purchase Request" ' + ktplDataEventAttrs('change', 'pr-autofill-file-select') + '>';
+  html += '      <button type="button" class="button button-secondary button-sm" id="prf-autofill-btn" ' + ktplDataActionAttrs('pr-autofill-trigger') + '>Upload PDF / Excel</button>';
+  html += '    </div>';
+  html += '  </div>';
+  html += '  <div id="prf-autofill-status" class="pr-autofill-status" style="display:none;"></div>';
+  html += '  <div id="prf-autofill-err" class="pr-autofill-err" style="display:none;"></div>';
+  html += '</div>';
   html += '<form novalidate ' + ktplDataEventAttrs('submit', 'submit-pr-form', fromDeptView ? '1' : '0') + '>';
   html += '  <input type="hidden" id="prf-prid" value="' + escapeHtml(defPrId) + '">';
   html += '  <input type="hidden" id="prf-updated-at" value="' + escapeHtml(existing ? (existing.updatedAt || '') : '') + '">';
+  var defDept = existing ? (existing.department || '') : (depts[0] ? depts[0].key : '');
   var defCat = existing ? (existing.category || 'IT_EQUIPMENT') : 'IT_EQUIPMENT';
   var isMouldCat = (defCat === 'MOULD_COMPONENT');
   var defMouldNo = (existing && existing.mouldNo) ? String(existing.mouldNo) : '';
@@ -21366,23 +21424,23 @@ function openPurchaseRequestFormModal(prId, fromDeptView) {
   })();
 
   html += '  <div class="admin-form-grid pr-form-header-grid" style="grid-template-columns:repeat(3, minmax(0, 1fr));gap:10px;">';
-  html += '    <div class="form-group"><label>Department *</label><select id="prf-dept" class="form-control">' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (existing && existing.department === d.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(d.label)) + '</option>'; }).join('') + '</select></div>';
-  html += '    <div class="form-group"><label>Category *</label><select id="prf-cat" class="form-control" ' + ktplDataEventAttrs('change', 'prf-cat') + '>' + ['IT_EQUIPMENT','CONSUMABLES','STEEL_RAW_MATERIAL','MOULD_COMPONENT','TOOLING_SERVICE','PORTER_DELIVERY','COURIER_CHARGES','OTHER'].map(function(c) { return '<option value="' + c + '"' + (defCat === c ? ' selected' : '') + '>' + c + '</option>'; }).join('') + '</select></div>';
+  html += '    <div class="form-group"><div class="pr-field-label-row"><label for="prf-dept">Department *</label><span id="prf-note-dept" class="pr-missing-note" style="display:none;">Not found in uploaded file.</span></div><select id="prf-dept" class="form-control" ' + ktplDataEventAttrs('change', 'pr-clear-missing-note', 'dept') + '><option value="">— Select Department —</option>' + depts.map(function(d) { return '<option value="' + escapeHtml(d.key) + '"' + (defDept === d.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(d.label)) + '</option>'; }).join('') + '</select></div>';
+  html += '    <div class="form-group"><div class="pr-field-label-row"><label for="prf-cat">Category *</label><span id="prf-note-cat" class="pr-missing-note" style="display:none;">Not found in uploaded file.</span></div><select id="prf-cat" class="form-control" ' + ktplDataEventAttrs('change', 'prf-cat') + '><option value="">— Select Category —</option>' + ['IT_EQUIPMENT','CONSUMABLES','STEEL_RAW_MATERIAL','MOULD_COMPONENT','TOOLING_SERVICE','PORTER_DELIVERY','COURIER_CHARGES','OTHER'].map(function(c) { return '<option value="' + c + '"' + (defCat === c ? ' selected' : '') + '>' + c + '</option>'; }).join('') + '</select></div>';
   var minNeedByDate = getLocalTodayIso();
-  html += '    <div class="form-group"><label>Need By Date *</label><input id="prf-needby" type="date" class="form-control" min="' + minNeedByDate + '" required value="' + escapeHtml(existing ? existing.neededByDate : '') + '" ' + ktplDataEventAttrs('input', 'validate-pr-needby-live') + ' ' + ktplDataEventAttrs('change', 'validate-pr-needby-live') + ' ' + ktplDataEventAttrs('blur', 'validate-pr-needby-blur') + '><div id="err-prf-needby" class="field-error" style="display:none;color:#b91c1c;font-size:11.5px;margin-top:4px;"></div></div>';
+  html += '    <div class="form-group"><div class="pr-field-label-row"><label for="prf-needby">Need By Date *</label><span id="prf-note-needby" class="pr-missing-note" style="display:none;">Not found in uploaded file.</span></div><input id="prf-needby" type="date" class="form-control" min="' + minNeedByDate + '" required value="' + escapeHtml(existing ? existing.neededByDate : '') + '" ' + ktplDataEventAttrs('input', 'validate-pr-needby-live') + ' ' + ktplDataEventAttrs('change', 'validate-pr-needby-live') + ' ' + ktplDataEventAttrs('blur', 'validate-pr-needby-blur') + '><div id="err-prf-needby" class="field-error" style="display:none;color:#b91c1c;font-size:11.5px;margin-top:4px;"></div></div>';
   html += '  </div>';
   html += '  <div class="form-group" id="prf-mould-wrap" style="margin-top:10px;display:block;">';
-  html += '    <label for="prf-mould" id="prf-mould-label">' + (isMouldCat ? 'Mould Number *' : 'Mold Number (Link to Sales / Tooling Mold)') + '</label>';
+  html += '    <div class="pr-field-label-row"><label for="prf-mould" id="prf-mould-label">' + (isMouldCat ? 'Mould Number *' : 'Mold Number (Link to Sales / Tooling Mold)') + '</label><span id="prf-note-mould" class="pr-missing-note" style="display:none;">Not found in uploaded file.</span></div>';
   html += '    <input id="prf-mould" list="prf-mould-datalist" class="form-control" value="' + escapeHtml(defMouldNo) + '" placeholder="Select or type Mold No. (e.g. 3356)"' + (isMouldCat ? ' required' : '') + ' ' + ktplDataEventAttrs('input', 'validate-pr-mould') + ' ' + ktplDataEventAttrs('blur', 'validate-pr-mould') + '>';
   html += '    <datalist id="prf-mould-datalist">' + mouldCatalogOpts + '</datalist>';
   html += '    <div id="err-prf-mould" class="field-error" style="display:none;color:#b91c1c;font-size:11.5px;margin-top:4px;"></div>';
   html += '  </div>';
-  html += '  <div class="form-group" style="margin-top:10px;"><label>Justification / Reason *</label><input id="prf-reason" class="form-control" required value="' + escapeHtml(existing ? existing.reason : '') + '" placeholder="Operational justification for this purchase request"></div>';
+  html += '  <div class="form-group" style="margin-top:10px;"><div class="pr-field-label-row"><label for="prf-reason">Justification / Reason *</label><span id="prf-note-reason" class="pr-missing-note" style="display:none;">Not found in uploaded file.</span></div><input id="prf-reason" class="form-control" required value="' + escapeHtml(existing ? existing.reason : '') + '" placeholder="Operational justification for this purchase request" ' + ktplDataEventAttrs('input', 'pr-clear-missing-note', 'reason') + '></div>';
 
   // Bill-Style Item Table & Totals
   html += '  <div class="pr-bill-card">';
   html += '    <div class="pr-bill-head">';
-  html += '      <div><div class="pr-bill-title">Purchase Request Items</div><div style="font-size:11px;color:var(--slate);">Select an item from the searchable dropdown (or type a custom item), verify UOM, and enter quantity &amp; unit price.</div></div>';
+  html += '      <div><div class="pr-bill-title">Purchase Request Items <span id="prf-note-items" class="pr-missing-note" style="display:none;text-transform:none;letter-spacing:0;margin-left:6px;">Not found in uploaded file.</span></div><div style="font-size:11px;color:var(--slate);">Select an item from the searchable dropdown (or type a custom item), verify UOM, and enter quantity &amp; unit price.</div></div>';
   html += '      <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('add-pr-item-row') + '>+ Add Item</button>';
   html += '    </div>';
   html += '    <div class="pr-bill-table-wrap">';
@@ -21425,6 +21483,894 @@ function openPurchaseRequestFormModal(prId, fromDeptView) {
   if (existing && existing.neededByDate && existing.neededByDate < minNeedByDate) {
     validatePrNeededByDate(false);
   }
+  if (openOpts.triggerUpload) {
+    var autoInp = document.getElementById('prf-autofill-file');
+    if (autoInp) {
+      autoInp.value = '';
+      try { autoInp.click(); } catch (eClick) {}
+    }
+  }
+}
+
+function clearPrMissingFieldNote_(fieldKey) {
+  var el = document.getElementById('prf-note-' + fieldKey);
+  if (el) el.style.display = 'none';
+}
+
+function setPrMissingFieldNote_(fieldKey, show) {
+  var el = document.getElementById('prf-note-' + fieldKey);
+  if (el) {
+    el.textContent = 'Not found in uploaded file.';
+    el.style.display = show ? 'inline-block' : 'none';
+  }
+}
+
+function clearPrRowMissingNote_(idx, field) {
+  var it = PrFormState.items && PrFormState.items[idx];
+  if (it && it._missingFields && it._missingFields[field]) {
+    it._missingFields[field] = false;
+  }
+  var noteEl = document.getElementById('prf-row-note-' + field + '-' + idx);
+  if (noteEl) noteEl.style.display = 'none';
+  if (field === 'itemName') clearPrMissingFieldNote_('items');
+}
+
+var PR_AUTOFILL_MAX_BYTES = 10 * 1024 * 1024;
+var PR_VALID_CATEGORIES = [
+  'IT_EQUIPMENT', 'CONSUMABLES', 'STEEL_RAW_MATERIAL', 'MOULD_COMPONENT',
+  'TOOLING_SERVICE', 'PORTER_DELIVERY', 'COURIER_CHARGES', 'OTHER'
+];
+
+function validatePrAutoFillFileClient_(file) {
+  if (!file) {
+    return { ok: false, message: 'No file selected. Please choose a PDF (.pdf) or Excel (.xls, .xlsx) file.' };
+  }
+  var name = String(file.name || '').trim();
+  var lower = name.toLowerCase();
+  var isPdf = /\.pdf$/i.test(lower);
+  var isExcel = /\.xlsx?$/i.test(lower);
+  if (!isPdf && !isExcel) {
+    return {
+      ok: false,
+      message: 'Unsupported file format ("' + (name || 'unknown') + '"). Please upload a PDF (.pdf) or Excel (.xls, .xlsx) file.'
+    };
+  }
+  var sz = Number(file.size);
+  if (isFinite(sz) && sz === 0) {
+    return { ok: false, message: 'The uploaded file "' + name + '" is empty and cannot be read.' };
+  }
+  if (isFinite(sz) && sz > PR_AUTOFILL_MAX_BYTES) {
+    return { ok: false, message: 'File "' + name + '" exceeds the 10 MB limit. Please upload a smaller file.' };
+  }
+  return { ok: true, kind: isPdf ? 'pdf' : 'excel', fileName: name };
+}
+
+function parsePrDateStringStrict_(raw) {
+  if (raw === null || raw === undefined || raw === '') return '';
+  if (raw instanceof Date && !isNaN(raw.getTime())) {
+    var dy = raw.getFullYear();
+    var dm = String(raw.getMonth() + 1).padStart(2, '0');
+    var dd = String(raw.getDate()).padStart(2, '0');
+    var dIso = dy + '-' + dm + '-' + dd;
+    return isValidIsoCalendarDate(dIso) ? dIso : '';
+  }
+  if (typeof raw === 'number' && isFinite(raw) && raw >= 36526 && raw <= 73050) {
+    var excelDt = new Date(Math.round((raw - 25569) * 86400 * 1000));
+    if (!isNaN(excelDt.getTime())) {
+      var ey = excelDt.getUTCFullYear();
+      var em = String(excelDt.getUTCMonth() + 1).padStart(2, '0');
+      var ed = String(excelDt.getUTCDate()).padStart(2, '0');
+      var eIso = ey + '-' + em + '-' + ed;
+      return isValidIsoCalendarDate(eIso) ? eIso : '';
+    }
+  }
+  var s = String(raw).trim();
+  if (!s) return '';
+  // ISO YYYY-MM-DD or YYYY/MM/DD
+  var mIso = s.match(/\b(\d{4})[-\/\.](\d{1,2})[-\/\.](\d{1,2})\b/);
+  if (mIso) {
+    var iso = mIso[1] + '-' + String(parseInt(mIso[2], 10)).padStart(2, '0') + '-' + String(parseInt(mIso[3], 10)).padStart(2, '0');
+    if (isValidIsoCalendarDate(iso)) return iso;
+  }
+  // DD-MM-YYYY or DD/MM/YYYY or DD.MM.YYYY
+  var mDmy = s.match(/\b(\d{1,2})[-\/\.](\d{1,2})[-\/\.](\d{2,4})\b/);
+  if (mDmy) {
+    var yr = parseInt(mDmy[3], 10);
+    if (yr < 100) yr += 2000;
+    var isoDmy = String(yr) + '-' + String(parseInt(mDmy[2], 10)).padStart(2, '0') + '-' + String(parseInt(mDmy[1], 10)).padStart(2, '0');
+    if (isValidIsoCalendarDate(isoDmy)) return isoDmy;
+  }
+  // DD-MMM-YYYY or DD MMM YYYY
+  var months = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+  var mMon = s.match(/\b(\d{1,2})[\s\-\/,]+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[\s\-\/,]+(\d{2,4})\b/i);
+  if (mMon) {
+    var monNum = months[mMon[2].toLowerCase()];
+    var yr2 = parseInt(mMon[3], 10);
+    if (yr2 < 100) yr2 += 2000;
+    var isoMon = String(yr2) + '-' + String(monNum).padStart(2, '0') + '-' + String(parseInt(mMon[1], 10)).padStart(2, '0');
+    if (isValidIsoCalendarDate(isoMon)) return isoMon;
+  }
+  return '';
+}
+
+function matchPrDepartmentStrict_(raw, availableDepts) {
+  var s = String(raw || '').trim();
+  if (!s) return '';
+  var list = Array.isArray(availableDepts) ? availableDepts : [];
+  if (!list.length) return '';
+  var norm = function(v) { return String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); };
+  var target = norm(s);
+  if (!target) return '';
+  // 1. Exact key or label match
+  for (var i = 0; i < list.length; i++) {
+    var d = list[i];
+    if (!d) continue;
+    var kNorm = norm(d.key);
+    var lNorm = norm(typeof stripDivisionOrdinal === 'function' ? stripDivisionOrdinal(d.label) : d.label);
+    if (target === kNorm || target === lNorm) return d.key;
+  }
+  // 2. Unambiguous known department aliases
+  var aliasMap = {
+    'purchase': 'SUPPLY_CHAIN',
+    'procurement': 'SUPPLY_CHAIN',
+    'stores': 'SUPPLY_CHAIN',
+    'supply chain': 'SUPPLY_CHAIN',
+    'finance': 'FINANCE',
+    'accounts': 'FINANCE',
+    'finance accounts': 'FINANCE',
+    'finance and accounts': 'FINANCE',
+    'toolroom': 'TOOLROOM',
+    'tool room': 'TOOLROOM',
+    'design': 'DESIGN',
+    'machining': 'MACHINING',
+    'cnc': 'MACHINING',
+    'quality': 'QUALITY',
+    'qa': 'QUALITY',
+    'qc': 'QUALITY',
+    'production': 'PRODUCTION',
+    'sales': 'SALES',
+    'business development': 'SALES',
+    'it': 'IT',
+    'admin': 'ADMIN',
+    'administration': 'ADMIN'
+  };
+  var aliased = aliasMap[target];
+  if (aliased) {
+    for (var ai = 0; ai < list.length; ai++) {
+      if (list[ai] && String(list[ai].key || '').toUpperCase() === aliased) return list[ai].key;
+    }
+  }
+  // 3. Unique substring match when specific enough
+  if (target.length >= 4) {
+    var hits = [];
+    for (var j = 0; j < list.length; j++) {
+      var dj = list[j];
+      if (!dj) continue;
+      var kl = norm(dj.key);
+      var ll = norm(typeof stripDivisionOrdinal === 'function' ? stripDivisionOrdinal(dj.label) : dj.label);
+      if ((ll && (ll.indexOf(target) !== -1 || target.indexOf(ll) !== -1)) || (kl && kl.length >= 4 && target.indexOf(kl) !== -1)) {
+        hits.push(dj.key);
+      }
+    }
+    if (hits.length === 1) return hits[0];
+  }
+  return '';
+}
+
+function matchPrCategoryStrict_(raw) {
+  var s = String(raw || '').trim();
+  if (!s) return '';
+  var up = s.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  if (PR_VALID_CATEGORIES.indexOf(up) !== -1) return up;
+  var low = s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (/^(it|it equipment|computer|hardware|software|electronics?)$/.test(low)) return 'IT_EQUIPMENT';
+  if (/^(consumable|consumables|general consumables|shop consumables|office supplies)$/.test(low)) return 'CONSUMABLES';
+  if (/^(steel|raw material|steel raw material|steel material|alloy steel|metal)$/.test(low)) return 'STEEL_RAW_MATERIAL';
+  if (/^(mould|mold|mould component|mold component|mould components|mold components|mould part|mold part|mould base|mold base)$/.test(low)) return 'MOULD_COMPONENT';
+  if (/^(tooling|tooling service|tooling services|job work|heat treatment|machining service)$/.test(low)) return 'TOOLING_SERVICE';
+  if (/^(porter|porter delivery|local transport|freight|logistics)$/.test(low)) return 'PORTER_DELIVERY';
+  if (/^(courier|courier charges|dispatch|shipping)$/.test(low)) return 'COURIER_CHARGES';
+  if (/^(other|others|miscellaneous|misc)$/.test(low)) return 'OTHER';
+  return '';
+}
+
+function matchPrUomStrict_(raw) {
+  var s = String(raw || '').trim();
+  if (!s) return '';
+  var low = s.toLowerCase().replace(/[\.'\s]+/g, '');
+  var map = {
+    'no': 'Nos', 'nos': 'Nos', 'number': 'Nos', 'numbers': 'Nos', 'ea': 'Nos', 'each': 'Nos', 'unit': 'Nos', 'units': 'Nos',
+    'kg': 'Kg', 'kgs': 'Kg', 'kilogram': 'Kg', 'kilograms': 'Kg',
+    'set': 'Set', 'sets': 'Set',
+    'mtr': 'Mtr', 'mtrs': 'Mtr', 'm': 'Mtr', 'meter': 'Mtr', 'meters': 'Mtr', 'metre': 'Mtr', 'metres': 'Mtr',
+    'ltr': 'Ltr', 'ltrs': 'Ltr', 'l': 'Ltr', 'liter': 'Ltr', 'liters': 'Ltr', 'litre': 'Ltr', 'litres': 'Ltr',
+    'pc': 'Pcs', 'pcs': 'Pcs', 'piece': 'Pcs', 'pieces': 'Pcs',
+    'box': 'Box', 'boxes': 'Box', 'bx': 'Box',
+    'pair': 'Pairs', 'pairs': 'Pairs', 'pr': 'Pairs', 'prs': 'Pairs'
+  };
+  if (map[low]) return map[low];
+  for (var i = 0; i < PR_UOM_OPTIONS.length; i++) {
+    if (PR_UOM_OPTIONS[i].toLowerCase() === s.toLowerCase()) return PR_UOM_OPTIONS[i];
+  }
+  if (/^[A-Za-z][A-Za-z0-9\.\-\/]{0,11}$/.test(s) && !/^(n\/a|na|nil|none|null|dash)$/i.test(s)) {
+    return s;
+  }
+  return '';
+}
+
+function parsePrStrictNumber_(raw, integerOnly) {
+  if (raw === null || raw === undefined || raw === '') return '';
+  if (typeof raw === 'number') {
+    if (!isFinite(raw) || raw < 0) return '';
+    if (integerOnly) {
+      if (raw < 1 || Math.abs(raw - Math.round(raw)) > 1e-6) return '';
+      return Math.round(raw);
+    }
+    return Math.round(raw * 100) / 100;
+  }
+  var s = String(raw).trim();
+  if (!s) return '';
+  s = s.replace(/^(?:₹|rs\.?|inr)\s*/i, '').replace(/,/g, '').trim();
+  if (!/^\d+(?:\.\d+)?$/.test(s)) return '';
+  var num = Number(s);
+  if (!isFinite(num) || num < 0) return '';
+  if (integerOnly) {
+    if (num < 1 || Math.abs(num - Math.round(num)) > 1e-6) return '';
+    return Math.round(num);
+  }
+  return Math.round(num * 100) / 100;
+}
+
+function isPrSummaryOrFooterText_(text) {
+  var t = String(text || '').trim().toLowerCase();
+  if (!t) return false;
+  return /^(total|sub\s*total|subtotal|grand\s*total|estimated\s*(?:grand\s*)?total|net\s*total|gst|cgst|sgst|igst|tax|amount\s*in\s*words|terms\s*&?\s*conditions?|prepared\s*by|approved\s*by|authorized\s*signatory|checked\s*by|remarks?\s*:|notes?\s*:)\b/i.test(t);
+}
+
+function classifyPrColumnHeader_(cellText) {
+  var t = String(cellText || '').trim().toLowerCase().replace(/[^a-z0-9%₹]+/g, ' ').trim();
+  if (!t) return '';
+  if (/^(sl|s|sr|line|item)\s*(no|num|number)?$|^#$/.test(t)) return 'slNo';
+  if (/^(item|item name|item description|item title|description|material description|particulars|product|component|part name|material name|description of goods)$/.test(t) ||
+      (/\b(item|description|particulars|material)\b/.test(t) && !/\b(category|code|no|number|date|total|qty|quantity|rate|price|amount|uom|unit)\b/.test(t))) {
+    return 'itemName';
+  }
+  if (/^(spec|specification|specifications|model|part spec|size|finished size|grade|make|details|spec model|technical spec|part no|part number|drawing no)$/.test(t) ||
+      /\b(specification|spec|model|grade)\b/.test(t)) {
+    return 'specification';
+  }
+  if (/^(uom|u o m|unit|units|unit of measure|measure)$/.test(t)) return 'uom';
+  if (/^(qty|quantity|req qty|required qty|order qty|no of units|qty nos)$/.test(t) || /\b(qty|quantity)\b/.test(t)) return 'quantity';
+  if (/^(rate|unit price|unit rate|price|est rate|estimated rate|estimated price|estimated unit price|unit cost|cost|price per unit|rate rs|unit price rs)$/.test(t) ||
+      (/\b(rate|unit price|price|unit cost)\b/.test(t) && !/\b(total|amount|grand)\b/.test(t))) {
+    return 'rate';
+  }
+  if (/^(amount|line amount|total|line total|est total|estimated total|value|amount rs|total rs)$/.test(t) || /\b(amount|line total)\b/.test(t)) return 'amount';
+  if (/^(mould|mold|mould no|mold no|mould number|mold number|tool no)$/.test(t)) return 'mouldNo';
+  if (/^(department|dept)$/.test(t)) return 'department';
+  if (/^(category|pr category)$/.test(t)) return 'category';
+  return '';
+}
+
+function finalizeExtractedPrItem_(rawItem) {
+  var itemName = String((rawItem && rawItem.itemName) || '').trim();
+  var specification = String((rawItem && rawItem.specification) || '').trim();
+  var uom = matchPrUomStrict_(rawItem && rawItem.uom);
+  var quantity = parsePrStrictNumber_(rawItem && rawItem.quantity, true);
+  var rate = parsePrStrictNumber_(rawItem && rawItem.rate, false);
+  return {
+    itemName: itemName,
+    specification: specification,
+    uom: uom,
+    quantity: quantity,
+    rate: rate,
+    _missingFields: {
+      itemName: !itemName,
+      specification: !specification,
+      uom: !uom,
+      quantity: quantity === '',
+      rate: rate === ''
+    }
+  };
+}
+
+function extractPrHeaderFromInlineText_(text, header, availableDepts) {
+  var s = String(text || '').trim();
+  if (!s) return;
+  var patterns = [
+    { key: 'department', re: /\b(?:requesting\s*department|requesting\s*dept\.?|buyer\s*dept\.?|department|dept\.?|division)\s*[:\-]\s*([^\|\n\r]+)/i },
+    { key: 'category', re: /\b(?:pr\s*category|purchase\s*category|item\s*category|category)\s*[:\-]\s*([^\|\n\r]+)/i },
+    { key: 'neededByDate', re: /\b(?:need\s*by\s*date|needed\s*by(?:\s*date)?|required\s*(?:by\s*)?date|delivery\s*date|due\s*date|expected\s*date)\s*[:\-]\s*([^\|\n\r]+)/i },
+    { key: 'mouldNo', re: /\b(?:mould\s*no\.?|mold\s*no\.?|mould\s*number|mold\s*number|tool\s*no\.?|tool\s*number)\s*[:\-]\s*([^\|\n\r]+)/i },
+    { key: 'reason', re: /\b(?:justification\s*\/\s*reason|reason\s*for\s*purchase|justification|reason|purpose|remarks?)\s*[:\-]\s*([^\|\n\r]+)/i }
+  ];
+  // Split value if another known header label appears later on the same line
+  var nextLabelRe = /\s{2,}(?:requesting\s*department|requesting\s*dept\.?|buyer\s*dept\.?|department|dept\.?|division|pr\s*category|purchase\s*category|item\s*category|category|need\s*by\s*date|needed\s*by|required\s*(?:by\s*)?date|delivery\s*date|due\s*date|mould\s*no\.?|mold\s*no\.?|mould\s*number|mold\s*number|tool\s*no\.?|justification|reason|purpose|pr\s*id|pr\s*no\.?|status|requester|date)\s*[:\-]/i;
+  for (var i = 0; i < patterns.length; i++) {
+    var p = patterns[i];
+    if (header[p.key]) continue;
+    var m = s.match(p.re);
+    if (!m || !m[1]) continue;
+    var val = String(m[1]).trim();
+    var cutIdx = val.search(nextLabelRe);
+    if (cutIdx > 0) val = val.slice(0, cutIdx).trim();
+    val = val.replace(/^[\:\-\s]+/, '').trim();
+    if (!val || /^(—|–|-|n\/a|na|nil|none)$/i.test(val)) continue;
+    if (p.key === 'department') {
+      var depMatch = matchPrDepartmentStrict_(val, availableDepts);
+      if (depMatch) header.department = depMatch;
+    } else if (p.key === 'category') {
+      var catMatch = matchPrCategoryStrict_(val);
+      if (catMatch) header.category = catMatch;
+    } else if (p.key === 'neededByDate') {
+      var dtMatch = parsePrDateStringStrict_(val);
+      if (dtMatch) header.neededByDate = dtMatch;
+    } else if (p.key === 'mouldNo') {
+      header.mouldNo = val;
+    } else if (p.key === 'reason') {
+      header.reason = val;
+    }
+  }
+}
+
+function matchPrHeaderLabelCell_(cellText) {
+  var t = String(cellText || '').trim().toLowerCase().replace(/[:\-]+$/, '').replace(/\s+/g, ' ').trim();
+  if (!t) return '';
+  if (/^(department|dept\.?|division|requesting department|requesting dept\.?|buyer dept\.?)$/.test(t)) return 'department';
+  if (/^(category|pr category|purchase category|item category)$/.test(t)) return 'category';
+  if (/^(need by date|needed by|needed by date|required date|required by date|delivery date|due date|expected date)$/.test(t)) return 'neededByDate';
+  if (/^(mould no\.?|mold no\.?|mould number|mold number|tool no\.?|tool number)$/.test(t)) return 'mouldNo';
+  if (/^(justification|reason|justification \/ reason|reason for purchase|purpose|remarks?)$/.test(t)) return 'reason';
+  return '';
+}
+
+function extractPrDataFromSheetMatrix_(rows, availableDepts) {
+  var matrix = Array.isArray(rows) ? rows : [];
+  var header = { department: '', category: '', neededByDate: '', mouldNo: '', reason: '' };
+  var items = [];
+  var hasAnyContent = false;
+
+  // 1. Find best line-items header row
+  var headerRowIdx = -1;
+  var bestColMap = null;
+  var bestScore = 0;
+  for (var r = 0; r < matrix.length; r++) {
+    var row = Array.isArray(matrix[r]) ? matrix[r] : [];
+    var colMap = {};
+    var score = 0;
+    for (var c = 0; c < row.length; c++) {
+      var rawCell = row[c];
+      if (rawCell !== null && rawCell !== undefined && String(rawCell).trim() !== '') hasAnyContent = true;
+      var role = classifyPrColumnHeader_(rawCell);
+      if (role && colMap[role] === undefined) {
+        colMap[role] = c;
+        if (role === 'itemName') score += 3;
+        else if (role === 'quantity' || role === 'rate') score += 2;
+        else if (role === 'uom' || role === 'specification' || role === 'amount' || role === 'slNo') score += 1;
+      }
+    }
+    var hasItemOrQty = (colMap.itemName !== undefined) && (colMap.quantity !== undefined || colMap.rate !== undefined || colMap.uom !== undefined || colMap.specification !== undefined || colMap.amount !== undefined);
+    if (hasItemOrQty && score > bestScore) {
+      bestScore = score;
+      headerRowIdx = r;
+      bestColMap = colMap;
+    }
+  }
+
+  // 2. Scan rows (prioritizing above table header, plus footer/side key-value rows) for header fields
+  for (var hr = 0; hr < matrix.length; hr++) {
+    if (hr === headerRowIdx) continue;
+    var hRow = Array.isArray(matrix[hr]) ? matrix[hr] : [];
+    for (var hc = 0; hc < hRow.length; hc++) {
+      var cellVal = hRow[hc];
+      var cellStr = String(cellVal === null || cellVal === undefined ? '' : cellVal).trim();
+      if (!cellStr) continue;
+      hasAnyContent = true;
+      var labelKey = matchPrHeaderLabelCell_(cellStr);
+      if (labelKey && !header[labelKey]) {
+        // Look right on same row for value (skip empty or standalone ':' cells)
+        var foundVal = '';
+        for (var vc = hc + 1; vc < Math.min(hRow.length, hc + 5); vc++) {
+          var cand = hRow[vc];
+          var candStr = String(cand === null || cand === undefined ? '' : cand).trim();
+          if (!candStr || candStr === ':' || candStr === '-') continue;
+          if (matchPrHeaderLabelCell_(candStr)) break;
+          foundVal = cand;
+          break;
+        }
+        if (foundVal !== '' && foundVal !== null && foundVal !== undefined) {
+          var fvStr = String(foundVal).trim();
+          if (labelKey === 'department') {
+            var dm = matchPrDepartmentStrict_(fvStr, availableDepts);
+            if (dm) header.department = dm;
+          } else if (labelKey === 'category') {
+            var cm = matchPrCategoryStrict_(fvStr);
+            if (cm) header.category = cm;
+          } else if (labelKey === 'neededByDate') {
+            var dtm = parsePrDateStringStrict_(foundVal);
+            if (dtm) header.neededByDate = dtm;
+          } else if (labelKey === 'mouldNo') {
+            if (!/^(—|–|-|n\/a|na|nil|none)$/i.test(fvStr)) header.mouldNo = fvStr;
+          } else if (labelKey === 'reason') {
+            if (!/^(—|–|-|n\/a|na|nil|none)$/i.test(fvStr)) header.reason = fvStr;
+          }
+        }
+      } else if (cellStr.indexOf(':') !== -1) {
+        extractPrHeaderFromInlineText_(cellStr, header, availableDepts);
+      }
+    }
+  }
+
+  // 3. Extract item rows below headerRowIdx
+  if (headerRowIdx >= 0 && bestColMap) {
+    var emptyStreak = 0;
+    for (var ir = headerRowIdx + 1; ir < matrix.length; ir++) {
+      var iRow = Array.isArray(matrix[ir]) ? matrix[ir] : [];
+      var joinedRow = iRow.map(function(v) { return String(v === null || v === undefined ? '' : v).trim(); }).filter(Boolean).join(' ');
+      if (!joinedRow) {
+        emptyStreak++;
+        if (emptyStreak >= 3 && items.length > 0) break;
+        continue;
+      }
+      emptyStreak = 0;
+      if (isPrSummaryOrFooterText_(joinedRow)) break;
+      var firstNonEmpty = '';
+      for (var fc = 0; fc < iRow.length; fc++) {
+        var fcs = String(iRow[fc] === null || iRow[fc] === undefined ? '' : iRow[fc]).trim();
+        if (fcs) { firstNonEmpty = fcs; break; }
+      }
+      if (isPrSummaryOrFooterText_(firstNonEmpty)) break;
+
+      var getCol = function(role) {
+        if (bestColMap[role] === undefined) return '';
+        var v = iRow[bestColMap[role]];
+        return (v === null || v === undefined) ? '' : v;
+      };
+      var rawName = String(getCol('itemName')).trim();
+      var rawSpec = String(getCol('specification')).trim();
+      var rawUom = String(getCol('uom')).trim();
+      var rawQty = getCol('quantity');
+      var rawRate = getCol('rate');
+
+      // Also pick up mould/dept/category from table columns if header lacked them
+      if (!header.mouldNo && bestColMap.mouldNo !== undefined) {
+        var rowMould = String(getCol('mouldNo')).trim();
+        if (rowMould && !/^(—|–|-|n\/a|na)$/i.test(rowMould)) header.mouldNo = rowMould;
+      }
+      if (!header.department && bestColMap.department !== undefined) {
+        var rowDept = matchPrDepartmentStrict_(getCol('department'), availableDepts);
+        if (rowDept) header.department = rowDept;
+      }
+      if (!header.category && bestColMap.category !== undefined) {
+        var rowCat = matchPrCategoryStrict_(getCol('category'));
+        if (rowCat) header.category = rowCat;
+      }
+
+      if (isPrSummaryOrFooterText_(rawName)) break;
+      if (!rawName && rawQty === '' && rawRate === '' && !rawSpec) continue;
+
+      items.push(finalizeExtractedPrItem_({
+        itemName: rawName,
+        specification: rawSpec,
+        uom: rawUom,
+        quantity: rawQty,
+        rate: rawRate
+      }));
+    }
+  }
+
+  return {
+    ok: hasAnyContent,
+    error: hasAnyContent ? '' : 'The uploaded Excel sheet appears to be empty.',
+    header: header,
+    items: items
+  };
+}
+
+function extractPrDataFromPdfTextLines_(lineObjects, availableDepts) {
+  var rawList = Array.isArray(lineObjects) ? lineObjects : [];
+  // Normalize input: allow either plain strings or { text, segments: [{ text, x, endX }] }
+  var lines = rawList.map(function(entry) {
+    if (typeof entry === 'string') {
+      var trimmed = entry.trim();
+      return { text: trimmed, segments: trimmed ? [{ text: trimmed, x: 0, endX: trimmed.length * 6 }] : [] };
+    }
+    var txt = String((entry && entry.text) || '').trim();
+    var segs = Array.isArray(entry && entry.segments) ? entry.segments : (txt ? [{ text: txt, x: 0, endX: txt.length * 6 }] : []);
+    return { text: txt, segments: segs };
+  }).filter(function(l) { return Boolean(l.text); });
+
+  if (lines.length === 0) {
+    return {
+      ok: false,
+      error: 'No readable text was found in this PDF (it may be a scanned image-only PDF or corrupted). Please upload a text-based PDF or an Excel (.xls, .xlsx) file.'
+    };
+  }
+
+  var header = { department: '', category: '', neededByDate: '', mouldNo: '', reason: '' };
+  var items = [];
+
+  // 1. Scan all lines for header key-value pairs (and label-on-one-segment / value-on-next-segment)
+  for (var i = 0; i < lines.length; i++) {
+    extractPrHeaderFromInlineText_(lines[i].text, header, availableDepts);
+    var segs = lines[i].segments || [];
+    for (var sIdx = 0; sIdx < segs.length; sIdx++) {
+      var lk = matchPrHeaderLabelCell_(segs[sIdx].text);
+      if (lk && !header[lk] && segs[sIdx + 1]) {
+        var nextSegVal = String(segs[sIdx + 1].text || '').replace(/^[:\-\s]+/, '').trim();
+        if (nextSegVal && !matchPrHeaderLabelCell_(nextSegVal) && !/^(—|–|-|n\/a|na|nil|none)$/i.test(nextSegVal)) {
+          if (lk === 'department') {
+            var dm = matchPrDepartmentStrict_(nextSegVal, availableDepts);
+            if (dm) header.department = dm;
+          } else if (lk === 'category') {
+            var cm = matchPrCategoryStrict_(nextSegVal);
+            if (cm) header.category = cm;
+          } else if (lk === 'neededByDate') {
+            var dtm = parsePrDateStringStrict_(nextSegVal);
+            if (dtm) header.neededByDate = dtm;
+          } else if (lk === 'mouldNo') {
+            header.mouldNo = nextSegVal;
+          } else if (lk === 'reason') {
+            header.reason = nextSegVal;
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Locate item table header line
+  var tableHdrIdx = -1;
+  var headerCols = [];
+  for (var li = 0; li < lines.length; li++) {
+    var segList = lines[li].segments && lines[li].segments.length > 1
+      ? lines[li].segments
+      : lines[li].text.split(/\s{2,}|\t|\|/).map(function(part, pi) { return { text: part.trim(), x: pi * 100 }; }).filter(function(p) { return Boolean(p.text); });
+    var foundCols = [];
+    var seenRoles = {};
+    for (var sc = 0; sc < segList.length; sc++) {
+      var role = classifyPrColumnHeader_(segList[sc].text);
+      if (role && !seenRoles[role]) {
+        seenRoles[role] = true;
+        foundCols.push({ role: role, x: Number(segList[sc].x) || 0, idx: sc });
+      }
+    }
+    if (seenRoles.itemName && (seenRoles.quantity || seenRoles.rate || seenRoles.uom || seenRoles.specification || seenRoles.amount)) {
+      tableHdrIdx = li;
+      headerCols = foundCols.sort(function(a, b) { return a.x - b.x; });
+      break;
+    }
+  }
+
+  // 3. Parse table rows below tableHdrIdx using X-coordinate alignment (when segments have X) or column splitting
+  if (tableHdrIdx >= 0 && headerCols.length > 0) {
+    var hasRealX = lines[tableHdrIdx].segments && lines[tableHdrIdx].segments.length > 1;
+    for (var ri = tableHdrIdx + 1; ri < lines.length; ri++) {
+      var rowLine = lines[ri];
+      if (isPrSummaryOrFooterText_(rowLine.text)) break;
+      // Stop if another header-like section starts
+      if (/^(supporting\s*attachment|approval\s*history|notes?\s*:|terms\s*&?\s*conditions)/i.test(rowLine.text)) break;
+
+      var rowFields = { itemName: '', specification: '', uom: '', quantity: '', rate: '' };
+      if (hasRealX && rowLine.segments && rowLine.segments.length >= 2) {
+        for (var rs = 0; rs < rowLine.segments.length; rs++) {
+          var seg = rowLine.segments[rs];
+          var segTxt = String(seg.text || '').trim();
+          if (!segTxt) continue;
+          // Assign segment to nearest header column by X-position
+          var bestRole = headerCols[0].role;
+          var bestDist = Infinity;
+          for (var hc = 0; hc < headerCols.length; hc++) {
+            var colX = headerCols[hc].x;
+            var nextColX = (hc + 1 < headerCols.length) ? headerCols[hc + 1].x : Infinity;
+            if (seg.x >= colX - 18 && seg.x < nextColX - 12) {
+              bestRole = headerCols[hc].role;
+              bestDist = 0;
+              break;
+            }
+            var dist = Math.abs(seg.x - colX);
+            if (dist < bestDist) { bestDist = dist; bestRole = headerCols[hc].role; }
+          }
+          if (bestRole === 'itemName' || bestRole === 'specification' || bestRole === 'uom' || bestRole === 'quantity' || bestRole === 'rate') {
+            rowFields[bestRole] = rowFields[bestRole] ? (rowFields[bestRole] + ' ' + segTxt) : segTxt;
+          }
+        }
+      } else {
+        // Split by 2+ spaces / tabs / pipes
+        var parts = rowLine.text.split(/\s{2,}|\t|\|/).map(function(p) { return p.trim(); }).filter(Boolean);
+        if (parts.length >= 2) {
+          for (var pi = 0; pi < Math.min(parts.length, headerCols.length); pi++) {
+            var pRole = headerCols[pi].role;
+            if (pRole === 'itemName' || pRole === 'specification' || pRole === 'uom' || pRole === 'quantity' || pRole === 'rate') {
+              rowFields[pRole] = parts[pi];
+            }
+          }
+        } else {
+          // Single-spaced fallback: [slNo] <name> <qty> [uom] [rate] [amount]
+          var mRow = rowLine.text.match(/^(?:\d+[\.\)]?\s+)?(.+?)\s+(\d+)\s+(Nos|No's|Pcs|Kg|Kgs|Set|Sets|Mtr|Ltr|Box|Pairs)\s+(?:₹|Rs\.?\s*)?([\d,]+(?:\.\d{1,2})?)(?:\s+(?:₹|Rs\.?\s*)?[\d,]+(?:\.\d{1,2})?)?$/i);
+          if (mRow) {
+            rowFields.itemName = mRow[1].trim();
+            rowFields.quantity = mRow[2].trim();
+            rowFields.uom = mRow[3].trim();
+            rowFields.rate = mRow[4].trim();
+          }
+        }
+      }
+
+      // Skip continuation noise rows with only a serial number or empty values
+      if (isPrSummaryOrFooterText_(rowFields.itemName)) break;
+      if (!rowFields.itemName && !rowFields.quantity && !rowFields.rate && !rowFields.specification) continue;
+      if (!rowFields.itemName && rowFields.specification && !rowFields.quantity && !rowFields.rate && items.length > 0) {
+        // Wrapped spec continuation of previous item row
+        var prevIt = items[items.length - 1];
+        prevIt.specification = prevIt.specification ? (prevIt.specification + ' ' + rowFields.specification) : rowFields.specification;
+        prevIt._missingFields.specification = !prevIt.specification;
+        continue;
+      }
+      items.push(finalizeExtractedPrItem_(rowFields));
+    }
+  }
+
+  return {
+    ok: true,
+    error: '',
+    header: header,
+    items: items
+  };
+}
+
+function extractPrTextLinesFromPdfBytes_(uint8Bytes) {
+  return loadExternalScriptOnce(
+    'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
+    function() { return Boolean(window.pdfjsLib && typeof window.pdfjsLib.getDocument === 'function'); }
+  ).then(function() {
+    var runExtract = function(disableWorker) {
+      var opts = { data: uint8Bytes.slice ? uint8Bytes.slice() : uint8Bytes };
+      if (disableWorker) opts.disableWorker = true;
+      var loadingTask = window.pdfjsLib.getDocument(opts);
+      return loadingTask.promise.then(function(pdfDoc) {
+        var pageCount = Math.min(pdfDoc.numPages || 0, 15);
+        var allLines = [];
+        var chain = Promise.resolve();
+        for (var p = 1; p <= pageCount; p++) {
+          (function(pageNum) {
+            chain = chain.then(function() {
+              return pdfDoc.getPage(pageNum).then(function(page) {
+                return page.getTextContent().then(function(tc) {
+                  var rawItems = (tc && Array.isArray(tc.items)) ? tc.items : [];
+                  var rowsByY = [];
+                  for (var k = 0; k < rawItems.length; k++) {
+                    var item = rawItems[k];
+                    var str = String((item && item.str) || '').replace(/\s+/g, ' ').trim();
+                    if (!str) continue;
+                    var tx = (item.transform && item.transform.length >= 6) ? item.transform : [1, 0, 0, 1, 0, 0];
+                    var x = Number(tx[4]) || 0;
+                    var y = Number(tx[5]) || 0;
+                    var w = Number(item.width) || (str.length * 5);
+                    var placed = false;
+                    for (var ry = 0; ry < rowsByY.length; ry++) {
+                      if (Math.abs(rowsByY[ry].y - y) <= 3.5) {
+                        rowsByY[ry].tokens.push({ text: str, x: x, endX: x + w });
+                        placed = true;
+                        break;
+                      }
+                    }
+                    if (!placed) rowsByY.push({ y: y, tokens: [{ text: str, x: x, endX: x + w }] });
+                  }
+                  rowsByY.sort(function(a, b) { return b.y - a.y; });
+                  for (var rIdx = 0; rIdx < rowsByY.length; rIdx++) {
+                    var toks = rowsByY[rIdx].tokens.sort(function(a, b) { return a.x - b.x; });
+                    var segs = [];
+                    for (var ti = 0; ti < toks.length; ti++) {
+                      var tk = toks[ti];
+                      if (segs.length === 0) {
+                        segs.push({ text: tk.text, x: tk.x, endX: tk.endX });
+                      } else {
+                        var prevSeg = segs[segs.length - 1];
+                        var gap = tk.x - prevSeg.endX;
+                        if (gap > 12) {
+                          segs.push({ text: tk.text, x: tk.x, endX: tk.endX });
+                        } else {
+                          prevSeg.text += (gap > 1.5 ? ' ' : '') + tk.text;
+                          prevSeg.endX = Math.max(prevSeg.endX, tk.endX);
+                        }
+                      }
+                    }
+                    var joined = segs.map(function(sg) { return sg.text; }).join('  ').trim();
+                    if (joined) allLines.push({ text: joined, segments: segs });
+                  }
+                });
+              });
+            });
+          })(p);
+        }
+        return chain.then(function() { return allLines; });
+      });
+    };
+
+    if (typeof resolveVerifiedPdfWorkerBlobUrl === 'function') {
+      return resolveVerifiedPdfWorkerBlobUrl().then(function(workerUrl) {
+        if (workerUrl && window.pdfjsLib.GlobalWorkerOptions) {
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+          return runExtract(false).catch(function() { return runExtract(true); });
+        }
+        return runExtract(true);
+      }, function() {
+        return runExtract(true);
+      });
+    }
+    return runExtract(true);
+  });
+}
+
+function applyExtractedPrDataToForm_(extracted, fileName) {
+  var hdr = (extracted && extracted.header) || {};
+  var foundHeaderCount = 0;
+  var missingHeaderCount = 0;
+
+  var applySelectOrInput = function(elId, noteKey, val) {
+    var el = document.getElementById(elId);
+    var clean = String(val || '').trim();
+    if (el) el.value = clean;
+    if (clean) {
+      foundHeaderCount++;
+      setPrMissingFieldNote_(noteKey, false);
+    } else {
+      missingHeaderCount++;
+      setPrMissingFieldNote_(noteKey, true);
+    }
+  };
+
+  applySelectOrInput('prf-dept', 'dept', hdr.department);
+  applySelectOrInput('prf-cat', 'cat', hdr.category);
+  togglePrMouldField();
+  applySelectOrInput('prf-needby', 'needby', hdr.neededByDate);
+  if (hdr.neededByDate) {
+    validatePrNeededByDate(true);
+  } else {
+    var nbErr = document.getElementById('err-prf-needby');
+    var nbEl = document.getElementById('prf-needby');
+    if (nbErr) { nbErr.textContent = ''; nbErr.style.display = 'none'; }
+    if (nbEl) { nbEl.style.borderColor = ''; nbEl.removeAttribute('aria-invalid'); }
+  }
+  applySelectOrInput('prf-mould', 'mould', hdr.mouldNo);
+  if (hdr.mouldNo) validatePrMouldField();
+  applySelectOrInput('prf-reason', 'reason', hdr.reason);
+
+  var extItems = (extracted && Array.isArray(extracted.items)) ? extracted.items : [];
+  if (extItems.length > 0) {
+    PrFormState.items = extItems.map(function(it) {
+      return finalizeExtractedPrItem_(it);
+    });
+    setPrMissingFieldNote_('items', false);
+  } else {
+    PrFormState.items = [{
+      itemName: '',
+      specification: '',
+      uom: '',
+      quantity: '',
+      rate: '',
+      _missingFields: { itemName: true, specification: true, uom: true, quantity: true, rate: true }
+    }];
+    setPrMissingFieldNote_('items', true);
+  }
+  PrFormState.autoFillMeta = {
+    fileName: String(fileName || ''),
+    extractedAt: new Date().toISOString(),
+    foundHeaderCount: foundHeaderCount,
+    missingHeaderCount: missingHeaderCount,
+    itemCount: extItems.length
+  };
+  renderPrFormItemRows();
+
+  var statusEl = document.getElementById('prf-autofill-status');
+  var errEl = document.getElementById('prf-autofill-err');
+  if (errEl) { errEl.textContent = ''; errEl.style.display = 'none'; }
+  if (statusEl) {
+    statusEl.className = 'pr-autofill-status';
+    statusEl.innerHTML =
+      '<strong>Auto-filled from ' + escapeHtml(fileName || 'uploaded file') + ':</strong> ' +
+      foundHeaderCount + ' of 5 header field(s) and ' + extItems.length + ' line item row(s) extracted. ' +
+      'Any field left blank shows <em>“Not found in uploaded file.”</em> Review and edit all fields before saving or submitting.';
+    statusEl.style.display = 'block';
+  }
+}
+
+function handlePrAutoFillFileSelected_(inputEl) {
+  var statusEl = document.getElementById('prf-autofill-status');
+  var errEl = document.getElementById('prf-autofill-err');
+  var showAutoErr = function(msg) {
+    if (statusEl) { statusEl.innerHTML = ''; statusEl.style.display = 'none'; }
+    if (errEl) { errEl.textContent = msg; errEl.style.display = 'block'; }
+    showToast(msg, 'error');
+  };
+  var file = inputEl && inputEl.files && inputEl.files[0];
+  if (!file) return;
+  var check = validatePrAutoFillFileClient_(file);
+  if (!check.ok) {
+    if (inputEl) inputEl.value = '';
+    showAutoErr(check.message);
+    return;
+  }
+  if (errEl) { errEl.textContent = ''; errEl.style.display = 'none'; }
+  if (statusEl) {
+    statusEl.className = 'pr-autofill-status is-loading';
+    statusEl.textContent = 'Reading "' + check.fileName + '" and extracting Purchase Request fields…';
+    statusEl.style.display = 'block';
+  }
+
+  var reader = new FileReader();
+  reader.onerror = function() {
+    if (inputEl) inputEl.value = '';
+    showAutoErr('Unable to read "' + check.fileName + '". The file may be unreadable or locked.');
+  };
+  reader.onload = function() {
+    var buf = reader.result;
+    if (!buf || !buf.byteLength) {
+      if (inputEl) inputEl.value = '';
+      showAutoErr('The uploaded file "' + check.fileName + '" is empty and cannot be read.');
+      return;
+    }
+    var bytes = new Uint8Array(buf);
+    var availDepts = PrFormState.availableDepts || [];
+
+    if (check.kind === 'excel') {
+      loadExternalScriptOnce(
+        'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
+        function() { return Boolean(window.XLSX && typeof window.XLSX.read === 'function'); }
+      ).then(function() {
+        var wb;
+        try {
+          wb = window.XLSX.read(bytes, { type: 'array', cellDates: true });
+        } catch (eWb) {
+          showAutoErr('Could not read "' + check.fileName + '". The Excel file appears to be corrupted or password-protected.');
+          return;
+        }
+        var sheetNames = (wb && Array.isArray(wb.SheetNames)) ? wb.SheetNames : [];
+        if (sheetNames.length === 0) {
+          showAutoErr('No worksheets were found in "' + check.fileName + '".');
+          return;
+        }
+        // Evaluate all sheets and pick the one with the richest extracted PR content
+        var bestRes = null;
+        var bestRank = -1;
+        for (var si = 0; si < sheetNames.length; si++) {
+          var ws = wb.Sheets[sheetNames[si]];
+          if (!ws) continue;
+          var matrix = window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true });
+          var candidate = extractPrDataFromSheetMatrix_(matrix, availDepts);
+          if (!candidate.ok) continue;
+          var hdrHits = ['department', 'category', 'neededByDate', 'mouldNo', 'reason'].filter(function(k) { return Boolean(candidate.header[k]); }).length;
+          var rank = candidate.items.length * 10 + hdrHits * 2;
+          if (rank > bestRank) { bestRank = rank; bestRes = candidate; }
+        }
+        if (!bestRes) {
+          showAutoErr('Could not read any data from "' + check.fileName + '". The workbook appears empty.');
+          return;
+        }
+        applyExtractedPrDataToForm_(bestRes, check.fileName);
+        showToast('Extracted fields from ' + check.fileName + '. Please review before submitting.', 'success');
+      }).catch(function(err) {
+        showAutoErr('Unable to load Excel parser: ' + (err && err.message ? err.message : 'Please check network connectivity and retry.'));
+      }).finally(function() {
+        if (inputEl) inputEl.value = '';
+      });
+    } else {
+      extractPrTextLinesFromPdfBytes_(bytes).then(function(lineObjects) {
+        var parsed = extractPrDataFromPdfTextLines_(lineObjects, availDepts);
+        if (!parsed.ok) {
+          showAutoErr(parsed.error || 'Could not extract readable text from "' + check.fileName + '".');
+          return;
+        }
+        applyExtractedPrDataToForm_(parsed, check.fileName);
+        showToast('Extracted fields from ' + check.fileName + '. Please review before submitting.', 'success');
+      }).catch(function() {
+        showAutoErr('Could not read "' + check.fileName + '". The PDF may be corrupted, password-protected, or unreadable.');
+      }).finally(function() {
+        if (inputEl) inputEl.value = '';
+      });
+    }
+  };
+  reader.readAsArrayBuffer(file);
 }
 
 function togglePrMouldField() {
@@ -21433,7 +22379,9 @@ function togglePrMouldField() {
   var lblEl = document.getElementById('prf-mould-label');
   var inputEl = document.getElementById('prf-mould');
   var errEl = document.getElementById('err-prf-mould');
-  var isMould = Boolean(catEl && String(catEl.value || '').trim() === 'MOULD_COMPONENT');
+  var catVal = catEl ? String(catEl.value || '').trim() : '';
+  if (catVal) clearPrMissingFieldNote_('cat');
+  var isMould = Boolean(catVal === 'MOULD_COMPONENT');
   if (wrap) wrap.style.display = 'block';
   if (lblEl) lblEl.textContent = isMould ? 'Mould Number *' : 'Mold Number (Link to Sales / Tooling Mold)';
   if (inputEl) inputEl.required = isMould;
@@ -21449,6 +22397,7 @@ function validatePrMouldField() {
   var errEl = document.getElementById('err-prf-mould');
   var cat = catEl ? String(catEl.value || '').trim() : '';
   var val = inputEl ? String(inputEl.value || '').trim() : '';
+  if (val) clearPrMissingFieldNote_('mould');
   if (cat !== 'MOULD_COMPONENT') {
     if (errEl) { errEl.textContent = ''; errEl.style.display = 'none'; }
     return { ok: true, value: val };
@@ -21487,6 +22436,7 @@ function validatePrNeededByDate(allowPartialWhileTyping) {
   var todayIso = getLocalTodayIso();
   el.min = todayIso;
   var val = String(el.value || '').trim();
+  if (val) clearPrMissingFieldNote_('needby');
   var hasBadInput = Boolean(el.validity && el.validity.badInput);
   var msg = '';
 
@@ -21540,24 +22490,38 @@ function renderPrFormItemRows() {
     var uomOpts = PR_UOM_OPTIONS.slice();
     if (it.uom && uomOpts.indexOf(it.uom) === -1) uomOpts.unshift(it.uom);
 
+    var mf = it._missingFields || {};
+    var missNote = function(fieldKey) {
+      var show = Boolean(mf[fieldKey]);
+      return show ? ('<div id="prf-row-note-' + fieldKey + '-' + i + '" class="pr-missing-note">Not found in uploaded file.</div>') : '';
+    };
+    var hasBlankUom = !it.uom;
+
     html += '<tr>';
     html += '  <td style="padding-top:14px;font-weight:700;color:var(--slate);">' + (i + 1) + '</td>';
     html += '  <td>';
     html += '    <div class="pr-item-combo">';
     html += '      <input type="text" id="prf-item-name-' + i + '" class="form-control" placeholder="Search or type item name…" autocomplete="off" value="' + escapeHtml(it.itemName || '') + '" ' + ktplDataEventAttrs('focus', 'open-pr-item-dropdown', i) + ' ' + ktplDataEventAttrs('input', 'pr-item-search', i) + ' ' + ktplDataEventAttrs('blur', 'schedule-close-pr-item-dropdown', i) + '>';
-    html += '    </div>';
+    html += '    </div>' + missNote('itemName');
     html += '    <div class="pr-uom-row">';
     html += '      <span style="font-size:11px;color:var(--slate);font-weight:600;">UOM:</span>';
     html += '      <select id="prf-item-uom-' + i + '" class="form-control" style="width:auto;padding:2px 8px;font-size:11.5px;height:26px;" ' + ktplDataEventAttrs('change', 'pr-item-field', i, 'uom') + '>';
+    html += '        <option value=""' + (hasBlankUom ? ' selected' : '') + '>—</option>';
     for (var u = 0; u < uomOpts.length; u++) {
       html += '        <option value="' + escapeHtml(uomOpts[u]) + '"' + (it.uom === uomOpts[u] ? ' selected' : '') + '>' + escapeHtml(uomOpts[u]) + '</option>';
     }
     html += '      </select>';
     html += '      <input type="text" class="form-control" style="flex:1;padding:2px 8px;font-size:11.5px;height:26px;" placeholder="Optional spec / model" value="' + escapeHtml(it.specification || '') + '" ' + ktplDataEventAttrs('input', 'pr-item-field', i, 'specification') + '>';
     html += '    </div>';
+    if (mf.uom || mf.specification) {
+      html += '    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:2px;">';
+      if (mf.uom) html += '<span id="prf-row-note-uom-' + i + '" class="pr-missing-note">UOM: Not found in uploaded file.</span>';
+      if (mf.specification) html += '<span id="prf-row-note-specification-' + i + '" class="pr-missing-note">Spec: Not found in uploaded file.</span>';
+      html += '    </div>';
+    }
     html += '  </td>';
-    html += '  <td><input type="number" id="prf-item-qty-' + i + '" class="form-control" style="text-align:right;font-family:var(--font-mono);" step="1" min="1" inputmode="numeric" value="' + escapeHtml(it.quantity === '' || it.quantity === null || it.quantity === undefined ? '' : it.quantity) + '" ' + ktplDataEventAttrs('keydown', 'block-non-int-qty') + ' ' + ktplDataEventAttrs('input', 'pr-item-qty', i) + '></td>';
-    html += '  <td><input type="number" id="prf-item-rate-' + i + '" class="form-control" style="text-align:right;font-family:var(--font-mono);" step="0.01" min="0" placeholder="Price per unit" value="' + escapeHtml(it.rate === '' || it.rate === null || it.rate === undefined ? '' : it.rate) + '" ' + ktplDataEventAttrs('input', 'pr-item-field', i, 'rate') + '><div class="pr-unit-expr" id="prf-item-expr-' + i + '">' + escapeHtml(formatPrUnitPriceExpr(it.rate, it.quantity)) + '</div></td>';
+    html += '  <td><input type="number" id="prf-item-qty-' + i + '" class="form-control" style="text-align:right;font-family:var(--font-mono);" step="1" min="1" inputmode="numeric" value="' + escapeHtml(it.quantity === '' || it.quantity === null || it.quantity === undefined ? '' : it.quantity) + '" ' + ktplDataEventAttrs('keydown', 'block-non-int-qty') + ' ' + ktplDataEventAttrs('input', 'pr-item-qty', i) + '>' + missNote('quantity') + '</td>';
+    html += '  <td><input type="number" id="prf-item-rate-' + i + '" class="form-control" style="text-align:right;font-family:var(--font-mono);" step="0.01" min="0" placeholder="Price per unit" value="' + escapeHtml(it.rate === '' || it.rate === null || it.rate === undefined ? '' : it.rate) + '" ' + ktplDataEventAttrs('input', 'pr-item-field', i, 'rate') + '><div class="pr-unit-expr" id="prf-item-expr-' + i + '">' + escapeHtml(formatPrUnitPriceExpr(it.rate, it.quantity)) + '</div>' + missNote('rate') + '</td>';
     html += '  <td style="text-align:right;padding-top:14px;font-family:var(--font-mono);font-weight:700;color:var(--navy);" id="prf-item-amt-' + i + '">' + formatInr(amt) + '</td>';
     html += '  <td style="text-align:center;padding-top:10px;"><button type="button" class="button button-secondary button-sm" style="min-height:30px;padding:4px 9px;color:var(--crimson);border-color:var(--red-border);" ' + ktplDataActionAttrs('remove-pr-item-row', i) + ' title="Remove item row">&times;</button></td>';
     html += '</tr>';
@@ -21710,6 +22674,7 @@ function scheduleClosePrItemDropdown(idx) {
 function onPrItemSearchInput(idx, val) {
   if (!PrFormState.items[idx]) return;
   PrFormState.items[idx].itemName = val;
+  if (String(val || '').trim()) clearPrRowMissingNote_(idx, 'itemName');
   openPrItemDropdown(idx);
   recalcPrFormTotals();
 }
@@ -21722,13 +22687,18 @@ function selectPrCatalogItem(idx, itemName) {
     if (PrFormState.catalog[i].name === itemName) { found = PrFormState.catalog[i]; break; }
   }
   it.itemName = itemName;
+  if (it._missingFields) it._missingFields.itemName = false;
+  clearPrMissingFieldNote_('items');
   if (found) {
     it.uom = found.uom || it.uom || 'Nos';
+    if (it._missingFields && it.uom) it._missingFields.uom = false;
     if ((!it.rate || Number(it.rate) === 0) && found.defaultRate > 0) {
       it.rate = found.defaultRate;
+      if (it._missingFields) it._missingFields.rate = false;
     }
     if (!it.specification && found.spec) {
       it.specification = found.spec;
+      if (it._missingFields) it._missingFields.specification = false;
     }
   }
   closePrItemDropdown();
@@ -21795,6 +22765,9 @@ function onPrItemFieldChange(idx, field, val) {
     updatePrRowDisplay(idx);
   } else {
     it[field] = val;
+  }
+  if (String(val === null || val === undefined ? '' : val).trim() !== '') {
+    clearPrRowMissingNote_(idx, field);
   }
   recalcPrFormTotals();
 }
@@ -24247,6 +25220,19 @@ var PurchaseOrdersState = {
   draftBaselineJson: '',
   submitNonce: '',
   pendingQrVerifyRef: '',
+  pendingQuotationPoId: '',
+  quotationViewer: {
+    open: false,
+    poId: '',
+    fileName: '',
+    mimeType: '',
+    fileKind: '',
+    base64Data: '',
+    blobUrl: '',
+    sheets: [],
+    activeSheetIdx: 0,
+    searchQuery: ''
+  },
   filters: {
     poNumber: '',
     supplierName: '',
@@ -24278,6 +25264,7 @@ function createFreshPoDraft(existingPo, opts) {
       projectId: existingPo.projectId || '',
       supplierId: existingPo.supplierId || '',
       supplierName: existingPo.supplierName || '',
+      supplierEmail: existingPo.supplierEmail || '',
       supplierLegalName: existingPo.supplierLegalName || '',
       supplierAddress: existingPo.supplierAddress || '',
       supplierState: existingPo.supplierState || '',
@@ -24289,6 +25276,13 @@ function createFreshPoDraft(existingPo, opts) {
       creditDays: (existingPo.creditDaysMissing || existingPo.creditDays === null || existingPo.creditDays === undefined || existingPo.creditDays === '') ? '' : Number(existingPo.creditDays),
       quotationNo: existingPo.quotationNo || '',
       quotationDate: existingPo.quotationDate || '',
+      quotationAttachmentFileId: existingPo.quotationAttachmentFileId || '',
+      quotationAttachmentName: existingPo.quotationAttachmentName || '',
+      quotationAttachmentMimeType: existingPo.quotationAttachmentMimeType || '',
+      clearQuotationAttachment: false,
+      _quotationUploading: false,
+      _quotationUploadError: '',
+      _quotationLocalPreview: null,
       expectedDeliveryType: existingPo.expectedDeliveryType || 'IMMEDIATE',
       expectedDeliveryDate: existingPo.expectedDeliveryDate || '',
       packingForwarding: existingPo.packingForwarding || 'Supplier Scope',
@@ -24338,6 +25332,7 @@ function createFreshPoDraft(existingPo, opts) {
     customerName: '',
     supplierId: '',
     supplierName: '',
+    supplierEmail: '',
     supplierLegalName: '',
     supplierAddress: '',
     supplierState: '',
@@ -24349,6 +25344,13 @@ function createFreshPoDraft(existingPo, opts) {
     creditDays: '',
     quotationNo: '',
     quotationDate: '',
+    quotationAttachmentFileId: '',
+    quotationAttachmentName: '',
+    quotationAttachmentMimeType: '',
+    clearQuotationAttachment: false,
+    _quotationUploading: false,
+    _quotationUploadError: '',
+    _quotationLocalPreview: null,
     expectedDeliveryType: 'IMMEDIATE',
     expectedDeliveryDate: '',
     packingForwarding: 'Supplier Scope',
@@ -24533,6 +25535,7 @@ function getPoDraftComparableSnapshot_(d) {
     prId: d.prId || '',
     supplierId: d.supplierId || '',
     supplierName: d.supplierName || '',
+    supplierEmail: String(d.supplierEmail || '').trim().toLowerCase(),
     supplierAddress: d.supplierAddress || '',
     supplierState: d.supplierState || '',
     supplierCountry: d.supplierCountry || '',
@@ -24540,6 +25543,9 @@ function getPoDraftComparableSnapshot_(d) {
     supplierPan: d.supplierPan || extractPanFromGstinClient_(d.supplierGstin || '').pan || '',
     quotationNo: d.quotationNo || '',
     quotationDate: d.quotationDate || '',
+    quotationAttachmentFileId: d.quotationAttachmentFileId || '',
+    quotationAttachmentName: d.quotationAttachmentName || '',
+    clearQuotationAttachment: Boolean(d.clearQuotationAttachment),
     expectedDeliveryType: d.expectedDeliveryType || 'IMMEDIATE',
     expectedDeliveryDate: d.expectedDeliveryDate || '',
     packingForwarding: d.packingForwarding || '',
@@ -24794,6 +25800,11 @@ function onPoDraftFieldChanged(field, val, skipRefresh) {
     PurchaseOrdersState.draft._manualPayTerms = Boolean(String(val || '').trim());
     return;
   }
+  if (field === 'supplierEmail') {
+    PurchaseOrdersState.draft.supplierEmail = String(val === null || val === undefined ? '' : val).trim();
+    updatePoSupplierEmailStatusOnly_();
+    return;
+  }
   if (field === 'supplierAddress' || field === 'supplierState' || field === 'supplierCountry') {
     updatePoAddressStatusOnly_();
     updatePoBomSupplierPreviewOnly_();
@@ -24959,6 +25970,25 @@ function updatePoAddressStatusOnly_() {
   var slot = document.getElementById('po-addr-status-slot');
   if (slot && PurchaseOrdersState.draft) {
     slot.innerHTML = getPoAddressStatusHtml_(PurchaseOrdersState.draft);
+  }
+}
+
+function getPoSupplierEmailStatusHtml_(rawEmail) {
+  var clean = String(rawEmail === null || rawEmail === undefined ? '' : rawEmail).trim();
+  if (!clean) {
+    return '<span class="bom-status-pill bom-pill-neutral" style="font-size:10.5px;">Required — enter manually for this PO (never auto-filled from Supplier Master)</span>';
+  }
+  var check = validateManualSupplierEmailClient_(clean);
+  if (!check.ok) {
+    return '<span class="bom-status-pill bom-pill-review" style="font-size:10.5px;">' + escapeHtml(check.message) + '</span>';
+  }
+  return '<span class="bom-status-pill bom-pill-verified" style="font-size:10.5px;">Valid email — PO PDF will be emailed here automatically on final approval</span>';
+}
+
+function updatePoSupplierEmailStatusOnly_() {
+  var slot = document.getElementById('po-sup-email-status-slot');
+  if (slot && PurchaseOrdersState.draft) {
+    slot.innerHTML = getPoSupplierEmailStatusHtml_(PurchaseOrdersState.draft.supplierEmail);
   }
 }
 
@@ -25160,6 +26190,13 @@ function buildDraftAsPoPreviewObject() {
       lineNo: idx + 1,
       mouldNo: l.mouldNo || '',
       description: l.description || '',
+      bomStableKey: l.bomStableKey || '',
+      bomBatchId: l.bomBatchId || '',
+      bomItemNo: l.bomItemNo || '',
+      partNumber: l.partNumber || '',
+      bomSection: l.bomSection || '',
+      finishedSize: l.finishedSize || '',
+      material: l.material || '',
       poQty: qty,
       uom: l.uom || "No's",
       unitPrice: rate,
@@ -25193,6 +26230,10 @@ function buildDraftAsPoPreviewObject() {
     supplierPan: d.supplierPan || extractPanFromGstinClient_(d.supplierGstin || '').pan || '',
     quotationNo: d.quotationNo || '',
     quotationDate: d.quotationDate || '',
+    quotationAttachmentFileId: d.clearQuotationAttachment ? '' : (d.quotationAttachmentFileId || ''),
+    quotationAttachmentName: d.clearQuotationAttachment ? '' : (d.quotationAttachmentName || ''),
+    quotationAttachmentMimeType: d.clearQuotationAttachment ? '' : (d.quotationAttachmentMimeType || ''),
+    _quotationLocalPreview: d.clearQuotationAttachment ? null : (d._quotationLocalPreview || null),
     expectedDeliveryType: d.expectedDeliveryType || 'IMMEDIATE',
     expectedDeliveryDate: d.expectedDeliveryDate || '',
     packingForwarding: d.packingForwarding || 'Supplier Scope',
@@ -25624,6 +26665,742 @@ function renderKtplQrSvgHtml_(text, pxSize) {
   return '<svg viewBox="0 0 ' + dim + ' ' + dim + '" width="' + px + '" height="' + px + '" role="img" aria-label="PO Verification QR Code" style="background:#fff;border:1px solid #cbd5e1;border-radius:4px;flex-shrink:0;">' + rects + '</svg>';
 }
 
+function buildPoQuotationViewerUrl_(po) {
+  if (!po || !po.poId || !po.quotationAttachmentFileId) return '';
+  var winHost = (typeof window !== 'undefined' && window.location && window.location.hostname)
+    ? String(window.location.hostname).toLowerCase()
+    : '';
+  var baseUrl = '';
+  if ((winHost === 'localhost' || winHost === '127.0.0.1') && window.location.origin) {
+    baseUrl = window.location.origin + (window.location.pathname || '/');
+  } else {
+    var wsUrl = (PurchaseOrdersState.data && PurchaseOrdersState.data.webAppUrl) ? String(PurchaseOrdersState.data.webAppUrl).trim() : '';
+    var coUrl = (PurchaseOrdersState.data && PurchaseOrdersState.data.companyProfile && PurchaseOrdersState.data.companyProfile.webAppUrl)
+      ? String(PurchaseOrdersState.data.companyProfile.webAppUrl).trim()
+      : '';
+    var winUrl = (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null')
+      ? (window.location.origin + (window.location.pathname || '/'))
+      : '';
+    if (isSafeKtplQrBaseUrl_(wsUrl)) baseUrl = wsUrl.split('?')[0].split('#')[0];
+    else if (isSafeKtplQrBaseUrl_(coUrl)) baseUrl = coUrl.split('?')[0].split('#')[0];
+    else if (isSafeKtplQrBaseUrl_(winUrl)) baseUrl = winUrl.split('?')[0].split('#')[0];
+    else baseUrl = 'https://script.google.com/macros/s/AKfycbx-Ce4gxb9OQ8Cp65esVXv335OyJjQyJUTWC9iOKVRKnqgNZtyDl_95pi-IVAgAlImcvA/exec';
+  }
+  var sep = baseUrl.indexOf('?') !== -1 ? '&' : '?';
+  return baseUrl + sep + 'view=po-quotation&poId=' + encodeURIComponent(po.poId);
+}
+
+function classifyPoQuotationFileType_(fileName, mimeType) {
+  var name = String(fileName || '').trim().toLowerCase();
+  var mime = String(mimeType || '').trim().toLowerCase();
+  if (/\.pdf$/i.test(name) || mime === 'application/pdf') return { kind: 'PDF', badge: 'PDF', cls: 'po-quot-type-pdf', canonicalMime: 'application/pdf' };
+  if (/\.xlsx$/i.test(name) || mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') return { kind: 'XLSX', badge: 'XLSX', cls: 'po-quot-type-excel', canonicalMime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+  if (/\.xls$/i.test(name) || mime === 'application/vnd.ms-excel' || mime === 'application/msexcel') return { kind: 'XLS', badge: 'XLS', cls: 'po-quot-type-excel', canonicalMime: 'application/vnd.ms-excel' };
+  if (/\.csv$/i.test(name) || mime === 'text/csv' || mime === 'application/csv') return { kind: 'CSV', badge: 'CSV', cls: 'po-quot-type-csv', canonicalMime: 'text/csv' };
+  return null;
+}
+
+function validatePoQuotationFileClient_(file) {
+  if (!file) return { ok: false, message: 'No quotation file selected.' };
+  var name = String(file.name || '').trim();
+  if (!/\.(pdf|xlsx|xls|csv)$/i.test(name)) {
+    return { ok: false, message: 'Unsupported file type. Upload a single PDF (.pdf), Excel (.xls/.xlsx), or CSV (.csv) file.' };
+  }
+  var info = classifyPoQuotationFileType_(name, file.type || '');
+  if (!info) {
+    return { ok: false, message: 'Unsupported file type. Upload a single PDF (.pdf), Excel (.xls/.xlsx), or CSV (.csv) file.' };
+  }
+  if (!file.size || file.size <= 0) {
+    return { ok: false, message: 'Selected quotation file is empty (0 bytes).' };
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    return { ok: false, message: 'Quotation file exceeds the 5 MB upload limit.' };
+  }
+  return { ok: true, kind: info.kind, canonicalMime: info.canonicalMime, fileName: name };
+}
+
+function renderPoQuotationUploadControlHtml_(d) {
+  d = d || {};
+  var hasFile = Boolean(!d.clearQuotationAttachment && (d.quotationAttachmentFileId || d._quotationLocalPreview) && d.quotationAttachmentName);
+  var isUploading = Boolean(d._quotationUploading);
+  var errMsg = String(d._quotationUploadError || '').trim();
+  var wrapCls = 'po-quot-upload-wrap' + (errMsg ? ' has-error' : (hasFile ? ' has-file' : ''));
+  var h = '<div class="' + wrapCls + '">';
+  h += '  <div class="po-quot-upload-head">';
+  h += '    <div><span class="po-quot-upload-label">Upload Quotation File</span> <span class="po-quot-upload-hint">(1 file · PDF, .xls, .xlsx, or .csv · max 5 MB)</span></div>';
+  h += '    <div style="display:flex;gap:6px;align-items:center;">';
+  h += '      <input id="po-f-quot-file" type="file" accept=".pdf,.xls,.xlsx,.csv,application/pdf,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" style="display:none;" ' + ktplDataEventAttrs('change', 'po-quot-file-select') + '>';
+  h += '      <button type="button" id="po-btn-quot-choose" class="button button-secondary button-sm" style="padding:3px 9px;font-size:11px;" ' + (isUploading ? 'disabled aria-disabled="true"' : ktplDataActionAttrs('po-quot-file-trigger')) + '>' + (isUploading ? 'Uploading…' : (hasFile ? 'Replace File' : 'Choose Quotation File')) + '</button>';
+  h += '    </div>';
+  h += '  </div>';
+  if (isUploading) {
+    h += '  <div style="font-size:11px;color:#1e40af;font-weight:600;">Uploading quotation securely to private storage…</div>';
+  } else if (hasFile) {
+    var fInfo = classifyPoQuotationFileType_(d.quotationAttachmentName, d.quotationAttachmentMimeType) || { badge: 'FILE', cls: 'po-quot-type-csv' };
+    var viewTarget = d.poId && d.quotationAttachmentFileId && !d._quotationLocalPreview ? d.poId : '__DRAFT__';
+    h += '  <div class="po-quot-file-chip">';
+    h += '    <div class="po-quot-file-info">';
+    h += '      <span class="po-quot-type-pill ' + fInfo.cls + '">' + escapeHtml(fInfo.badge) + '</span>';
+    h += '      <a href="#po-quotation" class="po-quot-file-name" title="Click to view ' + escapeHtml(d.quotationAttachmentName) + '" ' + ktplDataActionAttrs('po-view-quotation', viewTarget) + '>' + escapeHtml(d.quotationAttachmentName) + '</a>';
+    h += '    </div>';
+    h += '    <div style="display:flex;gap:5px;flex-shrink:0;">';
+    h += '      <button type="button" class="button button-secondary button-sm" style="padding:2px 7px;font-size:10.5px;" ' + ktplDataActionAttrs('po-view-quotation', viewTarget) + '>View</button>';
+    h += '      <button type="button" class="button button-secondary button-sm" style="padding:2px 7px;font-size:10.5px;color:#991b1b;" ' + ktplDataActionAttrs('po-quot-file-remove') + '>Remove</button>';
+    h += '    </div>';
+    h += '  </div>';
+  } else {
+    h += '  <div style="font-size:10.8px;color:var(--slate);">No quotation attached yet. Supported formats: PDF, Excel (.xls / .xlsx), CSV.</div>';
+  }
+  if (errMsg) {
+    h += '  <div style="margin-top:5px;font-size:10.8px;color:#991b1b;font-weight:600;">' + escapeHtml(errMsg) + '</div>';
+    if (d._quotationFolderMissing && typeof canUserAccessFinanceBom === 'function' && canUserAccessFinanceBom()) {
+      h += '  <div style="margin-top:6px;"><button type="button" id="po-btn-setup-attach-folder" class="button button-primary button-sm" style="padding:3px 10px;font-size:11px;" ' + ktplDataActionAttrs('provision-attachments-folder', 'po-form') + '>Set Up Private Drive Folder Now</button></div>';
+    }
+  }
+  h += '</div>';
+  return h;
+}
+
+function provisionPrivateAttachmentsFolderUi_(sourceCtx, triggerBtn) {
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = 'Creating Private Folder…';
+  }
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok || !res.data || !res.data.attachmentsFolderId) {
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = sourceCtx === 'po-form' ? 'Set Up Private Drive Folder Now' : 'Auto-Create Private Drive Folder';
+        }
+        showToast((res && res.error && res.error.message) ? res.error.message : 'Unable to provision private Drive folder.', 'error');
+        return;
+      }
+      showToast(res.message || 'Private Drive attachments folder configured. You can now upload quotation files.', 'success');
+      if (sourceCtx === 'po-form' && PurchaseOrdersState.draft) {
+        PurchaseOrdersState.draft._quotationUploadError = '';
+        PurchaseOrdersState.draft._quotationFolderMissing = false;
+        updatePoQuotationUploadSlotOnly_();
+      } else {
+        var inp = document.getElementById('pb-policy-folder');
+        if (inp) inp.value = res.data.attachmentsFolderId;
+        if (typeof loadPurchaseBillsView === 'function') loadPurchaseBillsView({ forceRefresh: true });
+      }
+    })
+    .withFailureHandler(function(err) {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = sourceCtx === 'po-form' ? 'Set Up Private Drive Folder Now' : 'Auto-Create Private Drive Folder';
+      }
+      showToast('Folder setup failed: ' + (err && err.message ? err.message : 'Server error.'), 'error');
+    })
+    .api_provisionPrivateAttachmentsFolder(AppState.sessionToken);
+}
+
+function updatePoQuotationUploadSlotOnly_() {
+  var slot = document.getElementById('po-quot-upload-slot');
+  if (slot && PurchaseOrdersState.draft) {
+    slot.innerHTML = renderPoQuotationUploadControlHtml_(PurchaseOrdersState.draft);
+  }
+}
+
+function triggerPoQuotationFileChooser_() {
+  var inp = document.getElementById('po-f-quot-file');
+  if (inp && typeof inp.click === 'function') {
+    inp.value = '';
+    inp.click();
+  }
+}
+
+function handlePoQuotationFileSelected_(inputEl) {
+  if (!PurchaseOrdersState.draft) PurchaseOrdersState.draft = createFreshPoDraft(null);
+  var d = PurchaseOrdersState.draft;
+  var file = inputEl && inputEl.files && inputEl.files[0];
+  if (!file) return;
+  var check = validatePoQuotationFileClient_(file);
+  if (!check.ok) {
+    d._quotationUploadError = check.message;
+    if (inputEl) inputEl.value = '';
+    updatePoQuotationUploadSlotOnly_();
+    showToast(check.message, 'error');
+    return;
+  }
+
+  d._quotationUploading = true;
+  d._quotationUploadError = '';
+  updatePoQuotationUploadSlotOnly_();
+
+  var reader = new FileReader();
+  reader.onerror = function() {
+    d._quotationUploading = false;
+    d._quotationUploadError = 'Failed to read the selected quotation file.';
+    updatePoQuotationUploadSlotOnly_();
+    showToast(d._quotationUploadError, 'error');
+  };
+  reader.onload = function() {
+    var dataUrl = String(reader.result || '');
+    var commaIdx = dataUrl.indexOf(',');
+    var base64Data = commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : '';
+    if (!base64Data) {
+      d._quotationUploading = false;
+      d._quotationUploadError = 'Selected quotation file appears empty or unreadable.';
+      updatePoQuotationUploadSlotOnly_();
+      return;
+    }
+    google.script.run
+      .withSuccessHandler(function(res) {
+        d._quotationUploading = false;
+        if (!res || !res.ok || !res.data || !res.data.attachmentFileId) {
+          d._quotationUploadError = (res && res.error && res.error.message) ? res.error.message : 'Unable to upload quotation file.';
+          d._quotationFolderMissing = Boolean(res && res.error && res.error.code === 'ATTACHMENT_FOLDER_NOT_CONFIGURED');
+          updatePoQuotationUploadSlotOnly_();
+          showToast(d._quotationUploadError, 'error');
+          return;
+        }
+        d.quotationAttachmentFileId = res.data.attachmentFileId;
+        d.quotationAttachmentName = res.data.attachmentName || check.fileName;
+        d.quotationAttachmentMimeType = res.data.mimeType || check.canonicalMime;
+        d.clearQuotationAttachment = false;
+        d._quotationUploadError = '';
+        d._quotationFolderMissing = false;
+        d._quotationLocalPreview = {
+          fileName: d.quotationAttachmentName,
+          mimeType: d.quotationAttachmentMimeType,
+          fileKind: res.data.fileKind || check.kind,
+          base64Data: base64Data
+        };
+        updatePoQuotationUploadSlotOnly_();
+        showToast('Quotation "' + d.quotationAttachmentName + '" uploaded and ready to save with this PO.', 'success');
+      })
+      .withFailureHandler(function(err) {
+        d._quotationUploading = false;
+        d._quotationUploadError = 'Upload error: ' + (err && err.message ? err.message : 'Unexpected server error.');
+        updatePoQuotationUploadSlotOnly_();
+        showToast(d._quotationUploadError, 'error');
+      })
+      .api_uploadPurchaseAttachment({
+        scope: 'PO_QUOTATION',
+        fileName: check.fileName,
+        mimeType: check.canonicalMime,
+        base64Data: base64Data
+      }, AppState.sessionToken);
+  };
+  reader.readAsDataURL(file);
+}
+
+function removePoQuotationAttachmentUi_() {
+  if (!PurchaseOrdersState.draft) return;
+  var d = PurchaseOrdersState.draft;
+  d.quotationAttachmentFileId = '';
+  d.quotationAttachmentName = '';
+  d.quotationAttachmentMimeType = '';
+  d.clearQuotationAttachment = true;
+  d._quotationUploading = false;
+  d._quotationUploadError = '';
+  d._quotationLocalPreview = null;
+  updatePoQuotationUploadSlotOnly_();
+  showToast('Quotation attachment removed from draft. Save the PO to persist.', 'info');
+}
+
+function parseQuotationCsvText_(csvText) {
+  var text = String(csvText || '').replace(/^\uFEFF/, '');
+  var rows = [];
+  var row = [];
+  var cell = '';
+  var inQuotes = false;
+  for (var i = 0; i < text.length; i++) {
+    var ch = text.charAt(i);
+    var next = text.charAt(i + 1);
+    if (inQuotes) {
+      if (ch === '"' && next === '"') { cell += '"'; i++; }
+      else if (ch === '"') { inQuotes = false; }
+      else { cell += ch; }
+    } else {
+      if (ch === '"') { inQuotes = true; }
+      else if (ch === ',') { row.push(cell); cell = ''; }
+      else if (ch === '\r' && next === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; i++; }
+      else if (ch === '\n' || ch === '\r') { row.push(cell); rows.push(row); row = []; cell = ''; }
+      else { cell += ch; }
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows.filter(function(r) {
+    return r.some(function(v) { return String(v || '').trim() !== ''; });
+  });
+}
+
+function base64ToUint8ArrayClient_(b64) {
+  var binStr = atob(String(b64 || ''));
+  var bytes = new Uint8Array(binStr.length);
+  for (var i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+  return bytes;
+}
+
+function ensurePoQuotationViewerOverlay_() {
+  var ov = document.getElementById('po-quotation-viewer-modal');
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'po-quotation-viewer-modal';
+    ov.className = 'po-quot-viewer-overlay';
+    ov.setAttribute('role', 'dialog');
+    ov.setAttribute('aria-modal', 'true');
+    ov.style.display = 'none';
+    document.body.appendChild(ov);
+  }
+  return ov;
+}
+
+function closePoQuotationViewerModal_() {
+  var qv = PurchaseOrdersState.quotationViewer;
+  if (qv && qv.blobUrl) {
+    try { URL.revokeObjectURL(qv.blobUrl); } catch (eRev) {}
+    qv.blobUrl = '';
+  }
+  if (qv && qv.pdfDoc && typeof qv.pdfDoc.destroy === 'function') {
+    try { qv.pdfDoc.destroy(); } catch (eDest) {}
+  }
+  if (qv) {
+    qv.open = false;
+    qv.pdfDoc = null;
+    qv.pdfBytes = null;
+    qv.pdfNumPages = 0;
+    qv.pdfRenderSeq = (qv.pdfRenderSeq || 0) + 1;
+    qv.sheets = [];
+    qv.activeSheetIdx = 0;
+    qv.searchQuery = '';
+  }
+  var ov = document.getElementById('po-quotation-viewer-modal');
+  if (ov) {
+    ov.style.display = 'none';
+    ov.innerHTML = '';
+  }
+}
+
+function renderPoQuotationSheetTableHtml_(sheet, searchQuery) {
+  var rows = (sheet && Array.isArray(sheet.rows)) ? sheet.rows : [];
+  if (rows.length === 0) {
+    return '<div style="padding:24px;text-align:center;color:var(--slate);font-size:13px;">This sheet contains no data rows.</div>';
+  }
+  var q = String(searchQuery || '').trim().toLowerCase();
+  var maxCols = 0;
+  rows.forEach(function(r) { if (Array.isArray(r) && r.length > maxCols) maxCols = r.length; });
+  maxCols = Math.min(maxCols, 40);
+  var headerRow = rows[0] || [];
+  var bodyRows = rows.slice(1);
+  if (q) {
+    bodyRows = bodyRows.filter(function(r) {
+      return Array.isArray(r) && r.some(function(c) { return String(c === null || c === undefined ? '' : c).toLowerCase().indexOf(q) !== -1; });
+    });
+  }
+  var truncated = bodyRows.length > 500;
+  var visRows = truncated ? bodyRows.slice(0, 500) : bodyRows;
+  var h = '<div class="po-quot-table-wrap"><table class="po-quot-preview-table"><thead><tr><th style="width:42px;text-align:center;">#</th>';
+  for (var c = 0; c < maxCols; c++) {
+    var hVal = (headerRow[c] !== undefined && headerRow[c] !== null && String(headerRow[c]).trim() !== '') ? String(headerRow[c]) : ('Col ' + (c + 1));
+    h += '<th>' + escapeHtml(hVal) + '</th>';
+  }
+  h += '</tr></thead><tbody>';
+  if (visRows.length === 0) {
+    h += '<tr><td colspan="' + (maxCols + 1) + '" style="text-align:center;padding:18px;color:var(--slate);">No rows match your search filter.</td></tr>';
+  } else {
+    visRows.forEach(function(r, ri) {
+      h += '<tr><td style="text-align:center;color:var(--slate);font-family:var(--font-mono);font-size:11px;">' + (ri + 1) + '</td>';
+      for (var ci = 0; ci < maxCols; ci++) {
+        var val = (r && r[ci] !== undefined && r[ci] !== null) ? String(r[ci]) : '';
+        h += '<td>' + escapeHtml(val) + '</td>';
+      }
+      h += '</tr>';
+    });
+  }
+  h += '</tbody></table></div>';
+  if (truncated) {
+    h += '<div style="margin-top:6px;font-size:11px;color:var(--slate);">Showing first 500 of ' + bodyRows.length + ' rows.</div>';
+  }
+  return h;
+}
+
+function buildStandaloneQuotationPreviewHtml_(qv) {
+  var sheet = (qv.sheets && qv.sheets[qv.activeSheetIdx]) || { name: 'Sheet1', rows: [] };
+  var tableHtml = renderPoQuotationSheetTableHtml_(sheet, '');
+  return '<!doctype html><html><head><meta charset="utf-8"><title>' + escapeHtml(qv.fileName || 'Quotation Preview') + '</title>' +
+    '<style>body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:18px;background:#f8fafc;color:#0f172a;}' +
+    '.bar{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;padding:10px 14px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;}' +
+    '.po-quot-table-wrap{overflow:auto;background:#fff;border:1px solid #cbd5e1;border-radius:8px;max-height:84vh;}' +
+    '.po-quot-preview-table{width:100%;border-collapse:collapse;font-size:12.5px;}' +
+    '.po-quot-preview-table th,.po-quot-preview-table td{border:1px solid #e2e8f0;padding:6px 9px;text-align:left;white-space:pre-wrap;}' +
+    '.po-quot-preview-table thead th{position:sticky;top:0;background:#f1f5f9;font-weight:700;}' +
+    '.po-quot-preview-table tbody tr:nth-child(even){background:#f8fafc;}</style></head><body>' +
+    '<div class="bar"><div><strong>' + escapeHtml(qv.fileName || 'Quotation') + '</strong>' +
+    (qv.poNumber ? (' &nbsp;·&nbsp; PO: ' + escapeHtml(qv.poNumber)) : '') +
+    (sheet.name ? (' &nbsp;·&nbsp; Sheet: ' + escapeHtml(sheet.name)) : '') + '</div></div>' +
+    tableHtml + '</body></html>';
+}
+
+function buildStandalonePdfCanvasTabHtml_(qv, pageDataUrls) {
+  var imgsHtml = (pageDataUrls || []).map(function(src, idx) {
+    return '<div class="page-card"><img src="' + src + '" alt="Page ' + (idx + 1) + '"><div class="cap">Page ' + (idx + 1) + ' of ' + pageDataUrls.length + '</div></div>';
+  }).join('');
+  return '<!doctype html><html><head><meta charset="utf-8"><title>' + escapeHtml(qv.fileName || 'Quotation PDF') + '</title>' +
+    '<style>body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:18px;background:#e2e8f0;color:#0f172a;}' +
+    '.bar{max-width:960px;margin:0 auto 14px;padding:10px 14px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;}' +
+    '.stage{display:flex;flex-direction:column;align-items:center;gap:16px;}' +
+    '.page-card{background:#fff;padding:6px;border-radius:4px;box-shadow:0 4px 16px rgba(15,23,42,0.16);max-width:960px;text-align:center;}' +
+    '.page-card img{display:block;max-width:100%;height:auto;}' +
+    '.cap{margin-top:5px;font-size:11px;color:#64748b;font-family:monospace;}</style></head><body>' +
+    '<div class="bar"><strong>' + escapeHtml(qv.fileName || 'Quotation PDF') + '</strong>' +
+    (qv.poNumber ? (' &nbsp;·&nbsp; PO: ' + escapeHtml(qv.poNumber)) : '') +
+    (qv.quotationNo ? (' &nbsp;·&nbsp; Quotation: ' + escapeHtml(qv.quotationNo)) : '') + '</div>' +
+    '<div class="stage">' + imgsHtml + '</div></body></html>';
+}
+
+function renderPoQuotationPdfCanvasPages_() {
+  var qv = PurchaseOrdersState.quotationViewer;
+  var host = document.getElementById('po-quot-pdf-pages-host');
+  if (!qv || !qv.pdfDoc || !host) return;
+  qv.pdfRenderSeq = (qv.pdfRenderSeq || 0) + 1;
+  var mySeq = qv.pdfRenderSeq;
+  var scale = Number(qv.pdfScale) || 1.35;
+  var dpr = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) ? window.devicePixelRatio : 1);
+  var numPages = qv.pdfDoc.numPages || 0;
+  var zoomLbl = document.getElementById('po-quot-pdf-zoom-lbl');
+  if (zoomLbl) zoomLbl.textContent = Math.round(scale * 100) + '%';
+
+  host.innerHTML = '<div style="padding:20px;color:#475569;font-size:12.5px;">Rendering ' + numPages + ' PDF page' + (numPages === 1 ? '' : 's') + '…</div>';
+  var renderNext = function(pageNum, frag) {
+    if (!qv.open || qv.pdfRenderSeq !== mySeq) return;
+    if (pageNum > numPages) {
+      host.innerHTML = '';
+      host.appendChild(frag);
+      return;
+    }
+    qv.pdfDoc.getPage(pageNum).then(function(page) {
+      if (!qv.open || qv.pdfRenderSeq !== mySeq) return;
+      var viewport = page.getViewport({ scale: scale });
+      var card = document.createElement('div');
+      card.className = 'po-quot-pdf-page-card';
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.floor(viewport.width * dpr);
+      canvas.height = Math.floor(viewport.height * dpr);
+      canvas.style.width = Math.floor(viewport.width) + 'px';
+      canvas.style.height = Math.floor(viewport.height) + 'px';
+      var ctx2d = canvas.getContext('2d');
+      var renderParams = {
+        canvasContext: ctx2d,
+        viewport: viewport,
+        transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null
+      };
+      card.appendChild(canvas);
+      var cap = document.createElement('div');
+      cap.className = 'po-quot-pdf-page-caption';
+      cap.textContent = 'Page ' + pageNum + ' of ' + numPages;
+      card.appendChild(cap);
+      frag.appendChild(card);
+      return page.render(renderParams).promise.then(function() {
+        renderNext(pageNum + 1, frag);
+      });
+    }).catch(function(err) {
+      if (!qv.open || qv.pdfRenderSeq !== mySeq) return;
+      qv.error = 'Unable to render PDF page ' + pageNum + ': ' + (err && err.message ? err.message : 'PDF render error.');
+      renderPoQuotationViewerModalBody_();
+    });
+  };
+  renderNext(1, document.createDocumentFragment());
+}
+
+function adjustPoQuotationPdfZoom_(mode) {
+  var qv = PurchaseOrdersState.quotationViewer;
+  if (!qv || !qv.open || !qv.pdfDoc) return;
+  var cur = Number(qv.pdfScale) || 1.35;
+  if (mode === 'in') cur = Math.min(2.5, Math.round((cur + 0.25) * 100) / 100);
+  else if (mode === 'out') cur = Math.max(0.6, Math.round((cur - 0.25) * 100) / 100);
+  else cur = 1.25;
+  qv.pdfScale = cur;
+  renderPoQuotationPdfCanvasPages_();
+}
+
+function openPoQuotationInNewTabUi_() {
+  var qv = PurchaseOrdersState.quotationViewer;
+  if (!qv || !qv.open) return;
+  var winHost = (typeof window !== 'undefined' && window.location && window.location.hostname)
+    ? String(window.location.hostname).toLowerCase()
+    : '';
+  if (qv.fileKind === 'PDF') {
+    if ((winHost === 'localhost' || winHost === '127.0.0.1') && qv.poId && qv.poId !== '__DRAFT__') {
+      window.open(window.location.origin + '/__po-quotation/' + encodeURIComponent(qv.poId), '_blank', 'noopener');
+      return;
+    }
+    var canvases = document.querySelectorAll('#po-quot-pdf-pages-host canvas');
+    if (canvases && canvases.length > 0) {
+      var urls = [];
+      for (var ci = 0; ci < canvases.length; ci++) {
+        try { urls.push(canvases[ci].toDataURL('image/png')); } catch (eUrl) {}
+      }
+      if (urls.length > 0) {
+        var pdfTabHtml = buildStandalonePdfCanvasTabHtml_(qv, urls);
+        var pdfHtmlBlob = new Blob([pdfTabHtml], { type: 'text/html;charset=utf-8' });
+        var pdfTabUrl = URL.createObjectURL(pdfHtmlBlob);
+        window.open(pdfTabUrl, '_blank', 'noopener');
+        setTimeout(function() { try { URL.revokeObjectURL(pdfTabUrl); } catch (eR1) {} }, 60000);
+        return;
+      }
+    }
+    if (qv.poId && qv.poId !== '__DRAFT__') {
+      var cachedPo = PurchaseOrdersState.poById && PurchaseOrdersState.poById[qv.poId];
+      var viewerUrl = buildPoQuotationViewerUrl_(cachedPo || { poId: qv.poId, quotationAttachmentFileId: 'attached' });
+      if (viewerUrl) {
+        window.open(viewerUrl, '_blank', 'noopener');
+        return;
+      }
+    }
+  }
+  if (qv.sheets && qv.sheets.length > 0) {
+    var htmlStr = buildStandaloneQuotationPreviewHtml_(qv);
+    var htmlBlob = new Blob([htmlStr], { type: 'text/html;charset=utf-8' });
+    var tabUrl = URL.createObjectURL(htmlBlob);
+    window.open(tabUrl, '_blank', 'noopener');
+    setTimeout(function() { try { URL.revokeObjectURL(tabUrl); } catch (eR) {} }, 60000);
+    return;
+  }
+  showToast('Preview is not ready to open in a new tab yet.', 'info');
+}
+
+function renderPoQuotationViewerModalBody_() {
+  var ov = ensurePoQuotationViewerOverlay_();
+  var qv = PurchaseOrdersState.quotationViewer;
+  var fInfo = classifyPoQuotationFileType_(qv.fileName, qv.mimeType) || { badge: qv.fileKind || 'FILE', cls: 'po-quot-type-csv' };
+  var h = '<div class="po-quot-viewer-card">';
+  h += '  <div class="po-quot-viewer-head">';
+  h += '    <div style="display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;">';
+  h += '      <span class="po-quot-type-pill ' + fInfo.cls + '">' + escapeHtml(fInfo.badge) + '</span>';
+  h += '      <strong style="color:var(--navy);font-size:14.5px;word-break:break-all;">' + escapeHtml(qv.fileName || 'Quotation Attachment') + '</strong>';
+  if (qv.poNumber) h += '      <span class="bom-status-pill bom-pill-neutral" style="font-size:10.5px;">PO: ' + escapeHtml(qv.poNumber) + '</span>';
+  if (qv.quotationNo) h += '      <span class="bom-status-pill bom-pill-neutral" style="font-size:10.5px;">Quotation: ' + escapeHtml(qv.quotationNo) + (qv.quotationDate ? (' (' + escapeHtml(qv.quotationDate) + ')') : '') + '</span>';
+  h += '    </div>';
+  h += '    <div style="display:flex;gap:8px;flex-wrap:wrap;">';
+  if ((qv.fileKind === 'PDF' && qv.pdfDoc) || (qv.sheets && qv.sheets.length > 0)) {
+    h += '      <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-quot-open-new-tab') + '>Open in New Tab ↗</button>';
+  }
+  h += '      <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-quot-close-viewer') + '>Close</button>';
+  h += '    </div>';
+  h += '  </div>';
+  h += '  <div class="po-quot-viewer-body">';
+  if (qv.loading) {
+    h += '    <div style="padding:42px;text-align:center;color:var(--slate);font-size:13.5px;">Verifying PO access and rendering quotation preview…</div>';
+  } else if (qv.error) {
+    h += '    <div style="padding:22px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:13px;"><strong>Unable to Open Quotation:</strong> ' + escapeHtml(qv.error) + '</div>';
+  } else if (qv.fileKind === 'PDF' && qv.pdfDoc) {
+    var zPct = Math.round((Number(qv.pdfScale) || 1.35) * 100);
+    h += '    <div class="po-quot-pdf-toolbar">';
+    h += '      <div style="font-weight:700;color:var(--navy);">PDF Preview · ' + escapeHtml(String(qv.pdfNumPages || 1)) + ' page' + ((qv.pdfNumPages || 1) === 1 ? '' : 's') + '</div>';
+    h += '      <div style="display:flex;align-items:center;gap:6px;">';
+    h += '        <button type="button" class="button button-secondary button-sm" style="padding:2px 9px;" ' + ktplDataActionAttrs('po-quot-pdf-zoom', 'out') + ' aria-label="Zoom out">−</button>';
+    h += '        <span id="po-quot-pdf-zoom-lbl" style="min-width:44px;text-align:center;font-weight:700;font-family:var(--font-mono);">' + escapeHtml(String(zPct)) + '%</span>';
+    h += '        <button type="button" class="button button-secondary button-sm" style="padding:2px 9px;" ' + ktplDataActionAttrs('po-quot-pdf-zoom', 'in') + ' aria-label="Zoom in">+</button>';
+    h += '        <button type="button" class="button button-secondary button-sm" style="padding:2px 9px;" ' + ktplDataActionAttrs('po-quot-pdf-zoom', 'reset') + '>Reset</button>';
+    h += '      </div>';
+    h += '    </div>';
+    h += '    <div id="po-quot-pdf-pages-host" class="po-quot-pdf-stage"></div>';
+  } else if (qv.sheets && qv.sheets.length > 0) {
+    h += '    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">';
+    h += '      <div class="po-quot-sheet-tabs" style="margin-bottom:0;">';
+    qv.sheets.forEach(function(sh, idx) {
+      h += '        <button type="button" class="po-quot-sheet-tab' + (idx === qv.activeSheetIdx ? ' active' : '') + '" ' + ktplDataActionAttrs('po-quot-switch-sheet', String(idx)) + '>' + escapeHtml(sh.name || ('Sheet ' + (idx + 1))) + ' (' + Math.max(0, (sh.rows || []).length - 1) + ')</button>';
+    });
+    h += '      </div>';
+    h += '      <input id="po-quot-viewer-search" type="text" class="form-control" style="max-width:240px;font-size:12px;" value="' + escapeHtml(qv.searchQuery || '') + '" placeholder="Filter quotation rows…" ' + ktplDataEventAttrs('input', 'po-quot-viewer-search') + '>';
+    h += '    </div>';
+    h += '    <div id="po-quot-sheet-table-slot">' + renderPoQuotationSheetTableHtml_(qv.sheets[qv.activeSheetIdx], qv.searchQuery) + '</div>';
+  } else {
+    h += '    <div style="padding:24px;text-align:center;color:var(--slate);font-size:13px;">Preview unavailable for this file format.</div>';
+  }
+  h += '  </div>';
+  h += '</div>';
+  ov.innerHTML = h;
+  ov.style.display = 'flex';
+  if (!qv.loading && !qv.error && qv.fileKind === 'PDF' && qv.pdfDoc) {
+    renderPoQuotationPdfCanvasPages_();
+  }
+}
+
+function displayLoadedPoQuotationPayload_(data) {
+  var qv = PurchaseOrdersState.quotationViewer;
+  if (qv.blobUrl) {
+    try { URL.revokeObjectURL(qv.blobUrl); } catch (eRev) {}
+    qv.blobUrl = '';
+  }
+  if (qv.pdfDoc && typeof qv.pdfDoc.destroy === 'function') {
+    try { qv.pdfDoc.destroy(); } catch (eDest) {}
+    qv.pdfDoc = null;
+  }
+  var fInfo = classifyPoQuotationFileType_(data.fileName, data.mimeType) || { kind: 'PDF', canonicalMime: data.mimeType || 'application/pdf' };
+  qv.loading = false;
+  qv.error = '';
+  qv.fileName = data.fileName || 'quotation';
+  qv.mimeType = data.mimeType || fInfo.canonicalMime;
+  qv.fileKind = fInfo.kind;
+  qv.poNumber = data.poNumber || '';
+  qv.quotationNo = data.quotationNo || '';
+  qv.quotationDate = data.quotationDate || '';
+  qv.base64Data = data.base64Data || '';
+  qv.pdfNumPages = 0;
+  qv.pdfScale = 1.25;
+  qv.sheets = [];
+  qv.activeSheetIdx = 0;
+  qv.searchQuery = '';
+
+  var bytes = base64ToUint8ArrayClient_(data.base64Data);
+  if (fInfo.kind === 'PDF') {
+    qv.pdfBytes = bytes;
+    qv.loading = true;
+    renderPoQuotationViewerModalBody_();
+    var pdfWorkerUrl = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    loadExternalScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js', function() { return typeof window.pdfjsLib !== 'undefined'; })
+      .then(function() {
+        return (typeof resolveVerifiedPdfWorkerBlobUrl === 'function')
+          ? resolveVerifiedPdfWorkerBlobUrl(pdfWorkerUrl).catch(function() { return ''; })
+          : Promise.resolve('');
+      })
+      .then(function(workerBlobUrl) {
+        if (!qv.open) return;
+        var docOpts = { data: bytes.slice(0) };
+        if (workerBlobUrl && window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc = workerBlobUrl;
+        } else {
+          docOpts.disableWorker = true;
+        }
+        return window.pdfjsLib.getDocument(docOpts).promise;
+      })
+      .then(function(pdfDoc) {
+        if (!qv.open || !pdfDoc) return;
+        qv.pdfDoc = pdfDoc;
+        qv.pdfNumPages = pdfDoc.numPages || 1;
+        qv.loading = false;
+        renderPoQuotationViewerModalBody_();
+      })
+      .catch(function(err) {
+        if (!qv.open) return;
+        qv.loading = false;
+        qv.error = 'Unable to render PDF preview: ' + (err && err.message ? err.message : 'PDF parser could not load.');
+        renderPoQuotationViewerModalBody_();
+      });
+    return;
+  }
+  if (fInfo.kind === 'CSV') {
+    var decoder = (typeof TextDecoder === 'function') ? new TextDecoder('utf-8') : null;
+    var csvText = decoder ? decoder.decode(bytes) : String.fromCharCode.apply(null, Array.prototype.slice.call(bytes));
+    qv.sheets = [{ name: 'CSV Data', rows: parseQuotationCsvText_(csvText) }];
+    renderPoQuotationViewerModalBody_();
+    return;
+  }
+  qv.loading = true;
+  renderPoQuotationViewerModalBody_();
+  loadExternalScriptOnce('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js', function() { return typeof window.XLSX !== 'undefined'; })
+    .then(function() {
+      var wb = window.XLSX.read(bytes, { type: 'array' });
+      var parsedSheets = (wb.SheetNames || []).map(function(sn) {
+        var ws = wb.Sheets[sn];
+        var rows = window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', blankrows: false });
+        return { name: sn, rows: rows };
+      });
+      qv.loading = false;
+      qv.sheets = parsedSheets.length ? parsedSheets : [{ name: 'Sheet1', rows: [] }];
+      qv.activeSheetIdx = 0;
+      renderPoQuotationViewerModalBody_();
+    })
+    .catch(function() {
+      qv.loading = false;
+      qv.error = 'Spreadsheet viewer library could not load while offline. Reconnect to view Excel spreadsheets inline.';
+      renderPoQuotationViewerModalBody_();
+    });
+}
+
+function openPoQuotationViewerUi(poId) {
+  var qv = PurchaseOrdersState.quotationViewer;
+  qv.open = true;
+  qv.poId = String(poId || '').trim();
+  qv.loading = true;
+  qv.error = '';
+  qv.sheets = [];
+  qv.activeSheetIdx = 0;
+  qv.searchQuery = '';
+  qv.fileName = 'Loading quotation…';
+  qv.poNumber = '';
+  qv.quotationNo = '';
+  qv.quotationDate = '';
+
+  if (qv.poId === '__DRAFT__') {
+    var d = PurchaseOrdersState.draft;
+    if (d && d._quotationLocalPreview && d._quotationLocalPreview.base64Data) {
+      displayLoadedPoQuotationPayload_({
+        fileName: d._quotationLocalPreview.fileName || d.quotationAttachmentName,
+        mimeType: d._quotationLocalPreview.mimeType || d.quotationAttachmentMimeType,
+        base64Data: d._quotationLocalPreview.base64Data,
+        poNumber: d.poNumber || 'DRAFT',
+        quotationNo: d.quotationNo || '',
+        quotationDate: d.quotationDate || ''
+      });
+      return;
+    }
+    if (d && d.poId && d.quotationAttachmentFileId) {
+      qv.poId = d.poId;
+    } else {
+      qv.loading = false;
+      qv.error = 'No quotation attached to this draft Purchase Order.';
+      renderPoQuotationViewerModalBody_();
+      return;
+    }
+  }
+
+  var cachedPo = PurchaseOrdersState.poById && PurchaseOrdersState.poById[qv.poId];
+  if (cachedPo) {
+    qv.fileName = cachedPo.quotationAttachmentName || 'Quotation';
+    qv.poNumber = cachedPo.poNumber || cachedPo.poId;
+    qv.quotationNo = cachedPo.quotationNo || '';
+    qv.quotationDate = cachedPo.quotationDate || '';
+  }
+  renderPoQuotationViewerModalBody_();
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok || !res.data || !res.data.base64Data) {
+        qv.loading = false;
+        qv.error = (res && res.error && res.error.message) ? res.error.message : 'Unable to open quotation attachment.';
+        renderPoQuotationViewerModalBody_();
+        return;
+      }
+      displayLoadedPoQuotationPayload_(res.data);
+    })
+    .withFailureHandler(function(err) {
+      qv.loading = false;
+      qv.error = 'Failed to load quotation attachment: ' + (err && err.message ? err.message : 'Server error.');
+      renderPoQuotationViewerModalBody_();
+    })
+    .api_downloadPurchaseAttachment({
+      entityType: 'PO',
+      entityId: qv.poId,
+      attachmentKind: 'PO_QUOTATION'
+    }, AppState.sessionToken);
+}
+
+function buildPoLineBomDetailsTextClient_(l) {
+  if (!l || typeof l !== 'object') return '';
+  var parts = [];
+  var bomKey = String(l.bomStableKey || '').trim();
+  var partNo = String(l.bomItemNo || l.partNumber || '').trim();
+  var section = String(l.bomSection || '').trim();
+  var size = String(l.finishedSize || '').trim();
+  var material = String(l.material || '').trim();
+  if (bomKey) parts.push('BOM: ' + bomKey);
+  if (partNo) parts.push('P No. ' + partNo);
+  if (section) parts.push('Section: ' + section);
+  if (size) parts.push('Size: ' + size);
+  if (material) parts.push('Material: ' + material);
+  return parts.join(' · ');
+}
+
 function renderKtplPoDocumentHtml(po) {
   var co = (PurchaseOrdersState.data && PurchaseOrdersState.data.companyProfile) || {
     legalName: 'KARTHIGEYA TOOLROOM PVT.LTD.',
@@ -25672,19 +27449,23 @@ function renderKtplPoDocumentHtml(po) {
   h += '    <div class="ktpl-po-info-row"><strong>BUYER (Dept)</strong><span>: ' + escapeHtml(po.buyerDepartment || 'Purchase') + '</span></div>';
   h += '    <div class="ktpl-po-info-row"><strong>QUOTATION NO</strong><span>: ' + escapeHtml(po.quotationNo || '—') + '</span></div>';
   h += '    <div class="ktpl-po-info-row"><strong>QUOTATION DATE</strong><span>: ' + escapeHtml(po.quotationDate || '—') + '</span></div>';
+  var hasPreviewQuot = Boolean(po.quotationAttachmentName && (po.quotationAttachmentFileId || po._quotationLocalPreview));
+  var previewQuotUrl = hasPreviewQuot ? buildPoQuotationViewerUrl_(po) : '';
+  var previewQuotTarget = (po.poId && po.quotationAttachmentFileId && !po._quotationLocalPreview) ? po.poId : '__DRAFT__';
+  var previewQuotHtml = hasPreviewQuot
+    ? ('<a href="' + escapeHtml(previewQuotUrl || '#po-quotation') + '" target="_blank" rel="noopener noreferrer" class="po-quot-doc-link" title="Open quotation attachment in viewer" ' + ktplDataActionAttrs('po-view-quotation', previewQuotTarget) + '>' + escapeHtml(po.quotationAttachmentName) + '</a>')
+    : '<span class="po-quot-missing">No quotation attached</span>';
+  h += '    <div class="ktpl-po-info-row"><strong>QUOTATION FILE</strong><span>: ' + previewQuotHtml + '</span></div>';
   h += '    <div class="ktpl-po-info-row"><strong>MOULD NO</strong><span>: ' + escapeHtml(po.mouldNumbersSummary || '—') + '</span></div>';
   h += '  </div></div>';
 
   h += '<table class="ktpl-po-items-table"><thead><tr><th>SI.NO</th><th>MOULD NUMBER</th><th>DESCRIPTION</th><th>QTY</th><th>UOM</th><th>UNIT PRICE (Rs)</th><th>AMOUNT (In Rupees)</th></tr></thead><tbody>';
   (po.lines || []).forEach(function(l, idx) {
-    var docTrace = [];
-    if (l.bomStableKey) docTrace.push('BOM: ' + l.bomStableKey);
-    if (l.bomItemNo) docTrace.push('P No. ' + l.bomItemNo);
-    if (l.bomSection) docTrace.push(l.bomSection);
+    var bomDetailsText = buildPoLineBomDetailsTextClient_(l);
     h += '<tr>';
     h += '  <td style="text-align:center;">' + escapeHtml(String(l.lineNo || (idx + 1))) + '</td>';
     h += '  <td style="text-align:center;">' + escapeHtml(l.mouldNo || '—') + '</td>';
-    h += '  <td>' + escapeHtml(l.description || '') + (docTrace.length ? ('<br><span style="font-size:10px;color:#475569;font-family:var(--font-mono);">' + escapeHtml(docTrace.join(' · ')) + '</span>') : '') + '</td>';
+    h += '  <td style="word-break:break-word;overflow-wrap:anywhere;">' + escapeHtml(l.description || '') + (bomDetailsText ? ('<div class="ktpl-po-bom-details-line" style="font-size:10px;line-height:1.35;color:#1d4ed8;font-family:var(--font-mono);margin-top:3px;word-break:break-word;overflow-wrap:anywhere;">' + escapeHtml(bomDetailsText) + '</div>') : '') + '</td>';
     h += '  <td style="text-align:center;">' + escapeHtml(String(l.poQty || 0)) + '</td>';
     h += '  <td style="text-align:center;">' + escapeHtml(l.uom || "No's") + '</td>';
     h += '  <td style="text-align:right;">' + escapeHtml((Number(l.unitPrice) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td>';
@@ -25803,7 +27584,7 @@ function downloadKtplPoPdf(po) {
     y += 10;
 
     var half = w / 2;
-    var boxH = 104;
+    var boxH = 118;
     doc.rect(m, y, half, boxH);
     doc.rect(m + half, y, half, boxH);
     doc.setFontSize(8.5);
@@ -25816,20 +27597,47 @@ function downloadKtplPoPdf(po) {
     doc.text('GSTIN: ' + String(po.supplierGstin || '—'), m + 6, y + boxH - 10);
 
     var rx = m + half + 8;
+    var pdfQuotUrl = (po.quotationAttachmentFileId && po.poId) ? buildPoQuotationViewerUrl_(po) : '';
+    var pdfQuotName = String(po.quotationAttachmentName || '').trim();
     var rowsMeta = [
-      ['PO NUMBER', (po.poNumber || 'DRAFT') + (po.revisionNo > 0 ? (' (Rev ' + po.revisionNo + ')') : '')],
-      ['GSN', po.gsn || 'Pending Save'],
-      ['PO DATE', po.poDate || '—'],
-      ['BUYER (Dept)', po.buyerDepartment || 'Purchase'],
-      ['QUOTATION NO', po.quotationNo || '—'],
-      ['QUOTATION DATE', po.quotationDate || '—'],
-      ['MOULD NO', po.mouldNumbersSummary || '—']
+      ['PO NUMBER', (po.poNumber || 'DRAFT') + (po.revisionNo > 0 ? (' (Rev ' + po.revisionNo + ')') : ''), 'text'],
+      ['GSN', po.gsn || 'Pending Save', 'text'],
+      ['PO DATE', po.poDate || '—', 'text'],
+      ['BUYER (Dept)', po.buyerDepartment || 'Purchase', 'text'],
+      ['QUOTATION NO', po.quotationNo || '—', 'text'],
+      ['QUOTATION DATE', po.quotationDate || '—', 'text'],
+      ['QUOTATION FILE', pdfQuotName || 'No quotation attached', pdfQuotName ? (pdfQuotUrl ? 'link' : 'draft-file') : 'missing'],
+      ['MOULD NO', po.mouldNumbersSummary || '—', 'text']
     ];
     rowsMeta.forEach(function(rm, ri) {
+      var rowY = y + 13 + ri * 13;
       doc.setFont('helvetica', 'bold');
-      doc.text(rm[0], rx, y + 13 + ri * 13);
+      doc.setTextColor(15, 23, 42);
+      doc.text(rm[0], rx, rowY);
       doc.setFont('helvetica', 'normal');
-      doc.text(': ' + String(rm[1]), rx + 92, y + 13 + ri * 13);
+      if (rm[2] === 'link') {
+        var shortLabel = rm[1].length > 28 ? (rm[1].slice(0, 25) + '...') : rm[1];
+        doc.text(': ', rx + 92, rowY);
+        doc.setTextColor(3, 105, 161);
+        if (typeof doc.textWithLink === 'function') {
+          doc.textWithLink(shortLabel, rx + 98, rowY, { url: pdfQuotUrl });
+        } else {
+          doc.text(shortLabel, rx + 98, rowY);
+        }
+        var linkW = typeof doc.getTextWidth === 'function' ? doc.getTextWidth(shortLabel) : 0;
+        if (linkW > 0) {
+          doc.setDrawColor(3, 105, 161);
+          doc.line(rx + 98, rowY + 1.5, rx + 98 + linkW, rowY + 1.5);
+          doc.setDrawColor(40, 40, 40);
+        }
+        doc.setTextColor(0, 0, 0);
+      } else if (rm[2] === 'missing') {
+        doc.setTextColor(100, 116, 139);
+        doc.text(': No quotation attached', rx + 92, rowY);
+        doc.setTextColor(0, 0, 0);
+      } else {
+        doc.text(': ' + String(rm[1]), rx + 92, rowY);
+      }
     });
 
     y += boxH + 14;
@@ -25838,23 +27646,50 @@ function downloadKtplPoPdf(po) {
     var cols = [32, 62, 0, 42, 46, 72, 80];
     cols[2] = w - (cols[0] + cols[1] + cols[3] + cols[4] + cols[5] + cols[6]);
     var hdrs = ['SI.NO', 'MOULD NO', 'DESCRIPTION', 'QTY', 'UOM', 'UNIT PRICE', 'AMOUNT'];
-    var cx = m;
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    hdrs.forEach(function(hTxt, ci) {
-      doc.setFillColor(243, 244, 246);
-      doc.rect(cx, y, cols[ci], 20, 'FD');
-      doc.text(hTxt, cx + 4, y + 13);
-      cx += cols[ci];
-    });
-    y += 20;
+    var renderPoPdfItemsHeader = function() {
+      var hx = m;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(0, 0, 0);
+      hdrs.forEach(function(hTxt, ci) {
+        doc.setFillColor(243, 244, 246);
+        doc.rect(hx, y, cols[ci], 20, 'FD');
+        doc.text(hTxt, hx + 4, y + 13);
+        hx += cols[ci];
+      });
+      y += 20;
+    };
+    renderPoPdfItemsHeader();
 
-    doc.setFont('helvetica', 'normal');
+    var descLineH = 10;
+    var bomLineH = 8.5;
     (po.lines || []).forEach(function(l, li) {
-      if (y > 700) { doc.addPage(); y = 40; }
-      var dLines = doc.splitTextToSize(String(l.description || ''), cols[2] - 8);
-      var rh = Math.max(20, dLines.length * 11 + 8);
-      cx = m;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(0, 0, 0);
+      var dLinesRaw = doc.splitTextToSize(String(l.description || ''), cols[2] - 8);
+      var dLines = (Array.isArray(dLinesRaw) && dLinesRaw.length > 0) ? dLinesRaw : [''];
+      var bomDetailsText = buildPoLineBomDetailsTextClient_(l);
+      var bomLines = [];
+      if (bomDetailsText) {
+        doc.setFontSize(6.8);
+        var bomLinesRaw = doc.splitTextToSize(bomDetailsText, cols[2] - 8);
+        bomLines = Array.isArray(bomLinesRaw) ? bomLinesRaw.filter(function(s) { return String(s || '').length > 0; }) : (bomLinesRaw ? [String(bomLinesRaw)] : []);
+        doc.setFontSize(8);
+      }
+      var descLastOffset = 12 + (dLines.length - 1) * descLineH;
+      var bomStartOffset = descLastOffset + 10;
+      var bomLastOffset = bomLines.length > 0 ? (bomStartOffset + (bomLines.length - 1) * bomLineH) : descLastOffset;
+      var rh = Math.max(20, (bomLines.length > 0 ? (bomLastOffset + 6) : (descLastOffset + 8)));
+      if (y + rh > 740) {
+        doc.addPage();
+        y = 40;
+        renderPoPdfItemsHeader();
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(0, 0, 0);
+      }
+      var cx = m;
       var vals = [
         String(l.lineNo || (li + 1)),
         String(l.mouldNo || '—'),
@@ -25866,10 +27701,27 @@ function downloadKtplPoPdf(po) {
       ];
       vals.forEach(function(v, ci) {
         doc.rect(cx, y, cols[ci], rh);
-        if (ci === 5 || ci === 6) {
-          doc.text(String(v), cx + cols[ci] - 4, y + 13, { align: 'right' });
+        if (ci === 2) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(8);
+          doc.setTextColor(0, 0, 0);
+          for (var di = 0; di < dLines.length; di++) {
+            doc.text(String(dLines[di]), cx + 4, y + 12 + di * descLineH);
+          }
+          if (bomLines.length > 0) {
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(6.8);
+            doc.setTextColor(29, 78, 216);
+            for (var bi = 0; bi < bomLines.length; bi++) {
+              doc.text(String(bomLines[bi]), cx + 4, y + bomStartOffset + bi * bomLineH);
+            }
+            doc.setFontSize(8);
+            doc.setTextColor(0, 0, 0);
+          }
+        } else if (ci === 5 || ci === 6) {
+          doc.text(String(v), cx + cols[ci] - 4, y + 12, { align: 'right' });
         } else {
-          doc.text(v, cx + 4, y + 13);
+          doc.text(String(v), cx + 4, y + 12);
         }
         cx += cols[ci];
       });
@@ -26041,6 +27893,7 @@ function syncPoFormInputsToState_() {
     onPoDraftFieldChanged('supplierName', vSup, true);
   }
   var mapIds = {
+    'po-f-sup-email': 'supplierEmail',
     'po-f-dept': 'buyerDepartment',
     'po-f-date': 'poDate',
     'po-f-qno': 'quotationNo',
@@ -26065,7 +27918,7 @@ function syncPoFormInputsToState_() {
     var val = g(id);
     if (val !== null) {
       var fld = mapIds[id];
-      d[fld] = (fld === 'additionalCharges') ? Math.max(0, Number(val) || 0) : ((fld === 'supplierGstin' || fld === 'supplierPan') ? String(val).toUpperCase() : (fld === 'creditDays' ? (/^\d+$/.test(String(val).trim()) ? parseInt(String(val).trim(), 10) : String(val).trim()) : val));
+      d[fld] = (fld === 'additionalCharges') ? Math.max(0, Number(val) || 0) : ((fld === 'supplierGstin' || fld === 'supplierPan') ? String(val).toUpperCase() : (fld === 'supplierEmail' ? String(val).trim() : (fld === 'creditDays' ? (/^\d+$/.test(String(val).trim()) ? parseInt(String(val).trim(), 10) : String(val).trim()) : val)));
     }
   });
 }
@@ -26113,6 +27966,8 @@ function setPoSubmitButtonsBusy_(busy, submitNow) {
 function validatePoDraftClient_(d, submitNow) {
   var errs = [];
   if (!String(d.supplierName || '').trim()) errs.push('Select a registered Supplier.');
+  var supEmailCheck = validateManualSupplierEmailClient_(d.supplierEmail);
+  if (!supEmailCheck.ok) errs.push(supEmailCheck.message);
   if (!String(d.buyerDepartment || '').trim()) errs.push('Select Buyer Department.');
   if (!String(d.poDate || '').trim()) errs.push('Enter PO Date.');
   var cleanGstin = String(d.supplierGstin || '').trim().toUpperCase();
@@ -26163,6 +28018,11 @@ function submitPoDraftUi(submitNow, opts) {
   var d = PurchaseOrdersState.draft;
   if (!d) return;
 
+  if (d._quotationUploading) {
+    setPoModalErrorUi_('Please wait for the quotation file upload to finish before saving this Purchase Order.');
+    return;
+  }
+
   var errs = validatePoDraftClient_(d, Boolean(submitNow));
   if (errs.length > 0) {
     setPoModalErrorUi_(errs[0]);
@@ -26183,6 +28043,7 @@ function submitPoDraftUi(submitNow, opts) {
     customerName: d.customerName || '',
     supplierId: d.supplierId,
     supplierName: d.supplierName,
+    supplierEmail: String(d.supplierEmail || '').trim().toLowerCase(),
     supplierAddress: d.supplierAddress,
     supplierState: String(d.supplierState || '').trim(),
     supplierCountry: String(d.supplierCountry || '').trim(),
@@ -26192,6 +28053,10 @@ function submitPoDraftUi(submitNow, opts) {
     creditDays: String(d.creditDays === null || d.creditDays === undefined ? '' : d.creditDays).trim(),
     quotationNo: d.quotationNo,
     quotationDate: d.quotationDate,
+    quotationAttachmentFileId: d.clearQuotationAttachment ? '' : (d.quotationAttachmentFileId || ''),
+    quotationAttachmentName: d.clearQuotationAttachment ? '' : (d.quotationAttachmentName || ''),
+    quotationAttachmentMimeType: d.clearQuotationAttachment ? '' : (d.quotationAttachmentMimeType || ''),
+    clearQuotationAttachment: Boolean(d.clearQuotationAttachment),
     expectedDeliveryType: d.expectedDeliveryType,
     expectedDeliveryDate: d.expectedDeliveryDate,
     packingForwarding: d.packingForwarding,
@@ -26865,8 +28730,62 @@ function openPoDetailModal(poId) {
     h += '</div>';
   }
 
-  // Action bar based on stage & permissions
+  var emailStatusMeta = resolvePoEmailDisplayState_(po);
+  var poSavedEmail = String(po.supplierEmail || po.poEmailRecipient || '').trim();
+  if (emailStatusMeta.state === 'SENT') {
+    h += '<div style="margin-top:12px;padding:12px;background:#f0fdf4;border:1px solid #86efac;border-radius:8px;font-size:12px;color:#166534;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">';
+    h += '  <div>';
+    h += '    <div style="font-weight:700;margin-bottom:4px;">✓ Email sent to supplier (Duplicate sends prevented)</div>';
+    h += '    <div><strong>Supplier Email:</strong> ' + escapeHtml(po.poEmailRecipient || poSavedEmail || '—') + ' &nbsp;|&nbsp; <strong>Sent At:</strong> ' + escapeHtml(emailStatusMeta.sentDisplay || '—') + '</div>';
+    h += '  </div>';
+    h += '  <button type="button" class="button button-secondary button-sm po-email-action-btn" disabled aria-disabled="true" title="Already emailed to ' + escapeHtml(po.poEmailRecipient || 'supplier') + '">Email Sent ✓</button>';
+    h += '</div>';
+  } else if (emailStatusMeta.state === 'FAILED') {
+    h += '<div style="margin-top:12px;padding:12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;font-size:12px;color:#991b1b;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">';
+    h += '  <div>';
+    h += '    <div style="font-weight:700;margin-bottom:3px;">✕ Email failed' + (poSavedEmail ? (' (' + escapeHtml(poSavedEmail) + ')') : '') + '</div>';
+    h += '    <div>' + escapeHtml(po.poEmailLastError || 'Email delivery failed.') + ' (PO remains ISSUED.)</div>';
+    h += '  </div>';
+    if (caps.canApproveDirector) {
+      h += '  <button type="button" class="button button-primary button-sm po-email-action-btn" ' + ktplDataActionAttrs('po-retry-issued-email', po.poId) + '>Retry Email</button>';
+    } else {
+      h += '  <button type="button" class="button button-secondary button-sm po-email-action-btn" disabled aria-disabled="true" title="Only authorized Directors can retry emailing an issued PO.">Retry Email</button>';
+    }
+    h += '</div>';
+  } else if (emailStatusMeta.state === 'NOT_SENT') {
+    h += '<div style="margin-top:12px;padding:12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;font-size:12px;color:#1e40af;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">';
+    h += '  <div><strong>Email not sent:</strong> ' + (poSavedEmail ? ('Saved supplier email: <code>' + escapeHtml(poSavedEmail) + '</code>. Click Retry Email to dispatch the issued PO PDF.') : 'This legacy issued PO has no saved supplier email yet.') + '</div>';
+    if (caps.canApproveDirector) {
+      h += '  <button type="button" class="button button-primary button-sm po-email-action-btn" ' + ktplDataActionAttrs('po-retry-issued-email', po.poId) + '>' + (poSavedEmail ? 'Retry Email' : 'Send Email') + '</button>';
+    } else {
+      h += '  <button type="button" class="button button-secondary button-sm po-email-action-btn" disabled aria-disabled="true" title="Only authorized Directors can email an issued PO.">Retry Email</button>';
+    }
+    h += '</div>';
+  } else {
+    var unavailReason = (po.status === 'CANCELLED' || po.status === 'REJECTED' || po.status === 'SUPERSEDED' || po.status === 'CLOSED')
+      ? ('Supplier email dispatch is unavailable for ' + po.status + ' Purchase Orders.')
+      : (poSavedEmail
+          ? ('Saved for this PO: ' + poSavedEmail + ' — the issued PO PDF will be emailed automatically after Director final approval.')
+          : 'Automatic supplier email runs after Director final approval and PO issuance.');
+    h += '<div style="margin-top:12px;padding:10px 12px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;font-size:12px;color:var(--slate);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">';
+    h += '  <div><strong>Supplier Email:</strong> ' + escapeHtml(unavailReason) + '</div>';
+    h += '  <button type="button" class="button button-secondary button-sm po-email-action-btn" disabled aria-disabled="true" title="' + escapeHtml(unavailReason) + '">Send Email</button>';
+    h += '</div>';
+  }
+
+  // Action bar based on stage & permissions (with Attached Quotation visibility for Finance, Plant Head & Directors)
+  var hasDetailQuot = Boolean(po.quotationAttachmentFileId && po.quotationAttachmentName);
+  var detailQuotInfo = hasDetailQuot ? (classifyPoQuotationFileType_(po.quotationAttachmentName, po.quotationAttachmentMimeType) || { badge: 'FILE', cls: 'po-quot-type-csv' }) : null;
+  var detailQuotUrl = hasDetailQuot ? buildPoQuotationViewerUrl_(po) : '';
   h += '<div style="margin-top:14px;padding:12px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;">';
+  h += '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;margin-bottom:10px;background:' + (hasDetailQuot ? '#f0f9ff' : '#ffffff') + ';border:1px solid ' + (hasDetailQuot ? '#bae6fd' : 'var(--line)') + ';border-radius:6px;font-size:12px;">';
+  if (hasDetailQuot) {
+    h += '    <div style="display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap;"><strong>Quotation Attachment:</strong><span class="po-quot-type-pill ' + detailQuotInfo.cls + '">' + escapeHtml(detailQuotInfo.badge) + '</span><a href="' + escapeHtml(detailQuotUrl || '#po-quotation') + '" target="_blank" rel="noopener noreferrer" class="po-quot-doc-link" ' + ktplDataActionAttrs('po-view-quotation', po.poId) + '>' + escapeHtml(po.quotationAttachmentName) + '</a></div>';
+    h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-view-quotation', po.poId) + '>View Quotation</button>';
+  } else {
+    h += '    <div><strong>Quotation Attachment:</strong> <span class="po-quot-missing">No quotation attached</span></div>';
+  }
+  h += '  </div>';
   h += '  <div style="margin-bottom:8px;"><label style="font-size:11.5px;font-weight:700;">Verification / Approval / Rejection Remarks</label><input id="po-action-remarks" class="form-control" placeholder="Enter remarks (mandatory on rejection/cancellation)"></div>';
   h += '  <div style="display:flex;gap:8px;flex-wrap:wrap;">';
   if (po.status !== 'ISSUED' && po.status !== 'APPROVED' && po.status !== 'CLOSED' && po.status !== 'CANCELLED' && caps.canEditPo) {
@@ -26971,22 +28890,357 @@ function executeCompletePoCreditDaysUi(poId) {
     }, AppState.sessionToken);
 }
 
+function isPoCurrentRevisionEmailed_(po) {
+  if (!po || po.poEmailStatus !== 'SENT') return false;
+  var curRev = Math.max(0, Number(po.revisionNo) || 0);
+  if (po.poEmailRevisionNo === null || po.poEmailRevisionNo === undefined || po.poEmailRevisionNo === '') return false;
+  return Number(po.poEmailRevisionNo) === curRev;
+}
+
+function formatPoEmailTimestampClient_(isoStr) {
+  var raw = String(isoStr || '').trim();
+  if (!raw) return '';
+  try {
+    var dt = new Date(raw);
+    if (!isNaN(dt.getTime()) && typeof dt.toLocaleString === 'function') {
+      return dt.toLocaleString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true
+      });
+    }
+  } catch (eDt) {}
+  return raw.slice(0, 16).replace('T', ' ');
+}
+
+function resolvePoEmailDisplayState_(po) {
+  if (!po) return { state: 'UNAVAILABLE', label: '', sentDisplay: '' };
+  if (isPoCurrentRevisionEmailed_(po)) {
+    return {
+      state: 'SENT',
+      label: 'Email sent to supplier',
+      sentDisplay: formatPoEmailTimestampClient_(po.poEmailSentAt)
+    };
+  }
+  if (po.status === 'ISSUED') {
+    if (po.poEmailStatus === 'FAILED') {
+      return {
+        state: 'FAILED',
+        label: 'Email failed',
+        sentDisplay: ''
+      };
+    }
+    return {
+      state: 'NOT_SENT',
+      label: 'Email not sent',
+      sentDisplay: ''
+    };
+  }
+  return { state: 'UNAVAILABLE', label: '', sentDisplay: '' };
+}
+
+function renderPoEmailStatusBadgeHtml_(po) {
+  var meta = resolvePoEmailDisplayState_(po);
+  if (meta.state === 'SENT') {
+    var tipParts = ['Email sent to supplier'];
+    if (po.poEmailRecipient || po.supplierEmail) tipParts.push('To: ' + (po.poEmailRecipient || po.supplierEmail));
+    if (meta.sentDisplay) tipParts.push('At: ' + meta.sentDisplay);
+    return '<div class="po-email-status-wrap" title="' + escapeHtml(tipParts.join(' | ')) + '">' +
+      '<span class="po-email-status-pill po-email-sent">✓ Email sent to supplier</span>' +
+      (meta.sentDisplay ? ('<span class="po-email-status-ts">' + escapeHtml(meta.sentDisplay) + '</span>') : '') +
+      '</div>';
+  }
+  if (meta.state === 'FAILED') {
+    var failTip = po.poEmailLastError ? ('Email failed: ' + po.poEmailLastError) : 'Email delivery failed. Authorized Director can retry.';
+    return '<div class="po-email-status-wrap" title="' + escapeHtml(failTip) + '">' +
+      '<span class="po-email-status-pill po-email-failed">✕ Email failed</span>' +
+      '</div>';
+  }
+  if (meta.state === 'NOT_SENT') {
+    return '<div class="po-email-status-wrap" title="Issued PO has not been emailed to supplier yet">' +
+      '<span class="po-email-status-pill po-email-not-sent">Email not sent</span>' +
+      '</div>';
+  }
+  return '';
+}
+
+function renderPoRowEmailActionButtonHtml_(po, caps) {
+  caps = caps || {};
+  var meta = resolvePoEmailDisplayState_(po);
+  var isBusy = Boolean(po && PurchaseOrdersState.emailSendingPoId && PurchaseOrdersState.emailSendingPoId === po.poId);
+  if (meta.state === 'SENT') {
+    var sentTip = 'Email sent to supplier' +
+      ((po.poEmailRecipient || po.supplierEmail) ? (' (' + (po.poEmailRecipient || po.supplierEmail) + ')') : '') +
+      (meta.sentDisplay ? (' on ' + meta.sentDisplay) : '') +
+      '. Duplicate sends are prevented.';
+    return '<button type="button" class="button button-secondary button-sm po-email-action-btn" disabled aria-disabled="true" title="' + escapeHtml(sentTip) + '">Email Sent ✓</button>';
+  }
+  if (meta.state === 'FAILED') {
+    if (caps.canApproveDirector) {
+      return '<button type="button" class="button button-secondary button-sm po-email-action-btn" ' + (isBusy ? 'disabled aria-disabled="true"' : ktplDataActionAttrs('po-retry-issued-email', po.poId)) + ' title="Previous email attempt failed — click to safely retry without duplicating">' + (isBusy ? 'Retrying…' : 'Retry Email') + '</button>';
+    }
+    return '<button type="button" class="button button-secondary button-sm po-email-action-btn" disabled aria-disabled="true" title="Only authorized Directors can retry emailing an issued PO.">Retry Email</button>';
+  }
+  if (meta.state === 'NOT_SENT') {
+    if (caps.canApproveDirector) {
+      var hasSaved = Boolean(po && String(po.supplierEmail || '').trim());
+      return '<button type="button" class="button button-secondary button-sm po-email-action-btn" ' + (isBusy ? 'disabled aria-disabled="true"' : ktplDataActionAttrs('po-retry-issued-email', po.poId)) + ' title="Send final issued PO PDF to supplier">' + (isBusy ? 'Sending…' : (hasSaved ? 'Retry Email' : 'Send Email')) + '</button>';
+    }
+    return '<button type="button" class="button button-secondary button-sm po-email-action-btn" disabled aria-disabled="true" title="Only authorized Directors can email an issued PO.">Send Email</button>';
+  }
+  var disabledTip = (po && (po.status === 'CANCELLED' || po.status === 'REJECTED' || po.status === 'SUPERSEDED' || po.status === 'CLOSED'))
+    ? ('Supplier email is unavailable for ' + po.status + ' POs.')
+    : 'Issued PO PDF is emailed automatically after Director final approval.';
+  return '<button type="button" class="button button-secondary button-sm po-email-action-btn" disabled aria-disabled="true" title="' + escapeHtml(disabledTip) + '">Send Email</button>';
+}
+
+function validateManualSupplierEmailClient_(rawEmail) {
+  var clean = String(rawEmail === null || rawEmail === undefined ? '' : rawEmail).trim();
+  if (!clean) {
+    return { ok: false, message: 'Supplier Email is required. Enter a valid supplier email address manually for this PO.' };
+  }
+  if (clean.length > 254 || /[\r\n\t\s,;<>\\"'()]/.test(clean)) {
+    return { ok: false, message: 'Enter a single valid email address (no spaces, commas, or special characters).' };
+  }
+  var atIdx = clean.indexOf('@');
+  if (atIdx <= 0 || atIdx !== clean.lastIndexOf('@')) {
+    return { ok: false, message: 'Invalid supplier email address format. Example: orders@supplier.com' };
+  }
+  var localPart = clean.slice(0, atIdx);
+  var domainPart = clean.slice(atIdx + 1);
+  if (localPart.length > 64 || domainPart.length < 3 || domainPart.length > 253 ||
+      localPart.charAt(0) === '.' || localPart.charAt(localPart.length - 1) === '.' ||
+      localPart.indexOf('..') !== -1 || domainPart.indexOf('..') !== -1) {
+    return { ok: false, message: 'Invalid supplier email address format. Example: orders@supplier.com' };
+  }
+  var re = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+  if (!re.test(clean)) {
+    return { ok: false, message: 'Invalid supplier email address format. Example: orders@supplier.com' };
+  }
+  return { ok: true, email: clean.toLowerCase() };
+}
+
+function showPoEmailDialogFeedback_(kind, htmlMessage) {
+  var el = document.getElementById('po-email-feedback');
+  if (!el) return;
+  if (kind === 'error') {
+    el.style.background = '#fef2f2';
+    el.style.border = '1px solid #fecaca';
+    el.style.color = '#991b1b';
+  } else if (kind === 'info') {
+    el.style.background = '#eff6ff';
+    el.style.border = '1px solid #bfdbfe';
+    el.style.color = '#1e40af';
+  } else {
+    el.style.background = '#f0fdf4';
+    el.style.border = '1px solid #86efac';
+    el.style.color = '#166534';
+  }
+  el.innerHTML = htmlMessage;
+  el.style.display = 'block';
+}
+
+function openLegacyPoEmailFallbackModal_(po) {
+  if (!po || po.status !== 'ISSUED') {
+    showToast('Email dispatch is only available for final Director-approved, ISSUED Purchase Orders.', 'error');
+    return;
+  }
+  var pdfName = String(po.poNumber || po.poId || 'KTPL_PO').replace(/[^A-Za-z0-9_-]/g, '_') + '.pdf';
+  var h = '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:12px;">';
+  h += '  <h3 style="margin:0;color:var(--navy);font-size:17px;">Enter Supplier Email for Issued PO</h3>';
+  h += '  <button type="button" id="po-email-close-x" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);" aria-label="Close">&times;</button>';
+  h += '</div>';
+  h += '<div style="padding:10px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;margin-bottom:12px;font-size:12px;color:#1e40af;">';
+  h += '  <strong>PO ' + escapeHtml(po.poNumber || po.poId) + '</strong> was created before the per-PO Supplier Email field was added. Enter the supplier email manually below to send <strong>' + escapeHtml(pdfName) + '</strong> (sent directly to this address with no CC).';
+  h += '</div>';
+  h += '<div id="po-email-feedback" style="display:none;padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;"></div>';
+  h += '<form id="po-issuance-email-form" autocomplete="off" novalidate ' + ktplDataEventAttrs('submit', 'po-send-issued-email', po.poId) + '>';
+  h += '  <div class="form-group" style="margin-bottom:12px;">';
+  h += '    <label for="po-email-supplier-input" style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Supplier Email Address (Manual Entry Required) *</label>';
+  h += '    <input id="po-email-supplier-input" name="po_manual_supplier_email" type="email" class="form-control" value="" autocomplete="off" spellcheck="false" placeholder="Type supplier email address manually (e.g. orders@supplier.com)" required>';
+  h += '    <div style="font-size:11px;color:var(--slate);margin-top:4px;">This address is saved on this PO only and is never copied to or from Supplier Master.</div>';
+  h += '  </div>';
+  h += '  <div style="display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--line);padding-top:12px;">';
+  h += '    <button type="button" id="po-email-cancel-btn" class="button button-secondary" ' + ktplDataActionAttrs('close-mould-modal') + '>Cancel</button>';
+  h += '    <button type="submit" id="po-email-send-btn" class="button button-primary">Send Email</button>';
+  h += '  </div>';
+  h += '</form>';
+  openMouldModalShell(h, '560px');
+  var inp = document.getElementById('po-email-supplier-input');
+  if (inp) {
+    inp.value = '';
+    if (typeof inp.focus === 'function') inp.focus();
+  }
+}
+
+function retryPoIssuanceEmailUi(poId, triggerBtn) {
+  if (!poId) return;
+  if (PurchaseOrdersState.emailSendingPoId === poId) {
+    return;
+  }
+  var po = PurchaseOrdersState.poById[poId];
+  if (!po || po.status !== 'ISSUED') {
+    showToast('Email dispatch is only available for final Director-approved, ISSUED Purchase Orders.', 'error');
+    return;
+  }
+  if (isPoCurrentRevisionEmailed_(po)) {
+    showToast('This Purchase Order was already emailed to ' + (po.poEmailRecipient || po.supplierEmail || 'the supplier') + '. Duplicate sends are prevented.', 'info');
+    return;
+  }
+  var savedCheck = validateManualSupplierEmailClient_(po.supplierEmail || '');
+  if (!savedCheck.ok) {
+    openLegacyPoEmailFallbackModal_(po);
+    return;
+  }
+
+  PurchaseOrdersState.emailSendingPoId = poId;
+  var prevBtnText = triggerBtn ? triggerBtn.textContent : '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = 'Retrying…';
+  }
+  renderPurchaseOrdersWorkspace();
+
+  var modalOpenForSamePo = Boolean(document.getElementById('mould-cost-modal') &&
+    document.getElementById('mould-cost-modal').style.display !== 'none' &&
+    !PurchaseOrdersState.modalOpen);
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      PurchaseOrdersState.emailSendingPoId = '';
+      if (!res || !res.ok || !res.data || res.data.poEmailStatus !== 'SENT') {
+        if (res && res.data) applyInstantPurchaseOrderUpsert_(res.data, false);
+        var errCode = (res && res.error && res.error.code) ? res.error.code : '';
+        var errMsg = (res && res.error && res.error.message) ? res.error.message : 'Unable to confirm email delivery from Apps Script.';
+        if (triggerBtn && errCode !== 'PO_EMAIL_ALREADY_SENT') {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = prevBtnText || 'Retry Email';
+        }
+        showToast(errMsg, 'error');
+        if (modalOpenForSamePo && res && res.data) openPoDetailModal(poId);
+        loadPurchaseOrdersView({ forceRefresh: true });
+        return;
+      }
+      applyInstantPurchaseOrderUpsert_(res.data, false);
+      showToast(res.message || ('Issued PO PDF emailed to ' + (res.data.poEmailRecipient || savedCheck.email) + '.'), 'success');
+      if (modalOpenForSamePo) openPoDetailModal(poId);
+      loadPurchaseOrdersView({ forceRefresh: true });
+    })
+    .withFailureHandler(function(err) {
+      PurchaseOrdersState.emailSendingPoId = '';
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = prevBtnText || 'Retry Email';
+      }
+      renderPurchaseOrdersWorkspace();
+      showToast('Email retry failed: ' + (err && err.message ? err.message : 'Unexpected server error.') + ' The PO remains issued.', 'error');
+    })
+    .api_sendIssuedPurchaseOrderEmail({ poId: poId }, AppState.sessionToken);
+}
+
+function submitPoIssuanceEmailUi(poId) {
+  if (!poId) return;
+  if (PurchaseOrdersState.emailSendingPoId === poId) {
+    return;
+  }
+  var po = PurchaseOrdersState.poById[poId];
+  if (po && isPoCurrentRevisionEmailed_(po)) {
+    showPoEmailDialogFeedback_('error', '<strong>Duplicate Send Blocked:</strong> This Purchase Order was already emailed to ' + escapeHtml(po.poEmailRecipient || 'the supplier') + '.');
+    return;
+  }
+
+  var inp = document.getElementById('po-email-supplier-input');
+  var rawEmail = inp ? inp.value : '';
+  var check = validateManualSupplierEmailClient_(rawEmail);
+  if (!check.ok) {
+    showPoEmailDialogFeedback_('error', '<strong>Validation Error:</strong> ' + escapeHtml(check.message));
+    if (inp && typeof inp.focus === 'function') inp.focus();
+    return;
+  }
+
+  var sendBtn = document.getElementById('po-email-send-btn');
+  var cancelBtn = document.getElementById('po-email-cancel-btn');
+  var closeX = document.getElementById('po-email-close-x');
+  PurchaseOrdersState.emailSendingPoId = poId;
+  if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = 'Sending PO PDF…'; }
+  if (cancelBtn) cancelBtn.disabled = true;
+  if (closeX) closeX.disabled = true;
+  if (inp) inp.disabled = true;
+  showPoEmailDialogFeedback_('info', 'Generating final issued PO PDF and sending email via Google Apps Script…');
+
+  var resetControls = function(disableSendPermanently) {
+    PurchaseOrdersState.emailSendingPoId = '';
+    if (sendBtn) {
+      sendBtn.disabled = Boolean(disableSendPermanently);
+      sendBtn.textContent = disableSendPermanently ? 'Already Sent' : 'Send Email';
+    }
+    if (cancelBtn) cancelBtn.disabled = false;
+    if (closeX) closeX.disabled = false;
+    if (inp) inp.disabled = Boolean(disableSendPermanently);
+  };
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.ok || !res.data || res.data.poEmailStatus !== 'SENT') {
+        if (res && res.data) applyInstantPurchaseOrderUpsert_(res.data, false);
+        var errCode = (res && res.error && res.error.code) ? res.error.code : '';
+        var errMsg = (res && res.error && res.error.message) ? res.error.message : 'Unable to confirm email delivery from Apps Script.';
+        resetControls(errCode === 'PO_EMAIL_ALREADY_SENT');
+        showPoEmailDialogFeedback_('error', '<strong>Email Delivery Failed:</strong> ' + escapeHtml(errMsg));
+        showToast(errMsg, 'error');
+        loadPurchaseOrdersView({ forceRefresh: true });
+        return;
+      }
+
+      PurchaseOrdersState.emailSendingPoId = '';
+      applyInstantPurchaseOrderUpsert_(res.data, false);
+      closeMouldModal();
+      showToast(res.message || ('Purchase Order emailed to ' + (res.data.poEmailRecipient || check.email) + '.'), 'success');
+      loadPurchaseOrdersView({ forceRefresh: true });
+    })
+    .withFailureHandler(function(err) {
+      resetControls(false);
+      var msg = 'Email send failed: ' + (err && err.message ? err.message : 'Unexpected server error.') + ' The PO remains issued.';
+      showPoEmailDialogFeedback_('error', '<strong>Email Delivery Failed:</strong> ' + escapeHtml(msg));
+      showToast(msg, 'error');
+    })
+    .api_sendIssuedPurchaseOrderEmail({
+      poId: poId,
+      supplierEmail: check.email
+    }, AppState.sessionToken);
+}
+
 function executePoTransitionUi(poId, targetStatus) {
+  if (PurchaseOrdersState.transitionInFlight) return;
   var po = PurchaseOrdersState.poById[poId];
   var remEl = document.getElementById('po-action-remarks');
   var remarks = remEl ? remEl.value : '';
+  PurchaseOrdersState.transitionInFlight = true;
   google.script.run
     .withSuccessHandler(function(res) {
+      PurchaseOrdersState.transitionInFlight = false;
       if (!res || !res.ok) {
         showToast((res && res.error) ? res.error.message : 'Unable to update PO status.', 'error');
         return;
       }
-      closeMouldModal();
       if (res.data) applyInstantPurchaseOrderUpsert_(res.data, false);
-      showToast(res.message || 'Purchase Order updated.', 'success');
+      closeMouldModal();
+      if (targetStatus === 'ISSUED' && res.emailDelivery) {
+        if (res.emailDelivery.ok && res.data && res.data.poEmailStatus === 'SENT') {
+          showToast(res.message || ('Purchase Order issued and emailed to ' + (res.emailDelivery.recipient || res.data.supplierEmail || 'supplier') + '.'), 'success');
+        } else {
+          showToast(res.message || ('Purchase Order issued, but supplier email failed: ' + (res.emailDelivery.errorMessage || 'Use Retry Email from the PO table.')), 'error');
+        }
+      } else {
+        showToast(res.message || 'Purchase Order updated.', 'success');
+      }
       loadPurchaseOrdersView({ forceRefresh: true });
     })
     .withFailureHandler(function(err) {
+      PurchaseOrdersState.transitionInFlight = false;
       showToast('PO status update failed: ' + err.message, 'error');
     })
     .api_transitionPurchaseOrder({
@@ -28291,7 +30545,12 @@ function renderPoFormModalHtml() {
   });
   h += '        </div>';
   h += '        <div class="pb-attr-box">';
-  h += '          <div class="pb-attr-title"><span>2B. Supplier GSTIN (Dropdown)</span></div>';
+  h += '          <div class="pb-attr-title"><span>2B. Supplier Email *</span><span class="bom-status-pill bom-pill-neutral" style="font-size:10px;">Manual per PO</span></div>';
+  h += '          <input id="po-f-sup-email" name="po_manual_supplier_email" type="email" required autocomplete="off" spellcheck="false" class="form-control" style="margin-bottom:5px;" value="' + escapeHtml(d.supplierEmail || '') + '" placeholder="Type supplier email manually (e.g. orders@supplier.com)" ' + ktplDataEventAttrs('input', 'po-draft-field', 'supplierEmail') + '>';
+  h += '          <div id="po-sup-email-status-slot">' + getPoSupplierEmailStatusHtml_(d.supplierEmail) + '</div>';
+  h += '        </div>';
+  h += '        <div class="pb-attr-box">';
+  h += '          <div class="pb-attr-title"><span>2C. Supplier GSTIN (Dropdown)</span></div>';
   h += renderSupplierComboboxHtml_({
     slotKey: 'pogst',
     inputId: 'po-f-gstin',
@@ -28304,12 +30563,12 @@ function renderPoFormModalHtml() {
   h += '          <div id="po-gstin-status-slot">' + getPoGstinFormatBadgeHtml_(d.supplierGstin, true) + '</div>';
   h += '        </div>';
   h += '        <div class="pb-attr-box">';
-  h += '          <div class="pb-attr-title"><span>2C. Supplier PAN</span></div>';
+  h += '          <div class="pb-attr-title"><span>2D. Supplier PAN</span></div>';
   h += '          <input id="po-f-pan" class="form-control" maxlength="10" style="text-transform:uppercase;margin-bottom:5px;" value="' + escapeHtml(curDraftPan) + '" placeholder="10-char PAN (e.g. AAKCK3187F)" ' + ktplDataEventAttrs('input', 'po-draft-field', 'supplierPan') + '>';
   h += '          <div id="po-pan-status-slot">' + getPoPanFormatBadgeHtml_(curDraftPan, d.supplierGstin) + '</div>';
   h += '        </div>';
   h += '        <div class="pb-attr-box" style="grid-column:1 / -1;">';
-  h += '          <div class="pb-attr-title"><span>2D. Supplier Registered Address, State &amp; Country *</span></div>';
+  h += '          <div class="pb-attr-title"><span>2E. Supplier Registered Address, State &amp; Country *</span></div>';
   h += '          <textarea id="po-f-addr" rows="2" class="form-control" placeholder="Enter supplier registered billing address (auto-filled when selecting supplier / GSTIN)" ' + ktplDataEventAttrs('input', 'po-draft-field', 'supplierAddress') + '>' + escapeHtml(d.supplierAddress) + '</textarea>';
   h += '          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px;">';
   h += '            <div><label for="po-f-state" style="display:block;font-size:10.5px;font-weight:700;color:var(--slate);margin-bottom:2px;">State</label><input id="po-f-state" class="form-control" value="' + escapeHtml(d.supplierState || '') + '" placeholder="Supplier State (e.g. Tamil Nadu)" ' + ktplDataEventAttrs('input', 'po-draft-field', 'supplierState') + '></div>';
@@ -28318,7 +30577,7 @@ function renderPoFormModalHtml() {
   h += '          <div id="po-addr-status-slot" style="margin-top:5px;">' + getPoAddressStatusHtml_(d) + '</div>';
   h += '        </div>';
   h += '        <div class="pb-attr-box">';
-  h += '          <div class="pb-attr-title"><span>2E. Credit Days * &amp; Payment Terms</span></div>';
+  h += '          <div class="pb-attr-title"><span>2F. Credit Days * &amp; Payment Terms</span></div>';
   h += '          <div style="display:grid;grid-template-columns:120px 1fr;gap:6px;">';
   h += '            <input id="po-f-creditdays" type="number" min="0" max="3650" step="1" required class="form-control" value="' + escapeHtml((d.creditDays === null || d.creditDays === undefined) ? '' : String(d.creditDays)) + '" placeholder="Days *" ' + ktplDataEventAttrs('input', 'po-draft-field', 'creditDays') + '>';
   h += '            <input id="po-f-payterms" class="form-control" value="' + escapeHtml(d.paymentTerms || '') + '" placeholder="Payment terms label" ' + ktplDataEventAttrs('input', 'po-draft-field', 'paymentTerms') + '>';
@@ -28326,22 +30585,23 @@ function renderPoFormModalHtml() {
   h += '          <div id="po-credit-hint-slot" style="margin-top:4px;">' + getPoCreditDaysHintHtml_(d.creditDays) + '</div>';
   h += '        </div>';
   h += '        <div class="pb-attr-box">';
-  h += '          <div class="pb-attr-title"><span>2F. Buyer Department *</span></div>';
+  h += '          <div class="pb-attr-title"><span>2G. Buyer Department *</span></div>';
   h += '          <select id="po-f-dept" class="form-control" ' + ktplDataEventAttrs('change', 'po-draft-field', 'buyerDepartment') + '>' + (cats.departments || []).map(function(dep) { return '<option value="' + escapeHtml(dep.key) + '"' + (d.buyerDepartment === dep.key ? ' selected' : '') + '>' + escapeHtml(stripDivisionOrdinal(dep.label)) + '</option>'; }).join('') + '</select>';
   h += '        </div>';
   h += '        <div class="pb-attr-box">';
-  h += '          <div class="pb-attr-title"><span>2G. PO Date *</span></div>';
+  h += '          <div class="pb-attr-title"><span>2H. PO Date *</span></div>';
   h += '          <input id="po-f-date" type="date" class="form-control" value="' + escapeHtml(d.poDate) + '" ' + ktplDataEventAttrs('change', 'po-draft-field', 'poDate') + '>';
   h += '        </div>';
   h += '        <div class="pb-attr-box">';
-  h += '          <div class="pb-attr-title"><span>2H. Quotation Number &amp; Date *</span></div>';
+  h += '          <div class="pb-attr-title"><span>2I. Quotation Number &amp; Date *</span></div>';
   h += '          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">';
   h += '            <input id="po-f-qno" class="form-control" value="' + escapeHtml(d.quotationNo) + '" placeholder="Quotation No *" ' + ktplDataEventAttrs('input', 'po-draft-field', 'quotationNo') + '>';
   h += '            <input id="po-f-qdate" type="date" class="form-control" value="' + escapeHtml(d.quotationDate) + '" ' + ktplDataEventAttrs('change', 'po-draft-field', 'quotationDate') + '>';
   h += '          </div>';
+  h += '          <div id="po-quot-upload-slot">' + renderPoQuotationUploadControlHtml_(d) + '</div>';
   h += '        </div>';
   h += '        <div class="pb-attr-box">';
-  h += '          <div class="pb-attr-title"><span>2I. Expected Delivery &amp; P&amp;F</span></div>';
+  h += '          <div class="pb-attr-title"><span>2J. Expected Delivery &amp; P&amp;F</span></div>';
   h += '          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">';
   h += '            <select id="po-f-deltype" class="form-control" ' + ktplDataEventAttrs('change', 'po-draft-field', 'expectedDeliveryType') + '><option value="IMMEDIATE"' + (d.expectedDeliveryType === 'IMMEDIATE' ? ' selected' : '') + '>Immediate</option><option value="DATE"' + (d.expectedDeliveryType === 'DATE' ? ' selected' : '') + '>Specific Date</option></select>';
   h += '            <select id="po-f-pf" class="form-control" ' + ktplDataEventAttrs('change', 'po-draft-field', 'packingForwarding') + '><option value="Supplier Scope"' + (d.packingForwarding === 'Supplier Scope' ? ' selected' : '') + '>Supplier Scope</option><option value="KTPL Scope"' + (d.packingForwarding === 'KTPL Scope' ? ' selected' : '') + '>KTPL Scope</option></select>';
@@ -28571,14 +30831,16 @@ function renderPurchaseOrdersWorkspace() {
           : ((po.receiptStatus === 'PARTIALLY_RECEIVED' || (po.totalReceivedQty || 0) > 0)
               ? ('<div style="font-size:10px;color:#0f766e;margin-top:2px;">GRN: ' + escapeHtml(String(po.totalReceivedQty || 0)) + '/' + escapeHtml(String(po.totalPoQty || 0)) + '</div>')
               : '');
-        h += '  <td class="po-col-status"><span class="bom-status-pill ' + getPoStatusBadgeClass(po.status) + '">' + escapeHtml(po.status) + '</span>' + poBillingSub + poGrnSub + '</td>';
+        var poEmailSub = renderPoEmailStatusBadgeHtml_(po);
+        h += '  <td class="po-col-status"><span class="bom-status-pill ' + getPoStatusBadgeClass(po.status) + '">' + escapeHtml(po.status) + '</span>' + poEmailSub + poBillingSub + poGrnSub + '</td>';
         var rowEditBtnHtml = '';
         if (canShowPoRowEdit && po.status !== 'CANCELLED' && po.status !== 'CLOSED') {
           rowEditBtnHtml = (po.status === 'ISSUED' || po.status === 'APPROVED')
             ? ('<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-amend-in-wizard', po.poId) + '>Edit</button>')
             : ('<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-edit-in-wizard', po.poId) + '>Edit</button>');
         }
-        h += '  <td class="po-col-actions"><div class="pcc-actions-group"><button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-open-detail', po.poId) + '>Open →</button>' + rowEditBtnHtml + '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-open-qr-verify', po.gsn || po.poNumber || po.poId) + '>QR</button></div></td>';
+        var rowEmailBtnHtml = renderPoRowEmailActionButtonHtml_(po, caps);
+        h += '  <td class="po-col-actions"><div class="pcc-actions-group"><button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-open-detail', po.poId) + '>Open →</button>' + rowEmailBtnHtml + rowEditBtnHtml + '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-open-qr-verify', po.gsn || po.poNumber || po.poId) + '>QR</button></div></td>';
         h += '</tr>';
       });
       h += '  </tbody></table></div>';
@@ -28757,6 +31019,30 @@ var AppPwaState = {
       case 'po-quick-close': closePoQuickCreatePopup_(); break;
       case 'po-complete-credit-days': executeCompletePoCreditDaysUi(a0); break;
       case 'po-transition': executePoTransitionUi(a0, a1); break;
+      case 'po-retry-issued-email': retryPoIssuanceEmailUi(a0, el); break;
+      case 'po-quot-file-trigger': triggerPoQuotationFileChooser_(); break;
+      case 'po-quot-file-remove': removePoQuotationAttachmentUi_(); break;
+      case 'provision-attachments-folder': provisionPrivateAttachmentsFolderUi_(a0, el); break;
+      case 'po-view-quotation': {
+        if (ev && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.button === 0) {
+          ev.preventDefault();
+          openPoQuotationViewerUi(a0);
+        } else if (ev && (a0 === '__DRAFT__' || !el || !el.getAttribute('href') || el.getAttribute('href') === '#po-quotation')) {
+          ev.preventDefault();
+          openPoQuotationViewerUi(a0);
+        }
+        break;
+      }
+      case 'po-quot-close-viewer': closePoQuotationViewerModal_(); break;
+      case 'po-quot-open-new-tab': openPoQuotationInNewTabUi_(); break;
+      case 'po-quot-pdf-zoom': adjustPoQuotationPdfZoom_(a0); break;
+      case 'po-quot-switch-sheet': {
+        if (PurchaseOrdersState.quotationViewer) {
+          PurchaseOrdersState.quotationViewer.activeSheetIdx = Math.max(0, parseInt(a0, 10) || 0);
+          renderPoQuotationViewerModalBody_();
+        }
+        break;
+      }
       case 'po-edit-supplier': openSupplierProfileModal((PurchaseOrdersState.draft && PurchaseOrdersState.draft.supplierName) || ''); break;
       case 'po-open-supplier-modal': openSupplierProfileModal(a0 || ''); break;
       case 'sup-combo-toggle': toggleSupplierComboDropdown_(a0 || 'pb', ev); break;
@@ -28825,6 +31111,12 @@ var AppPwaState = {
       case 'load-pb-view': loadPurchaseBillsView(); break;
       case 'open-pb-import': openPurchaseBillImportModal(); break;
       case 'open-pr-form': openPurchaseRequestFormModal(a0 || '', a1 === '1'); break;
+      case 'open-pr-form-upload': openPurchaseRequestFormModal(a0 || '', a1 === '1', { triggerUpload: true }); break;
+      case 'pr-autofill-trigger': {
+        var prAfInp = document.getElementById('prf-autofill-file');
+        if (prAfInp) { prAfInp.value = ''; prAfInp.click(); }
+        break;
+      }
       case 'export-pb-xlsx': exportPurchaseBillsExcelUi(); break;
       case 'export-pb-csv': exportPurchaseBillsCsvUi(); break;
       case 'set-pb-tab': setPurchaseBillsTab(a0); break;
@@ -28996,6 +31288,8 @@ var AppPwaState = {
       case 'admin-ms-panel-perm': onAdminMilestonePanelPermSync_(a0); break;
       case 'proj-upload-select': syncKtplFileControlDisplay(el); handleProjectFileSelected({ target: el }); break;
       case 'pr-attachment-select': syncKtplFileControlDisplay(el); handlePrAttachmentSelect(el); break;
+      case 'pr-autofill-file-select': handlePrAutoFillFileSelected_(el); break;
+      case 'pr-clear-missing-note': if (a0 && String(el.value || '').trim()) clearPrMissingFieldNote_(a0); break;
       case 'register-bill-cert-upload': handleRegisterBillCertUpload(el, a0, a1); break;
       case 'purchase-file-upload': handlePurchaseFileUpload(el, a0, a1); break;
       case 'category-filter': handleCategoryFilterChange(a0, el.value); break;
@@ -29083,6 +31377,7 @@ var AppPwaState = {
         }
         break;
       case 'po-draft-field': onPoDraftFieldChanged(a0, el.value); break;
+      case 'po-quot-file-select': handlePoQuotationFileSelected_(el); break;
       case 'po-line-uom-select':
         if (el.value === '__ADD_NEW__') openInlineAddPoUom_(Number(a0));
         else onPoLineFieldChange(Number(a0), 'uom', el.value);
@@ -29135,6 +31430,7 @@ var AppPwaState = {
       case 'pbf-preview': updatePurchaseBillFormPreviews(); break;
       case 'validate-pr-needby-live': validatePrNeededByDate(true); break;
       case 'validate-pr-mould': validatePrMouldField(); break;
+      case 'pr-clear-missing-note': if (a0 && String(el.value || '').trim()) clearPrMissingFieldNote_(a0); break;
       case 'pr-item-search': onPrItemSearchInput(Number(a0), el.value); break;
       case 'pr-item-field': onPrItemFieldChange(Number(a0), a1, el.value); break;
       case 'pr-item-qty': onPrItemQtyInput(Number(a0), el); break;
@@ -29151,6 +31447,15 @@ var AppPwaState = {
       case 'pbf-bom-search': onPbBomSearchInput(el.value); break;
       case 'po-filter': onPoFilterChanged(); break;
       case 'po-draft-field': onPoDraftFieldChanged(a0, el.value); break;
+      case 'po-quot-viewer-search': {
+        if (PurchaseOrdersState.quotationViewer) {
+          PurchaseOrdersState.quotationViewer.searchQuery = el.value || '';
+          var tblSlot = document.getElementById('po-quot-sheet-table-slot');
+          var curSheet = PurchaseOrdersState.quotationViewer.sheets && PurchaseOrdersState.quotationViewer.sheets[PurchaseOrdersState.quotationViewer.activeSheetIdx];
+          if (tblSlot && curSheet) tblSlot.innerHTML = renderPoQuotationSheetTableHtml_(curSheet, el.value || '');
+        }
+        break;
+      }
       case 'po-bom-assign-supplier': onPoDraftFieldChanged('supplierName', el.value); break;
       case 'po-quick-gstin': onPoQuickSupGstinInput_(); break;
       case 'spf-gstin-pan': {
@@ -29208,6 +31513,12 @@ var AppPwaState = {
           }
         });
         if (closedOpenCombo) { ev.preventDefault(); return; }
+      }
+      var quotModal = document.getElementById('po-quotation-viewer-modal');
+      if (quotModal && quotModal.style && quotModal.style.display !== 'none') {
+        ev.preventDefault();
+        closePoQuotationViewerModal_();
+        return;
       }
       var mModal = document.getElementById('mould-cost-modal');
       if (mModal && mModal.style && mModal.style.display !== 'none') {
@@ -29333,6 +31644,7 @@ var AppPwaState = {
       case 'submit-ocr-correction': submitOcrFieldCorrection(a0, a1, a2, a3 === '1'); break;
       case 'submit-bill-payment': submitBillPaymentForm(a0); break;
       case 'submit-supplier-profile': submitSupplierProfileFormUi(); break;
+      case 'po-send-issued-email': submitPoIssuanceEmailUi(a0); break;
       case 'po-quick-submit-supplier': submitPoQuickCreateSupplier_(); break;
       case 'po-quick-submit-mould': submitPoQuickCreateMould_(); break;
       case 'po-quick-submit-desc': submitPoQuickCreateDescription_(); break;
