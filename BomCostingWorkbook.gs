@@ -4483,7 +4483,7 @@ function setupBomDropdownValidations_(spreadsheet, validationSheet, bomSheet, pr
     var srcRange = vSheet.getRange(2, cat.valCol, optionCount, 1);
     var rule = SpreadsheetApp.newDataValidation()
       .requireValueInRange(srcRange, true)
-      .setAllowInvalid(false)
+      .setAllowInvalid(cat.name === 'Material' || cat.name === 'Condition' || cat.name === 'Remarks')
       .build();
     targetBomRange.setDataValidation(rule);
 
@@ -7782,7 +7782,7 @@ function saveBomTechnicalItemForUser_(userProfile, payload, options) {
     if (typeof emitRbacDeniedEvent_ === 'function') {
       emitRbacDeniedEvent_('BOM_TECHNICAL_WRITE_DENIED', userProfile, 'BOM_TECHNICAL', '', 'Unauthorized user attempted technical BOM edit.', 'WARN');
     }
-    return bomError_('FORBIDDEN', 'Only the Purchase Department Head can add or edit BOM items.');
+    return bomError_('FORBIDDEN', 'Only the Purchase Department Head or a Super Admin can add or edit BOM items.');
   }
   if (!payload || typeof payload !== 'object') {
     return bomError_('INVALID_INPUT', 'Technical BOM payload is required.');
@@ -7874,6 +7874,7 @@ function saveBomTechnicalItemForUser_(userProfile, payload, options) {
     function writeCell(rowNum, colIdx, value, isText) {
       if (!colIdx) return;
       var rng = bomSheet.getRange(rowNum, colIdx);
+      if (typeof rng.clearDataValidations === 'function') rng.clearDataValidations();
       if (isText) rng.setNumberFormat('@');
       rng.setValue(isText ? asLiteralSheetText_(value) : value);
     }
@@ -8006,7 +8007,10 @@ function saveBomTechnicalItemForUser_(userProfile, payload, options) {
       var v = newMap.hasOwnProperty(hn) ? newMap[hn] : '';
       return (typeof sanitizeSpreadsheetCell_ === 'function') ? sanitizeSpreadsheetCell_(v) : v;
     });
-    bomSheet.getRange(lastRow + 1, 1, 1, headers.length).setValues([rowOut]);
+    ensureSheetMinDimensions_(bomSheet, lastRow + 1, headers.length);
+    var singleAppendRng = bomSheet.getRange(lastRow + 1, 1, 1, headers.length);
+    if (typeof singleAppendRng.clearDataValidations === 'function') singleAppendRng.clearDataValidations();
+    singleAppendRng.setValues([rowOut]);
     SpreadsheetApp.flush();
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
     if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'PR', 'PROJ', 'OVERVIEW']);
@@ -9553,12 +9557,6 @@ function parseKtplBlockBomMatrixRows_(matrix) {
 
     var pNoVal = outerTrim_(row[colMap.pNo]);
     var descVal = outerTrim_(row[colMap.desc]);
-    if (!descVal && nonEmpty.length <= 2 && pNoVal && !/^\d+$/.test(pNoVal)) {
-      curSection = pNoVal;
-      continue;
-    }
-    if (!descVal && !pNoVal) continue;
-
     var qtyRawVal = outerTrim_(row[colMap.qty]);
     var sizeEnd = colMap.mat > colMap.sizeStart ? colMap.mat : (colMap.cond > colMap.sizeStart ? colMap.cond : (colMap.rem > colMap.sizeStart ? colMap.rem : colMap.sizeStart + 8));
     var sizeParts = [];
@@ -9570,6 +9568,21 @@ function parseKtplBlockBomMatrixRows_(matrix) {
     var matVal = colMap.mat >= 0 ? outerTrim_(row[colMap.mat]) : '';
     var condVal = colMap.cond >= 0 ? outerTrim_(row[colMap.cond]) : '';
     var remVal = colMap.rem >= 0 ? outerTrim_(row[colMap.rem]) : '';
+
+    if (!descVal) {
+      // Skip blank template slots (e.g. pre-numbered P NO. rows without item details), CAD lines, and footer metadata
+      var hasRealItemAttrs = Boolean(qtyRawVal || finSizeVal || matVal || condVal);
+      if (!hasRealItemAttrs) {
+        if (pNoVal && !/^\d+$/.test(pNoVal) && !/^(cad|rev|page|note|scale|date|drg|dwg|file|total)/i.test(pNoVal)) {
+          curSection = pNoVal;
+        }
+        continue;
+      }
+      if (/^(cad|rev|page|note|scale|date|drg|dwg|file|checked|prepared|approved)/i.test(pNoVal || firstUpper)) {
+        continue;
+      }
+      if (!pNoVal) continue;
+    }
 
     var cadRefVal = '';
     if (colMap.rem >= 0) {
@@ -9689,7 +9702,7 @@ function previewBomImportForUser_(userProfile, payload) {
     if (typeof emitRbacDeniedEvent_ === 'function') {
       emitRbacDeniedEvent_('BOM_IMPORT_DENIED', userProfile, 'BOM_IMPORT', '', 'Unauthorized role attempted BOM upload preview.', 'WARN');
     }
-    return bomError_('FORBIDDEN', 'Only the Purchase Department Head can upload or preview BOM files.');
+    return bomError_('FORBIDDEN', 'Only the Purchase Department Head or a Super Admin can upload or preview BOM files.');
   }
 
   payload = payload || {};
@@ -9907,6 +9920,9 @@ function previewBomImportForUser_(userProfile, payload) {
         if (!rec.projectName && (sMeta.partName || detectedMeta.partName)) rec.projectName = sMeta.partName || detectedMeta.partName;
         if (!rec.partNumber && (sMeta.partNumber || detectedMeta.partNumber)) rec.partNumber = sMeta.partNumber || detectedMeta.partNumber;
         if (!rec.revisionDate && sMeta.revisionDate) rec.revisionDate = sMeta.revisionDate;
+        if (!outerTrim_(rec.description) && !outerTrim_(rec.qtyRaw) && !outerTrim_(rec.finishedSize) && !outerTrim_(rec.material) && !outerTrim_(rec.condition)) {
+          continue;
+        }
         rawCandidates.push(rec);
       }
       return { mappedDesc: true };
@@ -9979,7 +9995,12 @@ function previewBomImportForUser_(userProfile, payload) {
     var warns = [];
     var missingFields = [];
     if (!desc) {
-      errs.push('Missing Description.');
+      if (!pNo && !qtyRaw && !finSize && !matVal && !condVal) {
+        errs.push('Missing Description.');
+      } else {
+        missingFields.push('Description');
+        warns.push('Missing Description — left blank for review.');
+      }
     }
     if (qtyRaw !== '' && !parsedQty.valid) {
       // Allow row to stay reviewable rather than blocking whole file; flag for review
@@ -10115,7 +10136,7 @@ function confirmBomImportForUser_(userProfile, payload) {
     if (typeof emitRbacDeniedEvent_ === 'function') {
       emitRbacDeniedEvent_('BOM_IMPORT_DENIED', userProfile, 'BOM_IMPORT', '', 'Unauthorized role attempted BOM import confirmation.', 'WARN');
     }
-    return bomError_('FORBIDDEN', 'Only the Purchase Department Head can confirm BOM file imports.');
+    return bomError_('FORBIDDEN', 'Only the Purchase Department Head or a Super Admin can confirm BOM file imports.');
   }
 
   payload = payload || {};
@@ -10235,6 +10256,7 @@ function confirmBomImportForUser_(userProfile, payload) {
     function writeSheetCell(rowNum, colIdx, value, isText) {
       if (!colIdx) return;
       var rng = bomSheet.getRange(rowNum, colIdx);
+      if (typeof rng.clearDataValidations === 'function') rng.clearDataValidations();
       if (isText) rng.setNumberFormat('@');
       rng.setValue(isText ? asLiteralSheetText_(value) : value);
     }
@@ -10264,7 +10286,7 @@ function confirmBomImportForUser_(userProfile, payload) {
       var revVal = outerTrim_(rec.revisionDate).replace(/[\r\n]+/g, ' ');
       var cadVal = outerTrim_(rec.cadSizeRef).replace(/[\r\n]+/g, ' ');
 
-      if (!desc) {
+      if (!desc && !pNo && !finSize && !matVal && !qtyRaw) {
         failedCount++;
         continue;
       }
@@ -10365,7 +10387,7 @@ function confirmBomImportForUser_(userProfile, payload) {
         newKey = newKey + '-' + (importedCount + 1);
       }
 
-      var isIncompleteRow = Boolean(qtyNum === null || !finSize || !matVal || !pNo);
+      var isIncompleteRow = Boolean(!desc || qtyNum === null || !finSize || !matVal || !pNo);
       if (isIncompleteRow) reviewCount++;
 
       var newByHeader = {
@@ -10442,7 +10464,12 @@ function confirmBomImportForUser_(userProfile, payload) {
     if (rowsToAppend.length > 0) {
       var startAppendRow = bomSheet.getLastRow() + 1;
       ensureSheetMinDimensions_(bomSheet, startAppendRow + rowsToAppend.length - 1, headers.length);
-      bomSheet.getRange(startAppendRow, 1, rowsToAppend.length, headers.length).setValues(rowsToAppend);
+      var appendRng = bomSheet.getRange(startAppendRow, 1, rowsToAppend.length, headers.length);
+      // Imported BOMs introduce new steel grades, conditions, remarks, and sizes not yet in Validation_Lists.
+      if (typeof appendRng.clearDataValidations === 'function') {
+        appendRng.clearDataValidations();
+      }
+      appendRng.setValues(rowsToAppend);
     }
 
     if (importLog) {

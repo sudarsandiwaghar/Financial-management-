@@ -14066,7 +14066,8 @@ function isUserPurchaseDepartmentHeadUi_() {
   if (u.bomCapabilities && typeof u.bomCapabilities.canImportTechnicalBom === 'boolean') {
     return u.bomCapabilities.canImportTechnicalBom;
   }
-  if (u.isEmployee || u.role !== 'DEPARTMENT_HEAD' || u.isAdmin || canUserAccessFinanceBom()) return false;
+  if (u.isAdmin === true) return true;
+  if (u.isEmployee || u.role !== 'DEPARTMENT_HEAD' || canUserAccessFinanceBom()) return false;
   return Boolean(u.isPurchaseDesk === true || u.division === 'SUPPLY_CHAIN');
 }
 
@@ -14447,7 +14448,7 @@ function sendSelectedBomItemsToPoDraft(singleStableKeyOpt) {
 function openBomUploadModal(opts) {
   opts = opts || {};
   if (!isUserPurchaseDepartmentHeadUi_()) {
-    showToast('Only the Purchase Department Head can upload BOM files.', 'error');
+    showToast('Only the Purchase Department Head or a Super Admin can upload BOM files.', 'error');
     return;
   }
   BomCostState.uploadState = {
@@ -14475,7 +14476,7 @@ function renderBomUploadModalContent() {
   var html = '';
   var closeActHtml = st.returnToPoForm ? ktplDataActionAttrs('bom-cancel-upload-to-po') : ktplDataActionAttrs('close-mould-modal');
   html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:12px;">';
-  html += '  <div><h3 style="margin:0;color:var(--navy);">Upload BOM Workbook (.xlsx / .csv)</h3><div style="font-size:11.5px;color:var(--slate);">Purchase Department Head Import: Columns are auto-mapped by meaning (e.g., Finished Size → Size) across all sections. Existing BOM items and duplicates are preserved safely.</div></div>';
+  html += '  <div><h3 style="margin:0;color:var(--navy);">Upload BOM Workbook (.xlsx / .csv)</h3><div style="font-size:11.5px;color:var(--slate);">Purchase Department Head &amp; Super Admin Import: Columns are auto-mapped by meaning (e.g., Finished Size → Size) across all sections. Existing BOM items and duplicates are preserved safely.</div></div>';
   html += '  <button type="button" ' + closeActHtml + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   html += '</div>';
 
@@ -14597,7 +14598,7 @@ function renderBomUploadModalContent() {
 
 function handleBomUploadFileSelect(inputEl) {
   if (!isUserPurchaseDepartmentHeadUi_()) {
-    showToast('Only the Purchase Department Head can upload BOM files.', 'error');
+    showToast('Only the Purchase Department Head or a Super Admin can upload BOM files.', 'error');
     return;
   }
   if (!inputEl || !inputEl.files || !inputEl.files[0]) return;
@@ -14778,7 +14779,7 @@ function confirmBomUploadImportUi() {
   var st = BomCostState.uploadState;
   if (st.applying) return;
   if (!isUserPurchaseDepartmentHeadUi_()) {
-    showToast('Only the Purchase Department Head can confirm BOM imports.', 'error');
+    showToast('Only the Purchase Department Head or a Super Admin can confirm BOM imports.', 'error');
     return;
   }
   if (!st.preview || !Array.isArray(st.preview.previewRows)) return;
@@ -15813,7 +15814,7 @@ function exportBomCsvUi() {
 
 function openBomTechnicalModal(stableKey) {
   if (!isUserPurchaseDepartmentHeadUi_()) {
-    showToast('Only the Purchase Department Head can add or edit BOM rows.', 'error');
+    showToast('Only the Purchase Department Head or a Super Admin can add or edit BOM rows.', 'error');
     return;
   }
   var row = stableKey ? BomCostState.rowByKey[stableKey] : null;

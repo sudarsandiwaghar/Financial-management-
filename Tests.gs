@@ -12472,7 +12472,15 @@ function runBomUploadAliasSectionDupAndRbacTests(options) {
         parsedBinarySheets[1].sheetName === 'BOM'),
       'ParsedRows=' + (Array.isArray(parsedBinaryXlsx) ? parsedBinaryXlsx.length : 0) + ', Sheets=' + parsedBinarySheets.length);
 
-    // 5. Strict Purchase Department Head RBAC across server + UI
+    // 5. Purchase Department Head & Super Admin BOM access; Finance/R&D/Prod/COO remain read-only
+    var adminBomUser = {
+      authenticated: true,
+      email: 'super.admin@karthigeya.com',
+      role: 'DEPARTMENT_HEAD',
+      division: 'FINANCE',
+      accessibleDivisions: ['FINANCE'],
+      isAdmin: true
+    };
     var blockedUsers = [finUser, rndUser, prodUser, cooUser];
     var allNonPurchBlocked = blockedUsers.every(function(u) {
       rootGlobal.resolveCurrentUser_ = function() { return u; };
@@ -12487,27 +12495,70 @@ function runBomUploadAliasSectionDupAndRbacTests(options) {
         viewWs.data.permissions.canImportTechnicalBom === false &&
         viewWs.data.permissions.canEditTechnicalBom === false;
     });
-    record('5. Server strictly restricts BOM upload/add/edit to Purchase Department Head while allowing Finance/R&D/Prod/COO read-only view',
-      allNonPurchBlocked,
-      'AllNonPurchBlocked=' + allNonPurchBlocked);
+    rootGlobal.resolveCurrentUser_ = function() { return adminBomUser; };
+    var adminCaps = getBomWorkflowCapabilities_(adminBomUser);
+    var adminPrev = previewBomImportForUser_(adminBomUser, {
+      fileName: 'admin_ktpl_block.xlsx',
+      matrix: [
+        ['BILL OF MATERIAL', '', '', '', '', '', ''],
+        ['PART NAME', '', 'PART NUMBER', '', 'JOB. NO.', '', 'PAGE NO.'],
+        ['TEST MOULD', '', 'P-3319', '', '3319', '', '1'],
+        ['P NO.', 'DESCRIPTION', 'QTY', 'FINISHED SIZE', 'MATERIAL', 'CONDITION', 'REMARKS'],
+        ['MOLD BASE', '', '', '', '', '', ''],
+        ['01', 'TOP PLATE', '1', '1500 X 1930 X 60', 'C-45', '', ''],
+        ['02', '', '', '', '', '', ''],
+        ['03', '', '', '', '', '', 'ORDER']
+      ]
+    });
+    record('5. Purchase Head & Super Admin can upload/edit BOMs and KTPL block blanks/spacers produce zero Errors',
+      Boolean(allNonPurchBlocked &&
+        adminCaps.canImportTechnicalBom === true &&
+        adminCaps.canEditTechnicalBom === true &&
+        adminPrev && adminPrev.ok &&
+        adminPrev.data.counts.errorCount === 0 &&
+        adminPrev.data.counts.readyCount === 1 &&
+        adminPrev.data.previewRows[0].mappedRecord.bomSection === 'MOLD BASE'),
+      'AllNonPurchBlocked=' + allNonPurchBlocked + ', AdminErrors=' + (adminPrev && adminPrev.data && adminPrev.data.counts && adminPrev.data.counts.errorCount));
 
     // 6. Strict 26-col/1000-row GAS sheet bounds & 750-row multi-line BOM import batch
     rootGlobal.resolveCurrentUser_ = function() { return purchHead; };
     var targetWb = resolveOrCreateBomSpreadsheet_({}, false);
-    var boundedSheetMock = targetWb ? targetWb.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS) : null;
-    var boundedMaxRows = boundedSheetMock ? Math.max(250, boundedSheetMock.getLastRow() + 5) : 250;
+    var boundedSheetInit = targetWb ? targetWb.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS) : null;
+    var boundedMaxRows = boundedSheetInit ? Math.max(250, boundedSheetInit.getLastRow() + 5) : 250;
     var boundedMaxCols = 37;
-    if (boundedSheetMock) {
-      boundedSheetMock.getMaxRows = function() { return boundedMaxRows; };
-      boundedSheetMock.getMaxColumns = function() { return boundedMaxCols; };
-      boundedSheetMock.insertRowsAfter = function(_pos, count) { boundedMaxRows += Number(count || 0); };
-      boundedSheetMock.insertColumnsAfter = function(_pos, count) { boundedMaxCols += Number(count || 0); };
-      var origBomGetRange = boundedSheetMock.getRange.bind(boundedSheetMock);
-      boundedSheetMock.getRange = function(r, c, nr, nc) {
-        if ((r + (nr || 1) - 1) > boundedMaxRows || (c + (nc || 1) - 1) > boundedMaxCols) {
+    var clearedDataValidationsCount = 0;
+    var instrumentSheetBounds = function(sh, getMaxR, addMaxR, getMaxC, addMaxC) {
+      if (!sh || sh._boundsInstrumented) return sh;
+      sh._boundsInstrumented = true;
+      sh.getMaxRows = getMaxR;
+      sh.getMaxColumns = getMaxC;
+      sh.insertRowsAfter = addMaxR;
+      sh.insertColumnsAfter = addMaxC;
+      var origGetRange = sh.getRange.bind(sh);
+      sh.getRange = function(r, c, nr, nc) {
+        if ((r + (nr || 1) - 1) > getMaxR() || (c + (nc || 1) - 1) > getMaxC()) {
           throw new Error('The coordinates of the range are outside the dimensions of the sheet.');
         }
-        return origBomGetRange(r, c, nr, nc);
+        var rng = origGetRange(r, c, nr, nc);
+        rng.clearDataValidations = function() { clearedDataValidationsCount++; return rng; };
+        return rng;
+      };
+      return sh;
+    };
+    var origGetSheetByName = targetWb && targetWb.getSheetByName ? targetWb.getSheetByName.bind(targetWb) : null;
+    if (targetWb && origGetSheetByName) {
+      targetWb.getSheetByName = function(name) {
+        var sh = origGetSheetByName(name);
+        if (sh && name === BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS) {
+          return instrumentSheetBounds(
+            sh,
+            function() { return boundedMaxRows; },
+            function(_pos, count) { boundedMaxRows += Number(count || 0); },
+            function() { return boundedMaxCols; },
+            function(_pos, count) { boundedMaxCols += Number(count || 0); }
+          );
+        }
+        return sh;
       };
     }
     var origInsertSheet = targetWb ? targetWb.insertSheet.bind(targetWb) : null;
@@ -12516,18 +12567,13 @@ function runBomUploadAliasSectionDupAndRbacTests(options) {
         var sh = origInsertSheet(name);
         var shMaxRows = 1000;
         var shMaxCols = 26;
-        sh.getMaxRows = function() { return shMaxRows; };
-        sh.getMaxColumns = function() { return shMaxCols; };
-        sh.insertRowsAfter = function(_pos, count) { shMaxRows += Number(count || 0); };
-        sh.insertColumnsAfter = function(_pos, count) { shMaxCols += Number(count || 0); };
-        var origGetRange = sh.getRange.bind(sh);
-        sh.getRange = function(r, c, nr, nc) {
-          if ((r + (nr || 1) - 1) > shMaxRows || (c + (nc || 1) - 1) > shMaxCols) {
-            throw new Error('The coordinates of the range are outside the dimensions of the sheet.');
-          }
-          return origGetRange(r, c, nr, nc);
-        };
-        return sh;
+        return instrumentSheetBounds(
+          sh,
+          function() { return shMaxRows; },
+          function(_pos, count) { shMaxRows += Number(count || 0); },
+          function() { return shMaxCols; },
+          function(_pos, count) { shMaxCols += Number(count || 0); }
+        );
       };
     }
     var bulkRows = [];
@@ -12555,12 +12601,12 @@ function runBomUploadAliasSectionDupAndRbacTests(options) {
       confirmDuplicatePolicyAck: true,
       rows: bulkRows
     });
-    record('6. Batch 750-row import with multi-line sizes expands backup (26->37 cols) & BOM sheet bounds cleanly',
+    record('6. Batch 750-row import clears stale sheet dropdown validations & expands backup (26->37 cols) and BOM bounds cleanly',
       Boolean(bulkConfirm && bulkConfirm.ok && bulkConfirm.data.importedCount === 750 &&
         bulkConfirm.data.savedRowsTruncated === true && bulkConfirm.data.savedRows.length === 350 &&
-        bulkConfirm.data.backupSheetName &&
+        bulkConfirm.data.backupSheetName && clearedDataValidationsCount > 0 &&
         targetWb && targetWb.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS).getLastRow() >= 755),
-      'Imported=' + (bulkConfirm && bulkConfirm.data && bulkConfirm.data.importedCount) + ', Msg=' + (bulkConfirm && bulkConfirm.error && bulkConfirm.error.message));
+      'Imported=' + (bulkConfirm && bulkConfirm.data && bulkConfirm.data.importedCount) + ', ClearedDV=' + clearedDataValidationsCount + ', Msg=' + (bulkConfirm && bulkConfirm.error && bulkConfirm.error.message));
 
     if (renderedHtml) {
       record('7. Frontend wires client multi-sheet XLSX parser, section headings in PO BOM selector, upload triggers, and Purchase Head UI gate',
