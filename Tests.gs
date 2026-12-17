@@ -12419,13 +12419,13 @@ function runBomUploadAliasSectionDupAndRbacTests(options) {
         rowEyebolt.length === 1 && rowEyebolt[0].itemNo === ''),
       'Counts=' + JSON.stringify(incConfirm && incConfirm.data));
 
-    // 4. Native XLSX binary parse fallback (parseXlsxBlobToMatrix_) handles multiple sheets & formula errors cleanly
+    // 4. Native XLSX binary parse fallback coerces ZIP MIME for GAS Utilities.unzip, skips trailing empty XFD cols & extracts multi-sheets
     var fakeXlsxContentTypes = '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>';
     var fakeWorkbookXml = '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/><sheet name="BOM" sheetId="2" r:id="rId2"/></sheets></workbook>';
     var fakeWorkbookRels = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>';
     var fakeSheet1 = '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Index</t></is></c></row></sheetData></worksheet>';
     var fakeSheet2 = '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
-      '<row r="1"><c r="A1" t="inlineStr"><is><t>P NO.</t></is></c><c r="B1" t="inlineStr"><is><t>DESCRIPTION</t></is></c><c r="C1" t="inlineStr"><is><t>Finished Size</t></is></c></row>' +
+      '<row r="1"><c r="A1" t="inlineStr"><is><t>P NO.</t></is></c><c r="B1" t="inlineStr"><is><t>DESCRIPTION</t></is></c><c r="C1" t="inlineStr"><is><t>Finished Size</t></is></c><c r="XFD1" s="1"/></row>' +
       '<row r="2"><c r="A2" t="inlineStr"><is><t>51</t></is></c><c r="B2" t="inlineStr"><is><t>LOCATING RING</t></is></c><c r="C2" t="inlineStr"><is><t>Dia 100</t></is></c></row>' +
       '</sheetData></worksheet>';
     var zipBlobs = [
@@ -12439,24 +12439,38 @@ function runBomUploadAliasSectionDupAndRbacTests(options) {
     var xlsxZipBlob;
     if (typeof Utilities.zip === 'function') {
       xlsxZipBlob = Utilities.zip(zipBlobs, 'bom_multi_sheet.xlsx');
+      if (typeof xlsxZipBlob.setContentType === 'function') {
+        xlsxZipBlob.setContentType('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      }
     } else {
       xlsxZipBlob = Utilities.newBlob('PK', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'bom_multi_sheet.xlsx');
-      Utilities.unzip = function() { return zipBlobs; };
+      Utilities.unzip = function(argBlob) {
+        if (argBlob && typeof argBlob.getContentType === 'function' && argBlob.getContentType() !== 'application/zip') {
+          throw new Error('Invalid argument: blob must be application/zip');
+        }
+        return zipBlobs;
+      };
     }
     var parsedBinaryXlsx = [];
+    var parsedBinarySheets = [];
     try {
       parsedBinaryXlsx = (typeof parseXlsxBlobToMatrix_ === 'function')
         ? parseXlsxBlobToMatrix_(xlsxZipBlob)
         : [];
+      parsedBinarySheets = (typeof parseXlsxBlobToSheetMatrices_ === 'function')
+        ? parseXlsxBlobToSheetMatrices_(xlsxZipBlob)
+        : [];
     } finally {
       Utilities.unzip = origUnzip;
     }
-    record('4. Binary XLSX fallback resolves workbook rels & picks richest BOM worksheet with Finished Size header',
+    record('4. Binary XLSX fallback coerces ZIP MIME, skips empty XFD columns & parses multi-sheet Finished Size headers',
       Boolean(Array.isArray(parsedBinaryXlsx) &&
         parsedBinaryXlsx.length === 2 &&
         parsedBinaryXlsx[0][2] === 'Finished Size' &&
-        parsedBinaryXlsx[1][1] === 'LOCATING RING'),
-      'ParsedRows=' + (Array.isArray(parsedBinaryXlsx) ? parsedBinaryXlsx.length : 0));
+        parsedBinaryXlsx[1][1] === 'LOCATING RING' &&
+        parsedBinarySheets.length === 2 &&
+        parsedBinarySheets[1].sheetName === 'BOM'),
+      'ParsedRows=' + (Array.isArray(parsedBinaryXlsx) ? parsedBinaryXlsx.length : 0) + ', Sheets=' + parsedBinarySheets.length);
 
     // 5. Strict Purchase Department Head RBAC across server + UI
     var blockedUsers = [finUser, rndUser, prodUser, cooUser];

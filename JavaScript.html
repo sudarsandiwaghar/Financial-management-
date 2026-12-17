@@ -14676,7 +14676,12 @@ function handleBomUploadFileSelect(inputEl) {
           (wb.SheetNames || []).forEach(function(sn) {
             var ws = wb.Sheets[sn];
             if (!ws) return;
-            var rows = window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false, blankrows: false });
+            var rows = [];
+            try {
+              rows = window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false, blankrows: false });
+            } catch (eRawFmt) {
+              rows = window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', blankrows: false });
+            }
             if (Array.isArray(rows) && rows.length >= 2) {
               var cleanRows = rows.map(function(row) {
                 return (Array.isArray(row) ? row : []).map(function(cell) {

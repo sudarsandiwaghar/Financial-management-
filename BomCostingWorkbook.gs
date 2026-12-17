@@ -9736,7 +9736,7 @@ function previewBomImportForUser_(userProfile, payload) {
       if (fileKind === 'CSV' && payload.csvText !== undefined && payload.csvText !== null && String(payload.csvText) !== '') {
         matrix = parseBomCsvToMatrixLenient_(String(payload.csvText));
       } else if (payload.base64Data) {
-        var b64Str = String(payload.base64Data);
+        var b64Str = String(payload.base64Data).replace(/^data:[^;]+;base64,/i, '');
         if (b64Str.length > 7000000) {
           return bomError_('FILE_TOO_LARGE', 'Uploaded BOM file exceeds the 5 MB limit.');
         }
@@ -9746,11 +9746,21 @@ function previewBomImportForUser_(userProfile, payload) {
         }
         var blob = Utilities.newBlob(
           bytes,
-          mimeType || (fileKind === 'CSV' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
+          fileKind === 'CSV' ? 'text/csv' : 'application/zip',
           fileName || ('bom_upload.' + fileKind.toLowerCase())
         );
         if (fileKind === 'CSV') {
           matrix = parseBomCsvToMatrixLenient_(blob.getDataAsString('UTF-8'));
+        } else if (typeof parseXlsxBlobToSheetMatrices_ === 'function') {
+          var parsedSheets = parseXlsxBlobToSheetMatrices_(blob).filter(function(s) {
+            return s && Array.isArray(s.matrix) && s.matrix.length >= 2;
+          });
+          if (parsedSheets.length > 0) {
+            sheetMatrices = parsedSheets;
+            matrix = parsedSheets[0].matrix;
+          } else {
+            matrix = [];
+          }
         } else {
           if (typeof parseXlsxBlobToMatrix_ !== 'function') {
             return bomError_('PARSER_UNAVAILABLE', 'Excel (.xlsx) parser helper is unavailable.');
@@ -9761,8 +9771,9 @@ function previewBomImportForUser_(userProfile, payload) {
         return bomError_('EMPTY_IMPORT', 'No BOM file content was uploaded.');
       }
     } catch (eParse) {
-      Logger.log('BomCostingWorkbook: previewBomImportForUser parse error: ' + (eParse && eParse.message ? eParse.message : eParse));
-      return bomError_('MALFORMED_IMPORT_FILE', 'Unable to parse uploaded CSV or Excel workbook. Check that the file is a valid .xlsx or .csv file.');
+      var errDetail = eParse && eParse.message ? String(eParse.message) : String(eParse || '');
+      Logger.log('BomCostingWorkbook: previewBomImportForUser parse error: ' + errDetail);
+      return bomError_('MALFORMED_IMPORT_FILE', 'Unable to parse uploaded CSV or Excel workbook' + (errDetail ? (' (' + errDetail + ')') : '') + '. Check that the file is a valid .xlsx or .csv file.');
     }
   }
 

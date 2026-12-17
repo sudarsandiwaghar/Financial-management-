@@ -7391,7 +7391,7 @@ function collectXmlElementText_(el) {
 
 function parseSafeXlsxXml_(xmlStr, label) {
   var txt = String(xmlStr || '');
-  if (txt.length > 2500000) {
+  if (txt.length > 10000000) {
     throw new Error('Malformed .xlsx: ' + (label || 'XML part') + ' exceeds safe size limit.');
   }
   if (/<!\s*(?:DOCTYPE|ENTITY)/i.test(txt)) {
@@ -7404,28 +7404,45 @@ function parseSafeXlsxXml_(xmlStr, label) {
   }
 }
 
-function parseXlsxBlobToMatrix_(blob) {
+function parseXlsxBlobToSheetMatrices_(blob) {
   if (!blob) throw new Error('Malformed .xlsx: empty upload blob.');
   if (typeof Utilities === 'undefined' || typeof Utilities.unzip !== 'function' || typeof XmlService === 'undefined') {
     throw new Error('Excel (.xlsx) unzip/XML parser is unavailable in this runtime.');
   }
   var entries;
   try {
-    entries = Utilities.unzip(blob);
+    // Google Apps Script Utilities.unzip() requires a ZIP content type; .xlsx uploads arrive as spreadsheetml.
+    var zipBlob = (typeof blob.copyBlob === 'function') ? blob.copyBlob() : blob;
+    if (typeof zipBlob.setContentType === 'function') {
+      zipBlob.setContentType('application/zip');
+    }
+    entries = Utilities.unzip(zipBlob);
   } catch (eZip) {
-    throw new Error('Malformed .xlsx: corrupted ZIP archive.');
+    try {
+      entries = Utilities.unzip(blob);
+    } catch (eZip2) {
+      throw new Error('Malformed .xlsx: corrupted ZIP archive.');
+    }
   }
-  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 500) {
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 1000) {
     throw new Error('Malformed .xlsx: archive entry count invalid.');
   }
   var byName = {};
+  var byLowerName = {};
   for (var i = 0; i < entries.length; i++) {
-    byName[entries[i].getName()] = entries[i];
+    var entryPath = String(entries[i].getName() || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    byName[entryPath] = entries[i];
+    byLowerName[entryPath.toLowerCase()] = entries[i];
   }
+  var lookupZipEntry = function(relPath) {
+    var norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    return byName[norm] || byLowerName[norm.toLowerCase()] || null;
+  };
 
   var sharedStrings = [];
-  if (byName['xl/sharedStrings.xml']) {
-    var ssDoc = parseSafeXlsxXml_(byName['xl/sharedStrings.xml'].getDataAsString('UTF-8'), 'sharedStrings.xml');
+  var ssEntry = lookupZipEntry('xl/sharedStrings.xml');
+  if (ssEntry) {
+    var ssDoc = parseSafeXlsxXml_(ssEntry.getDataAsString('UTF-8'), 'sharedStrings.xml');
     var ssChildren = ssDoc.getRootElement().getChildren();
     for (var sIdx = 0; sIdx < ssChildren.length; sIdx++) {
       sharedStrings.push(collectXmlElementText_(ssChildren[sIdx]));
@@ -7434,9 +7451,10 @@ function parseXlsxBlobToMatrix_(blob) {
 
   var dateStyleSet = {};
   var builtinDateIds = { 14:1, 15:1, 16:1, 17:1, 18:1, 19:1, 20:1, 21:1, 22:1, 27:1, 28:1, 29:1, 30:1, 36:1, 45:1, 46:1, 47:1, 50:1, 57:1 };
-  if (byName['xl/styles.xml']) {
+  var stylesEntry = lookupZipEntry('xl/styles.xml');
+  if (stylesEntry) {
     try {
-      var stDoc = parseSafeXlsxXml_(byName['xl/styles.xml'].getDataAsString('UTF-8'), 'styles.xml');
+      var stDoc = parseSafeXlsxXml_(stylesEntry.getDataAsString('UTF-8'), 'styles.xml');
       var stRoot = stDoc.getRootElement();
       var customDateFmts = {};
       var stChildren = stRoot.getChildren();
@@ -7468,25 +7486,28 @@ function parseXlsxBlobToMatrix_(blob) {
         }
       }
     } catch (eStyle) {
-      if (eStyle && String(eStyle.message || '').indexOf('Malformed .xlsx:') === 0) throw eStyle;
+      // Non-fatal: continue parsing cells without date style inference if styles.xml cannot be parsed safely.
+      if (eStyle && String(eStyle.message || '').indexOf('unsafe DOCTYPE/ENTITY') !== -1) throw eStyle;
     }
   }
 
-  var candidateSheetEntries = [];
-  if (byName['xl/workbook.xml'] && byName['xl/_rels/workbook.xml.rels']) {
+  var candidateSheets = [];
+  var wbEntry = lookupZipEntry('xl/workbook.xml');
+  var relsEntry = lookupZipEntry('xl/_rels/workbook.xml.rels');
+  if (wbEntry && relsEntry) {
     try {
-      var relDoc = parseSafeXlsxXml_(byName['xl/_rels/workbook.xml.rels'].getDataAsString('UTF-8'), 'workbook.xml.rels');
+      var relDoc = parseSafeXlsxXml_(relsEntry.getDataAsString('UTF-8'), 'workbook.xml.rels');
       var ridToPath = {};
       var relKids = relDoc.getRootElement().getChildren();
       for (var rli = 0; rli < relKids.length; rli++) {
         var rIdAttr = relKids[rli].getAttribute('Id');
         var rTgtAttr = relKids[rli].getAttribute('Target');
         if (rIdAttr && rTgtAttr) {
-          var rawTgt = String(rTgtAttr.getValue() || '').replace(/^\/+/, '');
-          ridToPath[rIdAttr.getValue()] = rawTgt.indexOf('xl/') === 0 ? rawTgt : ('xl/' + rawTgt);
+          var rawTgt = String(rTgtAttr.getValue() || '').replace(/\\/g, '/').replace(/^(?:\.\.\/)+/, '').replace(/^\/+/, '');
+          ridToPath[rIdAttr.getValue()] = rawTgt.toLowerCase().indexOf('xl/') === 0 ? rawTgt : ('xl/' + rawTgt);
         }
       }
-      var wbDoc = parseSafeXlsxXml_(byName['xl/workbook.xml'].getDataAsString('UTF-8'), 'workbook.xml');
+      var wbDoc = parseSafeXlsxXml_(wbEntry.getDataAsString('UTF-8'), 'workbook.xml');
       var wbKids = wbDoc.getRootElement().getChildren();
       for (var wki = 0; wki < wbKids.length; wki++) {
         if (wbKids[wki].getName() === 'sheets') {
@@ -7494,32 +7515,38 @@ function parseXlsxBlobToMatrix_(blob) {
           for (var ski = 0; ski < shKids.length; ski++) {
             var shAttrs = shKids[ski].getAttributes ? shKids[ski].getAttributes() : [];
             var shRid = '';
+            var shName = '';
             for (var ai = 0; ai < shAttrs.length; ai++) {
-              if (shAttrs[ai].getName() === 'id') { shRid = shAttrs[ai].getValue(); break; }
+              if (shAttrs[ai].getName() === 'id') shRid = shAttrs[ai].getValue();
+              else if (shAttrs[ai].getName() === 'name') shName = shAttrs[ai].getValue();
             }
             var shPath = shRid ? ridToPath[shRid] : '';
-            if (shPath && byName[shPath] && candidateSheetEntries.indexOf(byName[shPath]) === -1) {
-              candidateSheetEntries.push(byName[shPath]);
+            var shZip = shPath ? lookupZipEntry(shPath) : null;
+            if (shZip && !candidateSheets.some(function(c) { return c.entry === shZip; })) {
+              candidateSheets.push({ sheetName: shName || ('Sheet ' + (candidateSheets.length + 1)), entry: shZip });
             }
           }
         }
       }
     } catch (eWbMap) {
-      if (eWbMap && String(eWbMap.message || '').indexOf('Malformed .xlsx:') === 0) throw eWbMap;
+      if (eWbMap && String(eWbMap.message || '').indexOf('unsafe DOCTYPE/ENTITY') !== -1) throw eWbMap;
     }
   }
-  if (candidateSheetEntries.length === 0) {
-    if (byName['xl/worksheets/sheet1.xml']) candidateSheetEntries.push(byName['xl/worksheets/sheet1.xml']);
+  if (candidateSheets.length === 0) {
+    var sheet1 = lookupZipEntry('xl/worksheets/sheet1.xml');
+    if (sheet1) candidateSheets.push({ sheetName: 'Sheet1', entry: sheet1 });
     var allKeysSorted = Object.keys(byName).sort();
     for (var k = 0; k < allKeysSorted.length; k++) {
-      if (allKeysSorted[k].indexOf('xl/worksheets/sheet') === 0 && allKeysSorted[k].slice(-4) === '.xml') {
-        if (candidateSheetEntries.indexOf(byName[allKeysSorted[k]]) === -1) {
-          candidateSheetEntries.push(byName[allKeysSorted[k]]);
+      var lowK = allKeysSorted[k].toLowerCase();
+      if (lowK.indexOf('xl/worksheets/sheet') === 0 && lowK.slice(-4) === '.xml') {
+        var shCandidate = byName[allKeysSorted[k]];
+        if (!candidateSheets.some(function(c) { return c.entry === shCandidate; })) {
+          candidateSheets.push({ sheetName: 'Sheet ' + (candidateSheets.length + 1), entry: shCandidate });
         }
       }
     }
   }
-  if (candidateSheetEntries.length === 0) throw new Error('No worksheet found inside .xlsx workbook.');
+  if (candidateSheets.length === 0) throw new Error('No worksheet found inside .xlsx workbook.');
 
   var parseSingleSheetEntry = function(entry) {
     var wsDoc = parseSafeXlsxXml_(entry.getDataAsString('UTF-8'), 'worksheet XML');
@@ -7544,15 +7571,10 @@ function parseXlsxBlobToMatrix_(blob) {
         var refAttr = cEl.getAttribute('r');
         var colIdx = rowOut.length;
         if (refAttr) {
-          var mRef = /^([A-Z]{1,3})\d{1,6}$/i.exec(refAttr.getValue());
+          var mRef = /^([A-Z]{1,3})\d{1,7}$/i.exec(refAttr.getValue());
           if (!mRef) throw new Error('Malformed .xlsx: invalid cell reference coordinate.');
           colIdx = excelColLettersToIndex_(mRef[1].toUpperCase());
         }
-        if (colIdx > 100) {
-          throw new Error('Malformed .xlsx: column coordinate exceeds safe 100-column limit.');
-        }
-        while (rowOut.length <= colIdx) rowOut.push('');
-
         var tAttr = cEl.getAttribute('t');
         var cellType = tAttr ? tAttr.getValue() : '';
         var sAttr = cEl.getAttribute('s');
@@ -7580,6 +7602,12 @@ function parseXlsxBlobToMatrix_(blob) {
         } else {
           val = vText;
         }
+        // Real Excel files often save empty styled cells (borders/fills) far out to column XFD; skip empty trailing cells cleanly, reject non-empty OOB columns.
+        if (colIdx > 100) {
+          if (purchaseTrim_(val) === '') continue;
+          throw new Error('Malformed .xlsx: column coordinate exceeds safe 100-column limit.');
+        }
+        while (rowOut.length <= colIdx) rowOut.push('');
         rowOut[colIdx] = val;
       }
       if (rowOut.some(function(cell) { return purchaseTrim_(cell) !== ''; })) {
@@ -7589,11 +7617,22 @@ function parseXlsxBlobToMatrix_(blob) {
     return outMat;
   };
 
+  var sheetResults = [];
+  for (var si = 0; si < candidateSheets.length; si++) {
+    var parsedSheet = parseSingleSheetEntry(candidateSheets[si].entry);
+    if (parsedSheet.length > 0) {
+      sheetResults.push({ sheetName: candidateSheets[si].sheetName, matrix: parsedSheet });
+    }
+  }
+  return sheetResults;
+}
+
+function parseXlsxBlobToMatrix_(blob) {
+  var sheets = parseXlsxBlobToSheetMatrices_(blob);
   var matrix = [];
-  for (var si = 0; si < candidateSheetEntries.length; si++) {
-    var parsedSheet = parseSingleSheetEntry(candidateSheetEntries[si]);
-    if (parsedSheet.length > matrix.length) {
-      matrix = parsedSheet;
+  for (var i = 0; i < sheets.length; i++) {
+    if (sheets[i].matrix && sheets[i].matrix.length > matrix.length) {
+      matrix = sheets[i].matrix;
     }
     if (matrix.length >= 2) break;
   }
