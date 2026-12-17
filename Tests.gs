@@ -12491,8 +12491,79 @@ function runBomUploadAliasSectionDupAndRbacTests(options) {
       allNonPurchBlocked,
       'AllNonPurchBlocked=' + allNonPurchBlocked);
 
+    // 6. Strict 26-col/1000-row GAS sheet bounds & 750-row multi-line BOM import batch
+    rootGlobal.resolveCurrentUser_ = function() { return purchHead; };
+    var targetWb = resolveOrCreateBomSpreadsheet_({}, false);
+    var boundedSheetMock = targetWb ? targetWb.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS) : null;
+    var boundedMaxRows = boundedSheetMock ? Math.max(250, boundedSheetMock.getLastRow() + 5) : 250;
+    var boundedMaxCols = 37;
+    if (boundedSheetMock) {
+      boundedSheetMock.getMaxRows = function() { return boundedMaxRows; };
+      boundedSheetMock.getMaxColumns = function() { return boundedMaxCols; };
+      boundedSheetMock.insertRowsAfter = function(_pos, count) { boundedMaxRows += Number(count || 0); };
+      boundedSheetMock.insertColumnsAfter = function(_pos, count) { boundedMaxCols += Number(count || 0); };
+      var origBomGetRange = boundedSheetMock.getRange.bind(boundedSheetMock);
+      boundedSheetMock.getRange = function(r, c, nr, nc) {
+        if ((r + (nr || 1) - 1) > boundedMaxRows || (c + (nc || 1) - 1) > boundedMaxCols) {
+          throw new Error('The coordinates of the range are outside the dimensions of the sheet.');
+        }
+        return origBomGetRange(r, c, nr, nc);
+      };
+    }
+    var origInsertSheet = targetWb ? targetWb.insertSheet.bind(targetWb) : null;
+    if (targetWb && origInsertSheet) {
+      targetWb.insertSheet = function(name) {
+        var sh = origInsertSheet(name);
+        var shMaxRows = 1000;
+        var shMaxCols = 26;
+        sh.getMaxRows = function() { return shMaxRows; };
+        sh.getMaxColumns = function() { return shMaxCols; };
+        sh.insertRowsAfter = function(_pos, count) { shMaxRows += Number(count || 0); };
+        sh.insertColumnsAfter = function(_pos, count) { shMaxCols += Number(count || 0); };
+        var origGetRange = sh.getRange.bind(sh);
+        sh.getRange = function(r, c, nr, nc) {
+          if ((r + (nr || 1) - 1) > shMaxRows || (c + (nc || 1) - 1) > shMaxCols) {
+            throw new Error('The coordinates of the range are outside the dimensions of the sheet.');
+          }
+          return origGetRange(r, c, nr, nc);
+        };
+        return sh;
+      };
+    }
+    var bulkRows = [];
+    for (var bi = 1; bi <= 750; bi++) {
+      bulkRows.push({
+        rowNumber: bi,
+        include: true,
+        status: 'READY',
+        mappedRecord: {
+          itemNo: String(100 + bi),
+          description: 'KO BLOCK #' + bi,
+          qtyRaw: '2',
+          quantity: 2,
+          finishedSize: '160 X 70 X\n108',
+          material: 'C-45',
+          bomSection: 'MOLD ACCESSORIES',
+          jobNumber: '3319'
+        }
+      });
+    }
+    var bulkConfirm = confirmBomImportForUser_(purchHead, {
+      fileName: '3319_bulk_750.xlsx',
+      duplicateMode: 'SKIP_EXISTING',
+      confirmImport: true,
+      confirmDuplicatePolicyAck: true,
+      rows: bulkRows
+    });
+    record('6. Batch 750-row import with multi-line sizes expands backup (26->37 cols) & BOM sheet bounds cleanly',
+      Boolean(bulkConfirm && bulkConfirm.ok && bulkConfirm.data.importedCount === 750 &&
+        bulkConfirm.data.savedRowsTruncated === true && bulkConfirm.data.savedRows.length === 350 &&
+        bulkConfirm.data.backupSheetName &&
+        targetWb && targetWb.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS).getLastRow() >= 755),
+      'Imported=' + (bulkConfirm && bulkConfirm.data && bulkConfirm.data.importedCount) + ', Msg=' + (bulkConfirm && bulkConfirm.error && bulkConfirm.error.message));
+
     if (renderedHtml) {
-      record('6. Frontend wires client multi-sheet XLSX parser, section headings in PO BOM selector, upload triggers, and Purchase Head UI gate',
+      record('7. Frontend wires client multi-sheet XLSX parser, section headings in PO BOM selector, upload triggers, and Purchase Head UI gate',
         Boolean(
           renderedHtml.indexOf('function isUserPurchaseDepartmentHeadUi_()') !== -1 &&
           renderedHtml.indexOf('po-bom-section-heading-row') !== -1 &&

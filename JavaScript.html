@@ -14585,7 +14585,7 @@ function renderBomUploadModalContent() {
       html += '  </label>';
       html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">';
       html += '    <button type="button" class="button button-secondary button-sm" ' + closeActHtml + '>' + (st.returnToPoForm ? 'Back to PO Form' : 'Cancel') + '</button>';
-      html += '    <button type="button" class="button button-primary button-sm"' + (selectedToApply === 0 ? ' disabled' : '') + ' ' + ktplDataActionAttrs('bom-confirm-import') + '>Confirm &amp; Import (' + selectedToApply + ')</button>';
+      html += '    <button type="button" class="button button-primary button-sm"' + ((selectedToApply === 0 || st.applying) ? ' disabled' : '') + ' ' + ktplDataActionAttrs('bom-confirm-import') + '>' + (st.applying ? 'Importing ' + selectedToApply + ' rows…' : ('Confirm &amp; Import (' + selectedToApply + ')')) + '</button>';
       html += '  </div>';
       html += '</div>';
     }
@@ -14776,6 +14776,7 @@ function toggleBomUploadRowInclude(idx, checked) {
 
 function confirmBomUploadImportUi() {
   var st = BomCostState.uploadState;
+  if (st.applying) return;
   if (!isUserPurchaseDepartmentHeadUi_()) {
     showToast('Only the Purchase Department Head can confirm BOM imports.', 'error');
     return;
@@ -14785,6 +14786,9 @@ function confirmBomUploadImportUi() {
     showToast('Please tick the confirmation checkbox before importing BOM rows.', 'warning');
     return;
   }
+  st.applying = true;
+  st.error = '';
+  openMouldModalShell(renderBomUploadModalContent(), '980px');
   var returnToPo = Boolean(st.returnToPoForm);
   var prevCounts = (st.preview && st.preview.counts) || {};
   var rowsToSubmit = st.preview.previewRows.map(function(pr, idx) {
@@ -14800,8 +14804,12 @@ function confirmBomUploadImportUi() {
   });
   google.script.run
     .withSuccessHandler(function(res) {
+      st.applying = false;
       if (!res || !res.ok) {
-        showToast((res && res.error) ? res.error.message : 'BOM import failed.', 'error');
+        var failMsg = (res && res.error && res.error.message) ? res.error.message : 'BOM import failed.';
+        st.error = failMsg;
+        openMouldModalShell(renderBomUploadModalContent(), '980px');
+        showToast(failMsg, 'error');
         return;
       }
       var resData = res.data || {};
@@ -14851,7 +14859,11 @@ function confirmBomUploadImportUi() {
       }
     })
     .withFailureHandler(function(err) {
-      showToast('BOM import error: ' + err.message, 'error');
+      st.applying = false;
+      var failTxt = 'BOM import error: ' + (err && err.message ? err.message : err);
+      st.error = failTxt;
+      openMouldModalShell(renderBomUploadModalContent(), '980px');
+      showToast(failTxt, 'error');
     })
     .api_confirmBomImport({
       fileName: st.fileName,

@@ -3302,6 +3302,7 @@ function ensureSheetWithHeaders_(ss, sheetName, expectedHeaders, allowTrailingEx
 
   var lastCol = sheet.getLastColumn();
   if (sheet.getLastRow() === 0 || lastCol === 0) {
+    ensureSheetMinDimensions_(sheet, 1, expectedHeaders.length);
     sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders]);
     return sheet;
   }
@@ -3328,6 +3329,7 @@ function ensureSheetWithHeaders_(ss, sheetName, expectedHeaders, allowTrailingEx
     }
     if (prefixMatches) {
       if (existingHeaders.length < expectedHeaders.length) {
+        ensureSheetMinDimensions_(sheet, 1, expectedHeaders.length);
         sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders]);
       }
       return sheet;
@@ -8621,6 +8623,22 @@ var BOM_3283_EXTENDED_HEADERS = BOM_ITEM_HEADERS.concat([
   'Actual Price'
 ]);
 
+function ensureSheetMinDimensions_(sheet, minRows, minCols) {
+  if (!sheet) return;
+  if (minRows > 0 && typeof sheet.getMaxRows === 'function' && typeof sheet.insertRowsAfter === 'function') {
+    var curRows = sheet.getMaxRows();
+    if (curRows > 0 && curRows < minRows) {
+      sheet.insertRowsAfter(curRows, minRows - curRows);
+    }
+  }
+  if (minCols > 0 && typeof sheet.getMaxColumns === 'function' && typeof sheet.insertColumnsAfter === 'function') {
+    var curCols = sheet.getMaxColumns();
+    if (curCols > 0 && curCols < minCols) {
+      sheet.insertColumnsAfter(curCols, minCols - curCols);
+    }
+  }
+}
+
 function copySheetToTimestampedBackup_(ss, sourceSheet, backupPrefix) {
   if (!ss || !sourceSheet || sourceSheet.getLastRow() <= 0 || sourceSheet.getLastColumn() <= 0) {
     return null;
@@ -8637,6 +8655,7 @@ function copySheetToTimestampedBackup_(ss, sourceSheet, backupPrefix) {
 
   var vals = sourceSheet.getRange(1, 1, sourceSheet.getLastRow(), sourceSheet.getLastColumn()).getValues();
   var backupSh = ss.insertSheet(backupName);
+  ensureSheetMinDimensions_(backupSh, vals.length, vals[0].length);
   backupSh.getRange(1, 1, vals.length, vals[0].length).setValues(vals);
   return backupName;
 }
@@ -10143,12 +10162,18 @@ function confirmBomImportForUser_(userProfile, payload) {
       bomSheet = ss.insertSheet(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS);
     }
     var validationLists = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS);
-    var financeSummary = ensureSheetWithHeaders_(ss, BOM_COSTING_CONFIG.SHEETS.FINANCE_SUMMARY, FINANCE_SUMMARY_HEADERS, false);
-    var importLog = ensureSheetWithHeaders_(ss, BOM_COSTING_CONFIG.SHEETS.IMPORT_LOG, IMPORT_LOG_HEADERS, true);
+    var financeSummary = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.FINANCE_SUMMARY);
+    var importLog = null;
+    try {
+      importLog = ensureSheetWithHeaders_(ss, BOM_COSTING_CONFIG.SHEETS.IMPORT_LOG, IMPORT_LOG_HEADERS, true);
+    } catch (eImpLogHdr) {
+      importLog = ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.IMPORT_LOG);
+    }
 
     var backupSheetName = copySheetToTimestampedBackup_(ss, bomSheet, 'BOM_Items_Backup');
     var priorIndex = readLegacyOrSavedBomSheetIndexSafe_(bomSheet);
     if (bomSheet.getLastRow() === 0 || bomSheet.getLastColumn() === 0) {
+      ensureSheetMinDimensions_(bomSheet, 1, BOM_3283_EXTENDED_HEADERS.length);
       bomSheet.getRange(1, 1, 1, BOM_3283_EXTENDED_HEADERS.length).setValues([BOM_3283_EXTENDED_HEADERS]);
     } else if (caps.isFinance && priorIndex.stats.existing3283MatchCount === 0 && typeof getBom3283ReferenceDataset_ === 'function') {
       seed3283BomIntoSheet_(ss, bomSheet, validationLists, financeSummary, null, {
@@ -10221,23 +10246,23 @@ function confirmBomImportForUser_(userProfile, payload) {
         continue;
       }
       var rec = entry.mappedRecord || entry;
-      var pNo = outerTrim_(rec.itemNo);
+      var pNo = outerTrim_(rec.itemNo).replace(/[\r\n]+/g, ' ');
       var desc = outerTrim_(rec.description);
       var parsedQ = parseBomSourceQtyLenient_(rec.qtyRaw !== undefined ? rec.qtyRaw : rec.quantity);
       var qtyRaw = parsedQ.qtyRaw;
       var qtyNum = parsedQ.qtyNum;
-      var uomVal = outerTrim_(rec.uom) || "No's";
-      var jobNo = outerTrim_(rec.jobNumber) || 'CUSTOM';
-      var projName = outerTrim_(rec.projectName);
-      var partNo = outerTrim_(rec.partNumber);
-      var finSize = outerTrim_(rec.finishedSize);
-      var matVal = outerTrim_(rec.material);
-      var condVal = outerTrim_(rec.condition);
+      var uomVal = outerTrim_(rec.uom).replace(/[\r\n]+/g, ' ') || "No's";
+      var jobNo = outerTrim_(rec.jobNumber).replace(/[\r\n]+/g, ' ') || 'CUSTOM';
+      var projName = outerTrim_(rec.projectName).replace(/[\r\n]+/g, ' ');
+      var partNo = outerTrim_(rec.partNumber).replace(/[\r\n]+/g, ' ');
+      var finSize = outerTrim_(rec.finishedSize).replace(/[\r\n]+/g, ' ');
+      var matVal = outerTrim_(rec.material).replace(/[\r\n]+/g, ' ');
+      var condVal = outerTrim_(rec.condition).replace(/[\r\n]+/g, ' ');
       var remVal = outerTrim_(rec.remarks);
-      var secVal = outerTrim_(rec.bomSection) || 'UPLOADED BOM';
-      var pageVal = outerTrim_(rec.sourcePage) || 'Uploaded';
-      var revVal = outerTrim_(rec.revisionDate);
-      var cadVal = outerTrim_(rec.cadSizeRef);
+      var secVal = outerTrim_(rec.bomSection).replace(/[\r\n]+/g, ' ') || 'UPLOADED BOM';
+      var pageVal = outerTrim_(rec.sourcePage).replace(/[\r\n]+/g, ' ') || 'Uploaded';
+      var revVal = outerTrim_(rec.revisionDate).replace(/[\r\n]+/g, ' ');
+      var cadVal = outerTrim_(rec.cadSizeRef).replace(/[\r\n]+/g, ' ');
 
       if (!desc) {
         failedCount++;
@@ -10416,6 +10441,7 @@ function confirmBomImportForUser_(userProfile, payload) {
 
     if (rowsToAppend.length > 0) {
       var startAppendRow = bomSheet.getLastRow() + 1;
+      ensureSheetMinDimensions_(bomSheet, startAppendRow + rowsToAppend.length - 1, headers.length);
       bomSheet.getRange(startAppendRow, 1, rowsToAppend.length, headers.length).setValues(rowsToAppend);
     }
 
@@ -10476,12 +10502,14 @@ function confirmBomImportForUser_(userProfile, payload) {
         skippedUncheckedCount: skippedUncheckedCount,
         reviewCount: reviewCount,
         failedCount: failedCount,
-        savedRows: savedRowsOut
+        savedRows: savedRowsOut.slice(0, 350),
+        savedRowsTruncated: savedRowsOut.length > 350
       }
     };
   } catch (err) {
-    Logger.log('BomCostingWorkbook: confirmBomImportForUser error: ' + err.message);
-    return bomError_('BOM_IMPORT_FAILED', 'Failed to apply BOM import. Check server logs.');
+    var errMsgSafe = (err && err.message) ? String(err.message).replace(/[\r\n]+/g, ' ').slice(0, 180) : '';
+    Logger.log('BomCostingWorkbook: confirmBomImportForUser error: ' + errMsgSafe);
+    return bomError_('BOM_IMPORT_FAILED', 'Failed to apply BOM import' + (errMsgSafe ? (' (' + errMsgSafe + ')') : '') + '. Check server logs.');
   } finally {
     try { lock.releaseLock(); } catch (eRelImp) {}
   }
