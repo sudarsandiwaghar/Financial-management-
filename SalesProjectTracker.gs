@@ -678,6 +678,8 @@ function normalizeSalesTrackerRow_(raw, idx) {
     toolNumber: toolNo,
     mouldNumber: mouldNo,
     projectName: String(raw.projectName || '').trim(),
+    projectDescription: String(raw.projectDescription || '').trim(),
+    customerPoNumber: String(raw.customerPoNumber || '').trim(),
     quantity: quantity,
     mouldCost: mouldCost,
     mouldStatus: mStatus,
@@ -835,6 +837,8 @@ function saveSalesTrackerMetaStore_(rows) {
     if (r.linkedProjectId) entry.lp = r.linkedProjectId;
     if (r.linkedPoId) entry.lpi = r.linkedPoId;
     if (r.linkedPoNumber) entry.lpn = r.linkedPoNumber;
+    if (r.projectDescription) entry.pdsc = r.projectDescription;
+    if (r.customerPoNumber) entry.cpo = r.customerPoNumber;
     if (r.trialStatus && r.trialStatus !== 'Pending') entry.t = r.trialStatus;
     if (r.operationalMilestone && r.operationalMilestone !== 'Advance Eligible') entry.m = r.operationalMilestone;
     if (r.milestoneNote) entry.n = r.milestoneNote;
@@ -875,6 +879,8 @@ function mergeSalesTrackerMetaIntoRow_(raw, metaMap) {
   if (m.lp && !copy.linkedProjectId) copy.linkedProjectId = m.lp;
   if (m.lpi && !copy.linkedPoId) copy.linkedPoId = m.lpi;
   if (m.lpn && !copy.linkedPoNumber) copy.linkedPoNumber = m.lpn;
+  if (m.pdsc && !copy.projectDescription) copy.projectDescription = m.pdsc;
+  if (m.cpo && !copy.customerPoNumber) copy.customerPoNumber = m.cpo;
   if (m.t && (!copy.trialStatus || copy.trialStatus === 'Pending')) copy.trialStatus = m.t;
   if (m.m && (!copy.operationalMilestone || copy.operationalMilestone === 'Advance Eligible')) copy.operationalMilestone = m.m;
   if (m.n && !copy.milestoneNote) copy.milestoneNote = m.n;
@@ -1155,6 +1161,8 @@ function sanitizeSalesTrackerRowForCapabilities_(row, caps) {
       mouldNumber: row.mouldNumber || row.toolNumber || '',
       toolNumber: row.toolNumber || row.mouldNumber || '',
       projectName: row.projectName || '',
+      projectDescription: row.projectDescription || '',
+      customerPoNumber: row.customerPoNumber || '',
       mouldStatus: row.mouldStatus || 'Pending',
       trialStatus: row.trialStatus || 'Pending',
       eligibleStage: row.eligibleStage || row.operationalMilestone || '',
@@ -1276,15 +1284,23 @@ function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowI
   if (!toolNumber && mouldNumber) toolNumber = mouldNumber;
   if (!mouldNumber && toolNumber) mouldNumber = toolNumber;
   var projectName = String(payload.projectName || '').trim();
+  var projectDescription = (payload.projectDescription !== undefined)
+    ? String(payload.projectDescription || '').trim()
+    : (existingRow ? String(existingRow.projectDescription || '').trim() : '');
+  var customerPoNumber = (payload.customerPoNumber !== undefined)
+    ? String(payload.customerPoNumber || '').trim()
+    : (existingRow ? String(existingRow.customerPoNumber || '').trim() : '');
 
   if (!customerName) return { ok: false, error: errorResponse_('INVALID_INPUT', 'Customer Name is required.') };
-  if (!mouldNumber) return { ok: false, error: errorResponse_('INVALID_INPUT', 'Mold Number is required.') };
-  if (!projectName) return { ok: false, error: errorResponse_('INVALID_INPUT', 'Project Name / Description is required.') };
+  if (!mouldNumber) return { ok: false, error: errorResponse_('INVALID_INPUT', 'Mould Number is required.') };
+  if (!projectName) return { ok: false, error: errorResponse_('INVALID_INPUT', 'Project Name is required.') };
   if (typeof validateFreeTextFields_ === 'function') {
     var sptTxtErr = validateFreeTextFields_([
       [customerName, 'Customer Name', 200, false],
-      [mouldNumber, 'Mold Number', 80, false],
-      [projectName, 'Project Name / Description', 200, false],
+      [mouldNumber, 'Mould Number', 80, false],
+      [projectName, 'Project Name', 200, false],
+      [projectDescription, 'Project Description', 500, false],
+      [customerPoNumber, 'Customer PO Number', 100, false],
       [payload.remark, 'Remark', 200, false]
     ]);
     if (sptTxtErr) return { ok: false, error: sptTxtErr };
@@ -1460,6 +1476,8 @@ function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowI
       toolNumber: toolNumber,
       mouldNumber: mouldNumber,
       projectName: projectName,
+      projectDescription: projectDescription,
+      customerPoNumber: customerPoNumber,
       quantity: quantity,
       mouldCost: mouldCost,
       mouldStatus: mouldStatus,
@@ -1532,6 +1550,8 @@ function compactSalesTrackerRowForProp_(r) {
     advancePaymentProgress: r.advancePaymentProgress,
     currentStatus: r.currentStatus
   };
+  if (r.projectDescription) obj.projectDescription = r.projectDescription;
+  if (r.customerPoNumber) obj.customerPoNumber = r.customerPoNumber;
   if (r.linkedPoId) obj.linkedPoId = r.linkedPoId;
   if (r.linkedPoNumber) obj.linkedPoNumber = r.linkedPoNumber;
   if (r.updatedAt) obj.updatedAt = r.updatedAt;
@@ -1669,6 +1689,8 @@ function saveSalesProjectTrackerRowForUser_(userProfile, payload) {
           String(built.row.toolNumber || '') !== String(prevRow.toolNumber || '') ||
           String(built.row.mouldNumber || built.row.toolNumber || '') !== String(prevRow.mouldNumber || prevRow.toolNumber || '') ||
           String(built.row.projectName || '') !== String(prevRow.projectName || '') ||
+          String(built.row.projectDescription || '') !== String(prevRow.projectDescription || '') ||
+          String(built.row.customerPoNumber || '') !== String(prevRow.customerPoNumber || '') ||
           String(built.row.linkedPoId || '') !== String(prevRow.linkedPoId || '') ||
           Number(built.row.quantity || 1) !== Number(prevRow.quantity || 1) ||
           Math.abs((built.row.mouldCost || 0) - (prevRow.mouldCost || 0)) > 0.01
@@ -1679,7 +1701,7 @@ function saveSalesProjectTrackerRowForUser_(userProfile, payload) {
               'Blocked non-Sales attempt to alter Customer/Tool/Project/Mold Cost on ' + prevRow.toolNumber + '.', 'HIGH');
           }
           return errorResponse_('FORBIDDEN',
-            'Only Sales/BD or Admin can modify Customer Name, Mold Number, Project Name, Quantity, or Mold Cost.');
+            'Only Sales/BD or Admin can modify Customer Name, Mould Number, Project Name, Project Description, Customer PO Number, Quantity, or Mold Cost.');
         }
       }
       if (prevRow.mouldCostLocked && Math.abs((built.row.mouldCost || 0) - (prevRow.mouldCost || 0)) > 0.01 && !caps.canOverrideProtectedLocks) {
@@ -1787,7 +1809,7 @@ function updateSalesProjectTrackerMilestoneForUser_(userProfile, payload) {
   var caps = (typeof getSalesAndProjectRoleCapabilities_ === 'function')
     ? getSalesAndProjectRoleCapabilities_(userProfile)
     : {};
-  var forbiddenFields = ['mouldCost', 'receivedCost', 'pendingCost', 'addedReceivedCost', 'remark', 'remarkPreset', 'advancePct', 'trialPct', 'beforeDispatchPct', 'sopPct', 'customerName', 'toolNumber', 'projectName', 'handoverPct', 'gstRatePct', 'financeInvoiceNo', 'financeHandoverReceived', 'linkedPoNumber'];
+  var forbiddenFields = ['mouldCost', 'receivedCost', 'pendingCost', 'addedReceivedCost', 'remark', 'remarkPreset', 'advancePct', 'trialPct', 'beforeDispatchPct', 'sopPct', 'customerName', 'toolNumber', 'mouldNumber', 'projectName', 'projectDescription', 'customerPoNumber', 'handoverPct', 'gstRatePct', 'financeInvoiceNo', 'financeHandoverReceived', 'linkedPoNumber'];
   var attempted = forbiddenFields.filter(function(k) {
     return payload[k] !== undefined && payload[k] !== null && String(payload[k]).trim() !== '';
   });
@@ -2075,6 +2097,8 @@ var SALES_TRACKER_IMPORT_ALLOWED_TARGETS = [
   'toolNumber',
   'mouldNumber',
   'projectName',
+  'projectDescription',
+  'customerPoNumber',
   'quantity',
   'mouldCost',
   'mouldStatus',
@@ -2099,7 +2123,9 @@ function suggestSalesTrackerImportMapping_(headers) {
     var target = '';
     if (/^(customer|customer name|client|oem)$/.test(norm)) target = 'customerName';
     else if (/^(tool no|tool number|tool|mould no|mold no|mould number|mold number)$/.test(norm)) target = 'mouldNumber';
-    else if (/^(project name|project name description|project description|description|part name|tooling)$/.test(norm) || (norm.indexOf('project') !== -1 && norm.indexOf('name') !== -1)) target = 'projectName';
+    else if (/^(customer po|customer po no|customer po number|cust po|cust po no|cust po number|customer purchase order|customer purchase order no|customer purchase order number)$/.test(norm)) target = 'customerPoNumber';
+    else if (/^(project description|description|project desc|part description)$/.test(norm)) target = 'projectDescription';
+    else if (/^(project name|project name description|part name|tooling)$/.test(norm) || (norm.indexOf('project') !== -1 && norm.indexOf('name') !== -1)) target = 'projectName';
     else if (/^(qty|quantity)$/.test(norm)) target = 'quantity';
     else if (/^(mould cost|mold cost|cost|total cost)$/.test(norm)) target = 'mouldCost';
     else if (/^(mould status|mold status)$/.test(norm)) target = 'mouldStatus';
@@ -2170,6 +2196,8 @@ function normalizeSalesTrackerImportedRecord_(rawObj, defaultDateIso) {
     toolNumber: impToolNo,
     mouldNumber: impMouldNo,
     projectName: String(rawObj.projectName || '').trim(),
+    projectDescription: String(rawObj.projectDescription || '').trim(),
+    customerPoNumber: String(rawObj.customerPoNumber || '').trim(),
     quantity: (isFinite(qtyRaw) && qtyRaw > 0) ? qtyRaw : (rawObj.quantity === undefined || rawObj.quantity === '' ? 1 : rawObj.quantity),
     mouldCost: mouldCost,
     mouldStatus: mouldStatus,

@@ -252,7 +252,10 @@ function updateGlobalSyncStatusBar() {
   }
   var lastAt = (meta && meta.lastSuccessAt) ? meta.lastSuccessAt : AppState.lastGlobalSyncAt;
   var lastStr = formatSyncTimestampShort_(lastAt);
-  if (meta && meta.inFlight) {
+  if (typeof isPortalOffline_ === 'function' && isPortalOffline_()) {
+    if (pill.classList && typeof pill.classList.add === 'function') pill.classList.add('is-error');
+    txt.textContent = lastStr ? ('Offline · Last ' + lastStr) : 'Offline · Server unavailable';
+  } else if (meta && meta.inFlight) {
     if (pill.classList && typeof pill.classList.add === 'function') pill.classList.add('is-syncing');
     txt.textContent = lastStr ? ('Syncing… (Last ' + lastStr + ')') : 'Syncing…';
   } else if (meta && meta.lastError) {
@@ -540,6 +543,7 @@ function isValidDeptPrPayload(res) {
 function triggerAutoRefreshForCurrentView(triggerOpts) {
   triggerOpts = triggerOpts || {};
   if (!AppState.user || !AppState.sessionToken) return;
+  if (typeof isPortalOffline_ === 'function' && isPortalOffline_()) return;
   if (isAutoRefreshCurrentlyPaused_()) return;
   if (document.visibilityState === 'hidden') return;
   if (isAnyModalOpen() || hasInlineUnsavedWork_()) return;
@@ -1811,6 +1815,11 @@ function initPortalStartup_() {
       var loading = document.getElementById('loading-screen');
       if (loading) loading.style.display = 'grid';
 
+      if (typeof isPortalOffline_ === 'function' && isPortalOffline_()) {
+        if (loading) loading.style.display = 'none';
+        showFatalError('OFFLINE', 'You are currently offline. Connect to the internet to verify your session and load live portal data.');
+        return;
+      }
       if (typeof google === 'undefined' || !google.script || !google.script.run) {
         if (typeof console !== 'undefined' && typeof console.warn === 'function') {
           console.warn('KTPL Startup: google.script.run bridge unavailable during session resume.');
@@ -1992,6 +2001,503 @@ function navigateToLanding() {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+var PublicPoVerifyState = {
+  gsn: '',
+  vt: '',
+  rev: '',
+  verifyData: null,
+  grnContext: null,
+  grnLoading: false,
+  grnLoadError: '',
+  step: 'ENTRY',
+  submitting: false,
+  submitError: '',
+  submittedGrn: null,
+  idempotencyKey: '',
+  draft: {
+    supplierInvoiceNo: '',
+    supplierInvoiceDate: '',
+    vehicleOrLrNo: '',
+    deliveryRemarks: '',
+    attachment: null,
+    lineQtys: {}
+  }
+};
+
+function generatePublicGrnIdempotencyKey_() {
+  var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  var randPart = '';
+  if (typeof crypto !== 'undefined' && crypto && typeof crypto.getRandomValues === 'function') {
+    var arr = new Uint8Array(16);
+    crypto.getRandomValues(arr);
+    for (var i = 0; i < arr.length; i++) randPart += chars.charAt(arr[i] % chars.length);
+  } else {
+    for (var j = 0; j < 16; j++) randPart += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return 'PUBGRN_' + String(new Date().getTime()) + '_' + randPart;
+}
+
+function resetPublicPoGrnDraft_(ctx) {
+  var lineMap = {};
+  var items = (ctx && Array.isArray(ctx.items)) ? ctx.items : [];
+  items.forEach(function(it) {
+    if (it && it.poLineId) lineMap[it.poLineId] = '0';
+  });
+  PublicPoVerifyState.idempotencyKey = generatePublicGrnIdempotencyKey_();
+  PublicPoVerifyState.step = 'ENTRY';
+  PublicPoVerifyState.submitting = false;
+  PublicPoVerifyState.submitError = '';
+  PublicPoVerifyState.submittedGrn = null;
+  PublicPoVerifyState.draft = {
+    supplierInvoiceNo: '',
+    supplierInvoiceDate: '',
+    vehicleOrLrNo: '',
+    deliveryRemarks: '',
+    attachment: null,
+    lineQtys: lineMap
+  };
+}
+
+function rerenderCurrentPublicPoVerify_() {
+  var pubVerify = document.getElementById('view-public-po-verify');
+  if (!pubVerify || !PublicPoVerifyState.verifyData) return;
+  pubVerify.innerHTML = renderPublicPoVerifyPageHtml_({ data: PublicPoVerifyState.verifyData });
+}
+
+function syncPublicGrnDomToDraft_() {
+  var invEl = document.getElementById('pub-grn-inv-no');
+  var dateEl = document.getElementById('pub-grn-inv-date');
+  var vehEl = document.getElementById('pub-grn-vehicle');
+  var remEl = document.getElementById('pub-grn-remarks');
+  if (invEl) PublicPoVerifyState.draft.supplierInvoiceNo = invEl.value || '';
+  if (dateEl) PublicPoVerifyState.draft.supplierInvoiceDate = dateEl.value || '';
+  if (vehEl) PublicPoVerifyState.draft.vehicleOrLrNo = vehEl.value || '';
+  if (remEl) PublicPoVerifyState.draft.deliveryRemarks = remEl.value || '';
+  if (typeof document !== 'undefined' && document.querySelectorAll) {
+    var qtyInputs = document.querySelectorAll('.pub-grn-qty-input');
+    for (var i = 0; i < qtyInputs.length; i++) {
+      var qEl = qtyInputs[i];
+      var lid = (qEl && qEl.dataset) ? qEl.dataset.lineId : '';
+      if (lid) PublicPoVerifyState.draft.lineQtys[lid] = String(qEl.value || '');
+    }
+  }
+}
+
+function fillPublicGrnLineRemaining_(poLineId) {
+  syncPublicGrnDomToDraft_();
+  var ctx = PublicPoVerifyState.grnContext;
+  if (!ctx || !Array.isArray(ctx.items)) return;
+  for (var i = 0; i < ctx.items.length; i++) {
+    var it = ctx.items[i];
+    if (it && it.poLineId === poLineId) {
+      PublicPoVerifyState.draft.lineQtys[poLineId] = String(Number(it.outstandingQty || 0));
+      break;
+    }
+  }
+  PublicPoVerifyState.submitError = '';
+  rerenderCurrentPublicPoVerify_();
+}
+
+function fillAllPublicGrnRemaining_() {
+  syncPublicGrnDomToDraft_();
+  var ctx = PublicPoVerifyState.grnContext;
+  if (!ctx || !Array.isArray(ctx.items)) return;
+  ctx.items.forEach(function(it) {
+    if (it && it.poLineId) {
+      PublicPoVerifyState.draft.lineQtys[it.poLineId] = String(Math.max(0, Number(it.outstandingQty || 0)));
+    }
+  });
+  PublicPoVerifyState.submitError = '';
+  rerenderCurrentPublicPoVerify_();
+}
+
+function handlePublicGrnAttachmentSelect_(inputEl) {
+  syncPublicGrnDomToDraft_();
+  var files = inputEl && inputEl.files;
+  if (!files || !files.length) return;
+  var file = files[0];
+  var name = String(file.name || '').trim();
+  var lowerName = name.toLowerCase();
+  var mime = String(file.type || '').toLowerCase();
+  var allowedExt = /\.(pdf|png|jpe?g)$/.test(lowerName);
+  var allowedMime = !mime || ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg'].indexOf(mime) !== -1;
+  if (!allowedExt || !allowedMime) {
+    PublicPoVerifyState.submitError = 'Supplier invoice attachment must be a valid PDF, PNG, or JPEG file.';
+    rerenderCurrentPublicPoVerify_();
+    return;
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    PublicPoVerifyState.submitError = 'Supplier invoice attachment exceeds the 5 MB size limit.';
+    rerenderCurrentPublicPoVerify_();
+    return;
+  }
+  if (!mime) {
+    mime = /\.pdf$/.test(lowerName) ? 'application/pdf' : (/\.png$/.test(lowerName) ? 'image/png' : 'image/jpeg');
+  }
+  var reader = new FileReader();
+  reader.onload = function() {
+    var dataUrl = String(reader.result || '');
+    var commaIdx = dataUrl.indexOf(',');
+    var b64 = commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : '';
+    PublicPoVerifyState.draft.attachment = {
+      fileName: name,
+      mimeType: mime,
+      base64Data: b64,
+      size: file.size || 0
+    };
+    PublicPoVerifyState.submitError = '';
+    rerenderCurrentPublicPoVerify_();
+  };
+  reader.onerror = function() {
+    PublicPoVerifyState.submitError = 'Unable to read selected invoice file.';
+    rerenderCurrentPublicPoVerify_();
+  };
+  reader.readAsDataURL(file);
+}
+
+function clearPublicGrnAttachment_() {
+  syncPublicGrnDomToDraft_();
+  PublicPoVerifyState.draft.attachment = null;
+  PublicPoVerifyState.submitError = '';
+  rerenderCurrentPublicPoVerify_();
+}
+
+function validatePublicGrnDraftEntries_() {
+  var ctx = PublicPoVerifyState.grnContext;
+  if (!ctx || !ctx.grnEligible) {
+    return { ok: false, error: (ctx && ctx.grnDisabledReason) || 'This PO is not eligible for GRN submission.' };
+  }
+  var items = Array.isArray(ctx.items) ? ctx.items : [];
+  var selectedLines = [];
+  var positiveCount = 0;
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i];
+    if (!it || !it.poLineId) continue;
+    var raw = String(PublicPoVerifyState.draft.lineQtys[it.poLineId] !== undefined ? PublicPoVerifyState.draft.lineQtys[it.poLineId] : '0').trim();
+    if (raw === '') raw = '0';
+    if (!/^-?\d+(?:\.\d{1,4})?$/.test(raw)) {
+      return { ok: false, error: 'Quantity for "' + (it.description || ('Line #' + it.lineNo)) + '" must be a valid non-negative number.' };
+    }
+    var val = Number(raw);
+    if (!isFinite(val) || val < 0) {
+      return { ok: false, error: 'Quantity for "' + (it.description || ('Line #' + it.lineNo)) + '" cannot be negative.' };
+    }
+    var rounded = Math.round(val * 100) / 100;
+    var outQty = Math.max(0, Number(it.outstandingQty || 0));
+    if (rounded > outQty + 0.0001) {
+      return {
+        ok: false,
+        error: 'Quantity ' + rounded + ' for "' + (it.description || ('Line #' + it.lineNo)) + '" exceeds outstanding quantity (' + outQty + ' ' + (it.uom || '') + ').'
+      };
+    }
+    if (rounded > 0) positiveCount++;
+    selectedLines.push({
+      poLineId: it.poLineId,
+      lineNo: it.lineNo,
+      description: it.description,
+      uom: it.uom,
+      orderedQty: it.orderedQty,
+      previouslyReceivedQty: it.receivedQty,
+      outstandingBeforeQty: outQty,
+      receiveQty: rounded,
+      outstandingAfterQty: Math.max(0, Math.round((outQty - rounded) * 100) / 100)
+    });
+  }
+  if (positiveCount === 0) {
+    return { ok: false, error: 'Enter a received quantity greater than 0 for at least one item before confirming.' };
+  }
+  var invDate = String(PublicPoVerifyState.draft.supplierInvoiceDate || '').trim();
+  if (invDate && !/^\d{4}-\d{2}-\d{2}$/.test(invDate)) {
+    return { ok: false, error: 'Supplier Invoice Date must be a valid date.' };
+  }
+  return { ok: true, lines: selectedLines };
+}
+
+function reviewPublicPoGrn_() {
+  syncPublicGrnDomToDraft_();
+  var chk = validatePublicGrnDraftEntries_();
+  if (!chk.ok) {
+    PublicPoVerifyState.submitError = chk.error;
+    rerenderCurrentPublicPoVerify_();
+    return;
+  }
+  PublicPoVerifyState.submitError = '';
+  PublicPoVerifyState.step = 'CONFIRM';
+  rerenderCurrentPublicPoVerify_();
+}
+
+function backToPublicPoGrnEntry_() {
+  PublicPoVerifyState.step = 'ENTRY';
+  PublicPoVerifyState.submitError = '';
+  rerenderCurrentPublicPoVerify_();
+}
+
+function startAnotherPublicPoGrn_() {
+  if (PublicPoVerifyState.grnContext) {
+    resetPublicPoGrnDraft_(PublicPoVerifyState.grnContext);
+  }
+  rerenderCurrentPublicPoVerify_();
+}
+
+function submitPublicPoGrn_() {
+  if (PublicPoVerifyState.submitting) return;
+  if (typeof isPortalOffline_ === 'function' && isPortalOffline_()) {
+    PublicPoVerifyState.submitError = 'Cannot submit GRN while offline. Reconnect and retry.';
+    rerenderCurrentPublicPoVerify_();
+    return;
+  }
+  var confirmChk = document.getElementById('pub-grn-confirm-chk');
+  if (confirmChk && !confirmChk.checked) {
+    PublicPoVerifyState.submitError = 'Please tick the final physical delivery confirmation box before approving the GRN.';
+    rerenderCurrentPublicPoVerify_();
+    return;
+  }
+  var chk = validatePublicGrnDraftEntries_();
+  if (!chk.ok) {
+    PublicPoVerifyState.submitError = chk.error;
+    rerenderCurrentPublicPoVerify_();
+    return;
+  }
+  if (!PublicPoVerifyState.idempotencyKey) {
+    PublicPoVerifyState.idempotencyKey = generatePublicGrnIdempotencyKey_();
+  }
+  if (typeof google === 'undefined' || !google.script || !google.script.run) {
+    PublicPoVerifyState.submitError = 'KTPL receiving service is unavailable.';
+    rerenderCurrentPublicPoVerify_();
+    return;
+  }
+
+  PublicPoVerifyState.submitting = true;
+  PublicPoVerifyState.submitError = '';
+  rerenderCurrentPublicPoVerify_();
+
+  var d = PublicPoVerifyState.draft;
+  var reqPayload = {
+    gsn: PublicPoVerifyState.gsn,
+    verificationToken: PublicPoVerifyState.vt,
+    revisionNo: PublicPoVerifyState.rev,
+    idempotencyKey: PublicPoVerifyState.idempotencyKey,
+    confirmSubmission: true,
+    supplierInvoiceNo: d.supplierInvoiceNo || '',
+    supplierInvoiceDate: d.supplierInvoiceDate || '',
+    vehicleOrLrNo: d.vehicleOrLrNo || '',
+    deliveryRemarks: d.deliveryRemarks || '',
+    lines: chk.lines.map(function(l) {
+      return { poLineId: l.poLineId, lineNo: l.lineNo, receiveQty: l.receiveQty };
+    }),
+    supplierInvoiceAttachment: d.attachment ? {
+      fileName: d.attachment.fileName,
+      mimeType: d.attachment.mimeType,
+      base64Data: d.attachment.base64Data
+    } : null
+  };
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      PublicPoVerifyState.submitting = false;
+      if (!res || !res.ok || !res.data) {
+        PublicPoVerifyState.submitError = (res && res.error && res.error.message)
+          ? res.error.message
+          : 'Unable to submit GRN right now. Check remaining quantities and retry.';
+        rerenderCurrentPublicPoVerify_();
+        return;
+      }
+      PublicPoVerifyState.submittedGrn = res.data;
+      PublicPoVerifyState.step = 'DONE';
+      PublicPoVerifyState.submitError = '';
+      // Refresh read-only context so remaining quantities & prior GRNs stay accurate immediately
+      loadPublicPoGrnContextUi_(PublicPoVerifyState.gsn, PublicPoVerifyState.vt, PublicPoVerifyState.rev, true);
+    })
+    .withFailureHandler(function(err) {
+      PublicPoVerifyState.submitting = false;
+      PublicPoVerifyState.submitError = (err && err.message) ? ('Submission error: ' + err.message) : 'Connection error during GRN submission.';
+      rerenderCurrentPublicPoVerify_();
+    })
+    .api_submitPublicPoGrn(reqPayload);
+}
+
+function loadPublicPoGrnContextUi_(gsn, vt, rev, preserveDoneState) {
+  if (typeof google === 'undefined' || !google.script || !google.script.run) return;
+  PublicPoVerifyState.grnLoading = true;
+  PublicPoVerifyState.grnLoadError = '';
+  rerenderCurrentPublicPoVerify_();
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      PublicPoVerifyState.grnLoading = false;
+      if (!res || !res.ok || !res.data) {
+        PublicPoVerifyState.grnLoadError = (res && res.error && res.error.message) ? res.error.message : 'Unable to load PO receiving details.';
+        rerenderCurrentPublicPoVerify_();
+        return;
+      }
+      PublicPoVerifyState.grnContext = res.data;
+      if (!preserveDoneState) {
+        resetPublicPoGrnDraft_(res.data);
+      }
+      rerenderCurrentPublicPoVerify_();
+    })
+    .withFailureHandler(function(err) {
+      PublicPoVerifyState.grnLoading = false;
+      PublicPoVerifyState.grnLoadError = (err && err.message) ? err.message : 'Failed to load GRN details.';
+      rerenderCurrentPublicPoVerify_();
+    })
+    .api_getPublicPoGrnContext(String(gsn || ''), String(vt || ''), rev !== undefined && rev !== null ? String(rev) : '');
+}
+
+function renderPublicPoVerifyGrnSectionHtml_() {
+  if (PublicPoVerifyState.grnLoading && !PublicPoVerifyState.grnContext) {
+    return '<div class="pub-grn-section"><div class="view-loading-box" style="margin:8px 0;"><div class="view-loading-spinner"></div><span>Loading security-desk Goods Receipt (GRN) checklist…</span></div></div>';
+  }
+  if (PublicPoVerifyState.grnLoadError) {
+    return '<div class="pub-grn-section"><div role="alert" style="padding:10px 12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">' + escapeHtml(PublicPoVerifyState.grnLoadError) + '</div></div>';
+  }
+  var ctx = PublicPoVerifyState.grnContext;
+  if (!ctx || !ctx.poNumber) return '';
+
+  var h = '<div class="pub-grn-section" id="pub-grn-section">';
+  var rStatus = String(ctx.receiptStatus || 'NOT_RECEIVED');
+  var rBadgeClass = rStatus === 'FULLY_RECEIVED' ? 'is-valid' : (rStatus === 'PARTIALLY_RECEIVED' ? 'is-superseded' : '');
+  var rStatusLabel = rStatus === 'FULLY_RECEIVED' ? 'Fully Received' : (rStatus === 'PARTIALLY_RECEIVED' ? 'Partially Received' : 'Awaiting Delivery');
+
+  h += '<div class="pub-grn-head">';
+  h += '  <div>';
+  h += '    <h4 style="margin:0;font-size:14.5px;color:var(--navy);">Security Desk Goods Receipt (GRN) — No Login Required</h4>';
+  h += '    <div style="font-size:11.5px;color:var(--slate);margin-top:2px;">Count physical quantities against PO <strong>' + escapeHtml(ctx.poNumber) + '</strong> before submitting. Saved GRNs are automatically approved for Finance.</div>';
+  h += '  </div>';
+  h += '  <span class="public-po-verify-badge ' + rBadgeClass + '" style="font-size:11.5px;padding:4px 10px;">' + escapeHtml(rStatusLabel) + '</span>';
+  h += '</div>';
+
+  h += '<div class="pub-grn-kpi-strip">';
+  h += '  <div class="pub-grn-kpi"><span class="pub-grn-kpi-lbl">Ordered Qty</span><strong>' + escapeHtml(String(ctx.totalOrderedQty || 0)) + '</strong></div>';
+  h += '  <div class="pub-grn-kpi"><span class="pub-grn-kpi-lbl">Received So Far</span><strong style="color:#166534;">' + escapeHtml(String(ctx.totalReceivedQty || 0)) + '</strong></div>';
+  h += '  <div class="pub-grn-kpi"><span class="pub-grn-kpi-lbl">Outstanding</span><strong style="color:' + ((ctx.totalRemainingToReceiveQty || 0) > 0 ? '#b45309' : 'var(--navy)') + ';">' + escapeHtml(String(ctx.totalRemainingToReceiveQty || 0)) + '</strong></div>';
+  h += '</div>';
+
+  if (PublicPoVerifyState.submitError) {
+    h += '<div id="pub-grn-err" role="alert" style="margin-top:10px;padding:10px 12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">' + escapeHtml(PublicPoVerifyState.submitError) + '</div>';
+  }
+
+  if (PublicPoVerifyState.step === 'DONE' && PublicPoVerifyState.submittedGrn) {
+    var sg = PublicPoVerifyState.submittedGrn;
+    h += '<div id="pub-grn-success" class="pub-grn-success-box">';
+    h += '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">';
+    h += '    <div><strong style="font-size:14px;color:#14532d;">GRN Created &amp; Automatically Approved</strong><div style="font-size:12px;color:#166534;">GRN No: <code style="font-weight:800;font-size:13px;">' + escapeHtml(sg.grnNumber) + '</code> · PO: <strong>' + escapeHtml(sg.poNumber) + '</strong></div></div>';
+    h += '    <span class="bom-status-pill bom-pill-verified">APPROVED (Auto)</span>';
+    h += '  </div>';
+    h += '  <div style="margin-top:8px;font-size:12px;color:#1e293b;display:flex;gap:12px;flex-wrap:wrap;">';
+    h += '    <span><strong>Total Received Now:</strong> ' + escapeHtml(String(sg.totalReceivedQty || 0)) + '</span>';
+    if (sg.supplierInvoiceNo) h += '    <span><strong>Invoice / DC:</strong> ' + escapeHtml(sg.supplierInvoiceNo) + '</span>';
+    h += '    <span><strong>Recorded At:</strong> ' + escapeHtml(String(sg.approvedAt || sg.createdAt || '').replace('T', ' ').slice(0, 19)) + ' UTC</span>';
+    h += '    <span><strong>Source QR:</strong> <code>' + escapeHtml(sg.sourceQrRef || '') + '</code></span>';
+    h += '  </div>';
+    if (Array.isArray(sg.lines) && sg.lines.length > 0) {
+      h += '  <ul style="margin:8px 0 0 18px;padding:0;font-size:12px;color:#1e293b;">';
+      sg.lines.forEach(function(gl) {
+        h += '    <li>#' + escapeHtml(String(gl.lineNo)) + ' ' + escapeHtml(gl.description) + ': <strong>' + escapeHtml(String(gl.receivedQty)) + ' ' + escapeHtml(gl.uom) + '</strong> (Remaining: ' + escapeHtml(String(gl.outstandingAfterQty)) + ')</li>';
+      });
+      h += '  </ul>';
+    }
+    if (ctx.grnEligible) {
+      h += '  <div style="margin-top:10px;"><button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('pub-grn-new') + '>Record Next Partial Delivery →</button></div>';
+    } else {
+      h += '  <div style="margin-top:10px;font-size:12px;font-weight:700;color:#166534;">All ordered PO quantities are now fully received. Billing and Finance workflows remain active for pending invoices.</div>';
+    }
+    h += '</div>';
+  } else if (!ctx.grnEligible) {
+    h += '<div class="pub-grn-disabled-box">' + escapeHtml(ctx.grnDisabledReason || 'Goods receipt submission is disabled for this PO.') + '</div>';
+  } else if (PublicPoVerifyState.step === 'CONFIRM') {
+    var vChk = validatePublicGrnDraftEntries_();
+    var confirmLines = (vChk.ok && Array.isArray(vChk.lines)) ? vChk.lines.filter(function(l) { return l.receiveQty > 0; }) : [];
+    var totNow = confirmLines.reduce(function(acc, l) { return Math.round((acc + l.receiveQty) * 100) / 100; }, 0);
+    h += '<div class="pub-grn-confirm-box" id="pub-grn-confirm-box">';
+    h += '  <div style="font-size:13.5px;font-weight:800;color:var(--navy);margin-bottom:6px;">Final Confirmation Before Saving Auto-Approved GRN</div>';
+    h += '  <div style="font-size:12px;color:var(--slate);margin-bottom:10px;">PO <strong>' + escapeHtml(ctx.poNumber) + '</strong> · Total Receiving Now: <strong>' + escapeHtml(String(totNow)) + '</strong>' + (PublicPoVerifyState.draft.supplierInvoiceNo ? (' · Supplier Invoice: <strong>' + escapeHtml(PublicPoVerifyState.draft.supplierInvoiceNo) + '</strong>') : '') + (PublicPoVerifyState.draft.attachment ? (' · Attachment: <strong>' + escapeHtml(PublicPoVerifyState.draft.attachment.fileName) + '</strong>') : '') + '</div>';
+    h += '  <div class="pub-grn-line-list">';
+    confirmLines.forEach(function(cl) {
+      h += '    <div class="pub-grn-line-card" style="background:#fff;">';
+      h += '      <div style="display:flex;justify-content:space-between;gap:8px;"><strong>#' + escapeHtml(String(cl.lineNo)) + ' ' + escapeHtml(cl.description) + '</strong><strong>' + escapeHtml(String(cl.receiveQty)) + ' ' + escapeHtml(cl.uom) + '</strong></div>';
+      h += '      <div style="font-size:11px;color:var(--slate);margin-top:2px;">Ordered: ' + escapeHtml(String(cl.orderedQty)) + ' · Prev Received: ' + escapeHtml(String(cl.previouslyReceivedQty)) + ' · Remaining After: ' + escapeHtml(String(cl.outstandingAfterQty)) + '</div>';
+      h += '    </div>';
+    });
+    h += '  </div>';
+    h += '  <label style="display:flex;align-items:flex-start;gap:8px;margin-top:12px;font-size:12.5px;font-weight:600;color:var(--navy);cursor:pointer;">';
+    h += '    <input id="pub-grn-confirm-chk" type="checkbox" style="margin-top:3px;width:18px;height:18px;flex-shrink:0;">';
+    h += '    <span>I confirm these quantities physically arrived at KTPL and are ready to be recorded as an automatically approved GRN.</span>';
+    h += '  </label>';
+    h += '  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">';
+    h += '    <button type="button" class="button button-secondary" style="min-height:44px;" ' + ktplDataActionAttrs('pub-grn-back') + (PublicPoVerifyState.submitting ? ' disabled' : '') + '>← Edit Quantities</button>';
+    h += '    <button type="button" id="pub-grn-submit-btn" class="button button-primary" style="min-height:44px;flex:1;" ' + ktplDataActionAttrs('pub-grn-submit') + (PublicPoVerifyState.submitting ? ' disabled' : '') + '>' + (PublicPoVerifyState.submitting ? 'Generating Auto-Approved GRN…' : 'Confirm &amp; Issue Auto-Approved GRN ✓') + '</button>';
+    h += '  </div>';
+    h += '</div>';
+  } else {
+    var d = PublicPoVerifyState.draft;
+    var items = Array.isArray(ctx.items) ? ctx.items : [];
+    h += '<div class="pub-grn-form-box">';
+    h += '  <div class="pub-grn-meta-grid">';
+    h += '    <div><label for="pub-grn-inv-no" class="pub-grn-lbl">Supplier Invoice / DC No.</label><input id="pub-grn-inv-no" type="text" class="form-control pub-grn-touch" maxlength="80" placeholder="e.g. INV-2026-104" value="' + escapeHtml(d.supplierInvoiceNo || '') + '" ' + ktplDataEventAttrs('input', 'pub-grn-field', 'supplierInvoiceNo') + '></div>';
+    h += '    <div><label for="pub-grn-inv-date" class="pub-grn-lbl">Supplier Invoice Date</label><input id="pub-grn-inv-date" type="date" class="form-control pub-grn-touch" value="' + escapeHtml(d.supplierInvoiceDate || '') + '" ' + ktplDataEventAttrs('change', 'pub-grn-field', 'supplierInvoiceDate') + '></div>';
+    h += '    <div><label for="pub-grn-vehicle" class="pub-grn-lbl">Vehicle / LR No.</label><input id="pub-grn-vehicle" type="text" class="form-control pub-grn-touch" maxlength="60" placeholder="Optional vehicle / LR ref" value="' + escapeHtml(d.vehicleOrLrNo || '') + '" ' + ktplDataEventAttrs('input', 'pub-grn-field', 'vehicleOrLrNo') + '></div>';
+    h += '    <div><label for="pub-grn-remarks" class="pub-grn-lbl">Receiving Remarks</label><input id="pub-grn-remarks" type="text" class="form-control pub-grn-touch" maxlength="200" placeholder="Condition / packaging note" value="' + escapeHtml(d.deliveryRemarks || '') + '" ' + ktplDataEventAttrs('input', 'pub-grn-field', 'deliveryRemarks') + '></div>';
+    h += '    <div style="grid-column:1 / -1;"><label for="pub-grn-att-file" class="pub-grn-lbl">Supplier Invoice Copy (Private — Finance Access Only)</label>';
+    h += '      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">';
+    h += '        ' + renderInlineFileUploadLabelHtml({ id: 'pub-grn-att-file', label: d.attachment ? 'Replace Invoice File' : 'Upload Invoice PDF / Photo', accept: '.pdf,.png,.jpg,.jpeg', changeAction: 'pub-grn-att-upload' });
+    if (d.attachment) {
+      h += '        <span style="font-size:12px;color:#166534;font-weight:600;">Ready: ' + escapeHtml(d.attachment.fileName) + '</span>';
+      h += '        <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('pub-grn-clear-att') + '>Remove</button>';
+    } else {
+      h += '        <span style="font-size:11.5px;color:var(--slate);">Optional PDF, PNG, or JPEG (max 5 MB)</span>';
+    }
+    h += '      </div>';
+    h += '    </div>';
+    h += '  </div>';
+
+    h += '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 8px;">';
+    h += '    <strong style="font-size:13px;color:var(--navy);">Enter Actual Quantity Received Per Line Item</strong>';
+    h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('pub-grn-fill-all') + '>Receive All Remaining</button>';
+    h += '  </div>';
+    h += '  <div class="pub-grn-line-list">';
+    items.forEach(function(it) {
+      var valStr = (d.lineQtys && d.lineQtys[it.poLineId] !== undefined) ? d.lineQtys[it.poLineId] : '0';
+      var outNum = Math.max(0, Number(it.outstandingQty || 0));
+      var lineClosed = outNum <= 0.0001;
+      h += '    <div class="pub-grn-line-card">';
+      h += '      <div class="pub-grn-line-top">';
+      h += '        <div><strong>#' + escapeHtml(String(it.lineNo)) + ' ' + escapeHtml(it.description) + '</strong><div style="font-size:11.5px;color:var(--slate);margin-top:2px;">Ordered: <strong>' + escapeHtml(String(it.orderedQty)) + ' ' + escapeHtml(it.uom) + '</strong> · Prev Received: ' + escapeHtml(String(it.receivedQty || 0)) + ' · Outstanding: <strong style="color:' + (lineClosed ? '#166534' : '#b45309') + ';">' + escapeHtml(String(outNum)) + '</strong></div></div>';
+      h += '      </div>';
+      if (lineClosed) {
+        h += '      <div style="font-size:11.5px;font-weight:700;color:#166534;margin-top:6px;">Line Fully Received</div>';
+      } else {
+        h += '      <div class="pub-grn-line-controls">';
+        h += '        <div style="flex:1;"><label style="display:block;font-size:10.5px;font-weight:700;color:var(--slate);margin-bottom:2px;">Qty Received Now (' + escapeHtml(it.uom) + ')</label><input type="number" inputmode="decimal" min="0" max="' + escapeHtml(String(outNum)) + '" step="any" class="form-control pub-grn-touch pub-grn-qty-input" data-line-id="' + escapeHtml(it.poLineId) + '" value="' + escapeHtml(String(valStr)) + '" ' + ktplDataEventAttrs('input', 'pub-grn-qty', it.poLineId) + '></div>';
+        h += '        <button type="button" class="button button-secondary button-sm" style="min-height:44px;" ' + ktplDataActionAttrs('pub-grn-fill-line', it.poLineId) + '>Fill (' + escapeHtml(String(outNum)) + ')</button>';
+        h += '      </div>';
+      }
+      h += '    </div>';
+    });
+    h += '  </div>';
+    h += '  <div style="margin-top:14px;display:flex;justify-content:flex-end;">';
+    h += '    <button type="button" id="pub-grn-review-btn" class="button button-primary" style="min-height:44px;width:100%;" ' + ktplDataActionAttrs('pub-grn-review') + '>Review &amp; Confirm Goods Receipt →</button>';
+    h += '  </div>';
+    h += '</div>';
+  }
+
+  var priorList = Array.isArray(ctx.priorGrns) ? ctx.priorGrns : [];
+  if (priorList.length > 0) {
+    h += '<div class="pub-grn-history">';
+    h += '  <div style="font-size:12px;font-weight:800;color:var(--navy);margin-bottom:6px;">Recorded GRNs for This PO (' + priorList.length + ')</div>';
+    priorList.forEach(function(pg) {
+      h += '  <div class="pub-grn-history-row">';
+      h += '    <div><code>' + escapeHtml(pg.grnNumber) + '</code> <span class="bom-status-pill bom-pill-verified" style="font-size:10px;padding:1px 6px;">' + escapeHtml(pg.status || 'APPROVED') + '</span></div>';
+      h += '    <div style="font-size:11.5px;color:var(--slate);">Qty: <strong>' + escapeHtml(String(pg.totalReceivedQty || 0)) + '</strong>' + (pg.supplierInvoiceNo ? (' · Inv: ' + escapeHtml(pg.supplierInvoiceNo)) : '') + (pg.createdAt ? (' · ' + escapeHtml(String(pg.createdAt).slice(0, 10))) : '') + '</div>';
+      h += '  </div>';
+    });
+    h += '</div>';
+  }
+
+  h += '</div>';
+  return h;
+}
+
 function renderPublicPoVerifyPageHtml_(state) {
   var co = { legalName: 'KARTHIGEYA TOOLROOM PVT. LTD.' };
   var logoImg = (typeof document !== 'undefined' && document.querySelector) ? document.querySelector('img.ktpl-brand-logo') : null;
@@ -2064,6 +2570,9 @@ function renderPublicPoVerifyPageHtml_(state) {
     }
 
     body += '<div class="public-po-verify-disclaimer"><strong>Notice:</strong> ' + escapeHtml(d.disclaimer || 'KTPL Internal PO-Record Verification — confirms only Purchase Order records issued by Karthigeya Toolroom Pvt. Ltd. (KTPL). This check does not verify supplier GSTIN with any government service.') + '</div>';
+    if (d.verificationResult === 'Valid' && d.isCurrentValidRevision) {
+      body += renderPublicPoVerifyGrnSectionHtml_();
+    }
   }
 
   var h = '<div class="public-po-verify-card">';
@@ -2081,6 +2590,15 @@ function renderPublicPoVerifyPageHtml_(state) {
 
 function navigateToPublicPoVerify(gsn, vt, rev) {
   AppState.currentView = 'public-po-verify';
+  PublicPoVerifyState.gsn = String(gsn || '').trim();
+  PublicPoVerifyState.vt = String(vt || '').trim();
+  PublicPoVerifyState.rev = rev !== undefined && rev !== null ? String(rev).trim() : '';
+  PublicPoVerifyState.verifyData = null;
+  PublicPoVerifyState.grnContext = null;
+  PublicPoVerifyState.grnLoading = false;
+  PublicPoVerifyState.grnLoadError = '';
+  resetPublicPoGrnDraft_(null);
+
   var loading = document.getElementById('loading-screen');
   var landing = document.getElementById('view-public-landing');
   var signin = document.getElementById('view-auth-signin');
@@ -2096,6 +2614,14 @@ function navigateToPublicPoVerify(gsn, vt, rev) {
   if (pubVerify) {
     pubVerify.style.display = 'flex';
     pubVerify.innerHTML = renderPublicPoVerifyPageHtml_({ loading: true });
+  }
+  if (typeof isPortalOffline_ === 'function' && isPortalOffline_()) {
+    if (pubVerify) {
+      pubVerify.innerHTML = renderPublicPoVerifyPageHtml_({
+        errorMsg: 'You are currently offline. Connect to the internet to verify this Purchase Order with KTPL.'
+      });
+    }
+    return;
   }
   if (typeof google === 'undefined' || !google.script || !google.script.run) {
     if (pubVerify) {
@@ -2114,7 +2640,11 @@ function navigateToPublicPoVerify(gsn, vt, rev) {
         });
         return;
       }
+      PublicPoVerifyState.verifyData = res.data;
       pubVerify.innerHTML = renderPublicPoVerifyPageHtml_({ data: res.data });
+      if (res.data.verificationResult === 'Valid' && res.data.isCurrentValidRevision) {
+        loadPublicPoGrnContextUi_(gsn, vt, rev, false);
+      }
     })
     .withFailureHandler(function(err) {
       if (!pubVerify) return;
@@ -2308,6 +2838,12 @@ function resumeManualOAuthCheck() {
 // ─── Direct Email & Password Sign-In ─────────────────────────────────────────
 
 function submitPasswordLogin() {
+  if (typeof isPortalOffline_ === 'function' && isPortalOffline_()) {
+    if (typeof showSignInError === 'function') {
+      showSignInError('OFFLINE', 'You are currently offline. Connect to the internet before signing in.');
+    }
+    return;
+  }
   var emailInput = document.getElementById('signin-email');
   var pwdInput = document.getElementById('signin-password');
   var submitBtn = document.getElementById('signin-submit-btn');
@@ -2419,6 +2955,10 @@ function togglePasswordVisibility() {
 }
 
 function startGoogleAccountSignIn() {
+  if (typeof isPortalOffline_ === 'function' && isPortalOffline_()) {
+    showSignInError('OFFLINE', 'You are currently offline. Connect to the internet before using Google Sign-In.');
+    return;
+  }
   if (typeof google === 'undefined' || !google.script || !google.script.run) {
     showFatalError('ENVIRONMENT_ERROR', 'Google Apps Script client runtime is not detected.');
     return;
@@ -4835,6 +5375,7 @@ var SalesTrackerState = {
   filters: {
     customerName: 'ALL',
     toolNumber: '',
+    searchQuery: '',
     currentStatus: 'ALL',
     financialYear: 'ALL',
     month: 'ALL'
@@ -4855,6 +5396,7 @@ var EcnTrackerState = {
   filters: {
     customerName: 'ALL',
     toolNumber: '',
+    searchQuery: '',
     currentStatus: 'ALL',
     financialYear: 'ALL',
     month: 'ALL'
@@ -4987,6 +5529,7 @@ function applySalesTrackerFilters(rows, f) {
   f = f || SalesTrackerState.filters;
   var cust = String(f.customerName || 'ALL');
   var toolQ = String(f.toolNumber || '').toLowerCase().trim();
+  var searchQ = String(f.searchQuery || '').toLowerCase().trim();
   var st = String(f.currentStatus || 'ALL');
   var fy = String(f.financialYear || 'ALL');
   var mo = String(f.month || 'ALL');
@@ -4997,6 +5540,17 @@ function applySalesTrackerFilters(rows, f) {
       var matchTool = String(r.toolNumber || '').toLowerCase().indexOf(toolQ) !== -1;
       var matchMould = String(r.mouldNumber || '').toLowerCase().indexOf(toolQ) !== -1;
       if (!matchTool && !matchMould) return false;
+    }
+    if (searchQ) {
+      var hay = [
+        r.customerName || '',
+        r.mouldNumber || '',
+        r.toolNumber || '',
+        r.projectName || '',
+        r.projectDescription || '',
+        r.customerPoNumber || ''
+      ].join(' ').toLowerCase();
+      if (hay.indexOf(searchQ) === -1) return false;
     }
     if (st && st !== 'ALL' && String(r.currentStatus || '') !== st) return false;
     if (fy && fy !== 'ALL') {
@@ -5016,11 +5570,13 @@ function onSalesTrackerFilterChange(scope) {
   var stateObj = isEcn ? EcnTrackerState : SalesTrackerState;
   var cEl = document.getElementById(prefix + '-filter-customer');
   var tEl = document.getElementById(prefix + '-filter-tool');
+  var qEl = document.getElementById(prefix + '-filter-search');
   var sEl = document.getElementById(prefix + '-filter-status');
   var fyEl = document.getElementById(prefix + '-filter-fy');
   var moEl = document.getElementById(prefix + '-filter-month');
   stateObj.filters.customerName = cEl ? cEl.value : 'ALL';
   stateObj.filters.toolNumber = tEl ? tEl.value : '';
+  stateObj.filters.searchQuery = qEl ? qEl.value : '';
   stateObj.filters.currentStatus = sEl ? sEl.value : 'ALL';
   stateObj.filters.financialYear = fyEl ? fyEl.value : 'ALL';
   stateObj.filters.month = moEl ? moEl.value : 'ALL';
@@ -5029,8 +5585,8 @@ function onSalesTrackerFilterChange(scope) {
   if (isEcn) renderEcnView(stateObj.data);
   else renderSalesProjectTracker(stateObj.data);
   var activeId = document.activeElement && document.activeElement.id;
-  if (activeId === prefix + '-filter-tool') {
-    var nextEl = document.getElementById(prefix + '-filter-tool');
+  if (activeId === prefix + '-filter-tool' || activeId === prefix + '-filter-search') {
+    var nextEl = document.getElementById(activeId);
     if (nextEl && typeof nextEl.focus === 'function') {
       nextEl.focus();
       try { nextEl.setSelectionRange(nextEl.value.length, nextEl.value.length); } catch (e) {}
@@ -5041,7 +5597,7 @@ function onSalesTrackerFilterChange(scope) {
 function resetSalesTrackerFilters(scope) {
   var isEcn = (scope === 'ecn');
   var stateObj = isEcn ? EcnTrackerState : SalesTrackerState;
-  stateObj.filters = { customerName: 'ALL', toolNumber: '', currentStatus: 'ALL', financialYear: 'ALL', month: 'ALL' };
+  stateObj.filters = { customerName: 'ALL', toolNumber: '', searchQuery: '', currentStatus: 'ALL', financialYear: 'ALL', month: 'ALL' };
   if (stateObj.pagination) stateObj.pagination.currentPage = 1;
   resetTablePaginationPage_(isEcn ? 'ecn' : 'spt-full');
   if (isEcn) renderEcnView(stateObj.data);
@@ -5404,9 +5960,9 @@ function renderSalesTrackerLinkedPoBadgeHtml_(r) {
   var dispNo = r.linkedPoNumber || r.linkedPoId;
   if (r.linkedPoUnavailable) {
     var stLabel = (r.linkedPoStatus && r.linkedPoStatus !== 'UNAVAILABLE') ? r.linkedPoStatus : 'Unavailable';
-    return '<div class="spt-linked-po-badge is-unavailable" style="font-size:10.5px;color:#b45309;margin-top:3px;" title="' + escapeHtml(r.linkedPoReason || 'Linked Purchase Order is unavailable.') + '">PO: <code style="font-weight:700;">' + escapeHtml(dispNo) + '</code> <span style="font-weight:700;">(' + escapeHtml(stLabel) + ')</span></div>';
+    return '<div class="spt-linked-po-badge is-unavailable" style="font-size:10.5px;color:#b45309;margin-top:3px;" title="' + escapeHtml(r.linkedPoReason || 'Linked Purchase Order is unavailable.') + '">Supplier PO: <code style="font-weight:700;">' + escapeHtml(dispNo) + '</code> <span style="font-weight:700;">(' + escapeHtml(stLabel) + ')</span></div>';
   }
-  return '<div class="spt-linked-po-badge" style="font-size:10.5px;color:#0f5132;margin-top:3px;">PO: <code style="font-weight:700;">' + escapeHtml(dispNo) + '</code></div>';
+  return '<div class="spt-linked-po-badge" style="font-size:10.5px;color:#0f5132;margin-top:3px;">Supplier PO: <code style="font-weight:700;">' + escapeHtml(dispNo) + '</code></div>';
 }
 
 function buildSalesTrackerPoSelectOptsHtml_(poOptions, selectedPoId, fallbackRow) {
@@ -5439,7 +5995,7 @@ function renderSalesTrackerLinkedPoFieldHtml_(selectId, refreshBtnId, currentRow
   var curId = currentRow ? (currentRow.linkedPoId || '') : '';
   var html = '<div class="form-group" style="grid-column:1 / -1;">';
   html += '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">';
-  html += '    <label for="' + escapeHtml(selectId) + '" style="margin:0;">Linked Purchase Order (Optional)</label>';
+  html += '    <label for="' + escapeHtml(selectId) + '" style="margin:0;">Linked Supplier Purchase Order (Optional)</label>';
   html += '    <button type="button" id="' + escapeHtml(refreshBtnId) + '" class="button button-secondary button-sm" style="padding:2px 8px;font-size:11px;" ' + ktplDataActionAttrs('spt-refresh-pos', selectId, refreshBtnId) + '>&#8635; Refresh POs</button>';
   html += '  </div>';
   html += '  <select id="' + escapeHtml(selectId) + '" class="form-control">' + buildSalesTrackerPoSelectOptsHtml_(poOptions, curId, currentRow) + '</select>';
@@ -5540,7 +6096,8 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
 
     html += '  <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--surface-muted);">';
     html += '    <div style="min-width:150px;"><label for="' + prefix + '-filter-customer" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Customer Name</label><select id="' + prefix + '-filter-customer" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Customers</option>' + customerList.map(function(c) { return '<option value="' + escapeHtml(c) + '"' + (f.customerName === c ? ' selected' : '') + '>' + escapeHtml(c) + '</option>'; }).join('') + '</select></div>';
-    html += '    <div style="min-width:140px;"><label for="' + prefix + '-filter-tool" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Mold Number</label><input id="' + prefix + '-filter-tool" type="text" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Filter mold no…" value="' + escapeHtml(f.toolNumber || '') + '" ' + ktplDataEventAttrs('input', filterAction) + '></div>';
+    html += '    <div style="min-width:140px;"><label for="' + prefix + '-filter-tool" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Mould Number</label><input id="' + prefix + '-filter-tool" type="text" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Filter mould no…" value="' + escapeHtml(f.toolNumber || '') + '" ' + ktplDataEventAttrs('input', filterAction) + '></div>';
+    html += '    <div style="min-width:190px;"><label for="' + prefix + '-filter-search" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Project / Customer PO Search</label><input id="' + prefix + '-filter-search" type="text" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Project, desc, Customer PO…" value="' + escapeHtml(f.searchQuery || '') + '" ' + ktplDataEventAttrs('input', filterAction) + '></div>';
     html += '    <div style="min-width:140px;"><label for="' + prefix + '-filter-fy" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Period (Apr–Mar FY)</label><select id="' + prefix + '-filter-fy" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Periods</option>' + fyList.map(function(fy) { return '<option value="' + escapeHtml(fy) + '"' + (f.financialYear === fy ? ' selected' : '') + '>' + escapeHtml(fy) + '</option>'; }).join('') + '</select></div>';
     html += '    <div style="min-width:130px;"><label for="' + prefix + '-filter-month" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Month</label><select id="' + prefix + '-filter-month" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Months</option>' + SALES_TRACKER_MONTH_FILTER_OPTIONS.map(function(mo) { return '<option value="' + escapeHtml(mo.val) + '"' + (f.month === mo.val ? ' selected' : '') + '>' + escapeHtml(mo.label) + '</option>'; }).join('') + '</select></div>';
     html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs(resetAction) + '>Reset</button>';
@@ -5550,8 +6107,10 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
     var showMsEditCol = Boolean(caps.canUpdateOperationalMilestones);
     html += '  <div class="util-table-wrap"><table class="util-table" id="sales-milestone-table"><thead><tr>';
     html += '    <th>Customer Name</th>';
-    html += '    <th>Mold Number</th>';
-    html += '    <th>Project Name / Description</th>';
+    html += '    <th>Mould Number</th>';
+    html += '    <th>Project Name</th>';
+    html += '    <th>Project Description</th>';
+    html += '    <th>Customer PO Number</th>';
     html += '    <th style="text-align:center;">Mould Work Stage</th>';
     html += '    <th style="text-align:center;">Trial Approval Status</th>';
     html += '    <th style="text-align:center;">Payment Eligibility Stage</th>';
@@ -5563,7 +6122,7 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
     html += '  </tr></thead><tbody>';
 
     if (msPaged.rows.length === 0) {
-      html += '<tr><td colspan="' + (showMsEditCol ? 9 : 8) + '" style="padding:24px;text-align:center;color:var(--slate);">' + (allRows.length === 0 ? 'No project milestones available yet.' : 'No project milestones match the selected filters.') + '</td></tr>';
+      html += '<tr><td colspan="' + (showMsEditCol ? 11 : 10) + '" style="padding:24px;text-align:center;color:var(--slate);">' + (allRows.length === 0 ? 'No project milestones available yet.' : 'No project milestones match the selected filters.') + '</td></tr>';
     } else {
       msPaged.rows.forEach(function(r) {
         var rowIsoDate = parseSalesTrackerIsoClient(r.projectDate) || '';
@@ -5573,6 +6132,8 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
         html += '  <td><strong>' + escapeHtml(r.customerName) + '</strong></td>';
         html += '  <td><code>' + escapeHtml(r.mouldNumber || r.toolNumber || '—') + '</code></td>';
         html += '  <td>' + escapeHtml(r.projectName) + renderSalesTrackerLinkedPoBadgeHtml_(r) + '</td>';
+        html += '  <td style="font-size:12px;color:var(--slate);">' + escapeHtml(r.projectDescription || '—') + '</td>';
+        html += '  <td>' + (r.customerPoNumber ? '<code>' + escapeHtml(r.customerPoNumber) + '</code>' : '<span style="color:var(--muted);">—</span>') + '</td>';
         html += '  <td style="text-align:center;"><span class="bom-status-pill ' + (r.mouldStatus === 'Hold' ? 'bom-pill-uncosted' : 'bom-pill-costed') + '">' + escapeHtml(r.mouldStatus || 'Pending') + '</span></td>';
         html += '  <td style="text-align:center;"><strong>' + escapeHtml(r.trialStatus || 'Pending') + '</strong></td>';
         html += '  <td style="text-align:center;"><span class="bom-status-pill ' + (r.paymentEligible ? 'bom-pill-verified' : 'bom-pill-costed') + '">' + escapeHtml(r.operationalMilestone || r.eligibleStage || 'Advance Eligible') + '</span></td>';
@@ -5619,7 +6180,8 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
   // Filter options: Customer Name, Mold Number, Current Status, Financial Year (Apr-Mar), Month
   html += '  <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--surface-muted);">';
   html += '    <div style="min-width:150px;"><label for="' + prefix + '-filter-customer" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Customer Name</label><select id="' + prefix + '-filter-customer" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Customers</option>' + customerList.map(function(c) { return '<option value="' + escapeHtml(c) + '"' + (f.customerName === c ? ' selected' : '') + '>' + escapeHtml(c) + '</option>'; }).join('') + '</select></div>';
-  html += '    <div style="min-width:140px;"><label for="' + prefix + '-filter-tool" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Mold Number</label><input id="' + prefix + '-filter-tool" type="text" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Filter mold no…" value="' + escapeHtml(f.toolNumber || '') + '" ' + ktplDataEventAttrs('input', filterAction) + '></div>';
+  html += '    <div style="min-width:140px;"><label for="' + prefix + '-filter-tool" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Mould Number</label><input id="' + prefix + '-filter-tool" type="text" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Filter mould no…" value="' + escapeHtml(f.toolNumber || '') + '" ' + ktplDataEventAttrs('input', filterAction) + '></div>';
+  html += '    <div style="min-width:190px;"><label for="' + prefix + '-filter-search" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Project / Customer PO Search</label><input id="' + prefix + '-filter-search" type="text" class="form-control" style="padding:6px 8px;font-size:12px;" placeholder="Project, desc, Customer PO…" value="' + escapeHtml(f.searchQuery || '') + '" ' + ktplDataEventAttrs('input', filterAction) + '></div>';
   html += '    <div style="min-width:140px;"><label for="' + prefix + '-filter-status" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Current Status</label><select id="' + prefix + '-filter-status" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Statuses</option>' + currentStatuses.map(function(s) { return '<option value="' + escapeHtml(s) + '"' + (f.currentStatus === s ? ' selected' : '') + '>' + escapeHtml(s) + '</option>'; }).join('') + '</select></div>';
   html += '    <div style="min-width:140px;"><label for="' + prefix + '-filter-fy" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Period (Apr–Mar FY)</label><select id="' + prefix + '-filter-fy" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Periods</option>' + fyList.map(function(fy) { return '<option value="' + escapeHtml(fy) + '"' + (f.financialYear === fy ? ' selected' : '') + '>' + escapeHtml(fy) + '</option>'; }).join('') + '</select></div>';
   html += '    <div style="min-width:130px;"><label for="' + prefix + '-filter-month" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:3px;">Month</label><select id="' + prefix + '-filter-month" class="form-control" style="padding:6px 8px;font-size:12px;" ' + ktplDataEventAttrs('change', filterAction) + '><option value="ALL">All Months</option>' + SALES_TRACKER_MONTH_FILTER_OPTIONS.map(function(mo) { return '<option value="' + escapeHtml(mo.val) + '"' + (f.month === mo.val ? ' selected' : '') + '>' + escapeHtml(mo.label) + '</option>'; }).join('') + '</select></div>';
@@ -5629,8 +6191,10 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
 
   html += '  <div class="util-table-wrap"><table class="util-table" id="' + (isEcn ? 'ecn-project-tracker-table' : 'sales-project-tracker-table') + '"><thead><tr>';
   html += '    <th>Customer Name</th>';
-  html += '    <th>Mold Number</th>';
-  html += '    <th>Project Name / Description</th>';
+  html += '    <th>Mould Number</th>';
+  html += '    <th>Project Name</th>';
+  html += '    <th>Project Description</th>';
+  html += '    <th>Customer PO Number</th>';
   html += '    <th style="text-align:center;">Quantity</th>';
   html += '    <th style="text-align:right;">Mould Cost</th>';
   html += '    <th style="text-align:center;">Mould Status</th>';
@@ -5649,7 +6213,7 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
 
   var pagedSpt = paginateTableByKey_(isEcn ? 'ecn' : 'spt-full', filteredRows, 10);
   if (filteredRows.length === 0) {
-    html += '<tr><td colspan="' + (isEcn ? 14 : 15) + '" style="padding:24px;text-align:center;color:var(--slate);">' + (allRows.length === 0 ? 'No project rows yet.' + (isEcn ? '' : ' Click <strong>+ Create Project</strong> or <strong>Upload Excel / CSV / PDF</strong>.') : 'No project rows match the selected filters.') + '</td></tr>';
+    html += '<tr><td colspan="' + (isEcn ? 16 : 17) + '" style="padding:24px;text-align:center;color:var(--slate);">' + (allRows.length === 0 ? 'No project rows yet.' + (isEcn ? '' : ' Click <strong>+ Create Project</strong> or <strong>Upload Excel / CSV / PDF</strong>.') : 'No project rows match the selected filters.') + '</td></tr>';
   } else {
     pagedSpt.rows.forEach(function(r) {
       var advP = r.advancePct || '40%';
@@ -5666,6 +6230,8 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
       html += '  <td><strong>' + escapeHtml(r.customerName) + '</strong>' + (r.linkedProjectId ? '<div style="font-size:10px;color:var(--primary);">Budget: ' + escapeHtml(r.linkedProjectId) + '</div>' : '') + '</td>';
       html += '  <td><code>' + escapeHtml(r.mouldNumber || r.toolNumber || '—') + '</code></td>';
       html += '  <td>' + escapeHtml(r.projectName) + renderSalesTrackerLinkedPoBadgeHtml_(r) + (r.trialStatus ? '<div style="font-size:10.5px;color:var(--slate);margin-top:2px;">Trial: <strong>' + escapeHtml(r.trialStatus) + '</strong>' + (r.paymentEligible ? ' · <span style="color:#15803d;font-weight:700;">' + escapeHtml(r.eligibleStage || 'Eligible') + '</span>' : '') + '</div>' : '') + '</td>';
+      html += '  <td style="font-size:12px;color:var(--slate);">' + escapeHtml(r.projectDescription || '—') + '</td>';
+      html += '  <td>' + (r.customerPoNumber ? '<code>' + escapeHtml(r.customerPoNumber) + '</code>' : '<span style="color:var(--muted);">—</span>') + '</td>';
       html += '  <td style="text-align:center;font-family:var(--font-mono);">' + escapeHtml(String(r.quantity)) + '</td>';
       html += '  <td style="text-align:right;font-family:var(--font-mono);">' + escapeHtml(amtDisp(r.mouldCost)) + (r.mouldCostLocked ? '<div style="font-size:9.5px;color:var(--slate);">Locked</div>' : '') + '</td>';
       html += '  <td style="text-align:center;"><span class="bom-status-pill ' + (r.mouldStatus === 'Hold' ? 'bom-pill-uncosted' : 'bom-pill-costed') + '">' + escapeHtml(r.mouldStatus) + '</span></td>';
@@ -6124,6 +6690,8 @@ function openSalesProjectTrackerModal(trackerId) {
     toolNumber: '',
     mouldNumber: '',
     projectName: '',
+    projectDescription: '',
+    customerPoNumber: '',
     quantity: 1,
     mouldCost: '',
     mouldStatus: mouldStatuses[0],
@@ -6193,8 +6761,10 @@ function openSalesProjectTrackerModal(trackerId) {
   html += '  <input type="hidden" id="spt-updated-at" value="' + escapeHtml(existing ? (existing.updatedAt || '') : '') + '">';
   html += '  <div class="admin-form-grid" style="grid-template-columns:repeat(3, minmax(0, 1fr));gap:12px;">';
   html += '    <div class="form-group"><label for="spt-customer-name">Customer Name *</label><input id="spt-customer-name" type="text" class="form-control" required value="' + escapeHtml(v.customerName) + '"></div>';
-  html += '    <div class="form-group"><label for="spt-mould-number">Mold Number *</label><input id="spt-mould-number" type="text" class="form-control" required placeholder="e.g. 3356" value="' + escapeHtml(v.mouldNumber || v.toolNumber || '') + '"></div>';
-  html += '    <div class="form-group"><label for="spt-project-name">Project Name / Description *</label><input id="spt-project-name" type="text" class="form-control" required value="' + escapeHtml(v.projectName) + '"></div>';
+  html += '    <div class="form-group"><label for="spt-mould-number">Mould Number *</label><input id="spt-mould-number" type="text" class="form-control" required placeholder="e.g. 3356" value="' + escapeHtml(v.mouldNumber || v.toolNumber || '') + '"></div>';
+  html += '    <div class="form-group"><label for="spt-project-name">Project Name *</label><input id="spt-project-name" type="text" class="form-control" required value="' + escapeHtml(v.projectName) + '"></div>';
+  html += '    <div class="form-group" style="grid-column:span 2;"><label for="spt-project-description">Project Description</label><input id="spt-project-description" type="text" class="form-control" placeholder="Scope / part / mould description" value="' + escapeHtml(v.projectDescription || '') + '"></div>';
+  html += '    <div class="form-group"><label for="spt-customer-po-number">Customer PO Number</label><input id="spt-customer-po-number" type="text" class="form-control" placeholder="Customer-supplied PO ref" value="' + escapeHtml(v.customerPoNumber || '') + '"></div>';
   html += '    <div class="form-group"><label for="spt-quantity">Quantity *</label><input id="spt-quantity" type="number" min="1" step="1" class="form-control" required value="' + escapeHtml(String(v.quantity)) + '"></div>';
   html += '    <div class="form-group"><label for="spt-mould-cost">Mould Cost *' + (mouldLockedUi ? ' <span style="font-size:10.5px;color:#b45309;">(Locked)</span>' : '') + '</label><input id="spt-mould-cost" type="number" min="0" step="any" class="form-control"' + (mouldLockedUi ? ' readonly style="background:var(--surface-muted);"' : '') + ' required placeholder="0" value="' + escapeHtml(v.mouldCost === '' ? '' : String(v.mouldCost)) + '" ' + ktplDataEventAttrs('input', 'spt-calc-mould') + '></div>';
   html += '    <div class="form-group"><label for="spt-mould-status">Mould Status *</label><select id="spt-mould-status" class="form-control">' + buildSelectOpts(mouldStatuses, v.mouldStatus) + '</select></div>';
@@ -6300,6 +6870,8 @@ function submitSalesProjectTrackerForm() {
     toolNumber: mouldNumVal,
     mouldNumber: mouldNumVal,
     projectName: (document.getElementById('spt-project-name') || {}).value || '',
+    projectDescription: (document.getElementById('spt-project-description') || {}).value || '',
+    customerPoNumber: (document.getElementById('spt-customer-po-number') || {}).value || '',
     quantity: (document.getElementById('spt-quantity') || {}).value || '',
     mouldCost: (document.getElementById('spt-mould-cost') || {}).value || '',
     mouldStatus: (document.getElementById('spt-mould-status') || {}).value || '',
@@ -6390,7 +6962,7 @@ function openSalesTrackerMilestoneModal(trackerId) {
   };
 
   var html = '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px;">';
-  html += '  <div><h3 style="margin:0;font-size:17px;color:var(--navy);">Update Trial &amp; Operational Milestone</h3><div style="font-size:12px;color:var(--slate);">' + escapeHtml(row.customerName) + ' · Mold <code>' + escapeHtml(row.mouldNumber || row.toolNumber || '') + '</code> · ' + escapeHtml(row.projectName) + '</div></div>';
+  html += '  <div><h3 style="margin:0;font-size:17px;color:var(--navy);">Update Trial &amp; Operational Milestone</h3><div style="font-size:12px;color:var(--slate);">' + escapeHtml(row.customerName) + ' · Mould <code>' + escapeHtml(row.mouldNumber || row.toolNumber || '') + '</code> · ' + escapeHtml(row.projectName) + (row.projectDescription ? (' — ' + escapeHtml(row.projectDescription)) : '') + (row.customerPoNumber ? (' · Customer PO: <code>' + escapeHtml(row.customerPoNumber) + '</code>') : '') + '</div></div>';
   html += '  <button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   html += '</div>';
   html += '<div style="padding:10px 12px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;font-size:12px;color:#166534;margin-bottom:12px;">Updating operational milestones drives <strong>Payment Eligibility</strong> for Finance while keeping Mold Cost and Payment Terms strictly protected.</div>';
@@ -6599,18 +7171,20 @@ function syncDepartmentMilestonesUi() {
 
 var SALES_TRACKER_IMPORT_TARGET_LABELS = {
   '': '-- Ignore Column --',
-  'customerName': '1. Customer Name',
-  'mouldNumber': '2. Mold Number',
-  'projectName': '3. Project Name / Description',
-  'quantity': '4. Quantity',
-  'mouldCost': '5. Mould Cost',
-  'mouldStatus': '6. Mould Status',
-  'receivedCost': '7. Received Cost',
-  'pendingCost': '8. Pending Cost',
-  'advancePaymentProgress': '9. Advance Payment Progress',
-  'currentStatus': '10. Current Status',
-  'projectDate': '11. Period / Project Date',
-  'remark': '12. Remark (Payment Split)',
+  'customerName': 'Customer Name',
+  'mouldNumber': 'Mould Number',
+  'projectName': 'Project Name',
+  'projectDescription': 'Project Description',
+  'customerPoNumber': 'Customer PO Number',
+  'quantity': 'Quantity',
+  'mouldCost': 'Mould Cost',
+  'mouldStatus': 'Mould Status',
+  'receivedCost': 'Received Cost',
+  'pendingCost': 'Pending Cost',
+  'advancePaymentProgress': 'Advance Payment Progress',
+  'currentStatus': 'Current Status',
+  'projectDate': 'Period / Project Date',
+  'remark': 'Remark (Payment Split)',
   'advancePct': 'Remark: Advance %',
   'trialPct': 'Remark: Trial %',
   'beforeDispatchPct': 'Remark: Before Dispatch %',
@@ -6721,7 +7295,7 @@ function renderSalesTrackerImportPreview() {
   var rows = prev.previewRows || [];
   var c = prev.counts || {};
   html += '<div style="margin-top:12px;font-size:12px;"><strong>Preview Rows (' + rows.length + ')</strong> — Ready: ' + (c.readyCount || 0) + ', Existing Mold Update: ' + (c.existingCount || 0) + ', Needs Fix: ' + (c.failedCount || 0) + '</div>';
-  html += '<div class="util-table-wrap" style="margin-top:8px;max-height:300px;overflow:auto;"><table class="util-table"><thead><tr><th>Use</th><th>Row</th><th>Customer</th><th>Mold No</th><th>Project</th><th>Mould Cost</th><th>Received</th><th>Pending</th><th>Rec %</th><th>Bal %</th><th>Period</th><th>Remark</th><th>Status</th></tr></thead><tbody>';
+  html += '<div class="util-table-wrap" style="margin-top:8px;max-height:300px;overflow:auto;"><table class="util-table"><thead><tr><th>Use</th><th>Row</th><th>Customer</th><th>Mould No</th><th>Project Name</th><th>Project Description</th><th>Customer PO No.</th><th>Mould Cost</th><th>Received</th><th>Pending</th><th>Rec %</th><th>Bal %</th><th>Period</th><th>Remark</th><th>Status</th></tr></thead><tbody>';
   rows.forEach(function(r) {
     var rec = r.mappedRecord || {};
     var checked = SalesTrackerState.importInclude[r.rowNumber] !== false && r.status !== 'ERROR';
@@ -6732,6 +7306,8 @@ function renderSalesTrackerImportPreview() {
     html += '  <td>' + escapeHtml(rec.customerName || '') + '</td>';
     html += '  <td><code>' + escapeHtml(rec.mouldNumber || rec.toolNumber || '') + '</code></td>';
     html += '  <td>' + escapeHtml(rec.projectName || '') + '</td>';
+    html += '  <td>' + escapeHtml(rec.projectDescription || '') + '</td>';
+    html += '  <td>' + escapeHtml(rec.customerPoNumber || '') + '</td>';
     html += '  <td>' + escapeHtml(String(rec.mouldCost || 0)) + '</td>';
     html += '  <td>' + escapeHtml(String(rec.receivedCost || 0)) + '</td>';
     html += '  <td>' + escapeHtml(String(rec.pendingCost || 0)) + '</td>';
@@ -7321,8 +7897,10 @@ function buildSalesTrackerExportMatrix(summary, cfg) {
   var headers = [
     'S.No.',
     'Customer Name',
-    'Mold Number',
-    'Project Name / Description',
+    'Mould Number',
+    'Project Name',
+    'Project Description',
+    'Customer PO Number',
     'Quantity',
     'Mould Cost (INR)',
     'Mould Status',
@@ -7344,6 +7922,8 @@ function buildSalesTrackerExportMatrix(summary, cfg) {
       sanitizeSalesTrackerExportCell(r.customerName || ''),
       sanitizeSalesTrackerExportCell(r.mouldNumber || r.toolNumber || ''),
       sanitizeSalesTrackerExportCell(r.projectName || ''),
+      sanitizeSalesTrackerExportCell(r.projectDescription || ''),
+      sanitizeSalesTrackerExportCell(r.customerPoNumber || ''),
       Number(r.quantity) || 1,
       Number(r.mouldCost) || 0,
       sanitizeSalesTrackerExportCell(r.mouldStatus || ''),
@@ -7364,6 +7944,8 @@ function buildSalesTrackerExportMatrix(summary, cfg) {
   var totRow = [
     'Σ',
     'TOTAL (' + summary.rows.length + ' Projects)',
+    '',
+    '',
     '',
     '',
     '',
@@ -7401,8 +7983,10 @@ function buildSalesMilestoneExportMatrix(summary) {
   var headers = [
     'S.No.',
     'Customer Name',
-    'Mold Number',
-    'Project Name / Description',
+    'Mould Number',
+    'Project Name',
+    'Project Description',
+    'Customer PO Number',
     'Mould Work Stage',
     'Trial Approval Status',
     'Payment Eligibility Stage',
@@ -7416,6 +8000,8 @@ function buildSalesMilestoneExportMatrix(summary) {
       sanitizeSalesTrackerExportCell(r.customerName || ''),
       sanitizeSalesTrackerExportCell(r.mouldNumber || r.toolNumber || ''),
       sanitizeSalesTrackerExportCell(r.projectName || ''),
+      sanitizeSalesTrackerExportCell(r.projectDescription || ''),
+      sanitizeSalesTrackerExportCell(r.customerPoNumber || ''),
       sanitizeSalesTrackerExportCell(r.mouldStatus || 'Pending'),
       sanitizeSalesTrackerExportCell(r.trialStatus || 'Pending'),
       sanitizeSalesTrackerExportCell(r.operationalMilestone || r.eligibleStage || 'Advance Eligible'),
@@ -7437,9 +8023,9 @@ function buildSalesTrackerCsvText(summary, cfg) {
   if (meta.isMilestonesOnly) {
     var msMatrix = buildSalesMilestoneExportMatrix(summary);
     var msPreRows = [
-      [meta.companyName, '', '', '', '', '', '', 'DOC REF:', meta.docRef],
-      ['Report Title', '', meta.reportTitle, '', '', '', '', 'Generated:', meta.generatedDisplay],
-      ['Department', '', meta.department, '', '', '', '', 'Milestones:', summary.rows.length + ' Projects'],
+      [meta.companyName, '', '', '', '', '', '', '', '', 'DOC REF:', meta.docRef],
+      ['Report Title', '', meta.reportTitle, '', '', '', '', '', '', 'Generated:', meta.generatedDisplay],
+      ['Department', '', meta.department, '', '', '', '', '', '', 'Milestones:', summary.rows.length + ' Projects'],
       ['Period Range', '', summary.bounds.label],
       [],
       ['MILESTONE SUMMARY', '', 'Tracked: ' + summary.rows.length, '', 'Trials Approved: ' + meta.trialApprovedCount, '', 'Payment Eligible: ' + meta.paymentEligibleCount, 'On Hold: ' + meta.milestoneHoldCount],
@@ -7452,8 +8038,10 @@ function buildSalesTrackerCsvText(summary, cfg) {
   matrix[0] = [
     'S.No.',
     'Customer',
-    'Mold No.',
+    'Mould No.',
     'Project Name',
+    'Project Description',
+    'Customer PO No.',
     'Qty',
     'Mould Cost',
     'Mould St',
@@ -7786,9 +8374,9 @@ function buildMilestoneOnlyXlsxBytes(summary, cfg, logoAsset) {
   var meta = buildSalesTrackerDocMeta_(summary, cfg);
   var logoBytes = (logoAsset && logoAsset.base64) ? decodeBase64ToUint8Array_(logoAsset.base64) : null;
   var hasLogo = Boolean(logoBytes && logoBytes.length > 0);
-  var totalCols = 9;
-  var lastCol = xlsxColLetters_(totalCols - 1); // I
-  var colWidths = [8, 20, 15, 30, 18, 22, 22, 34, 22];
+  var totalCols = 11;
+  var lastCol = xlsxColLetters_(totalCols - 1); // K
+  var colWidths = [8, 18, 14, 24, 28, 18, 16, 20, 22, 30, 20];
   var colsXml = '<cols>' + colWidths.map(function(w, i) {
     return '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>';
   }).join('') + '</cols>';
@@ -7833,12 +8421,12 @@ function buildMilestoneOnlyXlsxBytes(summary, cfg, logoAsset) {
   merges.push('A3:' + lastCol + '3');
 
   rowsXml.push('<row r="4" ht="24" customHeight="1">' +
-    fillSpanRow(4, 4, 0, 1, 'TRACKED MOLDS: ' + summary.rows.length) +
-    fillSpanRow(4, 4, 2, 3, 'TRIALS APPROVED: ' + meta.trialApprovedCount) +
-    fillSpanRow(4, 4, 4, 6, 'PAYMENT ELIGIBLE: ' + meta.paymentEligibleCount) +
-    fillSpanRow(4, 4, 7, 8, 'ON HOLD: ' + meta.milestoneHoldCount) +
+    fillSpanRow(4, 4, 0, 2, 'TRACKED MOLDS: ' + summary.rows.length) +
+    fillSpanRow(4, 4, 3, 5, 'TRIALS APPROVED: ' + meta.trialApprovedCount) +
+    fillSpanRow(4, 4, 6, 8, 'PAYMENT ELIGIBLE: ' + meta.paymentEligibleCount) +
+    fillSpanRow(4, 4, 9, 10, 'ON HOLD: ' + meta.milestoneHoldCount) +
   '</row>');
-  merges.push('A4:B4', 'C4:D4', 'E4:G4', 'H4:I4');
+  merges.push('A4:C4', 'D4:F4', 'G4:I4', 'J4:K4');
   rowsXml.push('<row r="5" ht="8" customHeight="1"/>');
 
   var matrix = buildSalesMilestoneExportMatrix(summary);
@@ -7854,9 +8442,9 @@ function buildMilestoneOnlyXlsxBytes(summary, cfg, logoAsset) {
     var isOdd = (i % 2 === 0);
     var cells = vals.map(function(val, cIdx) {
       if (cIdx === 0) return xmlCell(rowIdx, cIdx, val, isOdd ? 15 : 14, true);
-      if (cIdx === 4) return xmlCell(rowIdx, cIdx, val, /hold/i.test(String(rowObj.mouldStatus || '')) ? 10 : 11, false);
-      if (cIdx === 6) return xmlCell(rowIdx, cIdx, val, rowObj.paymentEligible ? 8 : 9, false);
-      if (cIdx === 2 || cIdx === 8) return xmlCell(rowIdx, cIdx, val, isOdd ? 15 : 14, false);
+      if (cIdx === 6) return xmlCell(rowIdx, cIdx, val, /hold/i.test(String(rowObj.mouldStatus || '')) ? 10 : 11, false);
+      if (cIdx === 8) return xmlCell(rowIdx, cIdx, val, rowObj.paymentEligible ? 8 : 9, false);
+      if (cIdx === 2 || cIdx === 5 || cIdx === 10) return xmlCell(rowIdx, cIdx, val, isOdd ? 15 : 14, false);
       return xmlCell(rowIdx, cIdx, val, isOdd ? 7 : 6, false);
     });
     rowsXml.push('<row r="' + rowIdx + '" ht="24" customHeight="1">' + cells.join('') + '</row>');
@@ -7868,11 +8456,13 @@ function buildMilestoneOnlyXlsxBytes(summary, cfg, logoAsset) {
     xmlCell(totRowIdx, 1, 'TOTAL (' + dataRowCount + ' Milestones)', 16, false) +
     xmlCell(totRowIdx, 2, '', 16, false) +
     xmlCell(totRowIdx, 3, '', 16, false) +
-    xmlCell(totRowIdx, 4, 'Hold: ' + meta.milestoneHoldCount, 18, false) +
-    xmlCell(totRowIdx, 5, 'Approved: ' + meta.trialApprovedCount, 18, false) +
-    xmlCell(totRowIdx, 6, 'Eligible: ' + meta.paymentEligibleCount, 18, false) +
-    xmlCell(totRowIdx, 7, '', 16, false) +
-    xmlCell(totRowIdx, 8, sanitizeSalesTrackerExportCell(summary.bounds.label), 18, false) +
+    xmlCell(totRowIdx, 4, '', 16, false) +
+    xmlCell(totRowIdx, 5, '', 16, false) +
+    xmlCell(totRowIdx, 6, 'Hold: ' + meta.milestoneHoldCount, 18, false) +
+    xmlCell(totRowIdx, 7, 'Approved: ' + meta.trialApprovedCount, 18, false) +
+    xmlCell(totRowIdx, 8, 'Eligible: ' + meta.paymentEligibleCount, 18, false) +
+    xmlCell(totRowIdx, 9, '', 16, false) +
+    xmlCell(totRowIdx, 10, sanitizeSalesTrackerExportCell(summary.bounds.label), 18, false) +
   '</row>');
 
   return packageKtplBrandedXlsxBytes_({
@@ -7894,11 +8484,11 @@ function buildKtplStyledXlsxBytes(summary, cfg, logoAsset) {
   var isEcn = meta.isEcn;
   var logoBytes = (logoAsset && logoAsset.base64) ? decodeBase64ToUint8Array_(logoAsset.base64) : null;
   var hasLogo = Boolean(logoBytes && logoBytes.length > 0);
-  var totalCols = 16;
+  var totalCols = 18;
   var lastCol = xlsxColLetters_(totalCols - 1);
   var stylesXml = KTPL_BRANDED_XLSX_STYLES_XML;
 
-  var colWidths = [7, 17, 13, 28, 8, 16, 14, 16, 16, 22, 15, 16, 13, 11, 24, isEcn ? 44 : 34];
+  var colWidths = [7, 17, 13, 24, 28, 18, 8, 16, 14, 16, 16, 22, 15, 16, 13, 11, 24, isEcn ? 44 : 34];
   var colsXml = '<cols>' + colWidths.map(function(w, i) {
     return '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>';
   }).join('') + '</cols>';
@@ -7954,12 +8544,12 @@ function buildKtplStyledXlsxBytes(summary, cfg, logoAsset) {
   // Row 4: Executive KPI Summary Bar
   var r4Cells = [];
   r4Cells.push(fillSpanRow(4, 4, 0, 2, 'PROJECTS: ' + summary.rows.length));
-  r4Cells.push(fillSpanRow(4, 4, 3, 5, 'MOULD COST: ₹' + formatSalesTrackerAmount(summary.totalMouldCost)));
-  r4Cells.push(fillSpanRow(4, 4, 6, 8, 'RECEIVED: ₹' + formatSalesTrackerAmount(summary.totalReceivedCost)));
-  r4Cells.push(fillSpanRow(4, 4, 9, 11, 'PENDING: ₹' + formatSalesTrackerAmount(summary.totalPendingCost)));
-  r4Cells.push(fillSpanRow(4, 4, 12, totalCols - 1, 'COLLECTION: ' + meta.collectionRatio + '  (✓ ' + meta.paidCount + ' | ● ' + meta.partialCount + ' | ! ' + meta.holdCount + ')'));
+  r4Cells.push(fillSpanRow(4, 4, 3, 6, 'MOULD COST: ₹' + formatSalesTrackerAmount(summary.totalMouldCost)));
+  r4Cells.push(fillSpanRow(4, 4, 7, 10, 'RECEIVED: ₹' + formatSalesTrackerAmount(summary.totalReceivedCost)));
+  r4Cells.push(fillSpanRow(4, 4, 11, 13, 'PENDING: ₹' + formatSalesTrackerAmount(summary.totalPendingCost)));
+  r4Cells.push(fillSpanRow(4, 4, 14, totalCols - 1, 'COLLECTION: ' + meta.collectionRatio + '  (✓ ' + meta.paidCount + ' | ● ' + meta.partialCount + ' | ! ' + meta.holdCount + ')'));
   rowsXml.push('<row r="4" ht="24" customHeight="1">' + r4Cells.join('') + '</row>');
-  merges.push('A4:C4', 'D4:F4', 'G4:I4', 'J4:L4', 'M4:' + lastCol + '4');
+  merges.push('A4:C4', 'D4:G4', 'H4:K4', 'L4:N4', 'O4:' + lastCol + '4');
 
   // Row 5: Blank spacer
   rowsXml.push('<row r="5" ht="8" customHeight="1"/>');
@@ -7979,11 +8569,11 @@ function buildKtplStyledXlsxBytes(summary, cfg, logoAsset) {
     var isOdd = (i % 2 === 0);
     var stMeta = getSalesTrackerStatusMeta_(summary.rows[i - 1]);
     var cells = vals.map(function(val, cIdx) {
-      if (cIdx === 0 || cIdx === 4) return xmlCell(rowIdx, cIdx, val, isOdd ? 15 : 14, true);
-      if (cIdx === 5 || cIdx === 7 || cIdx === 8) return xmlCell(rowIdx, cIdx, val, isOdd ? 13 : 12, true);
-      if (cIdx === 11) return xmlCell(rowIdx, cIdx, val, stMeta.xlsxStyleIdx, false);
-      if (cIdx === 12 || cIdx === 13 || cIdx === 14) return xmlCell(rowIdx, cIdx, val, isOdd ? 15 : 14, false);
-      if (isEcn && cIdx === 15) return xmlCell(rowIdx, cIdx, val, 19, false);
+      if (cIdx === 0 || cIdx === 6) return xmlCell(rowIdx, cIdx, val, isOdd ? 15 : 14, true);
+      if (cIdx === 7 || cIdx === 9 || cIdx === 10) return xmlCell(rowIdx, cIdx, val, isOdd ? 13 : 12, true);
+      if (cIdx === 13) return xmlCell(rowIdx, cIdx, val, stMeta.xlsxStyleIdx, false);
+      if (cIdx === 14 || cIdx === 15 || cIdx === 16) return xmlCell(rowIdx, cIdx, val, isOdd ? 15 : 14, false);
+      if (isEcn && cIdx === 17) return xmlCell(rowIdx, cIdx, val, 19, false);
       return xmlCell(rowIdx, cIdx, val, isOdd ? 7 : 6, false);
     });
     rowsXml.push('<row r="' + rowIdx + '" ht="' + (isEcn ? 30 : 22) + '" customHeight="1">' + cells.join('') + '</row>');
@@ -7994,8 +8584,8 @@ function buildKtplStyledXlsxBytes(summary, cfg, logoAsset) {
   var totVals = matrix[matrix.length - 1];
   rowsXml.push('<row r="' + totRowIdx + '" ht="24" customHeight="1">' +
     totVals.map(function(val, cIdx) {
-      if (cIdx === 5 || cIdx === 7 || cIdx === 8) return xmlCell(totRowIdx, cIdx, val, 17, true);
-      if (cIdx === 0 || cIdx === 11 || cIdx === 12 || cIdx === 13 || cIdx === 14) return xmlCell(totRowIdx, cIdx, val, 18, false);
+      if (cIdx === 7 || cIdx === 9 || cIdx === 10) return xmlCell(totRowIdx, cIdx, val, 17, true);
+      if (cIdx === 0 || cIdx === 13 || cIdx === 14 || cIdx === 15 || cIdx === 16) return xmlCell(totRowIdx, cIdx, val, 18, false);
       return xmlCell(totRowIdx, cIdx, val, 16, false);
     }).join('') +
   '</row>');
@@ -8011,19 +8601,19 @@ function buildKtplStyledXlsxBytes(summary, cfg, logoAsset) {
 
   rowsXml.push('<row r="' + sgTitleRow + '" ht="20" customHeight="1">' +
     fillSpanRow(sgTitleRow, 21, 0, 3, 'Prepared By (Sales / BD Executive)') +
-    fillSpanRow(sgTitleRow, 21, 4, 7, 'Reviewed By (Sales Supervision)') +
-    fillSpanRow(sgTitleRow, 21, 8, 11, 'Verified By (Finance & Accounts)') +
-    fillSpanRow(sgTitleRow, 21, 12, totalCols - 1, 'Authorized Signatory & Company Seal') +
+    fillSpanRow(sgTitleRow, 21, 4, 8, 'Reviewed By (Sales Supervision)') +
+    fillSpanRow(sgTitleRow, 21, 9, 13, 'Verified By (Finance & Accounts)') +
+    fillSpanRow(sgTitleRow, 21, 14, totalCols - 1, 'Authorized Signatory & Company Seal') +
   '</row>');
-  merges.push('A' + sgTitleRow + ':D' + sgTitleRow, 'E' + sgTitleRow + ':H' + sgTitleRow, 'I' + sgTitleRow + ':L' + sgTitleRow, 'M' + sgTitleRow + ':' + lastCol + sgTitleRow);
+  merges.push('A' + sgTitleRow + ':D' + sgTitleRow, 'E' + sgTitleRow + ':I' + sgTitleRow, 'J' + sgTitleRow + ':N' + sgTitleRow, 'O' + sgTitleRow + ':' + lastCol + sgTitleRow);
 
   rowsXml.push('<row r="' + sgAreaRow + '" ht="42" customHeight="1">' +
     fillSpanRow(sgAreaRow, 23, 0, 3, 'Signature: __________________   Date: _________') +
-    fillSpanRow(sgAreaRow, 23, 4, 7, 'Signature: __________________   Date: _________') +
-    fillSpanRow(sgAreaRow, 23, 8, 11, 'Signature: __________________   Date: _________') +
-    fillSpanRow(sgAreaRow, 22, 12, totalCols - 1, '[ KTPL OFFICIAL SEAL — KARTHIGEYA TOOLROOM PVT. LTD. ]\nVERIFIED & AUTHORIZED') +
+    fillSpanRow(sgAreaRow, 23, 4, 8, 'Signature: __________________   Date: _________') +
+    fillSpanRow(sgAreaRow, 23, 9, 13, 'Signature: __________________   Date: _________') +
+    fillSpanRow(sgAreaRow, 22, 14, totalCols - 1, '[ KTPL OFFICIAL SEAL — KARTHIGEYA TOOLROOM PVT. LTD. ]\nVERIFIED & AUTHORIZED') +
   '</row>');
-  merges.push('A' + sgAreaRow + ':D' + sgAreaRow, 'E' + sgAreaRow + ':H' + sgAreaRow, 'I' + sgAreaRow + ':L' + sgAreaRow, 'M' + sgAreaRow + ':' + lastCol + sgAreaRow);
+  merges.push('A' + sgAreaRow + ':D' + sgAreaRow, 'E' + sgAreaRow + ':I' + sgAreaRow, 'J' + sgAreaRow + ':N' + sgAreaRow, 'O' + sgAreaRow + ':' + lastCol + sgAreaRow);
 
   var mergeXml = '<mergeCells count="' + merges.length + '">' + merges.map(function(m) { return '<mergeCell ref="' + m + '"/>'; }).join('') + '</mergeCells>';
   var sheetXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
@@ -8375,31 +8965,35 @@ function executeSalesTrackerDownload() {
     };
 
     var cols = isMilestonesOnly ? [
-      { title: '#', w: 22, align: 'center' },
-      { title: 'Customer', w: 80, align: 'left' },
-      { title: 'Mold No.', w: 56, align: 'center' },
-      { title: 'Project Name / Description', w: 154, align: 'left' },
-      { title: 'Work Stage', w: 72, align: 'center' },
-      { title: 'Trial Approval', w: 92, align: 'center' },
-      { title: 'Payment Eligibility', w: 92, align: 'center' },
-      { title: 'Milestone Remarks', w: 154, align: 'left' },
-      { title: 'Period', w: 80, align: 'center' }
-    ] : [
-      { title: '#', w: 18, align: 'center' },
-      { title: 'Customer', w: 50, align: 'left' },
-      { title: 'Mold', w: 34, align: 'center' },
+      { title: '#', w: 20, align: 'center' },
+      { title: 'Customer', w: 66, align: 'left' },
+      { title: 'Mould No.', w: 48, align: 'center' },
       { title: 'Project Name', w: 92, align: 'left' },
-      { title: 'Qty', w: 22, align: 'center' },
-      { title: 'Mould Cost', w: 52, align: 'right' },
-      { title: 'Mould St', w: 44, align: 'center' },
-      { title: 'Received', w: 52, align: 'right' },
-      { title: 'Pending', w: 52, align: 'right' },
-      { title: 'Adv Progress', w: 60, align: 'left' },
-      { title: 'Status Sign', w: 52, align: 'center' },
-      { title: 'Rec%', w: 28, align: 'center' },
-      { title: 'Bal%', w: 28, align: 'center' },
-      { title: 'Period', w: 70, align: 'center' },
-      { title: isEcn ? 'Remark' : 'Remark Breakdown', w: 148, align: isEcn ? 'center' : 'left' }
+      { title: 'Project Desc.', w: 110, align: 'left' },
+      { title: 'Customer PO', w: 74, align: 'center' },
+      { title: 'Work Stage', w: 64, align: 'center' },
+      { title: 'Trial Approval', w: 78, align: 'center' },
+      { title: 'Eligibility', w: 78, align: 'center' },
+      { title: 'Remarks', w: 106, align: 'left' },
+      { title: 'Period', w: 66, align: 'center' }
+    ] : [
+      { title: '#', w: 16, align: 'center' },
+      { title: 'Customer', w: 46, align: 'left' },
+      { title: 'Mould', w: 32, align: 'center' },
+      { title: 'Project Name', w: 68, align: 'left' },
+      { title: 'Project Desc.', w: 78, align: 'left' },
+      { title: 'Customer PO', w: 56, align: 'center' },
+      { title: 'Qty', w: 20, align: 'center' },
+      { title: 'Mould Cost', w: 46, align: 'right' },
+      { title: 'Mould St', w: 38, align: 'center' },
+      { title: 'Received', w: 46, align: 'right' },
+      { title: 'Pending', w: 46, align: 'right' },
+      { title: 'Adv Progress', w: 52, align: 'left' },
+      { title: 'Status Sign', w: 48, align: 'center' },
+      { title: 'Rec%', w: 24, align: 'center' },
+      { title: 'Bal%', w: 24, align: 'center' },
+      { title: 'Period', w: 54, align: 'center' },
+      { title: isEcn ? 'Remark' : 'Remark Breakdown', w: 108, align: isEcn ? 'center' : 'left' }
     ];
 
     var drawTableHeader = function(startY) {
@@ -8433,11 +9027,13 @@ function executeSalesTrackerDownload() {
         doc.setFontSize(6.5);
         var msCustLines = splitCell(r.customerName || '', cols[1].w).slice(0, 2);
         var msProjLines = splitCell(r.projectName || '', cols[3].w).slice(0, 3);
-        var msTrialLines = splitCell(r.trialStatus || 'Pending', cols[5].w).slice(0, 2);
-        var msEligLines = splitCell(r.operationalMilestone || r.eligibleStage || 'Advance Eligible', cols[6].w).slice(0, 2);
-        var msNoteLines = splitCell(r.milestoneNote || '\u2014', cols[7].w).slice(0, 3);
-        var msPerLines = splitCell(msPeriod, cols[8].w).slice(0, 2);
-        var msMaxLines = Math.max(1, msCustLines.length, msProjLines.length, msTrialLines.length, msEligLines.length, msNoteLines.length, msPerLines.length);
+        var msDescLines = splitCell(r.projectDescription || '\u2014', cols[4].w).slice(0, 3);
+        var msCpoLines = splitCell(r.customerPoNumber || '\u2014', cols[5].w).slice(0, 2);
+        var msTrialLines = splitCell(r.trialStatus || 'Pending', cols[7].w).slice(0, 2);
+        var msEligLines = splitCell(r.operationalMilestone || r.eligibleStage || 'Advance Eligible', cols[8].w).slice(0, 2);
+        var msNoteLines = splitCell(r.milestoneNote || '\u2014', cols[9].w).slice(0, 3);
+        var msPerLines = splitCell(msPeriod, cols[10].w).slice(0, 2);
+        var msMaxLines = Math.max(1, msCustLines.length, msProjLines.length, msDescLines.length, msCpoLines.length, msTrialLines.length, msEligLines.length, msNoteLines.length, msPerLines.length);
         var msRowH = Math.max(18, msMaxLines * 8.5 + 6);
 
         if (y + msRowH > pageH - 34) {
@@ -8456,7 +9052,9 @@ function executeSalesTrackerDownload() {
           msCustLines,
           [String(r.mouldNumber || r.toolNumber || '\u2014')],
           msProjLines,
-          splitCell(r.mouldStatus || 'Pending', cols[4].w).slice(0, 2),
+          msDescLines,
+          msCpoLines,
+          splitCell(r.mouldStatus || 'Pending', cols[6].w).slice(0, 2),
           msTrialLines,
           msEligLines,
           msNoteLines,
@@ -8465,7 +9063,7 @@ function executeSalesTrackerDownload() {
         var msCx = margin;
         for (var mci = 0; mci < cols.length; mci++) {
           var mcol = cols[mci];
-          doc.setFont('helvetica', (mci === 1 || mci === 5) ? 'bold' : 'normal');
+          doc.setFont('helvetica', (mci === 1 || mci === 7) ? 'bold' : 'normal');
           doc.setFontSize(6.5);
           doc.setTextColor(30, 41, 59);
           var mLines = msCells[mci] || [''];
@@ -8487,9 +9085,11 @@ function executeSalesTrackerDownload() {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(6.5);
       var projLines = splitCell(r.projectName || '', cols[3].w).slice(0, 3);
-      var remLines = splitCell(isEcn ? ECN_FIXED_TERMS_TEXT : remShort, cols[14].w).slice(0, 3);
-      var perLines = splitCell(periodShort, cols[13].w).slice(0, 2);
-      var maxLines = Math.max(1, projLines.length, remLines.length, perLines.length);
+      var descLines = splitCell(r.projectDescription || '\u2014', cols[4].w).slice(0, 3);
+      var cpoLines = splitCell(r.customerPoNumber || '\u2014', cols[5].w).slice(0, 2);
+      var remLines = splitCell(isEcn ? ECN_FIXED_TERMS_TEXT : remShort, cols[16].w).slice(0, 3);
+      var perLines = splitCell(periodShort, cols[15].w).slice(0, 2);
+      var maxLines = Math.max(1, projLines.length, descLines.length, cpoLines.length, remLines.length, perLines.length);
       var rowH = Math.max(18, maxLines * 8.5 + 6);
 
       if (y + rowH > pageH - 34) {
@@ -8505,7 +9105,7 @@ function executeSalesTrackerDownload() {
       doc.rect(margin, y, usableW, rowH, 'F');
       if (isEcn) {
         doc.setFillColor(236, 254, 234);
-        doc.rect(margin + usableW - cols[14].w, y, cols[14].w, rowH, 'F');
+        doc.rect(margin + usableW - cols[16].w, y, cols[16].w, rowH, 'F');
       }
       doc.setDrawColor(226, 232, 240);
       if (typeof doc.setLineWidth === 'function') doc.setLineWidth(0.4);
@@ -8516,12 +9116,14 @@ function executeSalesTrackerDownload() {
         splitCell(r.customerName || '', cols[1].w).slice(0, 2),
         [String(r.mouldNumber || r.toolNumber || '')],
         projLines,
+        descLines,
+        cpoLines,
         [String(r.quantity || 1)],
         ['Rs. ' + formatSalesTrackerAmount(r.mouldCost)],
-        splitCell(r.mouldStatus || '', cols[6].w).slice(0, 2),
+        splitCell(r.mouldStatus || '', cols[8].w).slice(0, 2),
         ['Rs. ' + formatSalesTrackerAmount(r.receivedCost)],
         ['Rs. ' + formatSalesTrackerAmount(r.pendingCost)],
-        splitCell(r.advancePaymentProgress || '', cols[9].w).slice(0, 2),
+        splitCell(r.advancePaymentProgress || '', cols[11].w).slice(0, 2),
         null, // status pill
         [String(r.receivedInAdvancePct || '0%')],
         [String(r.balancePct || '0%')],
@@ -8532,7 +9134,7 @@ function executeSalesTrackerDownload() {
       var cx = margin;
       for (var ci = 0; ci < cols.length; ci++) {
         var col = cols[ci];
-        if (ci === 10) {
+        if (ci === 12) {
           var pillX = cx + 2;
           var pillY = y + (rowH - 12) / 2;
           var pillW = col.w - 4;
@@ -8547,9 +9149,9 @@ function executeSalesTrackerDownload() {
           cx += col.w;
           continue;
         }
-        doc.setFont('helvetica', (isEcn && ci === 14) ? 'bold' : 'normal');
-        doc.setFontSize((isEcn && ci === 14) ? 6.1 : 6.4);
-        if (isEcn && ci === 14) doc.setTextColor(12, 97, 34);
+        doc.setFont('helvetica', (isEcn && ci === 16) ? 'bold' : 'normal');
+        doc.setFontSize((isEcn && ci === 16) ? 6.1 : 6.4);
+        if (isEcn && ci === 16) doc.setTextColor(12, 97, 34);
         else doc.setTextColor(30, 41, 59);
         var lines = cells[ci] || [''];
         var blockTop = y + (rowH - lines.length * 8) / 2 + 6;
@@ -8590,12 +9192,12 @@ function executeSalesTrackerDownload() {
       cols.forEach(function(col, ci) {
         var val = '';
         if (ci === 1) val = 'TOTAL (' + summary.rows.length + ')';
-        else if (ci === 5) val = 'Rs. ' + formatSalesTrackerAmount(summary.totalMouldCost);
-        else if (ci === 7) val = 'Rs. ' + formatSalesTrackerAmount(summary.totalReceivedCost);
-        else if (ci === 8) val = 'Rs. ' + formatSalesTrackerAmount(summary.totalPendingCost);
-        else if (ci === 11) val = totPct;
-        else if (ci === 12) val = balPct;
-        else if (ci === 13) val = summary.bounds.label.slice(0, 16);
+        else if (ci === 7) val = 'Rs. ' + formatSalesTrackerAmount(summary.totalMouldCost);
+        else if (ci === 9) val = 'Rs. ' + formatSalesTrackerAmount(summary.totalReceivedCost);
+        else if (ci === 10) val = 'Rs. ' + formatSalesTrackerAmount(summary.totalPendingCost);
+        else if (ci === 13) val = totPct;
+        else if (ci === 14) val = balPct;
+        else if (ci === 15) val = summary.bounds.label.slice(0, 16);
         if (val) {
           var tx = col.align === 'right' ? (gCx + col.w - 3) : (col.align === 'center' ? (gCx + col.w / 2) : (gCx + 3));
           doc.text(val, tx, y + 13, col.align === 'left' ? undefined : { align: col.align });
@@ -13062,6 +13664,7 @@ function openMouldModalShell(innerHtml, maxWidth) {
   var wmHtml = wmSrc ? ('<div class="ktpl-modal-watermark" aria-hidden="true"><img class="ktpl-modal-watermark-img" src="' + escapeHtml(wmSrc) + '" alt=""></div>') : '';
   modal.innerHTML = '<div class="ktpl-modal-card" style="max-width:' + safeWidth + ';">' + wmHtml + '<div class="ktpl-modal-inner">' + innerHtml + '</div></div>';
   modal.style.display = 'flex';
+  if (typeof syncOfflineUiState_ === 'function') syncOfflineUiState_();
 }
 
 function closeMouldModal() {
@@ -16444,6 +17047,7 @@ function openPurchaseBillFormModal(billId, prefill) {
   var defPoAmt = existing ? existing.poApprovedAmount : (pre.poApprovedAmount || '');
   var defSupAddr = existing ? (existing.supplierAddress || '') : (pre.supplierAddress || '');
   var defGrnNo = existing ? (existing.grnNumber || '') : (pre.grnNumber || '');
+  var defGrnId = existing ? (existing.grnId || '') : (pre.grnId || '');
   var defBillLinesJson = JSON.stringify(existing && Array.isArray(existing.lines) ? existing.lines : (pre.lines || []));
   var defPrId = existing ? existing.prId : (pre.prId || '');
   var defProjId = existing ? existing.projectId : (pre.projectId || '');
@@ -16528,6 +17132,7 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '  <input id="pbf-paid-readonly" type="hidden" value="' + defPaidAmt + '">';
   html += '  <input id="pbf-updated-at" type="hidden" value="' + escapeHtml(existing ? (existing.updatedAt || '') : '') + '">';
   html += '  <input id="pbf-poid" type="hidden" value="' + escapeHtml(defPoId) + '">';
+  html += '  <input id="pbf-grnid" type="hidden" value="' + escapeHtml(defGrnId) + '">';
   html += '  <input id="pbf-poupdatedat" type="hidden" value="">';
   html += '  <input id="pbf-legacy-potype" type="hidden" value="' + escapeHtml(defLegacyPoType) + '">';
   html += '  <input id="pbf-legacy-poref" type="hidden" value="' + escapeHtml(existing ? (existing.poRef || '') : '') + '">';
@@ -17097,6 +17702,28 @@ function refreshPbPoSelectionPanel_(item) {
       return '<code>' + escapeHtml(pb.billNumber || pb.billId) + '</code> (' + escapeHtml(String(pb.billedQty || 0)) + ' qty' + amtPart + ')';
     });
     mh += '<div style="margin-top:5px;color:#0f172a;"><strong>Prior Partial Bills (' + priorList.length + '):</strong> ' + priorSnips.join(' · ') + (priorList.length > 5 ? (' + ' + (priorList.length - 5) + ' more') : '') + '</div>';
+  }
+  var poGrnList = Array.isArray(item.grns) ? item.grns : [];
+  if (poGrnList.length > 0 || (item.totalReceivedQty || 0) > 0) {
+    var recStTxt = item.receiptStatus === 'FULLY_RECEIVED' ? 'Fully Received' : (item.receiptStatus === 'PARTIALLY_RECEIVED' ? 'Partially Received' : 'Recorded');
+    mh += '<div style="margin-top:6px;padding-top:6px;border-top:1px dashed #bbf7d0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">';
+    mh += '  <span><strong>Goods Receipt:</strong> ' + escapeHtml(recStTxt) + ' (' + escapeHtml(String(item.totalReceivedQty || 0)) + ' / ' + escapeHtml(String(item.totalPoQty || 0)) + ' qty)</span>';
+    if (poGrnList.length > 0) {
+      var curGrnVal = String((document.getElementById('pbf-grnid') || {}).value || (document.getElementById('pbf-grn') || {}).value || '').trim();
+      mh += '  <select id="pbf-grn-select" class="form-control" style="max-width:300px;padding:3px 6px;font-size:11px;" ' + ktplDataEventAttrs('change', 'pbf-grn-pick') + '>';
+      mh += '    <option value="">-- Select Auto-Approved GRN (' + poGrnList.length + ') --</option>';
+      poGrnList.forEach(function(gr) {
+        var selG = (curGrnVal && (curGrnVal === gr.grnId || curGrnVal === gr.grnNumber));
+        mh += '    <option value="' + escapeHtml(gr.grnId) + '"' + (selG ? ' selected' : '') + '>' + escapeHtml(gr.grnNumber + ' (' + (gr.totalReceivedQty || 0) + ' qty' + (gr.supplierInvoiceNo ? (' · Inv ' + gr.supplierInvoiceNo) : '') + ')') + '</option>';
+      });
+      mh += '  </select>';
+      poGrnList.forEach(function(gr) {
+        if (gr && gr.hasAttachment) {
+          mh += renderProtectedAttachmentBtnHtml('GRN', gr.grnId, 'GRN_INVOICE', 'GRN ' + gr.grnNumber + ' Invoice');
+        }
+      });
+    }
+    mh += '</div>';
   }
   if (String(item.status || '').toUpperCase() === 'CLOSED') {
     mh += '<div style="margin-top:6px;padding:6px 8px;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;color:#991b1b;font-weight:600;">This PO is Closed (all quantities already billed across prior bills) and cannot accept new bills.</div>';
@@ -19277,6 +19904,7 @@ function submitPurchaseBillForm(billId) {
     supplierGstNumber: g('pbf-gst-no'),
     poId: g('pbf-poid'),
     expectedPoUpdatedAt: g('pbf-poupdatedat'),
+    grnId: g('pbf-grnid'),
     grnNumber: g('pbf-grn'),
     lines: Array.isArray(linesArr) ? linesArr : [],
     gstCertificateUrl: g('pbf-gst-url'),
@@ -19453,6 +20081,30 @@ function openPurchaseBillDetailModal(billId, isDemo) {
   html += '  <div><div class="bom-readonly-label">14. Credit Days</div><strong>' + escapeHtml(credLabel) + '</strong>' + credSourceHtml + '</div>';
   html += '  <div><div class="bom-readonly-label">15. Review Status</div>' + renderPurchaseBillReviewBadgeHtml(b) + '</div>';
   html += '</div></div>';
+
+  var grnCards = [];
+  if (b.linkedGrn) grnCards.push(b.linkedGrn);
+  if (Array.isArray(b.poGrns)) {
+    b.poGrns.forEach(function(pg) {
+      if (pg && (!b.linkedGrn || pg.grnId !== b.linkedGrn.grnId)) grnCards.push(pg);
+    });
+  }
+  if (grnCards.length > 0 || b.grnNumber) {
+    html += '<div style="margin-bottom:12px;padding:10px 12px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;">';
+    html += '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;"><strong style="font-size:12px;color:#14532d;">Security-Desk Goods Receipt Notes (GRN)' + (b.poReceiptStatus ? (' — ' + escapeHtml(b.poReceiptStatus.replace(/_/g, ' '))) : '') + '</strong>' + (b.grnNumber ? ('<span style="font-size:11px;color:#166534;">Linked GRN: <code>' + escapeHtml(b.grnNumber) + '</code></span>') : '') + '</div>';
+    if (grnCards.length > 0) {
+      html += '  <table class="util-table" style="margin:0;font-size:11.5px;background:#fff;"><thead><tr><th>GRN Number</th><th>Status</th><th>Supplier Invoice / LR</th><th style="text-align:right;">Received Qty</th><th>Recorded At</th><th>Invoice Copy</th></tr></thead><tbody>';
+      grnCards.forEach(function(gRow) {
+        var invTxt = [gRow.supplierInvoiceNo ? ('Inv: ' + gRow.supplierInvoiceNo) : '', gRow.supplierInvoiceDate || '', gRow.vehicleOrLrNo ? ('LR: ' + gRow.vehicleOrLrNo) : ''].filter(Boolean).join(' · ') || '—';
+        var attCell = gRow.hasAttachment
+          ? renderProtectedAttachmentBtnHtml('GRN', gRow.grnId, 'GRN_INVOICE', gRow.attachmentName || 'Download Invoice')
+          : '<span style="color:var(--slate);">—</span>';
+        html += '    <tr><td><code>' + escapeHtml(gRow.grnNumber) + '</code></td><td><span class="bom-status-pill bom-pill-verified">' + escapeHtml(gRow.autoApproved !== false ? 'APPROVED (Auto)' : (gRow.status || 'APPROVED')) + '</span></td><td>' + escapeHtml(invTxt) + '</td><td style="text-align:right;font-weight:700;">' + escapeHtml(String(gRow.totalReceivedQty || 0)) + '</td><td>' + escapeHtml(String(gRow.approvedAt || gRow.createdAt || '').slice(0, 16).replace('T', ' ')) + '</td><td>' + attCell + '</td></tr>';
+      });
+      html += '  </tbody></table>';
+    }
+    html += '</div>';
+  }
 
   if (b.poLines && b.poLines.length > 0) {
     html += '<div style="margin-bottom:12px;"><strong style="font-size:12px;color:var(--navy);">PO Line-Level Breakdown (' + escapeHtml(b.poRef) + ')</strong><table class="util-table" style="margin-top:6px;"><thead><tr><th>PO Line</th><th>Mould No.</th><th>Description</th><th style="text-align:right;">PO Amt (Before Tax)</th><th>Status</th></tr></thead><tbody>';
@@ -26254,6 +26906,29 @@ function openPoDetailModal(poId) {
     h += '</tbody></table></div>';
   }
 
+  // Goods Receipt Notes (Security-Desk QR GRNs) & Receipt Progress
+  var poGrnsList = Array.isArray(po.grns) ? po.grns : [];
+  var poRecSt = po.receiptStatus || (poGrnsList.length > 0 ? 'PARTIALLY_RECEIVED' : 'NOT_RECEIVED');
+  var poRecBadgeCls = poRecSt === 'FULLY_RECEIVED' ? 'bom-pill-verified' : (poRecSt === 'PARTIALLY_RECEIVED' ? 'bom-pill-costed' : 'bom-pill-uncosted');
+  var poRecLabel = poRecSt === 'FULLY_RECEIVED' ? 'Fully Received' : (poRecSt === 'PARTIALLY_RECEIVED' ? 'Partially Received' : 'Not Received');
+  h += '<div style="margin-top:12px;padding:10px 12px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;">';
+  h += '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">';
+  h += '    <strong>Goods Receipt Notes (GRNs: ' + poGrnsList.length + ') &amp; Physical Receipt (Received: ' + escapeHtml(String(po.totalReceivedQty || 0)) + ' / ' + escapeHtml(String(po.totalPoQty || 0)) + ' · Outstanding: ' + escapeHtml(String(po.remainingToReceiveQty !== undefined ? po.remainingToReceiveQty : (po.totalPoQty || 0))) + ')</strong>';
+  h += '    <span class="bom-status-pill ' + poRecBadgeCls + '">' + escapeHtml(poRecLabel) + '</span>';
+  h += '  </div>';
+  if (poGrnsList.length > 0) {
+    h += '  <table class="data-table" style="font-size:11.5px;margin-top:4px;background:#fff;"><thead><tr><th>GRN Number</th><th>Status</th><th>Supplier Invoice / Vehicle</th><th style="text-align:right;">Qty Received</th><th>Source QR</th><th>Recorded At</th><th>Invoice Copy</th></tr></thead><tbody>';
+    poGrnsList.forEach(function(g) {
+      var invDisp = [g.supplierInvoiceNo ? ('Inv: ' + g.supplierInvoiceNo) : '', g.supplierInvoiceDate || '', g.vehicleOrLrNo ? ('Veh/LR: ' + g.vehicleOrLrNo) : ''].filter(Boolean).join(' · ') || '—';
+      var gAttBtn = g.hasAttachment ? renderProtectedAttachmentBtnHtml('GRN', g.grnId, 'GRN_INVOICE', g.attachmentName || 'Download Invoice') : '<span style="color:var(--slate);">—</span>';
+      h += '    <tr><td><code>' + escapeHtml(g.grnNumber || g.grnId) + '</code></td><td><span class="bom-status-pill bom-pill-verified">' + escapeHtml(g.autoApproved !== false ? 'APPROVED (Auto)' : (g.status || 'APPROVED')) + '</span></td><td>' + escapeHtml(invDisp) + '</td><td style="text-align:right;font-weight:700;">' + escapeHtml(String(g.totalReceivedQty || 0)) + '</td><td><code>' + escapeHtml(g.sourceQrRef || g.gsn || '—') + '</code></td><td>' + escapeHtml(String(g.approvedAt || g.createdAt || '').slice(0, 19).replace('T', ' ')) + '</td><td>' + gAttBtn + '</td></tr>';
+    });
+    h += '  </tbody></table>';
+  } else {
+    h += '  <div style="font-size:11.5px;color:var(--slate);">No Goods Receipt Notes recorded yet for this Purchase Order. Security staff can scan the PO QR to record deliveries.</div>';
+  }
+  h += '</div>';
+
   // Billed vs Remaining Line Tracker + Approval History
   h += '<div style="margin-top:12px;"><strong>Approval History (' + (po.approvalHistory || []).length + ') &amp; Billing Progress (Billed: ' + formatInr(po.totalBilledAmount || 0) + ' · Remaining: ' + formatInr(po.remainingPoAmount !== undefined ? po.remainingPoAmount : po.totalPoValue) + ')</strong>';
   h += '<table class="data-table" style="font-size:11.5px;margin-top:6px;"><thead><tr><th>Timestamp</th><th>Stage</th><th>Action</th><th>Actor</th><th>Remarks</th></tr></thead><tbody>';
@@ -27891,7 +28566,12 @@ function renderPurchaseOrdersWorkspace() {
           : ((po.status === 'ISSUED' && (po.billCount || 0) > 0 && (po.remainingPoQty || 0) > 0)
               ? ('<div style="font-size:10px;color:#b45309;margin-top:2px;">Partially Billed (' + escapeHtml(String(po.billCount)) + ' bill' + (po.billCount > 1 ? 's' : '') + ')</div>')
               : '');
-        h += '  <td class="po-col-status"><span class="bom-status-pill ' + getPoStatusBadgeClass(po.status) + '">' + escapeHtml(po.status) + '</span>' + poBillingSub + '</td>';
+        var poGrnSub = (po.receiptStatus === 'FULLY_RECEIVED')
+          ? '<div style="font-size:10px;color:#166534;font-weight:700;margin-top:2px;">GRN: Complete</div>'
+          : ((po.receiptStatus === 'PARTIALLY_RECEIVED' || (po.totalReceivedQty || 0) > 0)
+              ? ('<div style="font-size:10px;color:#0f766e;margin-top:2px;">GRN: ' + escapeHtml(String(po.totalReceivedQty || 0)) + '/' + escapeHtml(String(po.totalPoQty || 0)) + '</div>')
+              : '');
+        h += '  <td class="po-col-status"><span class="bom-status-pill ' + getPoStatusBadgeClass(po.status) + '">' + escapeHtml(po.status) + '</span>' + poBillingSub + poGrnSub + '</td>';
         var rowEditBtnHtml = '';
         if (canShowPoRowEdit && po.status !== 'CANCELLED' && po.status !== 'CLOSED') {
           rowEditBtnHtml = (po.status === 'ISSUED' || po.status === 'APPROVED')
@@ -27973,6 +28653,18 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
   return ktplDataEventAttrs('click', actionName, a0, a1, a2, a3);
 }
 
+var AppPwaState = {
+  initialized: false,
+  isOffline: Boolean(typeof navigator !== 'undefined' && navigator && navigator.onLine === false),
+  deferredPrompt: null,
+  waitingWorker: null,
+  registration: null,
+  reloadOnControllerChange: false,
+  insecureOriginBlocked: false,
+  isGasSandboxedIframe: false,
+  updateDismissed: false
+};
+
 (function bindKtplDelegatedHandlers() {
   var dispatchClickAction = function(el, ev) {
     if (!el || !el.dataset) return;
@@ -27986,6 +28678,13 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
     switch (act) {
       case 'nav-landing': if (ev) ev.preventDefault(); navigateToLanding(); break;
       case 'nav-signin': navigateToSignIn(); break;
+      case 'pub-grn-fill-line': fillPublicGrnLineRemaining_(a0); break;
+      case 'pub-grn-fill-all': fillAllPublicGrnRemaining_(); break;
+      case 'pub-grn-clear-att': clearPublicGrnAttachment_(); break;
+      case 'pub-grn-review': reviewPublicPoGrn_(); break;
+      case 'pub-grn-back': backToPublicPoGrnEntry_(); break;
+      case 'pub-grn-submit': submitPublicPoGrn_(); break;
+      case 'pub-grn-new': startAnotherPublicPoGrn_(); break;
       case 'toggle-pw-visibility': togglePasswordVisibility(); break;
       case 'retry-reload': window.location.reload(); break;
       case 'close-mobile-sidebar': closeMobileSidebar(); break;
@@ -28072,6 +28771,10 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'sign-out': signOutToLanding(); break;
       case 'toggle-profile-menu': toggleProfileMenu(ev); break;
       case 'refresh-current-view': refreshCurrentView({ forceRefresh: true }); break;
+      case 'pwa-retry-online': retryPwaOnlineConnection_(); break;
+      case 'pwa-apply-update': applyWaitingServiceWorkerUpdate_(); break;
+      case 'pwa-dismiss-update': dismissWaitingServiceWorkerUpdate_(); break;
+      case 'pwa-trigger-install': triggerKtplPwaInstall_(); break;
       case 'toggle-auto-sync': toggleAutoRefreshPaused(); break;
       case 'conflict-reload-record': conflictReloadLatestRecord(a0, a1); break;
       case 'conflict-keep-editing': conflictKeepEditing(a0); break;
@@ -28345,6 +29048,18 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'fa-filter': onFinanceApprovalFilterChange(); break;
       case 'toggle-pb-import-row': toggleImportRowSelection(Number(a0), el.checked); break;
       case 'pbf-poline-calc': recalcPbPoLinesAndBase(); break;
+      case 'pbf-grn-pick': {
+        var gPickId = String(el.value || '').trim();
+        var curPoEntry = findExactPbPoEntry_((document.getElementById('pbf-poref') || {}).value || '');
+        var grnIdInp = document.getElementById('pbf-grnid');
+        var grnNoInp = document.getElementById('pbf-grn');
+        var grnMatch = (curPoEntry && Array.isArray(curPoEntry.grns)) ? curPoEntry.grns.filter(function(gx) { return gx && gx.grnId === gPickId; })[0] : null;
+        if (grnIdInp) grnIdInp.value = grnMatch ? grnMatch.grnId : '';
+        if (grnNoInp) grnNoInp.value = grnMatch ? grnMatch.grnNumber : '';
+        break;
+      }
+      case 'pub-grn-att-upload': handlePublicGrnAttachmentSelect_(el); break;
+      case 'pub-grn-field': if (a0) PublicPoVerifyState.draft[a0] = el.value; break;
       case 'pbf-tax-commit': onPurchaseBillTaxInput(true); break;
       case 'pbf-tax-cfg-change': onPurchaseBillTaxInput(true); break;
       case 'pbf-bom-calc': onPbBomCalcInput(a0, true); break;
@@ -28407,6 +29122,8 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'pbf-purchasedate-manual': el._manualPurchaseDateEdited = Boolean(String(el.value || '').trim()); break;
       case 'pbf-cert-preview': refreshPurchaseCertPreview(a0, a1); break;
       case 'pbf-po-search': onPbPoSearchInput(); break;
+      case 'pub-grn-qty': if (a0) PublicPoVerifyState.draft.lineQtys[a0] = String(el.value || ''); break;
+      case 'pub-grn-field': if (a0) PublicPoVerifyState.draft[a0] = el.value; break;
       case 'pbf-mould-change': onPbMouldInput(); break;
       case 'pbf-prj-manual': onPbProjectIdManualInput(); break;
       case 'pbf-base-change': onPurchaseBillBaseInput(); break;
@@ -28585,6 +29302,10 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
     var el = ev.target && ev.target.closest ? ev.target.closest('[data-ktpl-submit]') : null;
     if (!el) return;
     ev.preventDefault();
+    if (typeof isPortalOffline_ === 'function' && isPortalOffline_()) {
+      showPwaOfflineActionBlockedToast_('Submitting changes');
+      return;
+    }
     var act = el.dataset.ktplSubmit;
     var a0 = el.dataset.arg0;
     var a1 = el.dataset.arg1;
@@ -28624,7 +29345,342 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       t.classList.add('is-broken');
     }
   }, true);
+
+  if (typeof initKtplPwaController_ === 'function') {
+    initKtplPwaController_();
+  }
 })();
+
+// ─── Progressive Web App (PWA), Safe Offline & Update Lifecycle Controller ──
+function isPortalOffline_() {
+  if (typeof navigator !== 'undefined' && navigator && navigator.onLine === false) {
+    return true;
+  }
+  return Boolean(AppPwaState && AppPwaState.isOffline);
+}
+
+function showPwaOfflineActionBlockedToast_(actionName) {
+  var label = actionName ? String(actionName) : 'This operation';
+  if (typeof showToast === 'function') {
+    showToast(label + ' requires a live server connection. Reconnect and try again.', 'error');
+  }
+}
+
+function isGasIframeOrigin_(locObj) {
+  var host = String((locObj && locObj.hostname) || '').toLowerCase();
+  if (!host) return false;
+  return /(?:^|\.)googleusercontent\.com$/i.test(host) || /(?:^|\.)script\.google\.com$/i.test(host);
+}
+
+function isSupportedPwaOrigin_(locObj) {
+  var loc = locObj || (typeof window !== 'undefined' && window.location ? window.location : null);
+  if (!loc) return false;
+  if (isGasIframeOrigin_(loc)) return false;
+  var proto = String(loc.protocol || '').toLowerCase();
+  var host = String(loc.hostname || '').toLowerCase();
+  if (proto === 'https:') return true;
+  return proto === 'http:' && (host === 'localhost' || host === '127.0.0.1' || host === '[::1]');
+}
+
+function isUnsupportedInsecureOrigin_(locObj) {
+  var loc = locObj || (typeof window !== 'undefined' && window.location ? window.location : null);
+  if (!loc || !loc.protocol) return false;
+  if (isGasIframeOrigin_(loc)) return false;
+  var proto = String(loc.protocol || '').toLowerCase();
+  var host = String(loc.hostname || '').toLowerCase();
+  if (proto === 'https:') return false;
+  if (proto === 'http:' && (host === 'localhost' || host === '127.0.0.1' || host === '[::1]')) return false;
+  return Boolean(host);
+}
+
+function isStandalonePwaMode_() {
+  try {
+    if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) {
+      return true;
+    }
+    if (typeof navigator !== 'undefined' && navigator && navigator.standalone === true) {
+      return true;
+    }
+  } catch (eStd) {}
+  return false;
+}
+
+function isIosSafariDevice_() {
+  try {
+    if (typeof navigator === 'undefined' || !navigator) return false;
+    var ua = String(navigator.userAgent || '');
+    if (/iPad|iPhone|iPod/i.test(ua)) return true;
+    if (navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints || 0) > 1) return true;
+  } catch (eIos) {}
+  return false;
+}
+
+function updatePwaInstallButtonsUi_() {
+  if (typeof document === 'undefined' || !document.getElementById) return;
+  var isStandalone = isStandalonePwaMode_();
+  var canAndroidInstall = Boolean(AppPwaState.deferredPrompt);
+  var canIosGuide = Boolean(!isStandalone && isIosSafariDevice_() && isSupportedPwaOrigin_());
+  var showInstall = Boolean(!isStandalone && !AppPwaState.insecureOriginBlocked && (canAndroidInstall || canIosGuide));
+
+  ['ktpl-landing-install-btn', 'ktpl-topbar-install-btn'].forEach(function(id) {
+    var btn = document.getElementById(id);
+    if (!btn) return;
+    btn.style.display = showInstall ? 'inline-flex' : 'none';
+    btn.setAttribute('aria-label', canIosGuide && !canAndroidInstall ? 'How to install KTPL Portal on iPhone' : 'Install KTPL Portal App');
+  });
+}
+
+function openIosPwaInstallGuideModal() {
+  var html = '';
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px;">';
+  html += '  <h3 style="margin:0;font-size:17px;color:var(--navy);">Install KTPL Portal on iPhone / iPad</h3>';
+  html += '  <button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  html += '</div>';
+  html += '<p style="margin:0;font-size:13.5px;color:var(--slate);line-height:1.55;">Safari installs web apps through the iOS Share menu rather than a browser popup:</p>';
+  html += '<ol class="ktpl-ios-install-steps">';
+  html += '  <li>Tap the <strong>Share</strong> icon (square with an upward arrow) in Safari\'s bottom or top toolbar.</li>';
+  html += '  <li>Scroll the share sheet and tap <strong>Add to Home Screen</strong>.</li>';
+  html += '  <li>Confirm the name <strong>KTPL Portal</strong> and tap <strong>Add</strong>.</li>';
+  html += '</ol>';
+  html += '<div style="margin-top:16px;padding:10px 12px;background:var(--surface-low);border:1px solid var(--primary-border);border-radius:8px;font-size:12px;color:var(--primary);">Live records and approvals always load securely over HTTPS and are never stored offline on your device.</div>';
+  html += '<div style="display:flex;justify-content:flex-end;margin-top:16px;">';
+  html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Done</button>';
+  html += '</div>';
+  openMouldModalShell(html, '480px');
+}
+
+function triggerKtplPwaInstall_() {
+  if (AppPwaState.insecureOriginBlocked) {
+    if (typeof showToast === 'function') showToast('HTTPS is required to install KTPL Portal on mobile devices.', 'error');
+    return;
+  }
+  if (AppPwaState.deferredPrompt) {
+    var promptEv = AppPwaState.deferredPrompt;
+    AppPwaState.deferredPrompt = null;
+    try {
+      promptEv.prompt();
+      if (promptEv.userChoice && typeof promptEv.userChoice.then === 'function') {
+        promptEv.userChoice.then(function(choice) {
+          if (choice && choice.outcome === 'accepted' && typeof showToast === 'function') {
+            showToast('KTPL Portal installation started.', 'success');
+          }
+          updatePwaInstallButtonsUi_();
+        }).catch(function() {
+          updatePwaInstallButtonsUi_();
+        });
+      }
+    } catch (ePrompt) {
+      updatePwaInstallButtonsUi_();
+    }
+    return;
+  }
+  if (isIosSafariDevice_()) {
+    openIosPwaInstallGuideModal();
+    return;
+  }
+  if (typeof showToast === 'function') {
+    showToast('Use your browser menu ("Install app" or "Add to Home Screen") over HTTPS to install KTPL Portal.', 'info');
+  }
+}
+
+function syncOfflineUiState_() {
+  AppPwaState.isOffline = Boolean(typeof navigator !== 'undefined' && navigator && navigator.onLine === false);
+  var offline = AppPwaState.isOffline;
+
+  if (typeof document !== 'undefined') {
+    if (document.body && document.body.classList) {
+      if (typeof document.body.classList.toggle === 'function') {
+        document.body.classList.toggle('ktpl-is-offline', offline);
+      } else if (offline && typeof document.body.classList.add === 'function') {
+        document.body.classList.add('ktpl-is-offline');
+      } else if (!offline && typeof document.body.classList.remove === 'function') {
+        document.body.classList.remove('ktpl-is-offline');
+      }
+    }
+    var offBanner = document.getElementById('ktpl-offline-banner');
+    if (offBanner) offBanner.style.display = offline ? 'block' : 'none';
+
+    var selectors = [
+      '#signin-submit-btn',
+      '#google-oauth-btn',
+      '[data-ktpl-action="refresh-current-view"]',
+      '#btn-run-audit',
+      '#btn-save-assignment',
+      '#view-container button[type="submit"]',
+      '#view-container input[type="file"]',
+      '#mould-cost-modal button[type="submit"]',
+      '#mould-cost-modal input[type="file"]',
+      '[data-ktpl-requires-online="1"]'
+    ];
+    if (typeof document.querySelectorAll === 'function') {
+      try {
+        var nodes = document.querySelectorAll(selectors.join(', '));
+        for (var i = 0; i < nodes.length; i++) {
+          var el = nodes[i];
+          if (!el) continue;
+          if (offline) {
+            if (!el.disabled) {
+              el.disabled = true;
+              if (el.dataset) el.dataset.ktplOfflineLocked = '1';
+            }
+          } else if (el.dataset && el.dataset.ktplOfflineLocked === '1') {
+            el.disabled = false;
+            delete el.dataset.ktplOfflineLocked;
+          }
+        }
+      } catch (eSel) {}
+    }
+  }
+  if (typeof updateGlobalSyncStatusBar === 'function') {
+    updateGlobalSyncStatusBar();
+  }
+}
+
+function retryPwaOnlineConnection_() {
+  syncOfflineUiState_();
+  if (isPortalOffline_()) {
+    showPwaOfflineActionBlockedToast_('Reconnecting');
+    return;
+  }
+  if (typeof refreshCurrentView === 'function' && AppState && AppState.user) {
+    refreshCurrentView({ forceRefresh: true });
+  } else if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+    window.location.reload();
+  }
+}
+
+function showSwUpdateBanner_(worker) {
+  AppPwaState.waitingWorker = worker || AppPwaState.waitingWorker;
+  if (!AppPwaState.waitingWorker || AppPwaState.updateDismissed) return;
+  var bar = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('ktpl-sw-update-bar') : null;
+  if (bar) bar.style.display = 'block';
+}
+
+function dismissWaitingServiceWorkerUpdate_() {
+  AppPwaState.updateDismissed = true;
+  var bar = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('ktpl-sw-update-bar') : null;
+  if (bar) bar.style.display = 'none';
+}
+
+function applyWaitingServiceWorkerUpdate_() {
+  if (!AppPwaState.waitingWorker || typeof AppPwaState.waitingWorker.postMessage !== 'function') {
+    if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+      window.location.reload();
+    }
+    return;
+  }
+  AppPwaState.reloadOnControllerChange = true;
+  try {
+    AppPwaState.waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+  } catch (eSwMsg) {
+    if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+      window.location.reload();
+    }
+  }
+}
+
+function ensureManifestLinkForTopLevelOrigin_() {
+  if (typeof document === 'undefined' || !document.head || !document.querySelector) return;
+  if (!isSupportedPwaOrigin_()) return;
+  if (!document.querySelector('link[rel="manifest"]')) {
+    var link = document.createElement('link');
+    link.rel = 'manifest';
+    link.href = '/manifest.webmanifest';
+    document.head.appendChild(link);
+  }
+}
+
+function registerKtplServiceWorkerSafe_() {
+  var loc = (typeof window !== 'undefined' && window.location) ? window.location : null;
+  AppPwaState.isGasSandboxedIframe = isGasIframeOrigin_(loc);
+  AppPwaState.insecureOriginBlocked = isUnsupportedInsecureOrigin_(loc);
+
+  var insecBanner = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('ktpl-insecure-origin-banner') : null;
+  if (insecBanner) {
+    insecBanner.style.display = AppPwaState.insecureOriginBlocked ? 'block' : 'none';
+  }
+
+  if (AppPwaState.insecureOriginBlocked) {
+    if (typeof console !== 'undefined' && console.warn) {
+      console.warn('KTPL PWA: Service Worker disabled on insecure origin; HTTPS is required.');
+    }
+    return;
+  }
+  if (!isSupportedPwaOrigin_(loc)) return;
+
+  ensureManifestLinkForTopLevelOrigin_();
+
+  if (typeof navigator === 'undefined' || !navigator || !navigator.serviceWorker || typeof navigator.serviceWorker.register !== 'function') {
+    return;
+  }
+
+  navigator.serviceWorker.addEventListener('controllerchange', function() {
+    if (AppPwaState.reloadOnControllerChange && typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+      AppPwaState.reloadOnControllerChange = false;
+      window.location.reload();
+    }
+  });
+
+  navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).then(function(reg) {
+    AppPwaState.registration = reg;
+    if (reg.waiting) {
+      showSwUpdateBanner_(reg.waiting);
+    }
+    reg.addEventListener('updatefound', function() {
+      var installing = reg.installing;
+      if (!installing) return;
+      installing.addEventListener('statechange', function() {
+        if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+          AppPwaState.updateDismissed = false;
+          showSwUpdateBanner_(installing);
+        }
+      });
+    });
+  }).catch(function(err) {
+    if (typeof console !== 'undefined' && console.warn) {
+      console.warn('KTPL PWA: Service Worker registration skipped:', err && err.message ? err.message : 'unavailable');
+    }
+  });
+}
+
+function initKtplPwaController_() {
+  if (AppPwaState.initialized) return;
+  AppPwaState.initialized = true;
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('online', function() {
+      syncOfflineUiState_();
+      if (typeof showToast === 'function') showToast('Connection restored.', 'success');
+      if (typeof refreshCurrentView === 'function' && AppState && AppState.user) {
+        refreshCurrentView({ forceRefresh: false });
+      }
+    });
+    window.addEventListener('offline', function() {
+      syncOfflineUiState_();
+      showPwaOfflineActionBlockedToast_('Live connection');
+    });
+    window.addEventListener('beforeinstallprompt', function(ev) {
+      if (!isSupportedPwaOrigin_()) return;
+      ev.preventDefault();
+      AppPwaState.deferredPrompt = ev;
+      updatePwaInstallButtonsUi_();
+    });
+    window.addEventListener('appinstalled', function() {
+      AppPwaState.deferredPrompt = null;
+      updatePwaInstallButtonsUi_();
+      if (typeof showToast === 'function') showToast('KTPL Portal installed on your device.', 'success');
+    });
+  }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', function() {
+      if (!document.hidden && AppPwaState.registration && typeof AppPwaState.registration.update === 'function' && !isPortalOffline_()) {
+        try { AppPwaState.registration.update(); } catch (eUpd) {}
+      }
+    });
+  }
+  registerKtplServiceWorkerSafe_();
+  syncOfflineUiState_();
+  updatePwaInstallButtonsUi_();
+}
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return '';

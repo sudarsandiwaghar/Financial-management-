@@ -114,6 +114,8 @@ var PROP_KEYS = {
   PURCHASE_REQUESTS_STORE:  'PURCHASE_REQUESTS_STORE',  // Department & Finance Purchase Requests
   PURCHASE_ORDERS_STORE:    'PURCHASE_ORDERS_STORE',    // Bounded cache backed by Purchase_Orders sheet
   PURCHASE_ORDER_LINES_STORE:'PURCHASE_ORDER_LINES_STORE', // Bounded cache backed by Purchase_Order_Lines sheet
+  PURCHASE_GRNS_STORE:      'PURCHASE_GRNS_STORE',      // Bounded cache backed by Goods_Receipt_Notes sheet
+  PURCHASE_GRN_COUNTER:     'PURCHASE_GRN_COUNTER',     // Atomic KTPL/GRN/<SEQ>/<FY> sequence map
   PURCHASE_ORDER_COUNTER:   'PURCHASE_ORDER_COUNTER',   // Atomic KTPL/PUR/<SEQ>/<FY> sequence map
   PO_GSN_COUNTER:           'PO_GSN_COUNTER',           // Monotonic unique PO GSN sequence counter
   PO_VERIFICATION_HMAC_SECRET: 'PO_VERIFICATION_HMAC_SECRET', // Server-only secret for tamper-resistant public PO QR tokens

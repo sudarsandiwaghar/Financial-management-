@@ -10427,3 +10427,895 @@ function runBusinessDevelopmentPoLinkTests(options) {
     }
   };
 }
+
+/**
+ * Isolated verification suite for Business Development customer/project fields:
+ * Project Name, Project Description, Customer Name, Mould Number, Customer PO Number,
+ * legacy preservation, strict separation from Supplier POs, RBAC, import mapping, and UI hooks.
+ */
+function runBusinessDevelopmentCustomerProjectFieldsTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runBusinessDevelopmentCustomerProjectFieldsTests must execute in an isolated sandbox.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  };
+
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.ADMIN_EMAILS,
+    PROP_KEYS.USER_ROLE_MAP,
+    PROP_KEYS.USER_DIVISION_MAP,
+    PROP_KEYS.USER_STATUS_MAP,
+    PROP_KEYS.USER_PASSWORD_MAP,
+    PROP_KEYS.SALES_PROJECT_TRACKER_STORE,
+    PROP_KEYS.SALES_TRACKER_META_STORE,
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+
+  var tokens = [];
+  try {
+    var adminUser = 'bdcp.admin@example.invalid';
+    var salesUser = 'bdcp.sales@example.invalid';
+    var purchUser = 'bdcp.purch@example.invalid';
+    var prodUser = 'bdcp.prod@example.invalid';
+    var emp1User = 'employee1@karthigeya.com';
+    var testPass = 'BdCpTest#9042';
+
+    var roles = {};
+    roles[adminUser] = 'CEO';
+    roles[salesUser] = 'DEPARTMENT_HEAD';
+    roles[purchUser] = 'DEPARTMENT_HEAD';
+    roles[prodUser] = 'DEPARTMENT_HEAD';
+    roles[emp1User] = 'EMPLOYEE';
+
+    var divs = {};
+    divs[salesUser] = 'SALES';
+    divs[purchUser] = 'PURCHASE';
+    divs[prodUser] = 'PRODUCTION';
+
+    var statuses = {};
+    Object.keys(roles).forEach(function(k) { statuses[k] = 'ACTIVE'; });
+
+    var pwdMap = {};
+    Object.keys(roles).forEach(function(k) { pwdMap[k] = hashPassword_(testPass); });
+
+    props.setProperty(PROP_KEYS.ADMIN_EMAILS, adminUser);
+    props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(roles));
+    props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(divs));
+    props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(statuses));
+    props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
+    props.deleteProperty(PROP_KEYS.SALES_TRACKER_META_STORE);
+
+    var seedPo = {
+      poId: 'PO-BDCP-SUP-1',
+      poNumber: 'KTPL/PO/26-27/777',
+      poDate: '2026-12-01',
+      status: 'ISSUED',
+      supplierName: 'Tool Steel Vendor',
+      supplierGstin: '29AABCS1111A1Z5',
+      subtotalAmount: 100000,
+      totalPoValue: 118000,
+      finalPayableAmount: 118000,
+      paymentTerms: '30 Days',
+      creditDays: 30,
+      gsn: 'GSN-20261201-7770-ABCD'
+    };
+    props.setProperty(PROP_KEYS.PURCHASE_ORDER_LINES_STORE, JSON.stringify([]));
+    props.setProperty(PROP_KEYS.PURCHASE_ORDERS_STORE, JSON.stringify([seedPo]));
+
+    props.setProperty(PROP_KEYS.SALES_PROJECT_TRACKER_STORE, JSON.stringify([
+      {
+        trackerId: 'SPT-LEGACY-1',
+        customerName: 'Legacy Motors',
+        mouldNumber: '3100',
+        toolNumber: '3100',
+        projectName: 'Legacy Door Panel Mould',
+        quantity: 1,
+        mouldCost: 500000,
+        mouldStatus: 'Design',
+        receivedCost: 200000,
+        pendingCost: 300000,
+        advancePct: '40%',
+        trialPct: '30%',
+        beforeDispatchPct: '20%',
+        sopPct: '10%',
+        projectDate: '2026-11-15',
+        advancePaymentProgress: 'First Advance Paid',
+        currentStatus: 'In Progress'
+      }
+    ]));
+
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+
+    var signIn = function(email) {
+      var res = api_login(email, testPass);
+      var tok = res && res.ok && res.sessionToken;
+      if (tok) tokens.push(tok);
+      return tok;
+    };
+    var salesTok = signIn(salesUser);
+    var purchTok = signIn(purchUser);
+    var prodTok = signIn(prodUser);
+    var emp1Tok = signIn(emp1User);
+
+    // 1. Create BD project with all 5 fields + verify read & ECN sync without supplier PO confusion
+    var createRes = api_saveSalesProjectTrackerRow({
+      customerName: 'Kinetix Auto Pvt Ltd',
+      mouldNumber: '3901',
+      projectName: 'Instrument Cluster Bezel',
+      projectDescription: '2-cavity hot-runner injection mould with texture finish',
+      customerPoNumber: 'KTPL/PO/26-27/777',
+      quantity: 2,
+      mouldCost: 1200000,
+      mouldStatus: 'Design',
+      receivedCost: 480000,
+      pendingCost: 720000,
+      advancePct: '40%',
+      trialPct: '30%',
+      beforeDispatchPct: '20%',
+      sopPct: '10%',
+      advancePaymentProgress: 'First Advance Paid',
+      currentStatus: 'In Progress',
+      projectDate: '2026-12-10'
+    }, salesTok);
+    var createdRow = null;
+    var salesRead1 = api_getSalesProjectTracker(salesTok, { forceRefresh: true });
+    if (salesRead1 && salesRead1.ok && salesRead1.data && Array.isArray(salesRead1.data.rows)) {
+      createdRow = salesRead1.data.rows.filter(function(r) { return r.mouldNumber === '3901'; })[0] || null;
+    }
+    var poStoreAfterCreate = JSON.parse(props.getProperty(PROP_KEYS.PURCHASE_ORDERS_STORE) || '[]');
+    record('1. Create BD record saves all 5 fields and does not link or alter supplier POs',
+      Boolean(createRes && createRes.ok && createdRow &&
+        createdRow.customerName === 'Kinetix Auto Pvt Ltd' &&
+        createdRow.mouldNumber === '3901' &&
+        createdRow.projectName === 'Instrument Cluster Bezel' &&
+        createdRow.projectDescription === '2-cavity hot-runner injection mould with texture finish' &&
+        createdRow.customerPoNumber === 'KTPL/PO/26-27/777' &&
+        !createdRow.linkedPoId && !createdRow.linkedPoNumber &&
+        poStoreAfterCreate.length === 1 && poStoreAfterCreate[0].poId === 'PO-BDCP-SUP-1'),
+      createdRow ? ('cpo=' + createdRow.customerPoNumber + ', linkedPo=' + (createdRow.linkedPoId || 'none')) : 'missing');
+
+    // 2. Edit both Customer PO Number and linked Supplier PO independently; verify Supplier PO screens exclude customer fields
+    var editRes = createdRow ? api_saveSalesProjectTrackerRow({
+      trackerId: createdRow.trackerId,
+      customerName: createdRow.customerName,
+      mouldNumber: createdRow.mouldNumber,
+      projectName: createdRow.projectName,
+      projectDescription: 'Updated 2-cavity hot-runner mould rev B',
+      customerPoNumber: 'CUST-IND-PO-2026-88',
+      linkedPoId: 'PO-BDCP-SUP-1',
+      quantity: createdRow.quantity,
+      mouldCost: createdRow.mouldCost,
+      mouldStatus: createdRow.mouldStatus,
+      receivedCost: createdRow.receivedCost,
+      pendingCost: createdRow.pendingCost,
+      advancePct: createdRow.advancePct,
+      trialPct: createdRow.trialPct,
+      beforeDispatchPct: createdRow.beforeDispatchPct,
+      sopPct: createdRow.sopPct,
+      advancePaymentProgress: createdRow.advancePaymentProgress,
+      currentStatus: createdRow.currentStatus,
+      projectDate: createdRow.projectDate
+    }, salesTok) : null;
+    var salesRead2 = api_getSalesProjectTracker(salesTok, { forceRefresh: true });
+    var updatedRow = (salesRead2 && salesRead2.ok && salesRead2.data && Array.isArray(salesRead2.data.rows))
+      ? salesRead2.data.rows.filter(function(r) { return r.trackerId === createdRow.trackerId; })[0]
+      : null;
+    var poWsRes = typeof api_getPurchaseOrdersWorkspace === 'function' ? api_getPurchaseOrdersWorkspace(purchTok, {}) : null;
+    var poWsRow = (poWsRes && poWsRes.ok && poWsRes.data && Array.isArray(poWsRes.data.orders))
+      ? poWsRes.data.orders[0] : null;
+    record('2. Edit preserves Customer PO Number and Supplier PO link separately without exposing customer fields in Purchase Orders',
+      Boolean(editRes && editRes.ok && updatedRow &&
+        updatedRow.projectDescription === 'Updated 2-cavity hot-runner mould rev B' &&
+        updatedRow.customerPoNumber === 'CUST-IND-PO-2026-88' &&
+        updatedRow.linkedPoId === 'PO-BDCP-SUP-1' &&
+        updatedRow.linkedPoNumber === 'KTPL/PO/26-27/777' &&
+        (!poWsRow || (poWsRow.customerPoNumber === undefined && poWsRow.projectDescription === undefined))),
+      updatedRow ? ('cpo=' + updatedRow.customerPoNumber + ', supPo=' + updatedRow.linkedPoNumber) : 'missing');
+
+    // 3. Legacy records lacking new fields preserve projectName and blank customerPoNumber/projectDescription safely
+    var legacyBefore = (salesRead2 && salesRead2.ok && salesRead2.data && Array.isArray(salesRead2.data.rows))
+      ? salesRead2.data.rows.filter(function(r) { return r.trackerId === 'SPT-LEGACY-1'; })[0]
+      : null;
+    var legacyEdit = legacyBefore ? api_saveSalesProjectTrackerRow({
+      trackerId: 'SPT-LEGACY-1',
+      customerName: legacyBefore.customerName,
+      mouldNumber: legacyBefore.mouldNumber,
+      projectName: legacyBefore.projectName,
+      quantity: legacyBefore.quantity,
+      mouldCost: legacyBefore.mouldCost,
+      mouldStatus: 'Manufacturing',
+      receivedCost: legacyBefore.receivedCost,
+      pendingCost: legacyBefore.pendingCost,
+      advancePct: legacyBefore.advancePct,
+      trialPct: legacyBefore.trialPct,
+      beforeDispatchPct: legacyBefore.beforeDispatchPct,
+      sopPct: legacyBefore.sopPct,
+      advancePaymentProgress: legacyBefore.advancePaymentProgress,
+      currentStatus: legacyBefore.currentStatus,
+      projectDate: legacyBefore.projectDate
+    }, salesTok) : null;
+    var salesRead3 = api_getSalesProjectTracker(salesTok, { forceRefresh: true });
+    var legacyAfter = (salesRead3 && salesRead3.ok && salesRead3.data && Array.isArray(salesRead3.data.rows))
+      ? salesRead3.data.rows.filter(function(r) { return r.trackerId === 'SPT-LEGACY-1'; })[0]
+      : null;
+    record('3. Legacy record without new fields loads cleanly and preserves projectName without auto-generating Customer PO',
+      Boolean(legacyBefore && legacyBefore.projectName === 'Legacy Door Panel Mould' &&
+        legacyBefore.projectDescription === '' && legacyBefore.customerPoNumber === '' &&
+        legacyEdit && legacyEdit.ok && legacyAfter &&
+        legacyAfter.projectName === 'Legacy Door Panel Mould' &&
+        legacyAfter.mouldStatus === 'Manufacturing' &&
+        legacyAfter.customerPoNumber === ''),
+      legacyAfter ? ('name=' + legacyAfter.projectName + ', cpo="' + legacyAfter.customerPoNumber + '"') : 'missing');
+
+    // 4. Milestone view shows all 5 fields with financial restriction; employee1 & unauthorized users cannot edit them
+    var empRead = api_getSalesProjectTracker(emp1Tok, { forceRefresh: true });
+    var empRow = (empRead && empRead.ok && empRead.data && Array.isArray(empRead.data.rows))
+      ? empRead.data.rows.filter(function(r) { return r.mouldNumber === '3901'; })[0]
+      : null;
+    var empTamperMile = api_updateSalesTrackerMilestone({
+      trackerId: createdRow ? createdRow.trackerId : '',
+      mouldStatus: 'Design',
+      trialStatus: 'Pending',
+      operationalMilestone: 'Advance Eligible',
+      customerPoNumber: 'HACKED-CPO'
+    }, emp1Tok);
+    var empTamperDesc = api_updateSalesTrackerMilestone({
+      trackerId: createdRow ? createdRow.trackerId : '',
+      mouldStatus: 'Design',
+      trialStatus: 'Pending',
+      operationalMilestone: 'Advance Eligible',
+      projectDescription: 'HACKED-DESC'
+    }, emp1Tok);
+    var prodCreateRes = api_saveSalesProjectTrackerRow({
+      customerName: 'Blocked Co',
+      mouldNumber: '9998',
+      projectName: 'Blocked Project',
+      projectDescription: 'Blocked Desc',
+      customerPoNumber: 'BLK-1',
+      quantity: 1,
+      mouldCost: 10000,
+      mouldStatus: 'Design',
+      advancePaymentProgress: 'Not Paid',
+      currentStatus: 'Active',
+      projectDate: '2026-12-10'
+    }, prodTok);
+    record('4. Milestone view exposes 5 customer/project fields read-only while blocking unauthorized writes',
+      Boolean(empRow &&
+        empRow.customerName === 'Kinetix Auto Pvt Ltd' &&
+        empRow.mouldNumber === '3901' &&
+        empRow.projectName === 'Instrument Cluster Bezel' &&
+        empRow.projectDescription === 'Updated 2-cavity hot-runner mould rev B' &&
+        empRow.customerPoNumber === 'CUST-IND-PO-2026-88' &&
+        empRow.financialRedacted === true &&
+        (empRow.mouldCost === undefined || empRow.mouldCost === null) &&
+        empTamperMile && !empTamperMile.ok && empTamperMile.error.code === 'FORBIDDEN' &&
+        empTamperDesc && !empTamperDesc.ok && empTamperDesc.error.code === 'FORBIDDEN' &&
+        prodCreateRes && !prodCreateRes.ok && prodCreateRes.error.code === 'FORBIDDEN'),
+      'empTamper=' + (empTamperMile && empTamperMile.error && empTamperMile.error.code) +
+      ', prodCreate=' + (prodCreateRes && prodCreateRes.error && prodCreateRes.error.code));
+
+    // 5. Import column mapping & UI hooks check
+    var impMap = suggestSalesTrackerImportMapping_([
+      'Customer Name', 'Mould Number', 'Project Name', 'Project Description', 'Customer PO Number'
+    ]);
+    var html = options.renderedHtml || '';
+    var hasUi = !html || (
+      html.indexOf('spt-project-description') !== -1 &&
+      html.indexOf('spt-customer-po-number') !== -1 &&
+      html.indexOf('Customer PO Number') !== -1 &&
+      html.indexOf('Project Description') !== -1 &&
+      html.indexOf('Project / Customer PO Search') !== -1 &&
+      html.indexOf('Linked Supplier Purchase Order') !== -1
+    );
+    record('5. Import mapping & rendered BD UI support all 5 distinct fields',
+      Boolean(impMap && impMap[0] === 'customerName' && impMap[1] === 'mouldNumber' &&
+        impMap[2] === 'projectName' && impMap[3] === 'projectDescription' &&
+        impMap[4] === 'customerPoNumber' && hasUi),
+      JSON.stringify(impMap));
+  } finally {
+    tokens.forEach(function(t) { try { api_logout(t); } catch (eLog) {} });
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+/**
+ * Isolated end-to-end & security test suite for no-login Security-Desk PO QR GRN flow:
+ * - Anonymous QR access to GRN context (read-only) & restriction of prices/terms/emails/tokens
+ * - Confirmation required, quantity validation, rate limiting & fail-closed behavior
+ * - Partial & full receipts generating unique auto-approved GRN numbers without fabricating user IDs
+ * - Idempotency / duplicate & concurrent lock protection
+ * - PO billing/Finance non-blocking behavior + Finance access to GRNs & private invoice attachments
+ * - Ineligible POs (Cancelled, Superseded, Rejected, Stale Revision, Draft, Fully Received)
+ */
+function runPublicQrGrnFlowTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPublicQrGrnFlowTests must execute in an isolated sandbox.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  };
+
+  var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : this;
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.ADMIN_EMAILS,
+    PROP_KEYS.PURCHASE_DESK_EMAILS,
+    PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS,
+    PROP_KEYS.USER_ROLE_MAP,
+    PROP_KEYS.USER_DIVISION_MAP,
+    PROP_KEYS.USER_STATUS_MAP,
+    PROP_KEYS.USER_PASSWORD_MAP,
+    PROP_KEYS.USER_LOCKOUT_MAP,
+    PROP_KEYS.SUPPLIER_PROFILES_STORE,
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
+    PROP_KEYS.PURCHASE_ORDER_COUNTER,
+    PROP_KEYS.PO_GSN_COUNTER,
+    PROP_KEYS.PO_VERIFICATION_HMAC_SECRET,
+    PROP_KEYS.PURCHASE_GRNS_STORE,
+    PROP_KEYS.PURCHASE_GRN_COUNTER,
+    PROP_KEYS.PURCHASE_BILLS_STORE,
+    PROP_KEYS.PURCHASE_REQUESTS_STORE,
+    PROP_KEYS.PURCHASE_ATTACHMENT_META_STORE,
+    PROP_KEYS.PURCHASE_POLICY_CONFIG,
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE,
+    PROP_KEYS.STAGING_SAFE_MODE,
+    PROP_KEYS.DISABLE_EXTERNAL_EMAILS
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+
+  var origOpenMouldWb = rootGlobal.openMouldWorkbook_;
+  var origOpenWb = rootGlobal.openWorkbook_;
+  var origDriveApp = rootGlobal.DriveApp;
+  var origLockService = rootGlobal.LockService;
+  var origCacheService = rootGlobal.CacheService;
+  var tokens = [];
+  var rlCleanupRefs = [];
+  var mockWb = (typeof createIsolatedInMemoryTestWorkbook_ === 'function') ? createIsolatedInMemoryTestWorkbook_() : null;
+
+  try {
+    rootGlobal.openMouldWorkbook_ = function() { return mockWb; };
+    if (typeof rootGlobal.openWorkbook_ === 'function') {
+      rootGlobal.openWorkbook_ = function() { return mockWb; };
+    }
+
+    var mockFolderId = '1GrnPrivateFolder_TEST';
+    var mockFilesById = {};
+    var mockFileSeq = 0;
+    var lastSharingCalls = [];
+    rootGlobal.DriveApp = {
+      Access: { PRIVATE: 'PRIVATE', ANYONE_WITH_LINK: 'ANYONE_WITH_LINK' },
+      Permission: { NONE: 'NONE', VIEW: 'VIEW' },
+      getFolderById: function(fid) {
+        if (fid !== mockFolderId) throw new Error('Folder not found');
+        return {
+          createFile: function(blob) {
+            mockFileSeq += 1;
+            var id = 'grn-priv-file-' + mockFileSeq;
+            var fileObj = {
+              getId: function() { return id; },
+              getName: function() { return blob.getName(); },
+              getBlob: function() { return blob; },
+              setSharing: function(acc, perm) { lastSharingCalls.push({ id: id, acc: acc, perm: perm }); },
+              getParents: function() {
+                var done = false;
+                return {
+                  hasNext: function() { return !done; },
+                  next: function() { done = true; return { getId: function() { return mockFolderId; } }; }
+                };
+              },
+              setTrashed: function() { delete mockFilesById[id]; }
+            };
+            mockFilesById[id] = fileObj;
+            return fileObj;
+          }
+        };
+      },
+      getFileById: function(fid) {
+        if (mockFilesById[fid]) return mockFilesById[fid];
+        throw new Error('File not found: ' + fid);
+      }
+    };
+
+    var adminUser = 'grn.admin@example.invalid';
+    var purchUser = 'grn.purch@example.invalid';
+    var finUser = 'grn.fin@example.invalid';
+    var cooUser = 'grn.coo@example.invalid';
+    var boardUser = 'grn.board@example.invalid';
+    var testPass = 'GrnTest#9910';
+
+    var roles = {};
+    roles[adminUser] = 'CEO';
+    roles[purchUser] = 'DEPARTMENT_HEAD';
+    roles[finUser] = 'DEPARTMENT_HEAD';
+    roles[cooUser] = 'COO';
+    roles[boardUser] = 'BOARD';
+
+    var divs = {};
+    divs[purchUser] = 'SUPPLY_CHAIN';
+    divs[finUser] = 'FINANCE';
+
+    var statuses = {};
+    Object.keys(roles).forEach(function(k) { statuses[k] = 'ACTIVE'; });
+
+    var pwdMap = {};
+    Object.keys(roles).forEach(function(k) { pwdMap[k] = hashPassword_(testPass); });
+
+    props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, 'true');
+    props.setProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS, 'true');
+    props.setProperty(PROP_KEYS.ADMIN_EMAILS, adminUser);
+    props.setProperty(PROP_KEYS.PURCHASE_DESK_EMAILS, purchUser);
+    props.setProperty(PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS, boardUser);
+    props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(roles));
+    props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(divs));
+    props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(statuses));
+    props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
+    props.deleteProperty(PROP_KEYS.USER_LOCKOUT_MAP);
+    props.setProperty(PROP_KEYS.PURCHASE_ORDERS_STORE, '[]');
+    props.setProperty(PROP_KEYS.PURCHASE_ORDER_LINES_STORE, '[]');
+    props.setProperty(PROP_KEYS.PURCHASE_GRNS_STORE, '[]');
+    props.setProperty(PROP_KEYS.PURCHASE_BILLS_STORE, '[]');
+    props.setProperty(PROP_KEYS.PURCHASE_REQUESTS_STORE, '[]');
+    props.setProperty(PROP_KEYS.PURCHASE_ATTACHMENT_META_STORE, '{}');
+    props.setProperty(PROP_KEYS.SUPPLIER_PROFILES_STORE, '[]');
+    props.setProperty(PROP_KEYS.PURCHASE_POLICY_CONFIG, JSON.stringify({
+      attachmentsFolderId: mockFolderId,
+      defaultCurrency: 'INR'
+    }));
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+
+    var signIn = function(email) {
+      var res = api_login(email, testPass);
+      var tok = res && res.ok && res.sessionToken;
+      if (tok) tokens.push(tok);
+      return tok;
+    };
+    var purchTok = signIn(purchUser);
+    var finTok = signIn(finUser);
+    var cooTok = signIn(cooUser);
+    var boardTok = signIn(boardUser);
+
+    var supRes = saveSupplierProfileForUser_(resolveCurrentUser_(purchTok), {
+      supplierName: 'Kasturi Precision Castings',
+      legalName: 'Kasturi Precision Castings Pvt Ltd',
+      registeredAddress: 'Plot 77 Secret Industrial Zone',
+      supplierGstin: '33AABCK9999B1Z2',
+      creditDays: 45,
+      activeStatus: 'ACTIVE'
+    });
+    var supId = supRes && supRes.data && supRes.data.supplierId;
+
+    var createIssuedPo = function(poDateStr, shipToStr, linesArr) {
+      var saved = savePurchaseOrderForUser_(resolveCurrentUser_(purchTok), {
+        poDate: poDateStr,
+        buyerDepartment: 'PRODUCTION',
+        supplierId: supId,
+        supplierName: 'Kasturi Precision Castings',
+        supplierAddress: 'Plot 77 Secret Industrial Zone',
+        supplierGstin: '33AABCK9999B1Z2',
+        creditDays: 45,
+        quotationNo: 'QT-GRN-01',
+        quotationDate: '2026-12-09',
+        shipTo: shipToStr,
+        poNotes: 'INTERNAL CONFIDENTIAL PO MARGIN NOTE',
+        lines: linesArr,
+        submitNow: true
+      });
+      if (!saved || !saved.ok || !saved.data) throw new Error('PO save failed: ' + JSON.stringify(saved));
+      var pid = saved.data.poId;
+      var t1 = transitionPurchaseOrderForUser_(resolveCurrentUser_(finTok), { poId: pid, targetStatus: 'FINANCE_APPROVED', remarks: 'Fin secret ok' });
+      if (!t1 || !t1.ok) throw new Error('FIN_APPROVED failed: ' + JSON.stringify(t1));
+      var t2 = transitionPurchaseOrderForUser_(resolveCurrentUser_(cooTok), { poId: pid, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'PH ok' });
+      if (!t2 || !t2.ok) throw new Error('PH_APPROVED failed: ' + JSON.stringify(t2));
+      var issued = transitionPurchaseOrderForUser_(resolveCurrentUser_(boardTok), { poId: pid, targetStatus: 'ISSUED', remarks: 'Issued' });
+      if (!issued || !issued.ok || !issued.data) throw new Error('ISSUED failed: ' + JSON.stringify(issued));
+      return issued.data;
+    };
+
+    var issuedPo = createIssuedPo('2026-12-10', 'KTPL Gate 1 Receiving', [
+      { description: 'Precision Die Plate H13', quantity: 10, uom: 'Nos', unitPrice: 15000, mouldNo: '3283' },
+      { description: 'Ejector Sleeves Nitride', quantity: 5, uom: 'Sets', unitPrice: 4200, mouldNo: '3283' }
+    ]);
+    rlCleanupRefs.push(issuedPo.gsn);
+
+    // 1. Anonymous GET context: no login, read-only, non-commercial, protects secrets
+    var pubVerify = api_verifyPublicPoQr(issuedPo.gsn, issuedPo.verificationToken, '0');
+    var grnCtxRes = api_getPublicPoGrnContext(issuedPo.gsn, issuedPo.verificationToken, '0');
+    var grnCtxStr = JSON.stringify(grnCtxRes || {});
+    var grnStoreAfterGet = loadAllPurchaseGrns_();
+    record('1. Anonymous QR GET loads non-commercial receiving lines cleanly with zero writes and zero sensitive leaks',
+      Boolean(pubVerify && pubVerify.ok && pubVerify.data.verificationResult === 'Valid' &&
+        grnCtxRes && grnCtxRes.ok && grnCtxRes.data &&
+        grnCtxRes.data.grnEligible === true &&
+        grnCtxRes.data.poNumber === issuedPo.poNumber &&
+        grnCtxRes.data.gsn === issuedPo.gsn &&
+        grnCtxRes.data.items.length === 2 &&
+        grnCtxRes.data.items[0].orderedQty === 10 &&
+        grnCtxRes.data.items[0].outstandingQty === 10 &&
+        grnCtxRes.data.totalOrderedQty === 15 &&
+        grnCtxRes.data.totalReceivedQty === 0 &&
+        grnCtxRes.data.totalRemainingToReceiveQty === 15 &&
+        grnCtxStr.indexOf('15000') === -1 &&
+        grnCtxStr.indexOf('4200') === -1 &&
+        grnCtxStr.indexOf('unitPrice') === -1 &&
+        grnCtxStr.indexOf('creditDays') === -1 &&
+        grnCtxStr.indexOf('45') === -1 &&
+        grnCtxStr.indexOf('INTERNAL CONFIDENTIAL') === -1 &&
+        grnCtxStr.indexOf('grn.purch@') === -1 &&
+        grnCtxStr.indexOf(issuedPo.verificationToken) === -1 &&
+        grnStoreAfterGet.length === 0),
+      grnCtxRes && grnCtxRes.data ? ('po=' + grnCtxRes.data.poNumber + ', out=' + grnCtxRes.data.totalRemainingToReceiveQty) : 'missing');
+
+    // 2. Quantity, confirmation, and unsafe attachment validation before saving
+    var line1 = issuedPo.lines[0];
+    var line2 = issuedPo.lines[1];
+    var noConfirmRes = api_submitPublicPoGrn({
+      gsn: issuedPo.gsn,
+      verificationToken: issuedPo.verificationToken,
+      revisionNo: '0',
+      idempotencyKey: 'GRN_TEST_NOCONF_0001',
+      confirmSubmission: false,
+      lines: [{ poLineId: line1.poLineId, lineNo: 1, receiveQty: 2 }]
+    });
+    var negQtyRes = api_submitPublicPoGrn({
+      gsn: issuedPo.gsn,
+      verificationToken: issuedPo.verificationToken,
+      revisionNo: '0',
+      idempotencyKey: 'GRN_TEST_NEG_00001',
+      confirmSubmission: true,
+      lines: [{ poLineId: line1.poLineId, lineNo: 1, receiveQty: -2 }]
+    });
+    var nanQtyRes = api_submitPublicPoGrn({
+      gsn: issuedPo.gsn,
+      verificationToken: issuedPo.verificationToken,
+      revisionNo: '0',
+      idempotencyKey: 'GRN_TEST_NAN_00001',
+      confirmSubmission: true,
+      lines: [{ poLineId: line1.poLineId, lineNo: 1, receiveQty: 'five' }]
+    });
+    var overQtyRes = api_submitPublicPoGrn({
+      gsn: issuedPo.gsn,
+      verificationToken: issuedPo.verificationToken,
+      revisionNo: '0',
+      idempotencyKey: 'GRN_TEST_OVER_0001',
+      confirmSubmission: true,
+      lines: [{ poLineId: line1.poLineId, lineNo: 1, receiveQty: 11 }]
+    });
+    var badPdfB64 = Utilities.base64Encode(Utilities.newBlob('NOT_A_REAL_PDF_EXEC', 'text/plain', 'bad.txt').getBytes());
+    var badAttRes = api_submitPublicPoGrn({
+      gsn: issuedPo.gsn,
+      verificationToken: issuedPo.verificationToken,
+      revisionNo: '0',
+      idempotencyKey: 'GRN_TEST_BADATT_01',
+      confirmSubmission: true,
+      lines: [{ poLineId: line1.poLineId, lineNo: 1, receiveQty: 2 }],
+      supplierInvoiceAttachment: { fileName: 'fake.pdf', mimeType: 'application/pdf', base64Data: badPdfB64 }
+    });
+    record('2. Unconfirmed, negative, non-numeric, over-receipt, and forged-PDF GRN submissions are rejected cleanly',
+      Boolean(noConfirmRes && !noConfirmRes.ok && noConfirmRes.error.code === 'CONFIRMATION_REQUIRED' &&
+        negQtyRes && !negQtyRes.ok && negQtyRes.error.code === 'INVALID_QUANTITY' &&
+        nanQtyRes && !nanQtyRes.ok && nanQtyRes.error.code === 'INVALID_QUANTITY' &&
+        overQtyRes && !overQtyRes.ok && overQtyRes.error.code === 'QTY_EXCEEDS_OUTSTANDING' &&
+        badAttRes && !badAttRes.ok && badAttRes.error.code === 'INVALID_FILE_SIGNATURE' &&
+        loadAllPurchaseGrns_().length === 0),
+      'checks=5');
+
+    // 3. Partial receipt (no login): creates automatically approved GRN, stores private invoice attachment, zero fabricated employee identity
+    var validPdfB64 = Utilities.base64Encode(Utilities.newBlob('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF', 'application/pdf', 'inv1.pdf').getBytes());
+    var partialIdemKey = 'GRN_PARTIAL_KEY_10001';
+    var partialRes = api_submitPublicPoGrn({
+      gsn: issuedPo.gsn,
+      verificationToken: issuedPo.verificationToken,
+      revisionNo: '0',
+      idempotencyKey: partialIdemKey,
+      confirmSubmission: true,
+      supplierInvoiceNo: 'SUP-INV-26-101',
+      supplierInvoiceDate: '2026-12-10',
+      vehicleOrLrNo: 'TN-09-AB-1234',
+      deliveryRemarks: '6 pcs H13 plate ok at gate 1',
+      lines: [
+        { poLineId: line1.poLineId, lineNo: 1, receiveQty: 6 },
+        { poLineId: line2.poLineId, lineNo: 2, receiveQty: 0 }
+      ],
+      supplierInvoiceAttachment: { fileName: 'supplier_inv_101.pdf', mimeType: 'application/pdf', base64Data: validPdfB64 }
+    });
+    var storedGrnsAfter1 = loadAllPurchaseGrns_();
+    var grn1 = storedGrnsAfter1[0];
+    var poAfter1 = loadAllPurchaseOrders_().filter(function(p) { return p.poId === issuedPo.poId; })[0];
+    record('3. Partial receipt creates auto-approved unique GRN, enforces PRIVATE attachment sharing, and updates PO remaining qty',
+      Boolean(partialRes && partialRes.ok && partialRes.data &&
+        partialRes.data.status === 'APPROVED' &&
+        partialRes.data.autoApproved === true &&
+        /^KTPL\/GRN\/\d{4}\/[0-9]{2}-[0-9]{2}$/.test(partialRes.data.grnNumber) &&
+        partialRes.data.sourceQrRef === (issuedPo.gsn + '@rev0') &&
+        partialRes.data.totalReceivedQty === 6 &&
+        storedGrnsAfter1.length === 1 &&
+        grn1 && grn1.createdBy === '' && grn1.approvedBy === '' &&
+        grn1.status === 'APPROVED' && grn1.autoApproved === true &&
+        lastSharingCalls.length === 1 && lastSharingCalls[0].acc === 'PRIVATE' && lastSharingCalls[0].perm === 'NONE' &&
+        poAfter1 && poAfter1.receiptStatus === 'PARTIALLY_RECEIVED' &&
+        poAfter1.totalReceivedQty === 6 && poAfter1.remainingToReceiveQty === 9 &&
+        poAfter1.lines[0].receivedQty === 6 && poAfter1.lines[0].remainingToReceiveQty === 4 &&
+        poAfter1.lines[1].receivedQty === 0 && poAfter1.lines[1].remainingToReceiveQty === 5 &&
+        poAfter1.status === 'ISSUED'),
+      grn1 ? ('grn1=' + grn1.grnNumber + ', rem=' + poAfter1.remainingToReceiveQty) : 'missing');
+
+    // 4. Duplicate retry idempotency + concurrent ScriptLock rejection
+    var dupRetryRes = api_submitPublicPoGrn({
+      gsn: issuedPo.gsn,
+      verificationToken: issuedPo.verificationToken,
+      revisionNo: '0',
+      idempotencyKey: partialIdemKey,
+      confirmSubmission: true,
+      lines: [{ poLineId: line1.poLineId, lineNo: 1, receiveQty: 6 }]
+    });
+    var lockedContentionRes = null;
+    try {
+      rootGlobal.LockService = {
+        getScriptLock: function() {
+          return { tryLock: function() { return false; }, releaseLock: function() {} };
+        }
+      };
+      // Wait: check rate limit uses LockService first cleanly unless Cache+Lock mock: make rate-limit succeed on 1st tryLock and PO GRN lock fail on 2nd tryLock!
+      var lockCalls = 0;
+      rootGlobal.LockService = {
+        getScriptLock: function() {
+          return {
+            tryLock: function() { lockCalls += 1; return lockCalls === 1; },
+            releaseLock: function() {}
+          };
+        }
+      };
+      lockedContentionRes = api_submitPublicPoGrn({
+        gsn: issuedPo.gsn,
+        verificationToken: issuedPo.verificationToken,
+        revisionNo: '0',
+        idempotencyKey: 'GRN_CONTENTION_KEY_2',
+        confirmSubmission: true,
+        lines: [{ poLineId: line1.poLineId, lineNo: 1, receiveQty: 4 }]
+      });
+    } finally {
+      rootGlobal.LockService = origLockService;
+    }
+    record('4. Duplicate retries return DUPLICATE_SUBMISSION idempotently and concurrent lock contention fails safely',
+      Boolean(dupRetryRes && !dupRetryRes.ok && dupRetryRes.error.code === 'DUPLICATE_SUBMISSION' &&
+        lockedContentionRes && !lockedContentionRes.ok && lockedContentionRes.error.code === 'CONCURRENT_LOCKED' &&
+        loadAllPurchaseGrns_().length === 1),
+      'dup=' + (dupRetryRes && dupRetryRes.error && dupRetryRes.error.code) +
+      ', lock=' + (lockedContentionRes && lockedContentionRes.error && lockedContentionRes.error.code));
+
+    // 5. Final partial delivery completes PO receipt without closing PO for pending Finance billing
+    var fullRes = api_submitPublicPoGrn({
+      gsn: issuedPo.gsn,
+      verificationToken: issuedPo.verificationToken,
+      revisionNo: '0',
+      idempotencyKey: 'GRN_FINAL_KEY_20002',
+      confirmSubmission: true,
+      supplierInvoiceNo: 'SUP-INV-26-102',
+      lines: [
+        { poLineId: line1.poLineId, lineNo: 1, receiveQty: 4 },
+        { poLineId: line2.poLineId, lineNo: 2, receiveQty: 5 }
+      ]
+    });
+    var grnsAfter2 = loadAllPurchaseGrns_();
+    var poAfter2 = loadAllPurchaseOrders_().filter(function(p) { return p.poId === issuedPo.poId; })[0];
+    var postFullCtx = api_getPublicPoGrnContext(issuedPo.gsn, issuedPo.verificationToken, '0');
+    var afterFullSubmit = api_submitPublicPoGrn({
+      gsn: issuedPo.gsn,
+      verificationToken: issuedPo.verificationToken,
+      revisionNo: '0',
+      idempotencyKey: 'GRN_AFTER_FULL_KEY_3',
+      confirmSubmission: true,
+      lines: [{ poLineId: line1.poLineId, lineNo: 1, receiveQty: 1 }]
+    });
+    var billAfterFullGrn = savePurchaseBillForUser_(resolveCurrentUser_(finTok), {
+      billMode: 'PO_BACKED',
+      poId: issuedPo.poId,
+      poRef: issuedPo.poNumber,
+      grnId: grn1.grnId,
+      grnNumber: grn1.grnNumber,
+      supplierName: issuedPo.supplierName,
+      billNumber: 'BILL-AFTER-FULL-GRN-01',
+      purchaseDate: '2026-12-11',
+      financeDate: '2026-12-11',
+      category: 'MOULD_PURCHASE',
+      department: 'PRODUCTION',
+      baseAmount: 50000,
+      taxAmount: 9000
+    });
+    record('5. Subsequent delivery creates unique GRN #2, marks receipt FULLY_RECEIVED, blocks further GRNs, and keeps billing open',
+      Boolean(fullRes && fullRes.ok && fullRes.data &&
+        fullRes.data.grnNumber !== grn1.grnNumber &&
+        fullRes.data.receiptCompletedPo === true &&
+        grnsAfter2.length === 2 &&
+        poAfter2 && poAfter2.receiptStatus === 'FULLY_RECEIVED' &&
+        poAfter2.isFullyReceived === true &&
+        poAfter2.remainingToReceiveQty === 0 &&
+        poAfter2.status === 'ISSUED' &&
+        postFullCtx && postFullCtx.ok && postFullCtx.data.grnEligible === false &&
+        postFullCtx.data.reasonCode === 'PO_FULLY_RECEIVED' &&
+        afterFullSubmit && !afterFullSubmit.ok && afterFullSubmit.error.code === 'PO_FULLY_RECEIVED' &&
+        billAfterFullGrn && billAfterFullGrn.ok),
+      fullRes && fullRes.data ? ('grn2=' + fullRes.data.grnNumber + ', poStatus=' + poAfter2.status) : 'failed');
+
+    // 6. Ineligible POs (Cancelled, Superseded/Stale Rev, Draft) & Fail-Closed Rate-Limit
+    var draftPoRes = savePurchaseOrderForUser_(resolveCurrentUser_(purchTok), {
+      poDate: '2026-12-10',
+      buyerDepartment: 'PRODUCTION',
+      supplierId: supId,
+      supplierName: 'Kasturi Precision Castings',
+      creditDays: 45,
+      lines: [{ description: 'Draft Block', quantity: 5, uom: 'Nos', unitPrice: 100 }]
+    });
+    var cancelPo = createIssuedPo('2026-12-10', 'KTPL Gate 2', [{ description: 'Cancel Check', quantity: 3, uom: 'Nos', unitPrice: 200 }]);
+    var cancelRes = transitionPurchaseOrderForUser_(resolveCurrentUser_(finTok), { poId: cancelPo.poId, targetStatus: 'CANCELLED', remarks: 'No longer needed' });
+    rlCleanupRefs.push(cancelPo.gsn, draftPoRes.data.gsn);
+
+    var draftCtx = api_getPublicPoGrnContext(draftPoRes.data.gsn, draftPoRes.data.verificationToken, '0');
+    var cancelCtx = api_getPublicPoGrnContext(cancelPo.gsn, cancelPo.verificationToken, '0');
+    var cancelSubmit = api_submitPublicPoGrn({
+      gsn: cancelPo.gsn,
+      verificationToken: cancelPo.verificationToken,
+      revisionNo: '0',
+      idempotencyKey: 'GRN_CANCEL_BLOCK_01',
+      confirmSubmission: true,
+      lines: [{ poLineId: cancelPo.lines[0].poLineId, lineNo: 1, receiveQty: 1 }]
+    });
+    var amendPo = createIssuedPo('2026-12-10', 'KTPL Gate 2', [{ description: 'Rev Check', quantity: 4, uom: 'Nos', unitPrice: 500 }]);
+    rlCleanupRefs.push(amendPo.gsn);
+    var amendRes = amendPurchaseOrderForUser_(resolveCurrentUser_(purchTok), {
+      poId: amendPo.poId,
+      amendmentReason: 'Update delivery qty',
+      lines: [{ description: 'Rev Check', quantity: 6, uom: 'Nos', unitPrice: 500 }]
+    });
+    var staleRevSubmit = api_submitPublicPoGrn({
+      gsn: amendPo.gsn,
+      verificationToken: amendPo.verificationToken,
+      revisionNo: '0',
+      idempotencyKey: 'GRN_STALE_REV_BLOCK1',
+      confirmSubmission: true,
+      lines: [{ poLineId: amendPo.lines[0].poLineId, lineNo: 1, receiveQty: 2 }]
+    });
+    var rateOutageRes = null;
+    try {
+      rootGlobal.CacheService = { getScriptCache: function() { return null; } };
+      rateOutageRes = api_submitPublicPoGrn({
+        gsn: issuedPo.gsn,
+        verificationToken: issuedPo.verificationToken,
+        idempotencyKey: 'GRN_OUTAGE_CHECK_001',
+        confirmSubmission: true,
+        lines: [{ poLineId: line1.poLineId, lineNo: 1, receiveQty: 1 }]
+      });
+    } finally {
+      rootGlobal.CacheService = origCacheService;
+    }
+    record('6. Cancelled, draft, stale-revision POs disable GRN submission and unavailable rate-limiter fails closed',
+      Boolean(draftCtx && draftCtx.ok && draftCtx.data.grnEligible === false &&
+        cancelCtx && cancelCtx.ok && cancelCtx.data.grnEligible === false && cancelCtx.data.reasonCode === 'PO_CANCELLED' &&
+        cancelSubmit && !cancelSubmit.ok && cancelSubmit.error.code === 'PO_CANCELLED' &&
+        staleRevSubmit && !staleRevSubmit.ok && staleRevSubmit.error.code === 'STALE_REVISION' &&
+        rateOutageRes && !rateOutageRes.ok && rateOutageRes.error.code === 'RATE_LIMIT_UNAVAILABLE'),
+      'cancel=' + (cancelSubmit && cancelSubmit.error && cancelSubmit.error.code) +
+      ', stale=' + (staleRevSubmit && staleRevSubmit.error && staleRevSubmit.error.code));
+
+    // 7. Finance access to GRNs & private supplier invoice attachment + anonymous proxy block + UI hooks
+    var finPoWs = api_getPurchaseOrdersWorkspace(finTok, { forceRefresh: true });
+    var finPoMatch = (finPoWs && finPoWs.ok && finPoWs.data && Array.isArray(finPoWs.data.orders))
+      ? finPoWs.data.orders.filter(function(o) { return o.poId === issuedPo.poId; })[0]
+      : null;
+    var finPbWs = api_getPurchaseBillsWorkspace(finTok, { forceRefresh: true });
+    var finBillMatch = (finPbWs && finPbWs.ok && finPbWs.data && Array.isArray(finPbWs.data.bills))
+      ? finPbWs.data.bills.filter(function(b) { return b.billNumber === 'BILL-AFTER-FULL-GRN-01'; })[0]
+      : null;
+    var finDlGrn = api_downloadPurchaseAttachment({ entityType: 'GRN', entityId: grn1.grnId, attachmentKind: 'GRN_INVOICE' }, finTok);
+    var anonDlGrn = api_downloadPurchaseAttachment({ entityType: 'GRN', entityId: grn1.grnId, attachmentKind: 'GRN_INVOICE' }, '');
+    var html = options.renderedHtml || '';
+    var hasGrnUiHooks = !html || (
+      html.indexOf('pub-grn-section') !== -1 &&
+      html.indexOf('api_getPublicPoGrnContext') !== -1 &&
+      html.indexOf('api_submitPublicPoGrn') !== -1 &&
+      html.indexOf('pbf-grn-select') !== -1 &&
+      html.indexOf('GRN_INVOICE') !== -1
+    );
+    record('7. Finance accesses saved GRNs & downloads private invoice via authenticated proxy while anonymous access is blocked',
+      Boolean(finPoMatch && Array.isArray(finPoMatch.grns) && finPoMatch.grns.length === 2 &&
+        finPoMatch.receiptStatus === 'FULLY_RECEIVED' &&
+        finBillMatch && finBillMatch.linkedGrn && finBillMatch.linkedGrn.grnNumber === grn1.grnNumber &&
+        finDlGrn && finDlGrn.ok && finDlGrn.data && finDlGrn.data.base64Data === validPdfB64 &&
+        anonDlGrn && !anonDlGrn.ok &&
+        hasGrnUiHooks),
+      'billLinked=' + Boolean(finBillMatch && finBillMatch.linkedGrn) +
+      ', anonCode=' + (anonDlGrn && anonDlGrn.error && anonDlGrn.error.code) +
+      ', ui=' + hasGrnUiHooks +
+      ', dlMatch=' + Boolean(finDlGrn && finDlGrn.data && finDlGrn.data.base64Data === validPdfB64));
+  } finally {
+    rootGlobal.openMouldWorkbook_ = origOpenMouldWb;
+    if (origOpenWb !== undefined) rootGlobal.openWorkbook_ = origOpenWb;
+    if (origDriveApp === undefined) delete rootGlobal.DriveApp;
+    else rootGlobal.DriveApp = origDriveApp;
+    rootGlobal.LockService = origLockService;
+    rootGlobal.CacheService = origCacheService;
+    try {
+      var pubCache = CacheService.getScriptCache();
+      if (pubCache && typeof pubCache.remove === 'function') {
+        pubCache.remove('pub_po_rl_global_v1');
+        pubCache.remove('pub_grn_rl_global_v1');
+        rlCleanupRefs.forEach(function(rf) {
+          if (rf && typeof computeSha256Hex_ === 'function') {
+            var rh = computeSha256Hex_(String(rf).toUpperCase()).slice(0, 24);
+            pubCache.remove('pub_po_rl_ref_' + rh);
+            pubCache.remove('pub_grn_rl_ref_' + rh);
+          }
+        });
+      }
+    } catch (eCacheClr) {}
+    tokens.forEach(function(t) { try { api_logout(t); } catch (eLog) {} });
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}

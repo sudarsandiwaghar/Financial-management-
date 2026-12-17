@@ -1697,7 +1697,7 @@ function persistPurchaseEntityWithSheetFallback_(propKey, list, sheetName, heade
           propKey === PROP_KEYS.PO_CUSTOM_UOMS_STORE ||
           propKey === PROP_KEYS.PO_CUSTOM_MOULDS_STORE ||
           propKey === PROP_KEYS.PO_CUSTOM_DESCRIPTIONS_STORE) domainsToBump = ['CAT_PO', 'CAT_PB', 'PO', 'PB', 'PR', 'BOM', 'PROJ', 'OVERVIEW'];
-      else if (propKey === PROP_KEYS.PURCHASE_ORDERS_STORE) domainsToBump = ['PO', 'PB', 'PROJ', 'OVERVIEW'];
+      else if (propKey === PROP_KEYS.PURCHASE_ORDERS_STORE || propKey === PROP_KEYS.PURCHASE_GRNS_STORE) domainsToBump = ['PO', 'PB', 'PROJ', 'OVERVIEW'];
       else if (propKey === PROP_KEYS.PURCHASE_REQUESTS_STORE) domainsToBump = ['PR', 'PB', 'PO', 'PROJ', 'OVERVIEW'];
       else domainsToBump = ['PB', 'OVERVIEW'];
     }
@@ -2092,6 +2092,10 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         creditDaysMissing: recCreditMissing,
         updatedAt: rec.updatedAt || '',
         lines: Array.isArray(rec.lines) ? rec.lines : [],
+        totalReceivedQty: rec.totalReceivedQty || 0,
+        remainingToReceiveQty: rec.remainingToReceiveQty !== undefined ? rec.remainingToReceiveQty : (rec.totalPoQty || 0),
+        receiptStatus: rec.receiptStatus || 'NOT_RECEIVED',
+        grns: Array.isArray(rec.grns) ? rec.grns : [],
         approvedVarianceTotal: approvedVar,
         description: purchaseTrim_(rec.description),
         billedToDate: billedToDate,
@@ -2103,6 +2107,10 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         poList.push(poMap[norm]);
       }
     } else {
+      poMap[norm].totalReceivedQty = rec.totalReceivedQty || 0;
+      poMap[norm].remainingToReceiveQty = rec.remainingToReceiveQty !== undefined ? rec.remainingToReceiveQty : (rec.totalPoQty || 0);
+      poMap[norm].receiptStatus = rec.receiptStatus || 'NOT_RECEIVED';
+      poMap[norm].grns = Array.isArray(rec.grns) ? rec.grns : [];
       if (!poMap[norm].projectId && recPid) poMap[norm].projectId = recPid;
       if (!poMap[norm].projectName && recPname) poMap[norm].projectName = recPname;
       if (!poMap[norm].customerName && recCust) poMap[norm].customerName = recCust;
@@ -2125,6 +2133,29 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         if (!kpo) continue;
         if (String(kpo.poId || '').indexOf('DEMO-') === 0 || String(kpo.poNumber || '').indexOf('DEMO-') === 0) continue;
         if (kpo.status === 'ISSUED' || kpo.status === 'APPROVED' || kpo.status === 'CLOSED') {
+          var kpoGrnsAll = (typeof loadAllPurchaseGrns_ === 'function') ? loadAllPurchaseGrns_() : [];
+          var kpoGrns = kpoGrnsAll.filter(function(g) { return g && g.poId === kpo.poId; }).map(function(g) {
+            return {
+              grnId: g.grnId,
+              grnNumber: g.grnNumber,
+              poId: g.poId,
+              poNumber: g.poNumber,
+              supplierInvoiceNo: g.supplierInvoiceNo || '',
+              supplierInvoiceDate: g.supplierInvoiceDate || '',
+              vehicleOrLrNo: g.vehicleOrLrNo || '',
+              deliveryRemarks: g.deliveryRemarks || '',
+              totalReceivedQty: g.totalReceivedQty || 0,
+              receiptCompletionFlag: Boolean(g.receiptCompletionFlag),
+              status: g.status || 'APPROVED',
+              autoApproved: Boolean(g.autoApproved !== false),
+              approvedAt: g.approvedAt || '',
+              createdAt: g.createdAt || '',
+              sourceQrRef: g.sourceQrRef || '',
+              hasAttachment: Boolean(g.hasAttachment || g.attachmentFileId),
+              attachmentName: g.attachmentName || '',
+              lines: g.lines || []
+            };
+          });
           var activeForKpo = bills.filter(function(b) {
             return b && isBillActiveForTotals_(b) && isBillLinkedToKtplPo_(b, kpo);
           });
@@ -2199,6 +2230,10 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
             creditDays: kpo.creditDays,
             creditDaysMissing: Boolean(kpo.creditDaysMissing),
             updatedAt: kpo.updatedAt || '',
+            totalReceivedQty: kpo.totalReceivedQty || 0,
+            remainingToReceiveQty: kpo.remainingToReceiveQty !== undefined ? kpo.remainingToReceiveQty : (kpo.totalPoQty || 0),
+            receiptStatus: kpo.receiptStatus || 'NOT_RECEIVED',
+            grns: kpoGrns,
             lines: enrichedLines,
             priorBills: priorBillsForKpo,
             description: kDescParts.length > 0 ? kDescParts.join(', ') : (kpo.mouldNumbersSummary || kpo.poNumber)
@@ -2844,6 +2879,25 @@ function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectB
       clone.poTotalQty = poTotQty;
       clone.poBilledQtyTotal = poUsedQty;
       clone.poRemainingQty = Math.max(0, poRemQty);
+      clone.poReceivedQty = poMeta.totalReceivedQty || 0;
+      clone.poRemainingToReceiveQty = poMeta.remainingToReceiveQty !== undefined ? poMeta.remainingToReceiveQty : poTotQty;
+      clone.poReceiptStatus = poMeta.receiptStatus || 'NOT_RECEIVED';
+      clone.poGrns = Array.isArray(poMeta.grns) ? poMeta.grns : [];
+      if (clone.poGrns.length > 0) {
+        var matchedGrn = null;
+        for (var pgi = 0; pgi < clone.poGrns.length; pgi++) {
+          var candG = clone.poGrns[pgi];
+          if (!candG) continue;
+          if ((clone.grnId && candG.grnId === clone.grnId) ||
+              (clone.grnNumber && normalizePurchaseMatchKey_(candG.grnNumber) === normalizePurchaseMatchKey_(clone.grnNumber))) {
+            matchedGrn = candG;
+            break;
+          }
+        }
+        clone.linkedGrn = matchedGrn;
+      } else {
+        clone.linkedGrn = null;
+      }
       if (!clone.billedUom && Array.isArray(clone.poLines) && clone.poLines.length === 1 && clone.poLines[0] && clone.poLines[0].uom) {
         clone.billedUom = purchaseTrim_(clone.poLines[0].uom);
       }
@@ -3165,6 +3219,10 @@ function getPurchaseBillsWorkspaceData_(userProfile, syncOpts) {
           totalPoQty: po.totalPoQty || 0,
           totalBilledQty: po.totalBilledQty || 0,
           remainingPoQty: po.remainingPoQty !== undefined ? po.remainingPoQty : (po.totalPoQty || 0),
+          totalReceivedQty: po.totalReceivedQty || 0,
+          remainingToReceiveQty: po.remainingToReceiveQty !== undefined ? po.remainingToReceiveQty : (po.totalPoQty || 0),
+          receiptStatus: po.receiptStatus || 'NOT_RECEIVED',
+          grns: Array.isArray(po.grns) ? po.grns : [],
           priorBills: Array.isArray(po.priorBills) ? po.priorBills.map(function(pb) {
             return {
               billId: pb.billId,
@@ -4042,6 +4100,24 @@ function savePurchaseBillForUser_(userProfile, payload) {
       : (validatePurchaseDepartmentKey_(payload.buyerDepartment) || department);
     var grnNumber = purchaseTrim_(payload.grnNumber);
     var grnId = purchaseTrim_(payload.grnId);
+    if ((grnId || grnNumber) && typeof loadAllPurchaseGrns_ === 'function') {
+      var allGrnsSave = loadAllPurchaseGrns_();
+      for (var gsi = 0; gsi < allGrnsSave.length; gsi++) {
+        var gsRec = allGrnsSave[gsi];
+        if (!gsRec) continue;
+        var matchById = grnId && gsRec.grnId === grnId;
+        var matchByNum = !grnId && grnNumber && normalizePurchaseMatchKey_(gsRec.grnNumber) === normalizePurchaseMatchKey_(grnNumber);
+        if (matchById || matchByNum) {
+          if (linkedKtplPo && gsRec.poId && linkedKtplPo.poId && gsRec.poId !== linkedKtplPo.poId) {
+            return errorResponse_('GRN_PO_MISMATCH',
+              'GRN "' + (gsRec.grnNumber || gsRec.grnId) + '" belongs to PO "' + gsRec.poNumber + '", not "' + linkedKtplPo.poRef + '".');
+          }
+          grnId = gsRec.grnId;
+          grnNumber = gsRec.grnNumber || grnNumber;
+          break;
+        }
+      }
+    }
 
     var currency = purchaseTrim_(payload.currency).toUpperCase() || policy.defaultCurrency || 'INR';
     if (PURCHASE_CONSTANTS.CURRENCIES.indexOf(currency) === -1) {
@@ -6391,8 +6467,8 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
   var attachmentKind = purchaseTrim_(payload.attachmentKind || payload.kind || entityType).toUpperCase();
   var requestedFileId = purchaseTrim_(payload.fileId || payload.attachmentFileId);
 
-  if ((entityType !== 'BILL' && entityType !== 'PR') || !entityId) {
-    return errorResponse_('INVALID_INPUT', 'Attachment download requires a valid entityType (BILL or PR) and entityId.');
+  if ((entityType !== 'BILL' && entityType !== 'PR' && entityType !== 'GRN') || !entityId) {
+    return errorResponse_('INVALID_INPUT', 'Attachment download requires a valid entityType (BILL, PR, or GRN) and entityId.');
   }
   if (entityId.indexOf('DEMO-') === 0) {
     return errorResponse_('DEMO_ISOLATED', 'Demo Sample fixtures have no downloadable live Drive files.');
@@ -6402,7 +6478,36 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
   var expectedFileId = '';
   var expectedFileName = '';
 
-  if (entityType === 'BILL') {
+  if (entityType === 'GRN') {
+    var canPoEditor = (typeof isPurchaseOrdersEditorRole_ === 'function') && isPurchaseOrdersEditorRole_(userProfile);
+    if (!isFinance && !canPoEditor && !canAccessPurchaseBillsDesk_(userProfile)) {
+      return errorResponse_('FORBIDDEN', 'Authenticated Finance or Purchase Desk authorization is required to access GRN supplier invoices.');
+    }
+    var grnsList = (typeof loadAllPurchaseGrns_ === 'function') ? loadAllPurchaseGrns_() : [];
+    var targetGrn = null;
+    for (var gi = 0; gi < grnsList.length; gi++) {
+      if (grnsList[gi] && grnsList[gi].grnId === entityId) { targetGrn = grnsList[gi]; break; }
+    }
+    if (!targetGrn) return errorResponse_('NOT_FOUND', 'Goods Receipt Note "' + entityId + '" was not found.');
+    if (!isFinance && !canPoEditor) {
+      var grnDeskDept = getPurchaseDeskDepartmentScope_(userProfile);
+      var grnPoDept = '';
+      if (typeof loadAllPurchaseOrders_ === 'function' && targetGrn.poId) {
+        var grnOrders = loadAllPurchaseOrders_();
+        for (var goi = 0; goi < grnOrders.length; goi++) {
+          if (grnOrders[goi] && grnOrders[goi].poId === targetGrn.poId) {
+            grnPoDept = grnOrders[goi].buyerDepartment || '';
+            break;
+          }
+        }
+      }
+      if (!grnDeskDept || (grnPoDept && grnPoDept !== grnDeskDept)) {
+        return errorResponse_('FORBIDDEN', 'You cannot download GRN supplier invoices outside your department scope.');
+      }
+    }
+    expectedFileId = extractDriveFileIdFromRef_(targetGrn.attachmentFileId, '');
+    expectedFileName = targetGrn.attachmentName || ('grn-invoice-' + (targetGrn.grnNumber || targetGrn.grnId) + '.pdf');
+  } else if (entityType === 'BILL') {
     var billDeskErr = enforcePurchaseBillsDeskAccess_(userProfile);
     if (billDeskErr) return billDeskErr;
     var deskDept = isFinance ? '' : getPurchaseDeskDepartmentScope_(userProfile);

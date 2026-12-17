@@ -1010,8 +1010,25 @@ function replaceTemplate(html, expression, value) {
   return html.includes(expression) ? html.split(expression).join(value) : html;
 }
 
-function buildRenderedIndexHtml() {
+function buildRenderedIndexHtml(reqUrlObj) {
   let page = fs.readFileSync(path.join(projectDirectory, 'Index.html'), 'utf8');
+  const sp = reqUrlObj && reqUrlObj.searchParams ? reqUrlObj.searchParams : null;
+  const verifyModeRaw = sp && sp.get('verify') ? String(sp.get('verify')).trim().toLowerCase() : '';
+  const rawGsn = sp && sp.get('gsn') ? String(sp.get('gsn')).trim() : '';
+  const rawVt = sp && sp.get('vt') ? String(sp.get('vt')).trim() : '';
+  const rawRev = sp && sp.get('rev') ? String(sp.get('rev')).trim() : '';
+  const rawLegacy = sp && sp.get('poVerify') ? String(sp.get('poVerify')).trim() : '';
+  const isPublicVerify = Boolean(verifyModeRaw === 'po' || (rawGsn && rawVt));
+  const initMode = isPublicVerify ? 'public' : (rawLegacy ? 'portal' : '');
+  const initRef = /^[A-Za-z0-9/_:-]{1,80}$/.test(rawGsn || rawLegacy) ? (rawGsn || rawLegacy) : '';
+  const initVt = /^[A-Za-z0-9_-]{1,80}$/.test(rawVt) ? rawVt : '';
+  const initRev = /^[0-9]{1,4}$/.test(rawRev) ? rawRev : '';
+  page = replaceTemplate(page, '<?= initialPoVerifyMode ?>', initMode);
+  page = replaceTemplate(page, '<?= initialPoVerifyRef ?>', initRef);
+  page = replaceTemplate(page, '<?= initialPoVerifyToken ?>', initVt);
+  page = replaceTemplate(page, '<?= initialPoVerifyRev ?>', initRev);
+  const pwaHeadLinks = '<link rel="manifest" href="/manifest.webmanifest">\n  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">';
+  page = replaceTemplate(page, '<link rel="apple-touch-icon" href="<?!= getKtplFaviconDataUri(); ?>">', pwaHeadLinks);
   page = replaceTemplate(page, "<?!= include('Stylesheet'); ?>", '<link rel="stylesheet" href="/preview.css">');
   const googleScriptShim = `<script>
 (function() {
@@ -1024,6 +1041,12 @@ function buildRenderedIndexHtml() {
         if (prop === 'withFailureHandler') return function(fn) { return createRunner(successHandler, fn); };
         return function() {
           var args = Array.prototype.slice.call(arguments);
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            if (typeof failureHandler === 'function') {
+              failureHandler(new Error('You are currently offline. Reconnect to reach the KTPL server.'));
+            }
+            return;
+          }
           fetch('/__api', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1050,7 +1073,7 @@ function buildRenderedIndexHtml() {
     const step = 'step' + index;
     page = replaceTemplate(page, "<?!= getFinanceProcessImageDataUri('" + step + "'); ?>", gas.getFinanceProcessImageDataUri(step));
   }
-  const backendBanner = '<aside role="status" style="position:sticky;top:0;z-index:100000;padding:8px 16px;background:#d1e7dd;color:#0f5132;text-align:center;font:600 13px/1.4 Arial,sans-serif;border-bottom:1px solid #badbcc;">Local Full-Stack Mode — running all Apps Script (.gs) backend modules locally with persistent storage.</aside>';
+  const backendBanner = '<aside role="status" class="ktpl-local-mode-banner" style="position:sticky;top:0;z-index:100000;padding:8px 16px;background:#d1e7dd;color:#0f5132;text-align:center;font:600 13px/1.4 Arial,sans-serif;border-bottom:1px solid #badbcc;">Local Full-Stack Mode — running all Apps Script (.gs) backend modules locally with persistent storage.</aside>';
   return page.replace('<body>', '<body>' + backendBanner);
 }
 
@@ -1081,9 +1104,47 @@ const server = http.createServer((req, res) => {
   const reqUrl = new URL(req.url || '/', 'http://' + HOST + ':' + PORT);
 
   if (req.method === 'GET' && (reqUrl.pathname === '/' || reqUrl.pathname === '/index.html')) {
-    res.writeHead(200, getSecurityHeaders({ 'Content-Type': 'text/html; charset=utf-8' }));
-    res.end(buildRenderedIndexHtml());
+    const hasQuery = Boolean(reqUrl.search && reqUrl.search.length > 1);
+    res.writeHead(200, getSecurityHeaders({
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': hasQuery ? 'no-store' : 'no-cache'
+    }));
+    res.end(buildRenderedIndexHtml(reqUrl));
     return;
+  }
+  if (req.method === 'GET' && reqUrl.pathname === '/manifest.webmanifest') {
+    const manPath = path.join(projectDirectory, 'manifest.webmanifest');
+    if (fs.existsSync(manPath)) {
+      res.writeHead(200, getSecurityHeaders({
+        'Content-Type': 'application/manifest+json; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600'
+      }));
+      res.end(fs.readFileSync(manPath));
+      return;
+    }
+  }
+  if (req.method === 'GET' && reqUrl.pathname === '/sw.js') {
+    const swPath = path.join(projectDirectory, 'sw.js');
+    if (fs.existsSync(swPath)) {
+      res.writeHead(200, getSecurityHeaders({
+        'Content-Type': 'text/javascript; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        'Service-Worker-Allowed': '/'
+      }));
+      res.end(fs.readFileSync(swPath));
+      return;
+    }
+  }
+  if (req.method === 'GET' && /^\/icons\/(?:icon-192|icon-512|apple-touch-icon)\.png$/.test(reqUrl.pathname)) {
+    const iconPath = path.join(projectDirectory, reqUrl.pathname.slice(1));
+    if (fs.existsSync(iconPath)) {
+      res.writeHead(200, getSecurityHeaders({
+        'Content-Type': 'image/png',
+        'Cache-Control': 'public, max-age=86400'
+      }));
+      res.end(fs.readFileSync(iconPath));
+      return;
+    }
   }
   if (req.method === 'GET' && reqUrl.pathname === '/favicon.ico') {
     const icoPath = path.join(projectDirectory, 'favicon.ico');
@@ -1103,13 +1164,13 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && reqUrl.pathname === '/preview.css') {
     const css = unwrapPartial(fs.readFileSync(path.join(projectDirectory, 'Stylesheet.html'), 'utf8'), 'style');
-    res.writeHead(200, getSecurityHeaders({ 'Content-Type': 'text/css; charset=utf-8' }));
+    res.writeHead(200, getSecurityHeaders({ 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'no-cache' }));
     res.end(css);
     return;
   }
   if (req.method === 'GET' && reqUrl.pathname === '/preview.js') {
     const js = unwrapPartial(fs.readFileSync(path.join(projectDirectory, 'JavaScript.html'), 'utf8'), 'script');
-    res.writeHead(200, getSecurityHeaders({ 'Content-Type': 'text/javascript; charset=utf-8' }));
+    res.writeHead(200, getSecurityHeaders({ 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' }));
     res.end(js);
     return;
   }

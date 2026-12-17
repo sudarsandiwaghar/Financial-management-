@@ -2,10 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0c6122">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="KTPL Portal">
   <!-- Apps Script HtmlService serves included Stylesheet/JavaScript templates as inline blocks alongside its userCodeAppPanel runtime, so 'unsafe-inline' remains required for script-src/style-src; inline HTML on* attributes are eliminated separately in JS/HTML -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://script.google.com https://*.googleusercontent.com; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' https://script.google.com https://*.googleusercontent.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://script.google.com https://*.googleusercontent.com; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; worker-src 'self' blob:; manifest-src 'self'; connect-src 'self' https://script.google.com https://*.googleusercontent.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'self';">
   <meta name="ktpl-verify-mode" content="<?= initialPoVerifyMode ?>">
   <meta name="ktpl-verify-ref" content="<?= initialPoVerifyRef ?>">
   <meta name="ktpl-verify-token" content="<?= initialPoVerifyToken ?>">
@@ -27,6 +31,28 @@
 </head>
 <body>
   <a class="sr-only" href="#app-main" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);">Skip to main content</a>
+
+  <!-- Global Offline, Update & Origin Safety Banners -->
+  <div id="ktpl-offline-banner" class="ktpl-pwa-banner is-offline" role="status" aria-live="assertive" style="display:none;">
+    <div class="ktpl-pwa-banner-inner">
+      <span><strong>Offline Mode:</strong> Server connection unavailable. Live records, sign-in, approvals, uploads, and saves are disabled until reconnected.</span>
+      <button type="button" class="button button-secondary button-sm" data-ktpl-action="pwa-retry-online">Retry Connection</button>
+    </div>
+  </div>
+  <div id="ktpl-sw-update-bar" class="ktpl-pwa-banner is-update" role="status" aria-live="polite" style="display:none;">
+    <div class="ktpl-pwa-banner-inner">
+      <span><strong>Update Available:</strong> A newer release of KTPL Portal is ready.</span>
+      <div class="ktpl-pwa-banner-actions">
+        <button type="button" class="button button-primary button-sm" data-ktpl-action="pwa-apply-update">Reload to Update</button>
+        <button type="button" class="button button-secondary button-sm" data-ktpl-action="pwa-dismiss-update">Later</button>
+      </div>
+    </div>
+  </div>
+  <div id="ktpl-insecure-origin-banner" class="ktpl-pwa-banner is-insecure" role="alert" style="display:none;">
+    <div class="ktpl-pwa-banner-inner">
+      <span><strong>HTTPS Required:</strong> App installation and offline caching are disabled on insecure HTTP origins. Open KTPL Portal via HTTPS.</span>
+    </div>
+  </div>
 
   <!-- ══════════════════════════════════════════════════════════════════════════
        1. INITIAL LOADING OVERLAY
@@ -81,7 +107,10 @@
           <a class="landing-nav-link" href="#landing-contact">Help</a>
         </nav>
 
-        <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+          <button type="button" id="ktpl-landing-install-btn" class="button button-secondary button-sm ktpl-pwa-install-btn" data-ktpl-action="pwa-trigger-install" style="display:none;">
+            <span>Install App</span>
+          </button>
           <button type="button" class="button button-primary button-sm" data-ktpl-action="nav-signin">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
             <span>Sign In</span>
@@ -580,6 +609,9 @@
         </div>
 
         <div class="topbar-actions">
+          <button type="button" id="ktpl-topbar-install-btn" class="button button-secondary button-sm ktpl-pwa-install-btn" data-ktpl-action="pwa-trigger-install" style="display:none;" title="Install KTPL Portal on your device">
+            <span>Install App</span>
+          </button>
           <div class="profile-dropdown-wrap" id="topbar-profile-wrap">
             <button type="button"
                     id="topbar-profile-btn"

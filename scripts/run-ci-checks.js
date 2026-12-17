@@ -65,7 +65,7 @@ function verifyGlobalRpcSurfaceAllowlist() {
     'runPhase2GInfrastructureConfigTests', 'runPhase3Module1SupplierTests', 'runPhase3Module2DesignBomTests',
     'runPhase3Module3PoWorkflowTests', 'runPhase3Module4BillIntegrationTests', 'runPurchaseOrderEndToEndTests',
     'runAutoSyncAndCachingTests', 'runQrHardeningAndPasswordMigrationTests', 'runOwaspAsvsSecurityTests',
-    'runEmployeeMilestoneReadOnlyTests', 'runBusinessDevelopmentPoLinkTests',
+    'runEmployeeMilestoneReadOnlyTests', 'runBusinessDevelopmentPoLinkTests', 'runBusinessDevelopmentCustomerProjectFieldsTests', 'runPublicQrGrnFlowTests',
     'inspectOrCleanQrHardeningTestStagingRows', 'cleanExplicitStagingManualTestPo', 'runManualPoCleanupDryRun',
     'inspectLivePresentationCleanup', 'runLivePresentationCleanup', 'verifyLivePresentationState', 'restoreLivePresentationBackup'
   ]);
@@ -133,7 +133,9 @@ function runSuites() {
       ['runQrHardeningAndPasswordMigrationTests', () => gas.runQrHardeningAndPasswordMigrationTests({ isIsolatedSandbox: true })],
       ['runOwaspAsvsSecurityTests', () => gas.runOwaspAsvsSecurityTests({ isIsolatedSandbox: true })],
       ['runEmployeeMilestoneReadOnlyTests', () => gas.runEmployeeMilestoneReadOnlyTests({ isIsolatedSandbox: true, renderedHtml })],
-      ['runBusinessDevelopmentPoLinkTests', () => gas.runBusinessDevelopmentPoLinkTests({ isIsolatedSandbox: true, renderedHtml })]
+      ['runBusinessDevelopmentPoLinkTests', () => gas.runBusinessDevelopmentPoLinkTests({ isIsolatedSandbox: true, renderedHtml })],
+      ['runBusinessDevelopmentCustomerProjectFieldsTests', () => gas.runBusinessDevelopmentCustomerProjectFieldsTests({ isIsolatedSandbox: true, renderedHtml })],
+      ['runPublicQrGrnFlowTests', () => gas.runPublicQrGrnFlowTests({ isIsolatedSandbox: true, renderedHtml })]
     ];
 
     const results = [];
@@ -252,22 +254,228 @@ function verifyPublicQrClientRendering() {
   return { ok: true, checkedStates: 4 };
 }
 
+function readPngDims_(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 24) return null;
+  if (buf.readUInt32BE(0) !== 0x89504e47) return null;
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+function verifyPwaAndOfflineSecurity() {
+  const manifestPath = path.join(repoRoot, 'manifest.webmanifest');
+  const swPath = path.join(repoRoot, 'sw.js');
+  if (!fs.existsSync(manifestPath)) throw new Error('Missing manifest.webmanifest');
+  if (!fs.existsSync(swPath)) throw new Error('Missing sw.js');
+
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  if (!manifest.name || !manifest.short_name || manifest.start_url !== '/' || manifest.display !== 'standalone') {
+    throw new Error('manifest.webmanifest missing required standalone fields');
+  }
+  if (!/^#[0-9a-fA-F]{6}$/.test(String(manifest.theme_color || '')) || !/^#[0-9a-fA-F]{6}$/.test(String(manifest.background_color || ''))) {
+    throw new Error('manifest.webmanifest theme_color/background_color invalid');
+  }
+  const icons = Array.isArray(manifest.icons) ? manifest.icons : [];
+  const has192 = icons.some((ic) => ic.sizes === '192x192' && ic.type === 'image/png');
+  const has512Any = icons.some((ic) => ic.sizes === '512x512' && ic.type === 'image/png' && String(ic.purpose || 'any').includes('any'));
+  const has512Mask = icons.some((ic) => ic.sizes === '512x512' && ic.type === 'image/png' && String(ic.purpose || '').includes('maskable'));
+  if (!has192 || !has512Any || !has512Mask) {
+    throw new Error('manifest.webmanifest must declare 192x192 any, 512x512 any, and 512x512 maskable PNG icons');
+  }
+  for (const ic of icons) {
+    const rel = String(ic.src || '').replace(/^\//, '');
+    const p = path.join(repoRoot, rel);
+    if (!fs.existsSync(p)) throw new Error('Missing manifest icon: ' + rel);
+    const dims = readPngDims_(fs.readFileSync(p));
+    const expected = parseInt(String(ic.sizes || '').split('x')[0], 10);
+    if (!dims || dims.width !== expected || dims.height !== expected) {
+      throw new Error(`Icon ${rel} dimensions mismatch: got ${dims ? dims.width + 'x' + dims.height : 'invalid'}`);
+    }
+  }
+  const appleIconBuf = fs.readFileSync(path.join(repoRoot, 'icons', 'apple-touch-icon.png'));
+  const appleDims = readPngDims_(appleIconBuf);
+  if (!appleDims || appleDims.width !== 180 || appleDims.height !== 180) {
+    throw new Error('icons/apple-touch-icon.png must be 180x180 PNG');
+  }
+
+  const swCode = fs.readFileSync(swPath, 'utf8');
+  new vm.Script(swCode, { filename: 'sw.js' });
+  const jsCode = fs.readFileSync(path.join(repoRoot, 'JavaScript.html'), 'utf8');
+  if (/\blocalStorage\b|\bindexedDB\b/.test(swCode) || /\blocalStorage\b|\bindexedDB\b/.test(jsCode)) {
+    throw new Error('Security policy violation: localStorage or indexedDB reference found in client/SW code');
+  }
+
+  // Simulate Service Worker route, cache-exclusion, and offline fail-closed guarantees
+  const cacheBuckets = new Map();
+  const swListeners = {};
+  let skipWaitingCalled = false;
+  let claimedClients = false;
+  const makeResp = (body, init = {}) => {
+    const hdrMap = new Map();
+    Object.entries(init.headers || {}).forEach(([k, v]) => hdrMap.set(k.toLowerCase(), String(v)));
+    return {
+      ok: (init.status || 200) >= 200 && (init.status || 200) < 300,
+      status: init.status || 200,
+      statusText: init.statusText || 'OK',
+      type: init.type || 'basic',
+      body: String(body || ''),
+      headers: { get: (k) => hdrMap.get(String(k || '').toLowerCase()) || null },
+      clone() { return makeResp(this.body, { status: this.status, statusText: this.statusText, type: this.type, headers: Object.fromEntries(hdrMap.entries()) }); },
+      json() { return Promise.resolve(JSON.parse(this.body)); },
+      text() { return Promise.resolve(this.body); }
+    };
+  };
+  let onlineFlag = true;
+  const swSandbox = {
+    URL,
+    Promise,
+    Date,
+    Math,
+    JSON,
+    String,
+    Array,
+    Object,
+    Request: function (u, opts) { this.url = u; this.method = (opts && opts.method) || 'GET'; this.mode = (opts && opts.mode) || 'cors'; },
+    Response: function (b, opts) { return makeResp(b, opts); },
+    caches: {
+      open: (name) => {
+        if (!cacheBuckets.has(name)) cacheBuckets.set(name, new Map());
+        const b = cacheBuckets.get(name);
+        return Promise.resolve({
+          put: (k, v) => { b.set(typeof k === 'string' ? k : k.url, v); return Promise.resolve(); },
+          match: (k) => Promise.resolve(b.get(typeof k === 'string' ? k : k.url) || undefined)
+        });
+      },
+      keys: () => Promise.resolve(Array.from(cacheBuckets.keys())),
+      delete: (k) => Promise.resolve(cacheBuckets.delete(k))
+    },
+    fetch: (req) => {
+      if (!onlineFlag) return Promise.reject(new Error('Network offline'));
+      const rawUrl = typeof req === 'string' ? req : req.url;
+      const u = new URL(rawUrl, 'https://portal.ktpl.test');
+      if (u.pathname.startsWith('/__api')) {
+        return Promise.resolve(makeResp('{"ok":true,"secretData":"PO-SECRET-1"}', { status: 200, headers: { 'Cache-Control': 'no-store' } }));
+      }
+      if (u.searchParams.get('verify') === 'po') {
+        return Promise.resolve(makeResp('<html>PO VERIFY SECRET</html>', { status: 200, headers: { 'Cache-Control': 'no-store' } }));
+      }
+      return Promise.resolve(makeResp('STATIC_ASSET:' + u.pathname, { status: 200, headers: { 'Cache-Control': 'no-cache' } }));
+    },
+    self: {
+      location: { origin: 'https://portal.ktpl.test' },
+      addEventListener: (ev, fn) => { swListeners[ev] = fn; },
+      skipWaiting: () => { skipWaitingCalled = true; return Promise.resolve(); },
+      clients: { claim: () => { claimedClients = true; return Promise.resolve(); } }
+    }
+  };
+  vm.runInNewContext(swCode, swSandbox, { filename: 'sw.js' });
+
+  // Run install + activate with stale cache present
+  cacheBuckets.set('ktpl-shell-v0-stale', new Map([['/', makeResp('OLD')]]));
+  let waitProm = Promise.resolve();
+  swListeners.install({ waitUntil: (p) => { waitProm = p; } });
+  return waitProm.then(() => {
+    let actProm = Promise.resolve();
+    swListeners.activate({ waitUntil: (p) => { actProm = p; } });
+    return actProm;
+  }).then(async () => {
+    if (cacheBuckets.has('ktpl-shell-v0-stale')) throw new Error('Stale SW cache was not purged on activate');
+    if (!claimedClients) throw new Error('SW did not claim clients on activate');
+    swListeners.message({ data: { type: 'SKIP_WAITING' } });
+    if (!skipWaitingCalled) throw new Error('SW SKIP_WAITING message handler failed');
+
+    const activeCache = cacheBuckets.get('ktpl-shell-v1');
+    if (!activeCache || !activeCache.has('/') || !activeCache.has('/preview.js')) {
+      throw new Error('SW install did not cache static shell assets');
+    }
+
+    // Attempt sensitive fetches while online & verify zero caching
+    const runFetch = (req) => new Promise((resolve) => {
+      let respProm = null;
+      swListeners.fetch({ request: req, respondWith: (p) => { respProm = p; } });
+      if (!respProm) resolve(null);
+      else respProm.then(resolve);
+    });
+    await runFetch({ method: 'POST', url: 'https://portal.ktpl.test/__api', mode: 'cors' });
+    await runFetch({ method: 'GET', url: 'https://portal.ktpl.test/__drive/FILE-1', mode: 'cors' });
+    await runFetch({ method: 'GET', url: 'https://portal.ktpl.test/?verify=po&gsn=GSN1&vt=TOK1', mode: 'navigate' });
+    for (const k of activeCache.keys()) {
+      if (k.includes('__api') || k.includes('__drive') || k.includes('verify=')) {
+        throw new Error('Sensitive route entered SW cache: ' + k);
+      }
+    }
+
+    // Go offline: API fails closed with 503 ok=false/offline=true; QR verification fails closed; static shell '/' serves offline shell
+    onlineFlag = false;
+    const offlineApi = await runFetch({ method: 'POST', url: 'https://portal.ktpl.test/__api', mode: 'cors' });
+    const offlineApiJson = await offlineApi.json();
+    if (offlineApi.status !== 503 || offlineApiJson.ok !== false || offlineApiJson.offline !== true || offlineApiJson.error.code !== 'OFFLINE') {
+      throw new Error('Offline /__api must fail closed with 503 {ok:false, offline:true}');
+    }
+    const offlineQr = await runFetch({ method: 'GET', url: 'https://portal.ktpl.test/?verify=po&gsn=GSN1&vt=TOK1', mode: 'navigate' });
+    if (offlineQr.status !== 503) throw new Error('Offline QR verify must fail closed with 503, got ' + offlineQr.status);
+    const offlineShell = await runFetch({ method: 'GET', url: 'https://portal.ktpl.test/', mode: 'navigate' });
+    if (offlineShell.status !== 200) throw new Error('Offline cached static shell / failed with ' + offlineShell.status);
+
+    // Verify rendered Node shell includes manifest & no unresolved <?= tags
+    const srv = require(path.join(repoRoot, 'local-preview-server.js'));
+    const html = srv.buildRenderedIndexHtml();
+    if (html.indexOf('/manifest.webmanifest') === -1 || html.indexOf('/icons/apple-touch-icon.png') === -1 || html.indexOf('<?=') !== -1) {
+      throw new Error('buildRenderedIndexHtml missing PWA links or contains unresolved template tags');
+    }
+
+    // Verify origin security helpers inside JavaScript.html
+    const innerJs = jsCode.replace(/^\s*<script>\r?\n?/, '').replace(/\r?\n?<\/script>\s*$/, '');
+    const jsSandbox = {
+      window: { addEventListener: () => {}, location: { protocol: 'http:', hostname: 'portal.example.com' } },
+      document: { addEventListener: () => {}, getElementById: () => null, head: null, body: null, querySelectorAll: () => [] },
+      navigator: { onLine: true, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' },
+      google: { script: { run: null } },
+      console, Date, Math, JSON, String, Number, Boolean, Array, Object, RegExp, Error,
+      setTimeout: () => 0, clearTimeout: () => {}
+    };
+    jsSandbox.self = jsSandbox;
+    vm.runInNewContext(innerJs, jsSandbox, { filename: 'JavaScript.html' });
+    if (!jsSandbox.isSupportedPwaOrigin_({ protocol: 'https:', hostname: 'portal.ktpl.com' })) {
+      throw new Error('HTTPS origin should be supported for PWA');
+    }
+    if (!jsSandbox.isSupportedPwaOrigin_({ protocol: 'http:', hostname: 'localhost' })) {
+      throw new Error('localhost origin should be supported for local PWA testing');
+    }
+    if (jsSandbox.isSupportedPwaOrigin_({ protocol: 'http:', hostname: 'portal.ktpl.com' }) || !jsSandbox.isUnsupportedInsecureOrigin_({ protocol: 'http:', hostname: 'portal.ktpl.com' })) {
+      throw new Error('Non-localhost HTTP origin must be rejected as insecure');
+    }
+    if (jsSandbox.isSupportedPwaOrigin_({ protocol: 'https:', hostname: 'n-abc-script.googleusercontent.com' })) {
+      throw new Error('Apps Script iframe origin must not register relative /sw.js');
+    }
+    if (!jsSandbox.isIosSafariDevice_()) {
+      throw new Error('iPhone userAgent detection failed');
+    }
+
+    return { ok: true, cacheName: 'ktpl-shell-v1', cachedAssets: activeCache.size, offlineFailClosed: true, insecureHttpRejected: true };
+  });
+}
+
 if (require.main === module) {
   const syn = checkSyntax();
   const rpcSurfaceCheck = verifyGlobalRpcSurfaceAllowlist();
   const scannerSafety = verifySecretScannerSafety();
   const qrRenderCheck = verifyPublicQrClientRendering();
   const suiteSummary = runSuites();
-  console.log('SYNTAX_CHECK_PASS', JSON.stringify(syn));
-  console.log('RPC_SURFACE_CHECK_PASS', JSON.stringify(rpcSurfaceCheck));
-  console.log('SECRET_SCANNER_SAFETY_PASS', JSON.stringify(scannerSafety));
-  console.log('PUBLIC_QR_CLIENT_RENDER_PASS', JSON.stringify(qrRenderCheck));
-  console.log('CI_SUITE_RESULTS', JSON.stringify(suiteSummary.results));
-  if (!suiteSummary.ok) {
-    console.error(`CI_CHECKS_FAILED: ${suiteSummary.failedCount} suite(s) failed.`);
+  verifyPwaAndOfflineSecurity().then((pwaCheck) => {
+    console.log('SYNTAX_CHECK_PASS', JSON.stringify(syn));
+    console.log('RPC_SURFACE_CHECK_PASS', JSON.stringify(rpcSurfaceCheck));
+    console.log('SECRET_SCANNER_SAFETY_PASS', JSON.stringify(scannerSafety));
+    console.log('PUBLIC_QR_CLIENT_RENDER_PASS', JSON.stringify(qrRenderCheck));
+    console.log('PWA_OFFLINE_SECURITY_PASS', JSON.stringify(pwaCheck));
+    console.log('CI_SUITE_RESULTS', JSON.stringify(suiteSummary.results));
+    if (!suiteSummary.ok) {
+      console.error(`CI_CHECKS_FAILED: ${suiteSummary.failedCount} suite(s) failed.`);
+      process.exit(1);
+    }
+    console.log(`CI_CHECKS_PASS: ${suiteSummary.results.length} security & RBAC suites passed.`);
+  }).catch((err) => {
+    console.error('PWA_OFFLINE_SECURITY_FAILED:', err && err.stack ? err.stack : err);
     process.exit(1);
-  }
-  console.log(`CI_CHECKS_PASS: ${suiteSummary.results.length} security & RBAC suites passed.`);
+  });
 }
 
-module.exports = { checkSyntax, verifyGlobalRpcSurfaceAllowlist, verifySecretScannerSafety, verifyPublicQrClientRendering, runSuites };
+module.exports = { checkSyntax, verifyGlobalRpcSurfaceAllowlist, verifySecretScannerSafety, verifyPublicQrClientRendering, verifyPwaAndOfflineSecurity, runSuites };

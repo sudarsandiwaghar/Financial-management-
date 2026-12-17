@@ -1571,6 +1571,33 @@ function api_verifyPublicPoQr(gsn, verificationToken, revisionOpt) {
   }
 }
 
+/**
+ * Public read-only security-desk GRN context loader (no login required).
+ * Returns non-commercial PO line items & outstanding quantities after verifying GSN + token.
+ */
+function api_getPublicPoGrnContext(gsn, verificationToken, revisionOpt) {
+  try {
+    return getPublicPoGrnContext_(gsn, verificationToken, revisionOpt);
+  } catch (e) {
+    Logger.log('API: api_getPublicPoGrnContext error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to load PO receiving details.');
+  }
+}
+
+/**
+ * Public security-desk GRN submission endpoint (no login required).
+ * Requires verified GSN + verificationToken, explicit confirmation, atomic ScriptLock
+ * quantity validation, idempotencyKey, and private upload validation.
+ */
+function api_submitPublicPoGrn(payload) {
+  try {
+    return submitPublicPoGrn_(payload || {});
+  } catch (e) {
+    Logger.log('API: api_submitPublicPoGrn error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to submit Goods Receipt Note.');
+  }
+}
+
 function api_exportPurchaseOrdersCsv(filters, sessionToken) {
   try {
     var user = resolveCurrentUser_(sessionToken);
