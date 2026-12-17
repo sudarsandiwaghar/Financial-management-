@@ -701,6 +701,8 @@ function normalizeSalesTrackerRow_(raw, idx) {
     mouldCostLocked: Boolean(raw.mouldCostLocked),
     termsLocked: Boolean(raw.termsLocked),
     linkedProjectId: String(raw.linkedProjectId || '').trim(),
+    linkedPoId: String(raw.linkedPoId || '').trim(),
+    linkedPoNumber: String(raw.linkedPoNumber || '').trim(),
     trialStatus: handoverInfo.trialStatus,
     operationalMilestone: handoverInfo.operationalMilestone,
     eligibleStage: handoverInfo.eligibleStage,
@@ -831,6 +833,8 @@ function saveSalesTrackerMetaStore_(rows) {
     if (r.mouldCostLocked) entry.cl = true;
     if (r.termsLocked) entry.tl = true;
     if (r.linkedProjectId) entry.lp = r.linkedProjectId;
+    if (r.linkedPoId) entry.lpi = r.linkedPoId;
+    if (r.linkedPoNumber) entry.lpn = r.linkedPoNumber;
     if (r.trialStatus && r.trialStatus !== 'Pending') entry.t = r.trialStatus;
     if (r.operationalMilestone && r.operationalMilestone !== 'Advance Eligible') entry.m = r.operationalMilestone;
     if (r.milestoneNote) entry.n = r.milestoneNote;
@@ -869,6 +873,8 @@ function mergeSalesTrackerMetaIntoRow_(raw, metaMap) {
   if (m.cl && !copy.mouldCostLocked) copy.mouldCostLocked = true;
   if (m.tl && !copy.termsLocked) copy.termsLocked = true;
   if (m.lp && !copy.linkedProjectId) copy.linkedProjectId = m.lp;
+  if (m.lpi && !copy.linkedPoId) copy.linkedPoId = m.lpi;
+  if (m.lpn && !copy.linkedPoNumber) copy.linkedPoNumber = m.lpn;
   if (m.t && (!copy.trialStatus || copy.trialStatus === 'Pending')) copy.trialStatus = m.t;
   if (m.m && (!copy.operationalMilestone || copy.operationalMilestone === 'Advance Eligible')) copy.operationalMilestone = m.m;
   if (m.n && !copy.milestoneNote) copy.milestoneNote = m.n;
@@ -975,6 +981,171 @@ function getSalesProjectTrackerSampleRowsForSheet_() {
   });
 }
 
+var SALES_TRACKER_UNAVAILABLE_PO_STATUSES = ['CANCELLED', 'REJECTED', 'SUPERSEDED'];
+
+function canUserSelectSalesTrackerPo_(caps) {
+  return Boolean(caps && !caps.isReadOnlyDirector && (caps.canCreateSalesProject || caps.canEditSalesMasterFields || caps.canUpdateOperationalMilestones));
+}
+
+function buildSalesTrackerPoLookupContext_() {
+  var orders = [];
+  if (typeof loadAllPurchaseOrders_ === 'function') {
+    try {
+      orders = loadAllPurchaseOrders_() || [];
+    } catch (eLoadPo) {
+      Logger.log('SalesProjectTracker: unable to load Purchase Orders (' + eLoadPo.message + ').');
+      orders = [];
+    }
+  }
+  var byId = {};
+  var poOptions = [];
+  orders.forEach(function(po) {
+    if (!po || !po.poId) return;
+    var poId = String(po.poId || '').trim();
+    if (!poId) return;
+    var poNumber = String(po.poNumber || poId).trim();
+    var status = String(po.status || 'DRAFT').trim().toUpperCase();
+    var poDate = String(po.poDate || '').trim();
+    // Strict minimization: only store/return identifiers and status needed for BD PO linking.
+    // Never include supplier names, GSTINs, prices, payment terms, notes, remarks, or tokens.
+    var minimal = {
+      poId: poId,
+      poNumber: poNumber,
+      status: status,
+      poDate: poDate
+    };
+    byId[poId] = minimal;
+    if (SALES_TRACKER_UNAVAILABLE_PO_STATUSES.indexOf(status) === -1) {
+      poOptions.push(minimal);
+    }
+  });
+  poOptions.sort(function(a, b) {
+    var dCmp = String(b.poDate || '').localeCompare(String(a.poDate || ''));
+    if (dCmp !== 0) return dCmp;
+    return String(b.poNumber || '').localeCompare(String(a.poNumber || ''));
+  });
+  return {
+    byId: byId,
+    poOptions: poOptions
+  };
+}
+
+function resolveSalesTrackerLinkedPo_(rawPoId, fallbackPoNumber, poCtx) {
+  var poId = String(rawPoId || '').trim();
+  var fallbackNum = String(fallbackPoNumber || '').trim();
+  if (!poId) {
+    return {
+      linkedPoId: '',
+      linkedPoNumber: '',
+      linkedPoStatus: '',
+      linkedPoUnavailable: false,
+      linkedPoReason: ''
+    };
+  }
+  var match = (poCtx && poCtx.byId) ? poCtx.byId[poId] : null;
+  if (!match) {
+    return {
+      linkedPoId: poId,
+      linkedPoNumber: fallbackNum || poId,
+      linkedPoStatus: 'UNAVAILABLE',
+      linkedPoUnavailable: true,
+      linkedPoReason: 'Linked Purchase Order was deleted or is unavailable.'
+    };
+  }
+  if (SALES_TRACKER_UNAVAILABLE_PO_STATUSES.indexOf(match.status) !== -1) {
+    return {
+      linkedPoId: match.poId,
+      linkedPoNumber: match.poNumber || fallbackNum || match.poId,
+      linkedPoStatus: match.status,
+      linkedPoUnavailable: true,
+      linkedPoReason: 'Linked Purchase Order is ' + match.status.toLowerCase() + '.'
+    };
+  }
+  return {
+    linkedPoId: match.poId,
+    linkedPoNumber: match.poNumber || fallbackNum || match.poId,
+    linkedPoStatus: match.status,
+    linkedPoUnavailable: false,
+    linkedPoReason: ''
+  };
+}
+
+function applySalesTrackerLinkedPoResolution_(row, poCtx) {
+  if (!row) return row;
+  var copy = JSON.parse(JSON.stringify(row));
+  var resolved = resolveSalesTrackerLinkedPo_(copy.linkedPoId, copy.linkedPoNumber, poCtx);
+  copy.linkedPoId = resolved.linkedPoId;
+  copy.linkedPoNumber = resolved.linkedPoNumber;
+  copy.linkedPoStatus = resolved.linkedPoStatus;
+  copy.linkedPoUnavailable = resolved.linkedPoUnavailable;
+  copy.linkedPoReason = resolved.linkedPoReason;
+  return copy;
+}
+
+function validateExplicitSalesTrackerPoLink_(requestedPoId, prevRow, poCtx) {
+  var hasIncoming = (requestedPoId !== undefined && requestedPoId !== null);
+  var prevId = prevRow ? String(prevRow.linkedPoId || '').trim() : '';
+  var prevNum = prevRow ? String(prevRow.linkedPoNumber || '').trim() : '';
+  var nextId = hasIncoming ? String(requestedPoId).trim() : prevId;
+
+  if (!nextId) {
+    return { ok: true, linkedPoId: '', linkedPoNumber: '' };
+  }
+  if (prevRow && nextId === prevId) {
+    var unchangedLive = (poCtx && poCtx.byId) ? poCtx.byId[nextId] : null;
+    return {
+      ok: true,
+      linkedPoId: nextId,
+      linkedPoNumber: unchangedLive ? (unchangedLive.poNumber || prevNum || nextId) : (prevNum || nextId)
+    };
+  }
+  var match = (poCtx && poCtx.byId) ? poCtx.byId[nextId] : null;
+  if (!match) {
+    return {
+      ok: false,
+      error: errorResponse_('INVALID_INPUT', 'Selected Purchase Order "' + nextId + '" was not found in Purchase Orders.')
+    };
+  }
+  if (SALES_TRACKER_UNAVAILABLE_PO_STATUSES.indexOf(match.status) !== -1) {
+    return {
+      ok: false,
+      error: errorResponse_('INVALID_INPUT', 'Purchase Order "' + (match.poNumber || match.poId) + '" has status "' + match.status + '" and cannot be linked.')
+    };
+  }
+  return {
+    ok: true,
+    linkedPoId: match.poId,
+    linkedPoNumber: match.poNumber || match.poId
+  };
+}
+
+function getSalesTrackerPoChoicesForUser_(userProfile) {
+  var authErr = (typeof enforceSalesTrackerReadAccess_ === 'function')
+    ? enforceSalesTrackerReadAccess_(userProfile)
+    : enforceDivisionAccess_(userProfile, 'SALES');
+  if (authErr) return authErr;
+
+  var caps = (typeof getSalesAndProjectRoleCapabilities_ === 'function')
+    ? getSalesAndProjectRoleCapabilities_(userProfile)
+    : {};
+  if (!canUserSelectSalesTrackerPo_(caps)) {
+    if (typeof emitRbacDeniedEvent_ === 'function') {
+      emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'SALES_TRACKER_PO_CHOICES', '',
+        'Unauthorized account attempted to list Purchase Order choices in Business Development.', 'WARN');
+    }
+    return errorResponse_('FORBIDDEN', 'Only authorized Business Development project or milestone editors can read Purchase Order choices.');
+  }
+
+  var poCtx = buildSalesTrackerPoLookupContext_();
+  return {
+    ok: true,
+    serverTime: new Date().toISOString(),
+    data: {
+      poOptions: poCtx.poOptions
+    }
+  };
+}
+
 function sanitizeSalesTrackerRowForCapabilities_(row, caps) {
   if (!row || !caps) return row;
   if (caps.canViewMilestonesOnly === true) {
@@ -994,6 +1165,11 @@ function sanitizeSalesTrackerRowForCapabilities_(row, caps) {
       period: row.period || '',
       financialYear: row.financialYear || '',
       projectDate: row.projectDate || '',
+      linkedPoId: row.linkedPoId || '',
+      linkedPoNumber: row.linkedPoNumber || '',
+      linkedPoStatus: row.linkedPoStatus || '',
+      linkedPoUnavailable: Boolean(row.linkedPoUnavailable),
+      linkedPoReason: row.linkedPoReason || '',
       financialRedacted: true,
       milestoneOnlyRow: true
     };
@@ -1038,7 +1214,7 @@ function getSalesProjectTrackerForUser_(userProfile, syncOpts) {
       };
 
   var sptSyncTok = (typeof getCompositeSyncToken_ === 'function')
-    ? (getCompositeSyncToken_(['SPT', 'PROJ', 'OVERVIEW']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId_ === 'function' ? getWorkbookId_() : '') : '0') + (caps.canViewMilestonesOnly ? ':MS_ONLY' : ''))
+    ? (getCompositeSyncToken_(['SPT', 'PROJ', 'PO', 'OVERVIEW']) + ':' + (typeof getWorkbookRefVersion_ === 'function' ? getWorkbookRefVersion_(typeof getWorkbookId_ === 'function' ? getWorkbookId_() : '') : '0') + (caps.canViewMilestonesOnly ? ':MS_ONLY' : ''))
     : '';
   if (!syncOpts.forceRefresh && syncOpts.syncToken && sptSyncTok && String(syncOpts.syncToken) === String(sptSyncTok)) {
     return {
@@ -1050,8 +1226,11 @@ function getSalesProjectTrackerForUser_(userProfile, syncOpts) {
   }
 
   var loaded = loadSalesProjectTrackerRowsReadOnly_();
+  var poCtx = buildSalesTrackerPoLookupContext_();
+  var canSelectPo = canUserSelectSalesTrackerPo_(caps);
   var visibleRows = (loaded.rows || []).map(function(r) {
-    return sanitizeSalesTrackerRowForCapabilities_(r, caps);
+    var resolvedRow = applySalesTrackerLinkedPoResolution_(r, poCtx);
+    return sanitizeSalesTrackerRowForCapabilities_(resolvedRow, caps);
   });
   var isMsOnly = Boolean(caps.canViewMilestonesOnly === true);
   return {
@@ -1064,6 +1243,7 @@ function getSalesProjectTrackerForUser_(userProfile, syncOpts) {
       headers: isMsOnly ? [] : SALES_PROJECT_TRACKER_HEADERS.slice(),
       rows: visibleRows,
       capabilities: caps,
+      poOptions: canSelectPo ? poCtx.poOptions : [],
       options: isMsOnly ? {
         mouldStatusOptions: SALES_TRACKER_MOULD_STATUS_OPTIONS.slice(),
         trialStatusOptions: SALES_TRACKER_TRIAL_STATUS_OPTIONS.slice(),
@@ -1083,8 +1263,13 @@ function getSalesProjectTrackerForUser_(userProfile, syncOpts) {
   };
 }
 
-function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowIso) {
+function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowIso, poCtxOpt) {
   payload = payload || {};
+  var poCtx = poCtxOpt || buildSalesTrackerPoLookupContext_();
+  var poCheck = validateExplicitSalesTrackerPoLink_(payload.linkedPoId, existingRow, poCtx);
+  if (!poCheck.ok) {
+    return { ok: false, error: poCheck.error };
+  }
   var customerName = String(payload.customerName || '').trim();
   var mouldNumber = String(payload.mouldNumber || payload.moldNumber || payload.toolNumber || '').trim();
   var toolNumber = String(payload.toolNumber || mouldNumber || '').trim();
@@ -1298,6 +1483,8 @@ function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowI
       mouldCostLocked: Boolean(payload.mouldCostLocked !== undefined ? payload.mouldCostLocked : (existingRow && existingRow.mouldCostLocked)),
       termsLocked: Boolean(payload.termsLocked !== undefined ? payload.termsLocked : (existingRow && existingRow.termsLocked)),
       linkedProjectId: String(payload.linkedProjectId || (existingRow && existingRow.linkedProjectId) || '').trim(),
+      linkedPoId: poCheck.linkedPoId,
+      linkedPoNumber: poCheck.linkedPoNumber,
       trialStatus: handoverInfo.trialStatus,
       operationalMilestone: handoverInfo.operationalMilestone,
       eligibleStage: handoverInfo.eligibleStage,
@@ -1345,6 +1532,8 @@ function compactSalesTrackerRowForProp_(r) {
     advancePaymentProgress: r.advancePaymentProgress,
     currentStatus: r.currentStatus
   };
+  if (r.linkedPoId) obj.linkedPoId = r.linkedPoId;
+  if (r.linkedPoNumber) obj.linkedPoNumber = r.linkedPoNumber;
   if (r.updatedAt) obj.updatedAt = r.updatedAt;
   if (r.updatedBy) obj.updatedBy = r.updatedBy;
   return obj;
@@ -1469,7 +1658,8 @@ function saveSalesProjectTrackerRowForUser_(userProfile, payload) {
     }
 
     var prevRow = existingIdx !== -1 ? rows[existingIdx] : null;
-    var built = validateAndBuildSalesTrackerRow_(payload, prevRow, userProfile.email, nowIso);
+    var poCtxSave = buildSalesTrackerPoLookupContext_();
+    var built = validateAndBuildSalesTrackerRow_(payload, prevRow, userProfile.email, nowIso, poCtxSave);
     if (!built.ok) return built.error;
 
     if (prevRow) {
@@ -1479,6 +1669,7 @@ function saveSalesProjectTrackerRowForUser_(userProfile, payload) {
           String(built.row.toolNumber || '') !== String(prevRow.toolNumber || '') ||
           String(built.row.mouldNumber || built.row.toolNumber || '') !== String(prevRow.mouldNumber || prevRow.toolNumber || '') ||
           String(built.row.projectName || '') !== String(prevRow.projectName || '') ||
+          String(built.row.linkedPoId || '') !== String(prevRow.linkedPoId || '') ||
           Number(built.row.quantity || 1) !== Number(prevRow.quantity || 1) ||
           Math.abs((built.row.mouldCost || 0) - (prevRow.mouldCost || 0)) > 0.01
         );
@@ -1567,11 +1758,14 @@ function saveSalesProjectTrackerRowForUser_(userProfile, payload) {
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_(SALES_PROJECT_TRACKER_SHEET_NAME);
     if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['SPT', 'PROJ', 'PO', 'PB', 'PR', 'BOM', 'OVERVIEW']);
 
+    var resolvedSavedRow = applySalesTrackerLinkedPoResolution_(built.row, poCtxSave);
+    var resolvedSavedRows = rows.map(function(r) { return applySalesTrackerLinkedPoResolution_(r, poCtxSave); });
     return {
       ok: true,
       data: {
-        row: built.row,
-        rows: rows,
+        row: resolvedSavedRow,
+        rows: resolvedSavedRows,
+        poOptions: canUserSelectSalesTrackerPo_(caps) ? poCtxSave.poOptions : [],
         worksheetName: SALES_PROJECT_TRACKER_SHEET_NAME,
         syncedToSheet: Boolean(persistRes.syncedToSheet),
         budgetSync: budgetSyncRes
@@ -1593,7 +1787,7 @@ function updateSalesProjectTrackerMilestoneForUser_(userProfile, payload) {
   var caps = (typeof getSalesAndProjectRoleCapabilities_ === 'function')
     ? getSalesAndProjectRoleCapabilities_(userProfile)
     : {};
-  var forbiddenFields = ['mouldCost', 'receivedCost', 'pendingCost', 'addedReceivedCost', 'remark', 'remarkPreset', 'advancePct', 'trialPct', 'beforeDispatchPct', 'sopPct', 'customerName', 'toolNumber', 'projectName', 'handoverPct', 'gstRatePct', 'financeInvoiceNo', 'financeHandoverReceived'];
+  var forbiddenFields = ['mouldCost', 'receivedCost', 'pendingCost', 'addedReceivedCost', 'remark', 'remarkPreset', 'advancePct', 'trialPct', 'beforeDispatchPct', 'sopPct', 'customerName', 'toolNumber', 'projectName', 'handoverPct', 'gstRatePct', 'financeInvoiceNo', 'financeHandoverReceived', 'linkedPoNumber'];
   var attempted = forbiddenFields.filter(function(k) {
     return payload[k] !== undefined && payload[k] !== null && String(payload[k]).trim() !== '';
   });
@@ -1636,10 +1830,16 @@ function updateSalesProjectTrackerMilestoneForUser_(userProfile, payload) {
       return errorResponse_('INVALID_INPUT', 'Invalid Mould Status "' + nextMouldStatus + '".');
     }
 
+    var poCtxMile = buildSalesTrackerPoLookupContext_();
+    var milePoCheck = validateExplicitSalesTrackerPoLink_(payload.linkedPoId, prev, poCtxMile);
+    if (!milePoCheck.ok) return milePoCheck.error;
+
     var merged = JSON.parse(JSON.stringify(prev));
     merged.trialStatus = nextTrial;
     merged.operationalMilestone = nextMile;
     merged.mouldStatus = nextMouldStatus;
+    merged.linkedPoId = milePoCheck.linkedPoId;
+    merged.linkedPoNumber = milePoCheck.linkedPoNumber;
     merged.milestoneNote = payload.milestoneNote !== undefined ? String(payload.milestoneNote || '').trim().slice(0, 300) : (prev.milestoneNote || '');
     merged.milestoneUpdatedBy = userProfile.email;
     merged.milestoneUpdatedAt = nowIso;
@@ -1668,11 +1868,14 @@ function updateSalesProjectTrackerMilestoneForUser_(userProfile, payload) {
     }
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_(SALES_PROJECT_TRACKER_SHEET_NAME);
     if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['SPT', 'PROJ', 'PO', 'PB', 'PR', 'BOM', 'OVERVIEW']);
+    var resolvedMileRow = applySalesTrackerLinkedPoResolution_(rows[idx], poCtxMile);
+    var resolvedMileRows = rows.map(function(r) { return applySalesTrackerLinkedPoResolution_(r, poCtxMile); });
     return {
       ok: true,
       data: {
-        row: sanitizeSalesTrackerRowForCapabilities_(rows[idx], caps),
-        rows: rows.map(function(r) { return sanitizeSalesTrackerRowForCapabilities_(r, caps); })
+        row: sanitizeSalesTrackerRowForCapabilities_(resolvedMileRow, caps),
+        rows: resolvedMileRows.map(function(r) { return sanitizeSalesTrackerRowForCapabilities_(r, caps); }),
+        poOptions: canUserSelectSalesTrackerPo_(caps) ? poCtxMile.poOptions : []
       },
       message: 'Updated operational milestone for Mold ' + (rows[idx].mouldNumber || rows[idx].toolNumber) + ' -> Payment Eligibility: ' + rows[idx].eligibleStage + '.'
     };

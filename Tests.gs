@@ -10038,3 +10038,392 @@ function runEmployeeMilestoneReadOnlyTests(options) {
     }
   };
 }
+
+/**
+ * Verifies Business Development / Sales Project Tracker integration with Purchase Orders:
+ * explicit PO selection by immutable PO_ID, data minimization, RBAC enforcement,
+ * deleted/unavailable linked PO handling, and UI selector/display rendering.
+ */
+function runBusinessDevelopmentPoLinkTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runBusinessDevelopmentPoLinkTests must execute in an isolated sandbox.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  };
+
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.ADMIN_EMAILS,
+    PROP_KEYS.USER_ROLE_MAP,
+    PROP_KEYS.USER_DIVISION_MAP,
+    PROP_KEYS.USER_STATUS_MAP,
+    PROP_KEYS.USER_PASSWORD_MAP,
+    PROP_KEYS.SALES_PROJECT_TRACKER_STORE,
+    PROP_KEYS.SALES_TRACKER_META_STORE,
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+
+  var tokens = [];
+  try {
+    var adminUser = 'bdpo.admin@example.invalid';
+    var salesUser = 'bdpo.sales@example.invalid';
+    var prodUser = 'bdpo.prod@example.invalid';
+    var boardUser = 'bdpo.board@example.invalid';
+    var emp1User = 'employee1@karthigeya.com';
+    var emp3User = 'employee3@karthigeya.com';
+    var testPass = 'BdPoTest#9021';
+
+    var roles = {};
+    roles[adminUser] = 'CEO';
+    roles[salesUser] = 'DEPARTMENT_HEAD';
+    roles[prodUser] = 'DEPARTMENT_HEAD';
+    roles[boardUser] = 'BOARD';
+    roles[emp1User] = 'EMPLOYEE';
+    roles[emp3User] = 'EMPLOYEE';
+
+    var divs = {};
+    divs[salesUser] = 'SALES';
+    divs[prodUser] = 'PRODUCTION';
+
+    var statuses = {};
+    Object.keys(roles).forEach(function(k) { statuses[k] = 'ACTIVE'; });
+
+    var pwdMap = {};
+    Object.keys(roles).forEach(function(k) { pwdMap[k] = hashPassword_(testPass); });
+
+    props.setProperty(PROP_KEYS.ADMIN_EMAILS, adminUser);
+    props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(roles));
+    props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(divs));
+    props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(statuses));
+    props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
+    props.deleteProperty(PROP_KEYS.SALES_TRACKER_META_STORE);
+
+    props.setProperty(PROP_KEYS.PURCHASE_ORDER_LINES_STORE, JSON.stringify([]));
+    props.setProperty(PROP_KEYS.PURCHASE_ORDERS_STORE, JSON.stringify([
+      {
+        poId: 'PO-BD-ACT-1',
+        poNumber: 'KTPL/PO/26-27/101',
+        poDate: '2026-12-01',
+        status: 'ISSUED',
+        supplierName: 'Secret Steel Vendor Pvt Ltd',
+        supplierGstin: '29AABCS1111A1Z5',
+        subtotalAmount: 450000,
+        totalPoValue: 531000,
+        finalPayableAmount: 531000,
+        paymentTerms: '30 Days Net Secret Terms',
+        creditDays: 30,
+        financeRemarks: 'Internal confidential finance margin check',
+        plantHeadRemarks: 'Internal plant head remark',
+        directorRemarks: 'Internal director note',
+        preparedBy: 'buyer.secret@karthigeya.com',
+        gsn: 'GSN-20261201-9999-ABCD',
+        verificationToken: 'TOP_SECRET_QR_TOKEN_XYZ'
+      },
+      {
+        poId: 'PO-BD-ACT-2',
+        poNumber: 'KTPL/PO/26-27/102',
+        poDate: '2026-12-05',
+        status: 'APPROVED',
+        supplierName: 'Confidential Alloy Co',
+        subtotalAmount: 120000,
+        totalPoValue: 141600,
+        finalPayableAmount: 141600,
+        paymentTerms: '45 Days',
+        creditDays: 45
+      },
+      {
+        poId: 'PO-BD-CAN-3',
+        poNumber: 'KTPL/PO/26-27/103',
+        poDate: '2026-12-06',
+        status: 'CANCELLED',
+        cancelReason: 'Internal vendor dispute',
+        totalPoValue: 99000
+      }
+    ]));
+
+    props.setProperty(PROP_KEYS.SALES_PROJECT_TRACKER_STORE, JSON.stringify([
+      {
+        trackerId: 'SPT-BD-PO-1',
+        customerName: 'Apex OEM Ltd',
+        mouldNumber: '3501',
+        toolNumber: '3501',
+        projectName: 'Front Grille Mould',
+        quantity: 1,
+        mouldCost: 900000,
+        mouldStatus: 'Manufacturing',
+        receivedCost: 360000,
+        pendingCost: 540000,
+        advancePct: '40%',
+        trialPct: '30%',
+        beforeDispatchPct: '20%',
+        sopPct: '10%',
+        projectDate: '2026-12-02',
+        advancePaymentProgress: 'First Advance Paid',
+        currentStatus: 'In Progress'
+      }
+    ]));
+
+    var loginOk = function(email) {
+      var res = api_login(email, testPass);
+      if (res && res.ok && res.sessionToken) tokens.push(res.sessionToken);
+      return res;
+    };
+
+    var salesLogin = loginOk(salesUser);
+    var emp1Login = loginOk(emp1User);
+    var emp3Login = loginOk(emp3User);
+    var boardLogin = loginOk(boardUser);
+    var prodLogin = loginOk(prodUser);
+
+    var salesTok = salesLogin.sessionToken;
+    var emp1Tok = emp1Login.sessionToken;
+    var emp3Tok = emp3Login.sessionToken;
+    var boardTok = boardLogin.sessionToken;
+    var prodTok = prodLogin.sessionToken;
+
+    // 1. Safe server PO choice loading & strict minimization
+    var initialPoCount = loadAllPurchaseOrders_().length;
+    var choicesRes = api_getSalesTrackerPoChoices(salesTok);
+    var poOpts = (choicesRes && choicesRes.data && choicesRes.data.poOptions) || [];
+    var serializedOpts = JSON.stringify(poOpts);
+    var hasOnlyActive = poOpts.some(function(o) { return o.poId === 'PO-BD-ACT-1' && o.poNumber === 'KTPL/PO/26-27/101'; }) &&
+      poOpts.some(function(o) { return o.poId === 'PO-BD-ACT-2' && o.poNumber === 'KTPL/PO/26-27/102'; }) &&
+      !poOpts.some(function(o) { return o.poId === 'PO-BD-CAN-3'; });
+    var noRestrictedFields = serializedOpts.indexOf('totalPoValue') === -1 &&
+      serializedOpts.indexOf('subtotalAmount') === -1 &&
+      serializedOpts.indexOf('paymentTerms') === -1 &&
+      serializedOpts.indexOf('creditDays') === -1 &&
+      serializedOpts.indexOf('financeRemarks') === -1 &&
+      serializedOpts.indexOf('supplierName') === -1 &&
+      serializedOpts.indexOf('verificationToken') === -1 &&
+      serializedOpts.indexOf('531000') === -1 &&
+      serializedOpts.indexOf('Secret Steel') === -1;
+    record('1. Sales PO choices load safely from server and redact prices/terms/notes/supplier details',
+      Boolean(choicesRes && choicesRes.ok && hasOnlyActive && noRestrictedFields),
+      'count=' + poOpts.length + ', redacted=' + noRestrictedFields);
+
+    // 2. Link PO by immutable poId on BD row save; reject arbitrary text or cancelled PO
+    var saveLinkRes = api_saveSalesProjectTrackerRow({
+      trackerId: 'SPT-BD-PO-1',
+      customerName: 'Apex OEM Ltd',
+      mouldNumber: '3501',
+      projectName: 'Front Grille Mould',
+      quantity: 1,
+      mouldCost: 900000,
+      mouldStatus: 'Manufacturing',
+      receivedCost: 360000,
+      pendingCost: 540000,
+      advancePct: '40%',
+      trialPct: '30%',
+      beforeDispatchPct: '20%',
+      sopPct: '10%',
+      advancePaymentProgress: 'First Advance Paid',
+      currentStatus: 'In Progress',
+      projectDate: '2026-12-02',
+      linkedPoId: 'PO-BD-ACT-1',
+      linkedPoNumber: 'SPOOFED-FREE-TEXT'
+    }, salesTok);
+    var savedRow = saveLinkRes && saveLinkRes.data && saveLinkRes.data.row;
+    var badTextLink = api_saveSalesProjectTrackerRow({
+      trackerId: 'SPT-BD-PO-1',
+      customerName: 'Apex OEM Ltd',
+      mouldNumber: '3501',
+      projectName: 'Front Grille Mould',
+      quantity: 1,
+      mouldCost: 900000,
+      mouldStatus: 'Manufacturing',
+      receivedCost: 360000,
+      pendingCost: 540000,
+      advancePct: '40%',
+      trialPct: '30%',
+      beforeDispatchPct: '20%',
+      sopPct: '10%',
+      advancePaymentProgress: 'First Advance Paid',
+      currentStatus: 'In Progress',
+      projectDate: '2026-12-02',
+      linkedPoId: 'KTPL/PO/NON-EXISTENT'
+    }, salesTok);
+    var cancelledLink = api_saveSalesProjectTrackerRow({
+      trackerId: 'SPT-BD-PO-1',
+      customerName: 'Apex OEM Ltd',
+      mouldNumber: '3501',
+      projectName: 'Front Grille Mould',
+      quantity: 1,
+      mouldCost: 900000,
+      mouldStatus: 'Manufacturing',
+      receivedCost: 360000,
+      pendingCost: 540000,
+      advancePct: '40%',
+      trialPct: '30%',
+      beforeDispatchPct: '20%',
+      sopPct: '10%',
+      advancePaymentProgress: 'First Advance Paid',
+      currentStatus: 'In Progress',
+      projectDate: '2026-12-02',
+      linkedPoId: 'PO-BD-CAN-3'
+    }, salesTok);
+    var poCountAfterLinkAttempt = loadAllPurchaseOrders_().length;
+    record('2. BD project row stores stable linkedPoId, resolves real PO number (no spoofing), and rejects invalid/cancelled POs',
+      Boolean(saveLinkRes && saveLinkRes.ok && savedRow && savedRow.linkedPoId === 'PO-BD-ACT-1' &&
+        savedRow.linkedPoNumber === 'KTPL/PO/26-27/101' && !savedRow.linkedPoUnavailable &&
+        badTextLink && !badTextLink.ok && badTextLink.error.code === 'INVALID_INPUT' &&
+        cancelledLink && !cancelledLink.ok && cancelledLink.error.code === 'INVALID_INPUT' &&
+        poCountAfterLinkAttempt === initialPoCount),
+      'linked=' + (savedRow && savedRow.linkedPoId + ':' + savedRow.linkedPoNumber));
+
+    // 3. Milestone linking by employee1 without leaking financial fields or allowing spoofed number
+    var emp1Choices = api_getSalesTrackerPoChoices(emp1Tok);
+    var emp1Opts = (emp1Choices && emp1Choices.ok && emp1Choices.data && emp1Choices.data.poOptions) || [];
+    var mileLinkOk = api_updateSalesTrackerMilestone({
+      trackerId: 'SPT-BD-PO-1',
+      mouldStatus: 'Manufacturing',
+      trialStatus: 'T1 Trial Approved',
+      operationalMilestone: 'Trial Eligible',
+      milestoneNote: 'PO linked via milestone',
+      linkedPoId: 'PO-BD-ACT-2'
+    }, emp1Tok);
+    var mileSpoofDeny = api_updateSalesTrackerMilestone({
+      trackerId: 'SPT-BD-PO-1',
+      mouldStatus: 'Manufacturing',
+      trialStatus: 'T1 Trial Approved',
+      operationalMilestone: 'Trial Eligible',
+      linkedPoId: 'PO-BD-ACT-2',
+      linkedPoNumber: 'FAKE-999'
+    }, emp1Tok);
+    var mRow = mileLinkOk && mileLinkOk.data && mileLinkOk.data.row;
+    record('3. Authorized BD milestone editor (employee1) can link an existing PO without exposing financial fields or allowing PO number spoofing',
+      Boolean(emp1Choices && emp1Choices.ok &&
+        emp1Opts.some(function(o) { return o.poId === 'PO-BD-ACT-1'; }) &&
+        emp1Opts.some(function(o) { return o.poId === 'PO-BD-ACT-2'; }) &&
+        !emp1Opts.some(function(o) { return o.poId === 'PO-BD-CAN-3'; }) &&
+        mileLinkOk && mileLinkOk.ok && mRow && mRow.linkedPoId === 'PO-BD-ACT-2' &&
+        mRow.linkedPoNumber === 'KTPL/PO/26-27/102' && mRow.mouldCost === undefined &&
+        mileSpoofDeny && !mileSpoofDeny.ok && mileSpoofDeny.error.code === 'FORBIDDEN'),
+      'mileLinked=' + (mRow && mRow.linkedPoId + ':' + mRow.linkedPoNumber));
+
+    // 4. Deleted / unavailable linked PO handling (no crash, preserves number, flags unavailable, allows unrelated milestone edits)
+    props.setProperty(PROP_KEYS.PURCHASE_ORDERS_STORE, JSON.stringify([
+      {
+        poId: 'PO-BD-ACT-1',
+        poNumber: 'KTPL/PO/26-27/101',
+        poDate: '2026-12-01',
+        status: 'ISSUED'
+      }
+    ]));
+    var afterDelView = api_getSalesProjectTracker(emp1Tok, { forceRefresh: true });
+    var afterDelRow = afterDelView && afterDelView.data && afterDelView.data.rows && afterDelView.data.rows[0];
+    var editUnrelatedAfterDel = api_updateSalesTrackerMilestone({
+      trackerId: 'SPT-BD-PO-1',
+      mouldStatus: 'TRAIL',
+      trialStatus: 'Final Trial Approved',
+      operationalMilestone: 'Before Dispatch Eligible',
+      milestoneNote: 'Updated after linked PO removed',
+      linkedPoId: 'PO-BD-ACT-2'
+    }, emp1Tok);
+    var clearDeletedLink = api_updateSalesTrackerMilestone({
+      trackerId: 'SPT-BD-PO-1',
+      mouldStatus: 'TRAIL',
+      trialStatus: 'Final Trial Approved',
+      operationalMilestone: 'Before Dispatch Eligible',
+      linkedPoId: ''
+    }, emp1Tok);
+    var clearedRow = clearDeletedLink && clearDeletedLink.data && clearDeletedLink.data.row;
+    record('4. Deleted linked PO preserves stored number, flags unavailable state safely, allows unrelated edits, and supports clearing link',
+      Boolean(afterDelView && afterDelView.ok && afterDelRow &&
+        afterDelRow.linkedPoId === 'PO-BD-ACT-2' &&
+        afterDelRow.linkedPoNumber === 'KTPL/PO/26-27/102' &&
+        afterDelRow.linkedPoUnavailable === true &&
+        afterDelRow.linkedPoStatus === 'UNAVAILABLE' &&
+        editUnrelatedAfterDel && editUnrelatedAfterDel.ok &&
+        clearDeletedLink && clearDeletedLink.ok && clearedRow && !clearedRow.linkedPoId),
+      'delStatus=' + (afterDelRow && afterDelRow.linkedPoStatus + ', unavail=' + afterDelRow.linkedPoUnavailable));
+
+    // 5. Server-side authorization boundaries
+    var unauthChoices = api_getSalesTrackerPoChoices('');
+    var prodChoices = api_getSalesTrackerPoChoices(prodTok);
+    var boardChoices = api_getSalesTrackerPoChoices(boardTok);
+    var emp3Choices = api_getSalesTrackerPoChoices(emp3Tok);
+    var boardReadTracker = api_getSalesProjectTracker(boardTok, { forceRefresh: true });
+    var prodLinkSave = api_saveSalesProjectTrackerRow({
+      trackerId: 'SPT-BD-PO-1',
+      customerName: 'Apex OEM Ltd',
+      mouldNumber: '3501',
+      projectName: 'Front Grille Mould',
+      quantity: 1,
+      mouldCost: 900000,
+      mouldStatus: 'Manufacturing',
+      advancePaymentProgress: 'First Advance Paid',
+      currentStatus: 'In Progress',
+      projectDate: '2026-12-02',
+      linkedPoId: 'PO-BD-ACT-1'
+    }, prodTok);
+    var emp3LinkMile = api_updateSalesTrackerMilestone({
+      trackerId: 'SPT-BD-PO-1',
+      mouldStatus: 'WIP',
+      trialStatus: 'Pending',
+      operationalMilestone: 'Advance Eligible',
+      linkedPoId: 'PO-BD-ACT-1'
+    }, emp3Tok);
+    record('5. Unauthorized & read-only accounts cannot read PO choices or link POs via direct server calls',
+      Boolean(unauthChoices && !unauthChoices.ok &&
+        prodChoices && !prodChoices.ok && prodChoices.error.code === 'FORBIDDEN' &&
+        boardChoices && !boardChoices.ok && boardChoices.error.code === 'FORBIDDEN' &&
+        emp3Choices && !emp3Choices.ok && emp3Choices.error.code === 'FORBIDDEN' &&
+        boardReadTracker && boardReadTracker.ok && Array.isArray(boardReadTracker.data.poOptions) && boardReadTracker.data.poOptions.length === 0 &&
+        prodLinkSave && !prodLinkSave.ok && prodLinkSave.error.code === 'FORBIDDEN' &&
+        emp3LinkMile && !emp3LinkMile.ok && emp3LinkMile.error.code === 'FORBIDDEN'),
+      'prod=' + (prodChoices && prodChoices.error && prodChoices.error.code) +
+      ', board=' + (boardChoices && boardChoices.error && boardChoices.error.code) +
+      ', emp3=' + (emp3Choices && emp3Choices.error && emp3Choices.error.code));
+
+    // 6. Rendered UI hooks
+    var html = options.renderedHtml || '';
+    var hasUiHooks = !html || (
+      html.indexOf('spt-linked-po-id') !== -1 &&
+      html.indexOf('spt-mile-linked-po-id') !== -1 &&
+      html.indexOf('spt-refresh-pos') !== -1 &&
+      html.indexOf('api_getSalesTrackerPoChoices') !== -1 &&
+      html.indexOf('spt-linked-po-badge') !== -1
+    );
+    record('6. Rendered Business Development UI includes PO selector, refresh trigger, milestone selector, and PO badge renderer',
+      hasUiHooks,
+      html ? 'verified renderedHtml hooks' : 'skipped (no renderedHtml provided)');
+  } finally {
+    tokens.forEach(function(t) { try { api_logout(t); } catch (eLog) {} });
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}

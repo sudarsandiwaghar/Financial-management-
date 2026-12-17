@@ -65,7 +65,7 @@ function verifyGlobalRpcSurfaceAllowlist() {
     'runPhase2GInfrastructureConfigTests', 'runPhase3Module1SupplierTests', 'runPhase3Module2DesignBomTests',
     'runPhase3Module3PoWorkflowTests', 'runPhase3Module4BillIntegrationTests', 'runPurchaseOrderEndToEndTests',
     'runAutoSyncAndCachingTests', 'runQrHardeningAndPasswordMigrationTests', 'runOwaspAsvsSecurityTests',
-    'runEmployeeMilestoneReadOnlyTests',
+    'runEmployeeMilestoneReadOnlyTests', 'runBusinessDevelopmentPoLinkTests',
     'inspectOrCleanQrHardeningTestStagingRows', 'cleanExplicitStagingManualTestPo', 'runManualPoCleanupDryRun',
     'inspectLivePresentationCleanup', 'runLivePresentationCleanup', 'verifyLivePresentationState', 'restoreLivePresentationBackup'
   ]);
@@ -132,7 +132,8 @@ function runSuites() {
       ['runAutoSyncAndCachingTests', () => gas.runAutoSyncAndCachingTests({ isIsolatedSandbox: true })],
       ['runQrHardeningAndPasswordMigrationTests', () => gas.runQrHardeningAndPasswordMigrationTests({ isIsolatedSandbox: true })],
       ['runOwaspAsvsSecurityTests', () => gas.runOwaspAsvsSecurityTests({ isIsolatedSandbox: true })],
-      ['runEmployeeMilestoneReadOnlyTests', () => gas.runEmployeeMilestoneReadOnlyTests({ isIsolatedSandbox: true, renderedHtml })]
+      ['runEmployeeMilestoneReadOnlyTests', () => gas.runEmployeeMilestoneReadOnlyTests({ isIsolatedSandbox: true, renderedHtml })],
+      ['runBusinessDevelopmentPoLinkTests', () => gas.runBusinessDevelopmentPoLinkTests({ isIsolatedSandbox: true, renderedHtml })]
     ];
 
     const results = [];

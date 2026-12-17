@@ -1369,6 +1369,16 @@ function api_syncProjectMilestonesFromSheet(payload, sessionToken) {
   }
 }
 
+function api_getSalesTrackerPoChoices(sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return getSalesTrackerPoChoicesForUser_(user);
+  } catch (e) {
+    Logger.log('API: api_getSalesTrackerPoChoices error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to load Purchase Order choices.');
+  }
+}
+
 function api_updateSalesTrackerFinanceHandover(payload, sessionToken) {
   try {
     var user = resolveCurrentUser_(sessionToken);

@@ -2960,6 +2960,7 @@ function signOutToLanding() {
     SalesTrackerState.data = null;
     SalesTrackerState.rows = [];
     SalesTrackerState.rowById = {};
+    SalesTrackerState.poOptions = [];
     SalesTrackerState.filters = { customerName: 'ALL', toolNumber: '', currentStatus: 'ALL', financialYear: 'ALL', month: 'ALL' };
     SalesTrackerState.pagination = { currentPage: 1, pageSize: 10 };
     SalesTrackerState.downloadConfig = null;
@@ -4830,6 +4831,7 @@ var SalesTrackerState = {
   data: null,
   rows: [],
   rowById: {},
+  poOptions: [],
   filters: {
     customerName: 'ALL',
     toolNumber: '',
@@ -5109,6 +5111,7 @@ function loadSalesProjectTracker(loadOpts) {
       SalesTrackerState.data = res.data;
       EcnTrackerState.data = res.data;
       SalesTrackerState.rows = Array.isArray(res.data.rows) ? res.data.rows : [];
+      SalesTrackerState.poOptions = Array.isArray(res.data.poOptions) ? res.data.poOptions : [];
       SalesTrackerState.rowById = {};
       SalesTrackerState.rows.forEach(function(r) {
         if (r && r.trackerId) SalesTrackerState.rowById[r.trackerId] = r;
@@ -5396,6 +5399,86 @@ function onSalesMilestonePageSizeChange(newSize) {
   }
 }
 
+function renderSalesTrackerLinkedPoBadgeHtml_(r) {
+  if (!r || !r.linkedPoId) return '';
+  var dispNo = r.linkedPoNumber || r.linkedPoId;
+  if (r.linkedPoUnavailable) {
+    var stLabel = (r.linkedPoStatus && r.linkedPoStatus !== 'UNAVAILABLE') ? r.linkedPoStatus : 'Unavailable';
+    return '<div class="spt-linked-po-badge is-unavailable" style="font-size:10.5px;color:#b45309;margin-top:3px;" title="' + escapeHtml(r.linkedPoReason || 'Linked Purchase Order is unavailable.') + '">PO: <code style="font-weight:700;">' + escapeHtml(dispNo) + '</code> <span style="font-weight:700;">(' + escapeHtml(stLabel) + ')</span></div>';
+  }
+  return '<div class="spt-linked-po-badge" style="font-size:10.5px;color:#0f5132;margin-top:3px;">PO: <code style="font-weight:700;">' + escapeHtml(dispNo) + '</code></div>';
+}
+
+function buildSalesTrackerPoSelectOptsHtml_(poOptions, selectedPoId, fallbackRow) {
+  var opts = Array.isArray(poOptions) ? poOptions : [];
+  var selId = String(selectedPoId || '').trim();
+  var html = '<option value="">-- No Linked Purchase Order --</option>';
+  var hasSelectedInList = false;
+  opts.forEach(function(po) {
+    if (po && po.poId === selId) hasSelectedInList = true;
+  });
+  if (selId && !hasSelectedInList) {
+    var fbNum = (fallbackRow && fallbackRow.linkedPoNumber) ? fallbackRow.linkedPoNumber : selId;
+    var fbTag = (fallbackRow && fallbackRow.linkedPoStatus && fallbackRow.linkedPoStatus !== 'UNAVAILABLE')
+      ? fallbackRow.linkedPoStatus
+      : 'Unavailable / Deleted';
+    html += '<option value="' + escapeHtml(selId) + '" selected>' + escapeHtml(fbNum + ' (' + fbTag + ')') + '</option>';
+  }
+  opts.forEach(function(po) {
+    if (!po || !po.poId) return;
+    var label = String(po.poNumber || po.poId);
+    if (po.status) label += ' · ' + po.status;
+    if (po.poDate) label += ' · ' + po.poDate;
+    html += '<option value="' + escapeHtml(po.poId) + '"' + (po.poId === selId ? ' selected' : '') + '>' + escapeHtml(label) + '</option>';
+  });
+  return html;
+}
+
+function renderSalesTrackerLinkedPoFieldHtml_(selectId, refreshBtnId, currentRow) {
+  var poOptions = Array.isArray(SalesTrackerState.poOptions) ? SalesTrackerState.poOptions : [];
+  var curId = currentRow ? (currentRow.linkedPoId || '') : '';
+  var html = '<div class="form-group" style="grid-column:1 / -1;">';
+  html += '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">';
+  html += '    <label for="' + escapeHtml(selectId) + '" style="margin:0;">Linked Purchase Order (Optional)</label>';
+  html += '    <button type="button" id="' + escapeHtml(refreshBtnId) + '" class="button button-secondary button-sm" style="padding:2px 8px;font-size:11px;" ' + ktplDataActionAttrs('spt-refresh-pos', selectId, refreshBtnId) + '>&#8635; Refresh POs</button>';
+  html += '  </div>';
+  html += '  <select id="' + escapeHtml(selectId) + '" class="form-control">' + buildSalesTrackerPoSelectOptsHtml_(poOptions, curId, currentRow) + '</select>';
+  if (currentRow && currentRow.linkedPoId && currentRow.linkedPoUnavailable) {
+    html += '  <div id="' + escapeHtml(selectId) + '-warn" style="font-size:11px;color:#b45309;margin-top:4px;">' + escapeHtml(currentRow.linkedPoReason || 'Previously linked Purchase Order is currently unavailable.') + ' Select another active PO or clear to unlink.</div>';
+  }
+  html += '</div>';
+  return html;
+}
+
+function refreshSalesTrackerPoChoicesUi(selectId, fallbackRow, triggerBtnId) {
+  var sel = document.getElementById(selectId);
+  var btn = triggerBtnId ? document.getElementById(triggerBtnId) : null;
+  if (!fallbackRow) {
+    var tidEl = document.getElementById(selectId.indexOf('mile') !== -1 ? 'spt-mile-tracker-id' : 'spt-tracker-id');
+    var tidVal = tidEl ? String(tidEl.value || '').trim() : '';
+    if (tidVal && SalesTrackerState.rowById && SalesTrackerState.rowById[tidVal]) {
+      fallbackRow = SalesTrackerState.rowById[tidVal];
+    }
+  }
+  if (btn) { btn.disabled = true; btn.textContent = 'Refreshing…'; }
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (btn) { btn.disabled = false; btn.innerHTML = '&#8635; Refresh POs'; }
+      if (!res || !res.ok || !res.data || !Array.isArray(res.data.poOptions)) return;
+      SalesTrackerState.poOptions = res.data.poOptions;
+      if (SalesTrackerState.data) SalesTrackerState.data.poOptions = res.data.poOptions;
+      var targetSel = document.getElementById(selectId);
+      if (targetSel) {
+        var curVal = targetSel.value;
+        targetSel.innerHTML = buildSalesTrackerPoSelectOptsHtml_(res.data.poOptions, curVal, fallbackRow);
+      }
+    })
+    .withFailureHandler(function() {
+      if (btn) { btn.disabled = false; btn.innerHTML = '&#8635; Refresh POs'; }
+    })
+    .api_getSalesTrackerPoChoices(AppState.sessionToken);
+}
+
 function renderSalesProjectTrackerTableShell_(data, isEcn) {
   var containerId = isEcn ? 'ecn-view-content' : 'sales-project-tracker-container';
   var container = document.getElementById(containerId);
@@ -5489,7 +5572,7 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
         html += '<tr>';
         html += '  <td><strong>' + escapeHtml(r.customerName) + '</strong></td>';
         html += '  <td><code>' + escapeHtml(r.mouldNumber || r.toolNumber || '—') + '</code></td>';
-        html += '  <td>' + escapeHtml(r.projectName) + '</td>';
+        html += '  <td>' + escapeHtml(r.projectName) + renderSalesTrackerLinkedPoBadgeHtml_(r) + '</td>';
         html += '  <td style="text-align:center;"><span class="bom-status-pill ' + (r.mouldStatus === 'Hold' ? 'bom-pill-uncosted' : 'bom-pill-costed') + '">' + escapeHtml(r.mouldStatus || 'Pending') + '</span></td>';
         html += '  <td style="text-align:center;"><strong>' + escapeHtml(r.trialStatus || 'Pending') + '</strong></td>';
         html += '  <td style="text-align:center;"><span class="bom-status-pill ' + (r.paymentEligible ? 'bom-pill-verified' : 'bom-pill-costed') + '">' + escapeHtml(r.operationalMilestone || r.eligibleStage || 'Advance Eligible') + '</span></td>';
@@ -5582,7 +5665,7 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
       html += '<tr>';
       html += '  <td><strong>' + escapeHtml(r.customerName) + '</strong>' + (r.linkedProjectId ? '<div style="font-size:10px;color:var(--primary);">Budget: ' + escapeHtml(r.linkedProjectId) + '</div>' : '') + '</td>';
       html += '  <td><code>' + escapeHtml(r.mouldNumber || r.toolNumber || '—') + '</code></td>';
-      html += '  <td>' + escapeHtml(r.projectName) + (r.trialStatus ? '<div style="font-size:10.5px;color:var(--slate);margin-top:2px;">Trial: <strong>' + escapeHtml(r.trialStatus) + '</strong>' + (r.paymentEligible ? ' · <span style="color:#15803d;font-weight:700;">' + escapeHtml(r.eligibleStage || 'Eligible') + '</span>' : '') + '</div>' : '') + '</td>';
+      html += '  <td>' + escapeHtml(r.projectName) + renderSalesTrackerLinkedPoBadgeHtml_(r) + (r.trialStatus ? '<div style="font-size:10.5px;color:var(--slate);margin-top:2px;">Trial: <strong>' + escapeHtml(r.trialStatus) + '</strong>' + (r.paymentEligible ? ' · <span style="color:#15803d;font-weight:700;">' + escapeHtml(r.eligibleStage || 'Eligible') + '</span>' : '') + '</div>' : '') + '</td>';
       html += '  <td style="text-align:center;font-family:var(--font-mono);">' + escapeHtml(String(r.quantity)) + '</td>';
       html += '  <td style="text-align:right;font-family:var(--font-mono);">' + escapeHtml(amtDisp(r.mouldCost)) + (r.mouldCostLocked ? '<div style="font-size:9.5px;color:var(--slate);">Locked</div>' : '') + '</td>';
       html += '  <td style="text-align:center;"><span class="bom-status-pill ' + (r.mouldStatus === 'Hold' ? 'bom-pill-uncosted' : 'bom-pill-costed') + '">' + escapeHtml(r.mouldStatus) + '</span></td>';
@@ -6126,6 +6209,7 @@ function openSalesProjectTrackerModal(trackerId) {
   html += '    <div class="form-group"><label for="spt-balance-pct">Balance %</label><input id="spt-balance-pct" type="text" class="form-control" readonly value="' + escapeHtml(computeSalesTrackerPctClient(v.mouldCost === '' ? 0 : v.mouldCost, v.pendingCost === '' ? 0 : v.pendingCost)) + '"></div>';
   html += '    <div class="form-group"><label for="spt-project-date">Project Date (Period Calendar) *</label><input id="spt-project-date" type="date" class="form-control" required value="' + escapeHtml(modalProjectDate) + '" ' + ktplDataEventAttrs('input', 'spt-calc-date') + '></div>';
   html += '    <div class="form-group"><label for="spt-period-preview">Period (Apr–Mar Financial Year)</label><input id="spt-period-preview" type="text" class="form-control" readonly value="' + escapeHtml(modalPeriodPreview) + '"></div>';
+  html += renderSalesTrackerLinkedPoFieldHtml_('spt-linked-po-id', 'spt-refresh-po-btn', existing);
   html += '    <div id="spt-cost-sync-note" style="grid-column:1 / -1;font-size:11.5px;color:var(--slate);display:flex;align-items:center;flex-wrap:wrap;gap:4px;"></div>';
   html += '    <div style="grid-column:1 / -1;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--surface-muted);">';
   html += '      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">';
@@ -6149,6 +6233,7 @@ function openSalesProjectTrackerModal(trackerId) {
 
   openMouldModalShell(html, '860px');
   renderSalesTrackerCostSyncNote();
+  refreshSalesTrackerPoChoicesUi('spt-linked-po-id', existing, 'spt-refresh-po-btn');
 }
 
 function onSalesTrackerDateChange() {
@@ -6228,7 +6313,8 @@ function submitSalesProjectTrackerForm() {
     sopPct: sopPct,
     advancePaymentProgress: (document.getElementById('spt-advance-progress') || {}).value || '',
     currentStatus: (document.getElementById('spt-current-status') || {}).value || '',
-    projectDate: projectDateStr
+    projectDate: projectDateStr,
+    linkedPoId: (document.getElementById('spt-linked-po-id') || {}).value || ''
   };
 
   if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
@@ -6259,6 +6345,10 @@ function submitSalesProjectTrackerForm() {
       });
       if (SalesTrackerState.data) {
         SalesTrackerState.data.rows = SalesTrackerState.rows;
+        if (Array.isArray(res.data.poOptions)) SalesTrackerState.data.poOptions = res.data.poOptions;
+      }
+      if (Array.isArray(res.data.poOptions)) {
+        SalesTrackerState.poOptions = res.data.poOptions;
       }
       if (EcnTrackerState.data) {
         EcnTrackerState.data.rows = SalesTrackerState.rows;
@@ -6311,6 +6401,7 @@ function openSalesTrackerMilestoneModal(trackerId) {
   html += '    <div class="form-group"><label for="spt-mile-mould-status">Mould Work Stage *</label><select id="spt-mile-mould-status" class="form-control">' + mkOpts(mouldOpts, row.mouldStatus) + '</select></div>';
   html += '    <div class="form-group"><label for="spt-mile-trial-status">Trial Approval Status *</label><select id="spt-mile-trial-status" class="form-control">' + mkOpts(trialOpts, row.trialStatus || 'Pending') + '</select></div>';
   html += '    <div class="form-group"><label for="spt-mile-op-stage">Payment Eligibility Stage *</label><select id="spt-mile-op-stage" class="form-control">' + mkOpts(mileOpts, row.operationalMilestone || 'Advance Eligible') + '</select></div>';
+  html += renderSalesTrackerLinkedPoFieldHtml_('spt-mile-linked-po-id', 'spt-mile-refresh-po-btn', row);
   html += '    <div class="form-group" style="grid-column:1 / -1;"><label for="spt-mile-note">Operational / Trial Remarks</label><input id="spt-mile-note" type="text" class="form-control" value="' + escapeHtml(row.milestoneNote || '') + '" placeholder="e.g. T1 sample approved by QA/Design"></div>';
   html += '  </div>';
   html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">';
@@ -6319,6 +6410,7 @@ function openSalesTrackerMilestoneModal(trackerId) {
   html += '  </div>';
   html += '</form>';
   openMouldModalShell(html, '680px');
+  refreshSalesTrackerPoChoicesUi('spt-mile-linked-po-id', row, 'spt-mile-refresh-po-btn');
 }
 
 function submitSalesTrackerMilestoneModal() {
@@ -6330,7 +6422,8 @@ function submitSalesTrackerMilestoneModal() {
     mouldStatus: (document.getElementById('spt-mile-mould-status') || {}).value || '',
     trialStatus: (document.getElementById('spt-mile-trial-status') || {}).value || '',
     operationalMilestone: (document.getElementById('spt-mile-op-stage') || {}).value || '',
-    milestoneNote: (document.getElementById('spt-mile-note') || {}).value || ''
+    milestoneNote: (document.getElementById('spt-mile-note') || {}).value || '',
+    linkedPoId: (document.getElementById('spt-mile-linked-po-id') || {}).value || ''
   };
   if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
   google.script.run
@@ -6343,7 +6436,13 @@ function submitSalesTrackerMilestoneModal() {
       SalesTrackerState.rows = Array.isArray(res.data.rows) ? res.data.rows : SalesTrackerState.rows;
       SalesTrackerState.rowById = {};
       SalesTrackerState.rows.forEach(function(r) { if (r && r.trackerId) SalesTrackerState.rowById[r.trackerId] = r; });
-      if (SalesTrackerState.data) SalesTrackerState.data.rows = SalesTrackerState.rows;
+      if (SalesTrackerState.data) {
+        SalesTrackerState.data.rows = SalesTrackerState.rows;
+        if (Array.isArray(res.data.poOptions)) SalesTrackerState.data.poOptions = res.data.poOptions;
+      }
+      if (Array.isArray(res.data.poOptions)) {
+        SalesTrackerState.poOptions = res.data.poOptions;
+      }
       if (EcnTrackerState.data) EcnTrackerState.data.rows = SalesTrackerState.rows;
       closeMouldModal();
       refreshSalesTrackerConnectedViews_();
@@ -6446,7 +6545,13 @@ function submitSalesTrackerHandoverModal() {
       SalesTrackerState.rows = Array.isArray(res.data.rows) ? res.data.rows : SalesTrackerState.rows;
       SalesTrackerState.rowById = {};
       SalesTrackerState.rows.forEach(function(r) { if (r && r.trackerId) SalesTrackerState.rowById[r.trackerId] = r; });
-      if (SalesTrackerState.data) SalesTrackerState.data.rows = SalesTrackerState.rows;
+      if (SalesTrackerState.data) {
+        SalesTrackerState.data.rows = SalesTrackerState.rows;
+        if (Array.isArray(res.data.poOptions)) SalesTrackerState.data.poOptions = res.data.poOptions;
+      }
+      if (Array.isArray(res.data.poOptions)) {
+        SalesTrackerState.poOptions = res.data.poOptions;
+      }
       if (EcnTrackerState.data) EcnTrackerState.data.rows = SalesTrackerState.rows;
       closeMouldModal();
       refreshSalesTrackerConnectedViews_();
@@ -6474,7 +6579,13 @@ function syncDepartmentMilestonesUi() {
         SalesTrackerState.rows = res.data.rows;
         SalesTrackerState.rowById = {};
         SalesTrackerState.rows.forEach(function(r) { if (r && r.trackerId) SalesTrackerState.rowById[r.trackerId] = r; });
-        if (SalesTrackerState.data) SalesTrackerState.data.rows = SalesTrackerState.rows;
+        if (SalesTrackerState.data) {
+        SalesTrackerState.data.rows = SalesTrackerState.rows;
+        if (Array.isArray(res.data.poOptions)) SalesTrackerState.data.poOptions = res.data.poOptions;
+      }
+      if (Array.isArray(res.data.poOptions)) {
+        SalesTrackerState.poOptions = res.data.poOptions;
+      }
         if (EcnTrackerState.data) EcnTrackerState.data.rows = SalesTrackerState.rows;
         refreshSalesTrackerConnectedViews_();
       }
@@ -6713,6 +6824,10 @@ function confirmSalesTrackerImportUi() {
       });
       if (SalesTrackerState.data) {
         SalesTrackerState.data.rows = SalesTrackerState.rows;
+        if (Array.isArray(res.data.poOptions)) SalesTrackerState.data.poOptions = res.data.poOptions;
+      }
+      if (Array.isArray(res.data.poOptions)) {
+        SalesTrackerState.poOptions = res.data.poOptions;
       }
       if (EcnTrackerState.data) {
         EcnTrackerState.data.rows = SalesTrackerState.rows;
@@ -28071,6 +28186,7 @@ function ktplDataActionAttrs(actionName, a0, a1, a2, a3) {
       case 'open-sales-tracker-remark': openSalesTrackerRemarkModal(a0); break;
       case 'open-spt-milestone': closePccActionMenu(); openSalesTrackerMilestoneModal(a0); break;
       case 'open-spt-handover': closePccActionMenu(); openSalesTrackerHandoverModal(a0); break;
+      case 'spt-refresh-pos': refreshSalesTrackerPoChoicesUi(a0, null, a1); break;
       case 'sync-dept-milestones': syncDepartmentMilestonesUi(); break;
       case 'open-sales-tracker-download': openSalesTrackerDownloadModal('sales'); break;
       case 'open-sales-milestone-download': openSalesTrackerDownloadModal('milestones'); break;
