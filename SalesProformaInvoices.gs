@@ -791,8 +791,12 @@ function computeSalesLedgerRecord_(salesRow, finProfile, allPis, allReceipts, al
   var gstAmount = hasExplicitGst ? spiRound2_((mouldCost * gstRatePct) / 100) : 0;
   var totalIncludingGst = spiRound2_(mouldCost + gstAmount);
 
-  // Section 3 Base Mould formulas & GST outstanding calculation
-  var pendingAmountBase = spiRound2_(Math.max(0, mouldCost - netEffectiveReceived));
+  // Section 6 formulas:
+  // - GST Amount = Mould Cost * GST % / 100
+  // - Total Including GST = Mould Cost + GST Amount
+  // - Pending Amount = Total Including GST - Total Received
+  // - Base cost percentages remain calculated against Base Mould Cost
+  var basePendingAmount = spiRound2_(Math.max(0, mouldCost - netEffectiveReceived));
   var remainingBalanceInclGst = spiRound2_(Math.max(0, totalIncludingGst - netEffectiveReceived));
   var receivedPct = mouldCost > 0 ? spiRound2_((netEffectiveReceived / mouldCost) * 100) : 0;
   var balancePct = spiRound2_(Math.max(0, 100 - receivedPct));
@@ -836,7 +840,7 @@ function computeSalesLedgerRecord_(salesRow, finProfile, allPis, allReceipts, al
   var latestPi = activePis[0] || computedPis[0] || null;
   var tallyInvNo = spiTrim_(prof.tallyInvoiceNo || salesRow.financeInvoiceNo);
   var tallyInvStatus = spiTrim_(prof.tallyInvoiceStatus || salesRow.financeInvoiceStatus || (latestPi ? 'Proforma Issued' : 'Not Invoiced')) || 'Not Invoiced';
-  if (sopReceived > 0 && pendingAmountBase <= 0.01 && (!hasExplicitGst || remainingBalanceInclGst <= 0.01) && tallyInvStatus === 'GST Tax Invoice Issued') {
+  if (sopReceived > 0 && basePendingAmount <= 0.01 && (!hasExplicitGst || remainingBalanceInclGst <= 0.01) && tallyInvStatus === 'GST Tax Invoice Issued') {
     tallyInvStatus = 'Settled';
   }
 
@@ -856,7 +860,7 @@ function computeSalesLedgerRecord_(salesRow, finProfile, allPis, allReceipts, al
   if (viewStage === 'CLOSED') {
     wipStatus = 'Cancelled / Closed';
   } else if (viewStage === 'SALES') {
-    wipStatus = (pendingAmountBase <= 0.01 && (!hasExplicitGst || remainingBalanceInclGst <= 0.01) && sopReceived > 0)
+    wipStatus = (basePendingAmount <= 0.01 && (!hasExplicitGst || remainingBalanceInclGst <= 0.01) && sopReceived > 0)
       ? 'Completed (Settled)'
       : 'Trial Completed (Sales)';
   } else if (activePis.length > 0 && advanceReceived > 0) {
@@ -925,7 +929,8 @@ function computeSalesLedgerRecord_(salesRow, finProfile, allPis, allReceipts, al
     creditInTotal: creditInTotal,
     creditOutTotal: creditOutTotal,
     totalReceived: netEffectiveReceived,
-    pendingAmount: pendingAmountBase,
+    basePendingAmount: basePendingAmount,
+    pendingAmount: remainingBalanceInclGst,
     remainingBalanceInclGst: remainingBalanceInclGst,
     receivedPct: receivedPct,
     balancePct: balancePct,
@@ -1584,6 +1589,12 @@ function updateSalesFinanceGstAndTallyForUser_(userProfile, payload) {
   if (tallyStatus && allowedTallyStatuses.indexOf(tallyStatus) === -1) {
     return errorResponse_('INVALID_INPUT', 'Invalid Tally Invoice Status "' + tallyStatus + '".');
   }
+  var nextWipStage = (payload.wipStage !== undefined && payload.wipStage !== '')
+    ? spiNormalizeWipStage_(payload.wipStage, '')
+    : '';
+  if (payload.wipStage !== undefined && payload.wipStage !== '' && (!nextWipStage || SALES_WIP_STAGES.indexOf(nextWipStage) === -1)) {
+    return errorResponse_('INVALID_INPUT', 'WIP stage must be Design, Manufacturing, Trial, or Hold.');
+  }
 
   var lock = LockService.getScriptLock();
   if (!lock || !lock.tryLock(10000)) {
@@ -1618,6 +1629,7 @@ function updateSalesFinanceGstAndTallyForUser_(userProfile, payload) {
       tallyInvoiceStatus: tallyStatus || prevProf.tallyInvoiceStatus || 'Not Invoiced',
       tallyAttachmentFileId: payload.tallyAttachmentFileId !== undefined ? spiTrim_(payload.tallyAttachmentFileId) : prevProf.tallyAttachmentFileId,
       tallyAttachmentName: payload.tallyAttachmentName !== undefined ? spiTrim_(payload.tallyAttachmentName) : prevProf.tallyAttachmentName,
+      wipStage: (nextWipStage && prevProf.viewStage !== 'CLOSED') ? nextWipStage : prevProf.wipStage,
       updatedBy: userProfile.email,
       updatedAt: nowIso
     }));

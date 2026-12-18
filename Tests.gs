@@ -13821,7 +13821,7 @@ function runSalesProformaAndPoEmailTests(options) {
     var moveSalesOk = api_moveSalesMouldToSalesView({ trackerId: 'SPT-SPI-1', tallyInvoiceNo: 'TALLY/26-27/101', gstRatePct: 18 }, finTok);
     var ledger1InSales = (moveSalesOk && moveSalesOk.data && moveSalesOk.data.workspace && moveSalesOk.data.workspace.ledgers || [])
       .filter(function(l) { return l.trackerId === 'SPT-SPI-1'; })[0];
-    record('5. Exact GST formula (1Cr + 18% GST - 20L = 98L rem), Sales View Trial guard, and private Tally attachment work',
+    record('5. Exact GST formula (1Cr + 18% GST - 20L = 98L rem & pending), Sales View Trial guard, and private Tally attachment work',
       Boolean(rec2CrRes && rec2CrRes.ok &&
         moveBlockDesign && !moveBlockDesign.ok && moveBlockDesign.error.code === 'TRIAL_NOT_COMPLETED' &&
         ledger2Gst && ledger2Gst.mouldCost === 10000000 &&
@@ -13829,7 +13829,8 @@ function runSalesProformaAndPoEmailTests(options) {
         ledger2Gst.gstAmount === 1800000 &&
         ledger2Gst.totalIncludingGst === 11800000 &&
         ledger2Gst.totalReceived === 2000000 &&
-        ledger2Gst.pendingAmount === 8000000 &&
+        ledger2Gst.basePendingAmount === 8000000 &&
+        ledger2Gst.pendingAmount === 9800000 &&
         ledger2Gst.remainingBalanceInclGst === 9800000 &&
         upTallyRes && upTallyRes.ok && getTallyRes && getTallyRes.ok &&
         moveSalesOk && moveSalesOk.ok && ledger1InSales && ledger1InSales.viewStage === 'SALES'),
@@ -13914,12 +13915,17 @@ function runSalesProformaAndPoEmailTests(options) {
         dupEmailBlocked && !dupEmailBlocked.ok && dupEmailBlocked.error.code === 'PO_EMAIL_ALREADY_SENT'),
       'mailCount=' + sentMails.length + ', to=' + (sentMails[0] && sentMails[0].to) + ', status=' + (issuedEmailPoRes && issuedEmailPoRes.data && issuedEmailPoRes.data.poEmailStatus));
 
-    // 8. Rendered UI HTML verification
+    // 8. Rendered UI HTML verification (Finance & Accounts embedded Sales Payment Tracker + Single Edit Window + no standalone sidebar entry)
     var htmlStr = String(options.renderedHtml || '');
     if (htmlStr) {
-      record('8. Rendered UI includes Sales Proforma nav/view, 21-col Finance markers, reference PI preview hooks, and PO email dispatch UI',
-        Boolean(htmlStr.indexOf('id="nav-item-sales-proforma"') !== -1 &&
-          htmlStr.indexOf('id="view-sales-proforma"') !== -1 &&
+      record('8. Rendered UI embeds Sales Payment Tracker in Finance & Accounts with Status dropdown, single Edit row action, 6-section Edit window, and no standalone nav',
+        Boolean(htmlStr.indexOf('id="nav-item-sales-proforma"') === -1 &&
+          htmlStr.indexOf('id="view-sales-proforma"') === -1 &&
+          htmlStr.indexOf('sales-proforma-embedded-container') !== -1 &&
+          htmlStr.indexOf('Sales Payment Tracker') !== -1 &&
+          htmlStr.indexOf('id="spi-view-status-select"') !== -1 &&
+          htmlStr.indexOf('openSalesPaymentEditModal_') !== -1 &&
+          htmlStr.indexOf('submitUnifiedSalesEditSave_') !== -1 &&
           htmlStr.indexOf('api_createSalesProformaInvoice') !== -1 &&
           htmlStr.indexOf('api_recordCustomerPaymentReceipt') !== -1 &&
           htmlStr.indexOf('api_transferCancelledMouldCredit') !== -1 &&
