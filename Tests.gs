@@ -13915,17 +13915,30 @@ function runSalesProformaAndPoEmailTests(options) {
         dupEmailBlocked && !dupEmailBlocked.ok && dupEmailBlocked.error.code === 'PO_EMAIL_ALREADY_SENT'),
       'mailCount=' + sentMails.length + ', to=' + (sentMails[0] && sentMails[0].to) + ', status=' + (issuedEmailPoRes && issuedEmailPoRes.data && issuedEmailPoRes.data.poEmailStatus));
 
-    // 8. Rendered UI HTML verification (Finance & Accounts embedded Sales Payment Tracker + Single Edit Window + no standalone sidebar entry)
+    // 8. Rendered UI HTML verification (Finance & Accounts embedded Sales Payment Tracker + Dedicated Alerts View + Single Edit Window + Line Item Inputs + no standalone sidebar entry)
     var htmlStr = String(options.renderedHtml || '');
     if (htmlStr) {
-      record('8. Rendered UI embeds Sales Payment Tracker in Finance & Accounts with Status dropdown, single Edit row action, 6-section Edit window, and no standalone nav',
+      record('8. Rendered UI embeds Sales Payment Tracker in Finance & Accounts with Status dropdown, View Alerts dedicated view, single Edit row action, 6-section scrollable Edit window, and visible Qty/Pay % line inputs',
         Boolean(htmlStr.indexOf('id="nav-item-sales-proforma"') === -1 &&
+          htmlStr.indexOf('id="nav-item-finance-alerts"') === -1 &&
           htmlStr.indexOf('id="view-sales-proforma"') === -1 &&
+          htmlStr.indexOf('id="view-finance-alerts"') !== -1 &&
+          htmlStr.indexOf('id="finance-alerts-dedicated-container"') !== -1 &&
+          htmlStr.indexOf('id="btn-back-to-finance"') !== -1 &&
+          htmlStr.indexOf('id="btn-view-finance-alerts"') !== -1 &&
+          htmlStr.indexOf('spi-sync-now') === -1 &&
           htmlStr.indexOf('sales-proforma-embedded-container') !== -1 &&
           htmlStr.indexOf('Sales Payment Tracker') !== -1 &&
           htmlStr.indexOf('id="spi-view-status-select"') !== -1 &&
           htmlStr.indexOf('openSalesPaymentEditModal_') !== -1 &&
           htmlStr.indexOf('submitUnifiedSalesEditSave_') !== -1 &&
+          htmlStr.indexOf('spi-edit-modal-shell') !== -1 &&
+          htmlStr.indexOf('spi-edit-scroll-body') !== -1 &&
+          htmlStr.indexOf('spi-pi-lines-scroll') !== -1 &&
+          htmlStr.indexOf('spi-pct-input-wrap') !== -1 &&
+          htmlStr.indexOf('spi-num-input') !== -1 &&
+          htmlStr.indexOf('calcProformaLinePayable_') !== -1 &&
+          htmlStr.indexOf('Pay %</th>') !== -1 &&
           htmlStr.indexOf('api_createSalesProformaInvoice') !== -1 &&
           htmlStr.indexOf('api_recordCustomerPaymentReceipt') !== -1 &&
           htmlStr.indexOf('api_transferCancelledMouldCredit') !== -1 &&
@@ -13934,6 +13947,27 @@ function runSalesProformaAndPoEmailTests(options) {
           htmlStr.indexOf('IBKL0000045') !== -1),
         'htmlBytes=' + htmlStr.length);
     }
+
+    // 9. Multi-line Qty & per-line Pay % calculation accuracy
+    var multiLinePiRes = api_createSalesProformaInvoice({
+      trackerId: 'SPT-SPI-3',
+      paymentStage: 'Advance',
+      piDate: '2026-12-16',
+      paymentPct: 30,
+      subject: 'Requisition for Custom Multi-Line Milestone - reg.',
+      lineItems: [
+        { description: 'Die Plate Set', qty: 2, unitPrice: 150000, paymentPct: 25 },
+        { description: 'Core Insert Kit', qty: 3, unitPrice: 100000, paymentPct: 40 }
+      ]
+    }, finTok);
+    var mPi = multiLinePiRes && multiLinePiRes.data && multiLinePiRes.data.proformaInvoice;
+    record('9. Multi-line PI preserves edited Qty & per-line Pay % and computes exact line and total payable amounts',
+      Boolean(multiLinePiRes && multiLinePiRes.ok && mPi &&
+        mPi.lineItems.length === 2 &&
+        mPi.lineItems[0].qty === 2 && mPi.lineItems[0].paymentPct === 25 && mPi.lineItems[0].amountPayable === 75000 &&
+        mPi.lineItems[1].qty === 3 && mPi.lineItems[1].paymentPct === 40 && mPi.lineItems[1].amountPayable === 120000 &&
+        mPi.payableBeforeGst === 195000 && mPi.totalPayable === 195000),
+      mPi ? ('l1=' + mPi.lineItems[0].amountPayable + ', l2=' + mPi.lineItems[1].amountPayable + ', tot=' + mPi.totalPayable) : 'failed');
   } finally {
     rootGlobal.openMouldWorkbook_ = origOpenMouldWb;
     if (origOpenWb !== undefined) rootGlobal.openWorkbook_ = origOpenWb;

@@ -104,6 +104,7 @@ var AutoRefreshMeta = {
   'purchase-orders': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
   'purchase-bills': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
   'finance-approvals': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
+  'finance-alerts': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
   'dept-pr': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' },
   'ecn': { seq: 0, inFlight: false, lastSuccessAt: 0, lastError: '', syncToken: '', catalogToken: '', poToken: '', lastUpdatedIso: '' }
 };
@@ -147,6 +148,7 @@ function getRefreshFnNameForView_(viewKey) {
     'purchase-orders': 'loadPurchaseOrdersView',
     'purchase-bills': 'loadPurchaseBillsView',
     'finance-approvals': 'loadFinanceApprovalsView',
+    'finance-alerts': 'loadFinanceAlertsDedicatedView',
     'dept-pr': 'loadDeptPrView',
     'ecn': 'loadEcnView'
   };
@@ -574,6 +576,8 @@ function triggerAutoRefreshForCurrentView(triggerOpts) {
     loadPurchaseBillsView(syncCallOpts);
   } else if (viewKey === 'finance-approvals' && typeof loadFinanceApprovalsView === 'function') {
     loadFinanceApprovalsView(syncCallOpts);
+  } else if (viewKey === 'finance-alerts' && typeof loadFinanceAlertsDedicatedView === 'function') {
+    loadFinanceAlertsDedicatedView(syncCallOpts);
   } else if (viewKey === 'dept-pr' && typeof loadDeptPrView === 'function') {
     loadDeptPrView(syncCallOpts);
   } else if (viewKey === 'ecn' && typeof loadEcnView === 'function') {
@@ -5304,6 +5308,9 @@ function loadDivisionViewData(divisionKey, loadOpts) {
       if (response.notModified && isSameLoadedDivision) {
         markViewSyncSuccess_('division', response);
         updateAutoRefreshBarInDom('division-refresh-slot', 'division', 'loadDivisionViewData');
+        if (divisionKey === 'FINANCE' && AppState.currentView === 'division' && typeof canUserAccessSalesProforma === 'function' && canUserAccessSalesProforma() && typeof loadSalesProformaView === 'function') {
+          loadSalesProformaView(loadOpts);
+        }
         return;
       }
       markViewSyncSuccess_('division', response);
@@ -5441,8 +5448,8 @@ function renderDivisionLandingView(data, loadOpts) {
 
   // Finance & Accounts: Integrated Sales Payment Tracker (Proforma Invoices, Sales, Receipts & Credit Adjustments) + Quick Finance Workflows
   if (divKey === 'FINANCE' && typeof canUserAccessSalesProforma === 'function' && canUserAccessSalesProforma()) {
-    html += '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:12px 16px;margin-bottom:14px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;">';
-    html += '  <div style="font-size:12.5px;color:#334155;"><strong>Finance &amp; Accounts Workflows:</strong> Customer Sales Proforma &amp; Payments (embedded below) and Purchase Bill / PR Approvals.</div>';
+    html += '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:12px 16px;margin-bottom:14px;background:var(--surface-subtle);border:1px solid var(--line);border-radius:10px;">';
+    html += '  <div style="font-size:12.5px;color:var(--slate);"><strong>Finance &amp; Accounts Workflows:</strong> Customer Sales Proforma &amp; Payments (embedded below) and Purchase Bill / PR Approvals.</div>';
     html += '  <div style="display:flex;gap:8px;flex-wrap:wrap;">';
     if (typeof canUserAccessFinanceApprovalQueues === 'function' && canUserAccessFinanceApprovalQueues()) {
       html += '    <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('nav-finance-approvals') + '>Purchase Bill Finance Approvals →</button>';
@@ -5456,10 +5463,12 @@ function renderDivisionLandingView(data, loadOpts) {
     html += '</div>';
   }
 
-  // Division In-App Alerts Section (Enabled for all 11 plant divisions)
-  html += '<div id="finance-alerts-container" style="margin-bottom:24px;">';
-  html += '  <div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading ' + escapeHtml(cleanDivLabel || 'division') + ' in-app budget alerts…</span></div>';
-  html += '</div>';
+  // Division In-App Alerts Section (moved to dedicated view for Finance & Accounts; inline on other divisions)
+  if (divKey !== 'FINANCE') {
+    html += '<div id="finance-alerts-container" style="margin-bottom:24px;">';
+    html += '  <div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading ' + escapeHtml(cleanDivLabel || 'division') + ' in-app budget alerts…</span></div>';
+    html += '</div>';
+  }
 
   // Worksheets Section
   var sheets = data.sheets || [];
@@ -5506,7 +5515,7 @@ function renderDivisionLandingView(data, loadOpts) {
   var focusSnap = captureActiveViewInputFocus(container);
   var prevSheetSearchEl = document.getElementById('division-sheet-search');
   var prevSheetSearchVal = prevSheetSearchEl ? prevSheetSearchEl.value : '';
-  var prevAlertsEl = document.getElementById('finance-alerts-container');
+  var prevAlertsEl = data.divisionKey !== 'FINANCE' ? document.getElementById('finance-alerts-container') : null;
   var prevAlertsHtml = (prevAlertsEl && AppState.loadedAlertsDivisionKey === data.divisionKey) ? prevAlertsEl.innerHTML : '';
 
   container.innerHTML = html;
@@ -5518,7 +5527,7 @@ function renderDivisionLandingView(data, loadOpts) {
       if (typeof filterDivisionSheets === 'function') filterDivisionSheets();
     }
   }
-  if (prevAlertsHtml) {
+  if (prevAlertsHtml && data.divisionKey !== 'FINANCE') {
     var nextAlertsEl = document.getElementById('finance-alerts-container');
     if (nextAlertsEl) nextAlertsEl.innerHTML = prevAlertsHtml;
   }
@@ -5534,14 +5543,16 @@ function renderDivisionLandingView(data, loadOpts) {
     if (SalesProformaState && SalesProformaState.data && typeof renderSalesProformaWorkspace_ === 'function') {
       renderSalesProformaWorkspace_();
     }
-    loadSalesProformaView();
+    loadSalesProformaView(loadOpts);
   }
 
   restoreActiveViewInputFocus(focusSnap);
 
-  // Load In-App Budget Alerts for this division
-  AppState.loadedAlertsDivisionKey = data.divisionKey;
-  loadFinanceUtilizationAlerts(data.divisionKey, cleanDivLabel);
+  // Load In-App Budget Alerts inline for non-Finance divisions (Finance uses dedicated view)
+  if (data.divisionKey !== 'FINANCE') {
+    AppState.loadedAlertsDivisionKey = data.divisionKey;
+    loadFinanceUtilizationAlerts(data.divisionKey, cleanDivLabel);
+  }
 }
 
 // ─── Sales Division Project Tracker Controller (15 Attributes) ─────────────
@@ -9461,18 +9472,79 @@ function executeSalesTrackerDownload() {
 
 // ─── Finance & Division Order Utilization Alerts Controller ────────────────
 
+function canUserAccessFinanceAlertsPage_() {
+  if (isUserSalesMilestoneOnly_()) return false;
+  var u = AppState && AppState.user;
+  if (!u || !u.authenticated) return false;
+  if (u.isAdmin === true || u.role === 'CEO' || u.role === 'BOARD') return true;
+  if (u.division === 'FINANCE' && !u.isPurchaseDesk && !u.isStrictSalesOnly) return true;
+  if (Array.isArray(u.accessibleDivisions)) {
+    return u.accessibleDivisions.some(function(item) {
+      var k = (typeof item === 'object' && item !== null && item.key) ? item.key : String(item);
+      return k === 'FINANCE';
+    });
+  }
+  return false;
+}
+
+function getFinanceAlertsContainerEl_(divKey) {
+  if (divKey === 'FINANCE' || (typeof AppState !== 'undefined' && AppState && AppState.currentView === 'finance-alerts')) {
+    return document.getElementById('finance-alerts-dedicated-container') || document.getElementById('finance-alerts-container');
+  }
+  return document.getElementById('finance-alerts-container');
+}
+
+function navigateToFinanceAlertsView() {
+  if (!canUserAccessFinanceAlertsPage_()) {
+    showToast('Finance or Executive authorization is required to view Finance Order Utilization Alerts.', 'error');
+    navigateToDefaultHome();
+    return;
+  }
+  AppState.currentView = 'finance-alerts';
+  AppState.currentDivisionKey = 'FINANCE';
+  AppState.currentSheetName = null;
+  AppState.loadedAlertsDivisionKey = 'FINANCE';
+
+  if (typeof closeMobileSidebar === 'function') closeMobileSidebar();
+  setActiveSidebarItem('nav-item-FINANCE');
+  updateTopbarBreadcrumb('Finance and Accounts · Utilization & In-App Alerts');
+
+  hideAllViews();
+  var vEl = document.getElementById('view-finance-alerts');
+  if (vEl) vEl.style.display = 'block';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  loadFinanceAlertsDedicatedView();
+}
+
+function loadFinanceAlertsDedicatedView(loadOpts) {
+  loadFinanceUtilizationAlerts('FINANCE', 'Finance and Accounts', loadOpts);
+}
+
 function loadFinanceUtilizationAlerts(divisionKey, divisionLabel) {
-  var container = document.getElementById('finance-alerts-container');
+  var divKey = divisionKey || (AppState.user && AppState.user.division) || 'FINANCE';
+  var container = getFinanceAlertsContainerEl_(divKey);
   if (!container) return;
 
-  var divKey = divisionKey || (AppState.user && AppState.user.division) || 'FINANCE';
   var fallbackLabel = (typeof DIVISIONS !== 'undefined' && DIVISIONS[divKey] && DIVISIONS[divKey].label) || divKey;
   var divLabel = stripDivisionOrdinal(divisionLabel || fallbackLabel);
+  var isDedicatedFin = (divKey === 'FINANCE');
+  var meta = isDedicatedFin ? AutoRefreshMeta['finance-alerts'] : null;
+  var reqSeq = 0;
+  if (meta) {
+    meta.seq += 1;
+    reqSeq = meta.seq;
+    meta.inFlight = true;
+    meta.lastError = '';
+    if (typeof updateGlobalSyncStatusBar === 'function') updateGlobalSyncStatusBar();
+  }
 
   // Instant render from client cache if available (0ms lag on tab/division switch)
   AppState.financeAlertsCache = AppState.financeAlertsCache || {};
   if (AppState.financeAlertsCache[divKey]) {
     renderFinanceAlertsTable(AppState.financeAlertsCache[divKey], divKey, divLabel);
+  } else {
+    container.innerHTML = '<div class="view-loading-box"><div class="view-loading-spinner"></div><span>Loading ' + escapeHtml(divLabel || 'Finance') + ' in-app budget alerts…</span></div>';
   }
 
   var isCompleted = false;
@@ -9489,17 +9561,31 @@ function loadFinanceUtilizationAlerts(divisionKey, divisionLabel) {
     .withSuccessHandler(function(response) {
       isCompleted = true;
       clearTimeout(safetyTimer);
-      if (!response.ok) {
-        container.innerHTML = '<div style="padding:14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">Failed to load alerts: ' + escapeHtml(response.error.message) + '</div>';
+      if (meta && reqSeq !== meta.seq) return;
+      if (meta) meta.inFlight = false;
+      if (!response || !response.ok) {
+        var errMsg = (response && response.error && response.error.message) ? response.error.message : 'Unable to load alerts.';
+        if (meta) {
+          meta.lastError = errMsg;
+          if (typeof updateGlobalSyncStatusBar === 'function') updateGlobalSyncStatusBar();
+        }
+        container.innerHTML = '<div style="padding:14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">Failed to load alerts: ' + escapeHtml(errMsg) + '</div>';
         return;
       }
+      if (meta) markViewSyncSuccess_('finance-alerts', response);
       AppState.financeAlertsCache[divKey] = response.data;
       renderFinanceAlertsTable(response.data, divKey, divLabel);
     })
     .withFailureHandler(function(err) {
       isCompleted = true;
       clearTimeout(safetyTimer);
-      container.innerHTML = '<div style="padding:14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">Backend error loading utilization alerts: ' + escapeHtml(err.message) + '</div>';
+      if (meta && reqSeq !== meta.seq) return;
+      if (meta) {
+        meta.inFlight = false;
+        meta.lastError = (err && err.message) ? err.message : 'Connection error';
+        if (typeof updateGlobalSyncStatusBar === 'function') updateGlobalSyncStatusBar();
+      }
+      container.innerHTML = '<div style="padding:14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-size:12.5px;">Backend error loading utilization alerts: ' + escapeHtml((err && err.message) || 'Unknown error') + '</div>';
     })
     .api_getFinanceUtilizationAlerts(AppState.sessionToken, divKey);
 }
@@ -9602,10 +9688,9 @@ function resolveFinanceOrderDisplayYear_(order) {
 }
 
 function renderFinanceAlertsTable(data, divisionKey, divisionLabel) {
-  var container = document.getElementById('finance-alerts-container');
-  if (!container || !data) return;
-
   var divKey = divisionKey || 'FINANCE';
+  var container = getFinanceAlertsContainerEl_(divKey);
+  if (!container || !data) return;
   AppState.financeAlertsMeta = AppState.financeAlertsMeta || {};
   AppState.financeAlertsMeta[divKey] = { data: data, divisionLabel: divisionLabel };
   var cleanDivLabel = stripDivisionOrdinal(divisionLabel || divKey);
@@ -10764,6 +10849,7 @@ function hideAllViews() {
   var vPurchaseOrders = document.getElementById('view-purchase-orders');
   var vPurchaseBills = document.getElementById('view-purchase-bills');
   var vFinanceApprovals = document.getElementById('view-finance-approvals');
+  var vFinanceAlerts = document.getElementById('view-finance-alerts');
   var vDeptPr = document.getElementById('view-dept-pr');
   var vEcn = document.getElementById('view-ecn');
   var vAudit = document.getElementById('view-audit');
@@ -10779,6 +10865,7 @@ function hideAllViews() {
   if (vPurchaseOrders) vPurchaseOrders.style.display = 'none';
   if (vPurchaseBills) vPurchaseBills.style.display = 'none';
   if (vFinanceApprovals) vFinanceApprovals.style.display = 'none';
+  if (vFinanceAlerts) vFinanceAlerts.style.display = 'none';
   if (vDeptPr) vDeptPr.style.display = 'none';
   if (vEcn) vEcn.style.display = 'none';
   if (vAudit) vAudit.style.display = 'none';
@@ -10807,6 +10894,8 @@ function refreshCurrentView(opts) {
     loadPurchaseBillsView(callOpts);
   } else if (AppState.currentView === 'finance-approvals') {
     loadFinanceApprovalsView(callOpts);
+  } else if (AppState.currentView === 'finance-alerts') {
+    loadFinanceAlertsDedicatedView(callOpts);
   } else if (AppState.currentView === 'dept-pr') {
     loadDeptPrView(callOpts);
   } else if (AppState.currentView === 'ecn') {
@@ -31787,8 +31876,8 @@ var AppPwaState = {
       case 'sup-combo-toggle': toggleSupplierComboDropdown_(a0 || 'pb', ev); break;
       case 'open-sup-combo-click': openSupplierComboDropdown_(a0 || 'pb', true); break;
       case 'nav-finance-approvals': navigateToFinanceApprovalsView(); break;
+      case 'nav-finance-alerts': navigateToFinanceAlertsView(); break;
       case 'nav-sales-proforma': navigateToSalesProformaView(); break;
-      case 'spi-sync-now': loadSalesProformaView({ forceRefresh: true }); break;
       case 'spi-reset-filters': resetSalesProformaFilters_(); break;
       case 'spi-open-edit': openSalesPaymentEditModal_(a0 || '', a1 || ''); break;
       case 'spi-edit-section': switchSalesEditModalSection_(a0 || 'PROJECT'); break;
@@ -32801,7 +32890,8 @@ var SalesProformaState = {
     dateTo: ''
   },
   modalDraftLines: [],
-  tallyPendingAttachment: null
+  tallyPendingAttachment: null,
+  lastSyncToken: ''
 };
 
 function spiClientNum_(v) {
@@ -32873,9 +32963,10 @@ function navigateToSalesProformaView() {
   navigateToDivision('FINANCE');
 }
 
-function hydrateSalesProformaState_(data) {
+function hydrateSalesProformaState_(data, syncToken) {
   data = data || {};
   SalesProformaState.data = data;
+  if (syncToken !== undefined) SalesProformaState.lastSyncToken = String(syncToken || '');
   SalesProformaState.ledgers = Array.isArray(data.ledgers) ? data.ledgers : [];
   SalesProformaState.ledgerById = {};
   SalesProformaState.ledgers.forEach(function(l) {
@@ -32897,7 +32988,9 @@ function hydrateSalesProformaState_(data) {
 function syncAfterSalesProformaMutation_(res, opts) {
   opts = opts || {};
   if (res && res.data && res.data.workspace) {
-    hydrateSalesProformaState_(res.data.workspace);
+    hydrateSalesProformaState_(res.data.workspace, res.syncToken || '');
+  } else {
+    SalesProformaState.lastSyncToken = '';
   }
   if (typeof invalidateViewSyncTokens_ === 'function') {
     invalidateViewSyncTokens_(['division', 'finance-approvals', 'ecn', 'project-detail', 'overview']);
@@ -32937,7 +33030,11 @@ function loadSalesProformaView(loadOpts) {
         }
         return;
       }
-      hydrateSalesProformaState_(res.data);
+      var nextToken = String(res.syncToken || '');
+      if (!loadOpts.forceRefresh && SalesProformaState.data && nextToken && SalesProformaState.lastSyncToken === nextToken) {
+        return;
+      }
+      hydrateSalesProformaState_(res.data, nextToken);
       renderSalesProformaWorkspace_();
     })
     .withFailureHandler(function(err) {
@@ -33032,20 +33129,25 @@ function renderSalesProformaWorkspace_() {
   var f = SalesProformaState.filters || {};
   var activeView = SalesProformaState.activeTab || 'ACTIVE_WIP';
 
-  var h = '';
-  h += '<div class="view-header-card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:12px;">';
+  var h = '<div class="table-card">';
+  h += '<div class="table-header-bar" style="padding:14px 18px;gap:12px;">';
   h += '  <div>';
-  h += '    <h2 style="margin:0;color:var(--navy,#0f172a);">Sales Payment Tracker</h2>';
-  h += '    <div style="font-size:12.5px;color:var(--slate,#475569);margin-top:3px;">Customer Proforma Invoices, Stage Receipts, GST &amp; Tally Invoicing, WIP Stages, and Same-Customer Credit Adjustments — open any project\'s Edit window to manage details.</div>';
+  h += '    <h2 style="margin:0;font-size:16px;font-weight:700;color:var(--navy);">Sales Payment Tracker</h2>';
+  h += '    <div style="font-size:12px;color:var(--slate);margin-top:2px;">Customer Proforma Invoices, Stage Receipts, GST &amp; Tally Invoicing, WIP Stages, and Same-Customer Credit Adjustments — open any project\'s Edit window to manage details.</div>';
   h += '  </div>';
   h += '  <div class="spi-status-bar">';
-  h += '    <label for="spi-view-status-select" style="font-size:11.5px;font-weight:700;color:var(--slate);">Status View:</label>';
+  h += '    <label for="spi-view-status-select" style="font-size:11px;font-weight:700;color:var(--slate);white-space:nowrap;">Status View:</label>';
   h += '    <select id="spi-view-status-select" class="form-control form-control-sm spi-status-dropdown" ' + ktplDataEventAttrs('change', 'spi-view-status') + '>';
   h += '      <option value="ACTIVE_WIP"' + (activeView === 'ACTIVE_WIP' ? ' selected' : '') + '>Active WIP (' + activeWipAll.length + ')</option>';
   h += '      <option value="SALES"' + (activeView === 'SALES' ? ' selected' : '') + '>Sales (' + salesAll.length + ')</option>';
   h += '      <option value="CLOSED"' + (activeView === 'CLOSED' ? ' selected' : '') + '>Closed / Cancelled (' + closedAll.length + ')</option>';
   h += '    </select>';
-  h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('spi-sync-now') + '>Sync Data</button>';
+  if (canUserAccessFinanceAlertsPage_()) {
+    h += '    <button type="button" id="btn-view-finance-alerts" class="button button-secondary button-sm" ' + ktplDataActionAttrs('nav-finance-alerts') + ' style="display:inline-flex;align-items:center;gap:5px;white-space:nowrap;">';
+    h += '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+    h += '      <span>View Alerts</span>';
+    h += '    </button>';
+  }
   h += '  </div>';
   h += '</div>';
 
@@ -33059,19 +33161,22 @@ function renderSalesProformaWorkspace_() {
   var statusFilterOptions = ['Design', 'Manufacturing', 'Trial', 'Hold', 'WORK IN PROGRESS', 'PI Issued (Awaiting Advance)', 'Not Started', 'Not Invoiced', 'Draft Invoice', 'Proforma Issued', 'GST Tax Invoice Issued', 'Settled', 'Closed / Cancelled'];
 
   h += '<div class="spi-filter-grid">';
-  h += '  <div><label style="font-size:10.5px;font-weight:700;color:var(--slate);">Customer</label><select id="spi-f-customer" class="form-control form-control-sm" ' + ktplDataEventAttrs('change', 'spi-filter') + '>' + mkOpts(custList, f.customerName, 'All Customers') + '</select></div>';
-  h += '  <div><label style="font-size:10.5px;font-weight:700;color:var(--slate);">Mould Number</label><input id="spi-f-mould" type="text" class="form-control form-control-sm" placeholder="e.g. P1324R" value="' + escapeHtml(f.mouldNumber) + '" ' + ktplDataEventAttrs('input', 'spi-filter') + '></div>';
-  h += '  <div><label style="font-size:10.5px;font-weight:700;color:var(--slate);">Customer PO</label><input id="spi-f-cpo" type="text" class="form-control form-control-sm" placeholder="Customer PO No." value="' + escapeHtml(f.customerPoNumber) + '" ' + ktplDataEventAttrs('input', 'spi-filter') + '></div>';
-  h += '  <div><label style="font-size:10.5px;font-weight:700;color:var(--slate);">Status</label><select id="spi-f-status" class="form-control form-control-sm" ' + ktplDataEventAttrs('change', 'spi-filter') + '>' + mkOpts(statusFilterOptions, f.statusFilter, 'All Statuses') + '</select></div>';
-  h += '  <div><label style="font-size:10.5px;font-weight:700;color:var(--slate);">Payment Stage</label><select id="spi-f-stage" class="form-control form-control-sm" ' + ktplDataEventAttrs('change', 'spi-filter') + '>' + mkOpts(['Advance', 'Trial', 'Before Dispatch', 'SOP'], f.paymentStage, 'All Stages') + '</select></div>';
-  h += '  <div><label style="font-size:10.5px;font-weight:700;color:var(--slate);">Date From</label><input id="spi-f-date-from" type="date" class="form-control form-control-sm" value="' + escapeHtml(f.dateFrom) + '" ' + ktplDataEventAttrs('change', 'spi-filter') + '></div>';
-  h += '  <div><label style="font-size:10.5px;font-weight:700;color:var(--slate);">Date To</label><input id="spi-f-date-to" type="date" class="form-control form-control-sm" value="' + escapeHtml(f.dateTo) + '" ' + ktplDataEventAttrs('change', 'spi-filter') + '></div>';
-  h += '  <div style="display:flex;align-items:flex-end;"><button type="button" class="button button-secondary button-sm" style="width:100%;" ' + ktplDataActionAttrs('spi-reset-filters') + '>Reset Filters</button></div>';
+  h += '  <div><label for="spi-f-customer">Customer</label><select id="spi-f-customer" class="form-control form-control-sm" ' + ktplDataEventAttrs('change', 'spi-filter') + '>' + mkOpts(custList, f.customerName, 'All Customers') + '</select></div>';
+  h += '  <div><label for="spi-f-mould">Mould Number</label><input id="spi-f-mould" type="text" class="form-control form-control-sm" placeholder="e.g. P1324R" value="' + escapeHtml(f.mouldNumber) + '" ' + ktplDataEventAttrs('input', 'spi-filter') + '></div>';
+  h += '  <div><label for="spi-f-cpo">Customer PO</label><input id="spi-f-cpo" type="text" class="form-control form-control-sm" placeholder="Customer PO No." value="' + escapeHtml(f.customerPoNumber) + '" ' + ktplDataEventAttrs('input', 'spi-filter') + '></div>';
+  h += '  <div><label for="spi-f-status">Status</label><select id="spi-f-status" class="form-control form-control-sm" ' + ktplDataEventAttrs('change', 'spi-filter') + '>' + mkOpts(statusFilterOptions, f.statusFilter, 'All Statuses') + '</select></div>';
+  h += '  <div><label for="spi-f-stage">Payment Stage</label><select id="spi-f-stage" class="form-control form-control-sm" ' + ktplDataEventAttrs('change', 'spi-filter') + '>' + mkOpts(['Advance', 'Trial', 'Before Dispatch', 'SOP'], f.paymentStage, 'All Stages') + '</select></div>';
+  h += '  <div><label for="spi-f-date-from">Date From</label><input id="spi-f-date-from" type="date" class="form-control form-control-sm" value="' + escapeHtml(f.dateFrom) + '" ' + ktplDataEventAttrs('change', 'spi-filter') + '></div>';
+  h += '  <div><label for="spi-f-date-to">Date To</label><input id="spi-f-date-to" type="date" class="form-control form-control-sm" value="' + escapeHtml(f.dateTo) + '" ' + ktplDataEventAttrs('change', 'spi-filter') + '></div>';
+  h += '  <div><button type="button" class="button button-secondary button-sm spi-filter-reset-btn" ' + ktplDataActionAttrs('spi-reset-filters') + '>Reset Filters</button></div>';
   h += '</div>';
 
   h += '<div id="spi-tables-region"></div>';
+  h += '</div>';
+  var focusSnapSpi = captureActiveViewInputFocus(container);
   container.innerHTML = h;
   renderSalesProformaTablesOnly_();
+  restoreActiveViewInputFocus(focusSnapSpi);
 }
 
 function renderSalesProformaTablesOnly_() {
@@ -33113,7 +33218,7 @@ function renderSalesProformaTablesOnly_() {
           '<td class="spi-num"><strong>' + escapeHtml(spiClientInr_(r.totalIncludingGst)) + '</strong></td>' +
           '<td class="spi-num" style="color:#166534;font-weight:700;">' + escapeHtml(spiClientInr_(r.totalReceived)) + '</td>' +
           '<td class="spi-num" style="color:#9a3412;font-weight:700;">' + escapeHtml(spiClientInr_(r.remainingBalanceInclGst)) + '</td>' +
-          '<td>' + escapeHtml(r.tallyInvoiceStatus || 'Not Invoiced') + (r.tallyInvoiceNo ? ('<div style="font-size:10.5px;color:#64748b;">' + escapeHtml(r.tallyInvoiceNo) + '</div>') : '') + '</td>' +
+          '<td>' + escapeHtml(r.tallyInvoiceStatus || 'Not Invoiced') + (r.tallyInvoiceNo ? ('<div style="font-size:10.5px;color:var(--slate);">' + escapeHtml(r.tallyInvoiceNo) + '</div>') : '') + '</td>' +
           '<td><span style="font-weight:700;color:' + (r.sopReceived > 0 ? '#166534' : '#b45309') + ';">' + escapeHtml(sopStText) + '</span></td>' +
           '<td>' + renderSingleEditActionCell(r) + '</td>' +
           '</tr>';
@@ -33145,13 +33250,13 @@ function renderSalesProformaTablesOnly_() {
   } else {
     rows.forEach(function(r) {
       var gstCell = (r.gstRatePct === '' || r.gstRatePct === null || r.gstRatePct === undefined)
-        ? '<span style="color:#64748b;">Unset</span>'
+        ? '<span style="color:var(--slate);">Unset</span>'
         : (escapeHtml(String(r.gstRatePct)) + '%');
       var statusLabel = r.viewStage === 'CLOSED'
         ? ('Closed / Cancelled' + (r.availableCreditForTransfer > 0 ? (' · Avail Credit: ' + spiClientInr_(r.availableCreditForTransfer)) : ''))
         : ((r.wipStatus || 'Not Started') + ' · ' + (r.wipStage || 'Design'));
-      var pillBg = r.viewStage === 'CLOSED' ? '#fee2e2' : (r.wipStatus === 'WORK IN PROGRESS' ? '#dcfce7' : '#f1f5f9');
-      var pillFg = r.viewStage === 'CLOSED' ? '#991b1b' : (r.wipStatus === 'WORK IN PROGRESS' ? '#166534' : '#334155');
+      var pillBg = r.viewStage === 'CLOSED' ? '#fee2e2' : (r.wipStatus === 'WORK IN PROGRESS' ? '#dcfce7' : 'var(--surface-muted)');
+      var pillFg = r.viewStage === 'CLOSED' ? '#991b1b' : (r.wipStatus === 'WORK IN PROGRESS' ? '#166534' : 'var(--slate)');
 
       html += '<tr>' +
         '<td><code>' + escapeHtml(r.mouldNumber || '—') + '</code></td>' +
@@ -33227,7 +33332,7 @@ function buildSalesEditSectionProformaHtml_(l, canManage) {
     h += '    <div class="spi-edit-grid">';
     h += '      <div class="form-group"><label>Payment Stage *</label><select id="spi-pi-stage" class="form-control" ' + ktplDataEventAttrs('change', 'spi-pi-stage-change') + '>' + stageOpts + '</select></div>';
     h += '      <div class="form-group"><label>Invoice Date *</label><input id="spi-pi-date" type="date" class="form-control" required value="' + escapeHtml(getSalesTrackerTodayIsoClient()) + '"></div>';
-    h += '      <div class="form-group"><label>Payment % *</label><input id="spi-pi-pct" type="number" min="1" max="100" step="0.5" class="form-control" required value="' + escapeHtml(String(pct)) + '" ' + ktplDataEventAttrs('input', 'spi-pi-recalc') + '></div>';
+    h += '      <div class="form-group"><label>Payment % *</label><div class="spi-pct-input-wrap"><input id="spi-pi-pct" type="number" min="1" max="100" step="0.5" class="form-control spi-pi-line-input spi-num-input" required value="' + escapeHtml(String(pct)) + '" ' + ktplDataEventAttrs('input', 'spi-pi-recalc') + '><span class="spi-pct-suffix">%</span></div></div>';
     h += '      <div class="form-group"><label>GST % (Optional)</label><input id="spi-pi-gst" type="number" min="0" max="50" step="0.5" class="form-control" placeholder="Blank / 18" value="' + escapeHtml(l.gstRatePct === '' ? '' : String(l.gstRatePct)) + '" ' + ktplDataEventAttrs('input', 'spi-pi-recalc') + '></div>';
     h += '      <div class="form-group" style="grid-column:span 2;"><label>Editable Subject *</label><input id="spi-pi-subject" type="text" class="form-control" required value="Requisition for ' + escapeHtml(String(pct)) + '% ' + escapeHtml(defaultStage) + ' Payment - reg."></div>';
     h += '      <div class="form-group" style="grid-column:span 3;"><label>Editable Description / Note</label><input id="spi-pi-desc-note" type="text" class="form-control" value="' + escapeHtml(l.projectDescription || l.projectName || '') + '"></div>';
@@ -33497,7 +33602,7 @@ function openSalesPaymentEditModal_(trackerId, sectionOpt) {
     { key: 'HISTORY', label: 'F. History & Adjustments' }
   ];
 
-  var h = '';
+  var h = '<div class="spi-edit-modal-shell">';
   h += '<div class="spi-edit-header">';
   h += '  <div>';
   h += '    <h3 style="margin:0;font-size:17px;color:var(--navy);">Edit Sales Payment &amp; Proforma · ' + escapeHtml(l.mouldNumber || l.trackerId) + '</h3>';
@@ -33506,7 +33611,7 @@ function openSalesPaymentEditModal_(trackerId, sectionOpt) {
   h += '  <button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   h += '</div>';
 
-  h += '<div id="spi-edit-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:10px;color:#991b1b;font-size:12.5px;"></div>';
+  h += '<div id="spi-edit-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:10px;color:#991b1b;font-size:12.5px;flex-shrink:0;"></div>';
 
   h += '<div class="spi-edit-tabs">';
   sections.forEach(function(sec) {
@@ -33514,18 +33619,21 @@ function openSalesPaymentEditModal_(trackerId, sectionOpt) {
   });
   h += '</div>';
 
-  h += '<div id="spi-edit-sec-PROJECT" class="spi-edit-panel" style="display:' + (activeSection === 'PROJECT' ? 'block' : 'none') + ';">' + buildSalesEditSectionProjectHtml_(l, canManage) + '</div>';
-  h += '<div id="spi-edit-sec-PROFORMA" class="spi-edit-panel" style="display:' + (activeSection === 'PROFORMA' ? 'block' : 'none') + ';">' + buildSalesEditSectionProformaHtml_(l, canManage) + '</div>';
-  h += '<div id="spi-edit-sec-PAYMENTS" class="spi-edit-panel" style="display:' + (activeSection === 'PAYMENTS' ? 'block' : 'none') + ';">' + buildSalesEditSectionPaymentsHtml_(l, canManage) + '</div>';
-  h += '<div id="spi-edit-sec-GST_SALES" class="spi-edit-panel" style="display:' + (activeSection === 'GST_SALES' ? 'block' : 'none') + ';">' + buildSalesEditSectionGstSalesHtml_(l, canManage) + '</div>';
-  h += '<div id="spi-edit-sec-WIP" class="spi-edit-panel" style="display:' + (activeSection === 'WIP' ? 'block' : 'none') + ';">' + buildSalesEditSectionWipHtml_(l, canUpdateWip) + '</div>';
-  h += '<div id="spi-edit-sec-HISTORY" class="spi-edit-panel" style="display:' + (activeSection === 'HISTORY' ? 'block' : 'none') + ';">' + buildSalesEditSectionHistoryHtml_(l, canManage) + '</div>';
+  h += '<div class="spi-edit-scroll-body">';
+  h += '  <div id="spi-edit-sec-PROJECT" class="spi-edit-panel" style="display:' + (activeSection === 'PROJECT' ? 'block' : 'none') + ';">' + buildSalesEditSectionProjectHtml_(l, canManage) + '</div>';
+  h += '  <div id="spi-edit-sec-PROFORMA" class="spi-edit-panel" style="display:' + (activeSection === 'PROFORMA' ? 'block' : 'none') + ';">' + buildSalesEditSectionProformaHtml_(l, canManage) + '</div>';
+  h += '  <div id="spi-edit-sec-PAYMENTS" class="spi-edit-panel" style="display:' + (activeSection === 'PAYMENTS' ? 'block' : 'none') + ';">' + buildSalesEditSectionPaymentsHtml_(l, canManage) + '</div>';
+  h += '  <div id="spi-edit-sec-GST_SALES" class="spi-edit-panel" style="display:' + (activeSection === 'GST_SALES' ? 'block' : 'none') + ';">' + buildSalesEditSectionGstSalesHtml_(l, canManage) + '</div>';
+  h += '  <div id="spi-edit-sec-WIP" class="spi-edit-panel" style="display:' + (activeSection === 'WIP' ? 'block' : 'none') + ';">' + buildSalesEditSectionWipHtml_(l, canUpdateWip) + '</div>';
+  h += '  <div id="spi-edit-sec-HISTORY" class="spi-edit-panel" style="display:' + (activeSection === 'HISTORY' ? 'block' : 'none') + ';">' + buildSalesEditSectionHistoryHtml_(l, canManage) + '</div>';
+  h += '</div>';
 
   h += '<div class="spi-edit-modal-footer">';
   h += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Cancel</button>';
   if (canManage || canUpdateWip) {
     h += '  <button type="button" id="spi-edit-save-btn" class="button button-primary button-sm" ' + ktplDataActionAttrs('spi-save-edit-changes') + '>Save Changes</button>';
   }
+  h += '</div>';
   h += '</div>';
 
   openMouldModalShell(h, '980px');
@@ -33546,6 +33654,8 @@ function switchSalesEditModalSection_(sectionKey) {
     }
     if (pan) pan.style.display = (k === SalesProformaState.editState.activeSection) ? 'block' : 'none';
   });
+  var scrollBody = document.querySelector('#mould-cost-modal .spi-edit-scroll-body');
+  if (scrollBody) scrollBody.scrollTop = 0;
 }
 
 function selectEditPiStagePreset_(stageName) {
@@ -33616,34 +33726,56 @@ function readProformaModalLinesFromDom_() {
     var qEl = document.getElementById('spi-line-qty-' + i);
     var uEl = document.getElementById('spi-line-unit-' + i);
     var pEl = document.getElementById('spi-line-pct-' + i);
+    var qRaw = qEl ? String(qEl.value).trim() : '';
+    var uRaw = uEl ? String(uEl.value).trim() : '';
+    var pRaw = pEl ? String(pEl.value).trim() : '';
     lines.push({
       description: dEl ? dEl.value : '',
-      qty: qEl ? Number(qEl.value || 1) : 1,
-      unitPrice: uEl ? Number(uEl.value || 0) : 0,
-      paymentPct: pEl ? Number(pEl.value || 0) : 0
+      qty: qRaw === '' ? '' : (isFinite(Number(qRaw)) ? Number(qRaw) : ''),
+      unitPrice: uRaw === '' ? '' : (isFinite(Number(uRaw)) ? Number(uRaw) : ''),
+      paymentPct: pRaw === '' ? '' : (isFinite(Number(pRaw)) ? Number(pRaw) : '')
     });
   }
   return lines;
+}
+
+function calcProformaLinePayable_(line) {
+  line = line || {};
+  var q = (line.qty !== '' && line.qty !== null && line.qty !== undefined && isFinite(Number(line.qty))) ? Math.max(0, Number(line.qty)) : 0;
+  var u = (line.unitPrice !== '' && line.unitPrice !== null && line.unitPrice !== undefined && isFinite(Number(line.unitPrice))) ? Math.max(0, Number(line.unitPrice)) : 0;
+  var p = (line.paymentPct !== '' && line.paymentPct !== null && line.paymentPct !== undefined && isFinite(Number(line.paymentPct))) ? Math.max(0, Math.min(100, Number(line.paymentPct))) : 0;
+  return spiClientNum_((q * u * p) / 100);
 }
 
 function renderProformaModalLines_() {
   var wrap = document.getElementById('spi-pi-lines-wrap');
   if (!wrap) return;
   var lines = SalesProformaState.modalDraftLines || [];
-  var tbl = '<table class="data-table" style="font-size:12px;"><thead><tr><th>#</th><th>Description</th><th>Qty</th><th>Ex-Works Unit Price (INR)</th><th>Pay %</th><th>Amount Payable (INR)</th><th></th></tr></thead><tbody>';
+  var tbl = '<div class="spi-pi-lines-scroll"><table class="spi-pi-lines-table"><thead><tr>' +
+    '<th style="width:38px;">#</th>' +
+    '<th style="min-width:210px;">Description</th>' +
+    '<th style="width:110px;min-width:110px;">Qty</th>' +
+    '<th style="width:155px;min-width:155px;">Ex-Works Unit Price (INR)</th>' +
+    '<th style="width:132px;min-width:132px;">Pay %</th>' +
+    '<th style="width:145px;min-width:145px;text-align:right;">Amount Payable (INR)</th>' +
+    '<th style="width:44px;"></th>' +
+    '</tr></thead><tbody>';
   lines.forEach(function(l, idx) {
-    var amt = spiClientNum_((Number(l.qty || 1) * Number(l.unitPrice || 0) * Number(l.paymentPct || 0)) / 100);
+    var qtyVal = (l.qty === '' || l.qty === null || l.qty === undefined) ? '' : String(l.qty);
+    var unitVal = (l.unitPrice === '' || l.unitPrice === null || l.unitPrice === undefined) ? '' : String(l.unitPrice);
+    var pctVal = (l.paymentPct === '' || l.paymentPct === null || l.paymentPct === undefined) ? '' : String(l.paymentPct);
+    var amt = calcProformaLinePayable_(l);
     tbl += '<tr>' +
-      '<td>' + (idx + 1) + '</td>' +
-      '<td><input id="spi-line-desc-' + idx + '" type="text" class="form-control form-control-sm" value="' + escapeHtml(l.description) + '" ' + ktplDataEventAttrs('input', 'spi-pi-recalc') + '></td>' +
-      '<td style="width:74px;"><input id="spi-line-qty-' + idx + '" type="number" min="1" step="any" class="form-control form-control-sm" value="' + escapeHtml(String(l.qty || 1)) + '" ' + ktplDataEventAttrs('input', 'spi-pi-recalc') + '></td>' +
-      '<td style="width:140px;"><input id="spi-line-unit-' + idx + '" type="number" min="0" step="any" class="form-control form-control-sm" value="' + escapeHtml(String(l.unitPrice || 0)) + '" ' + ktplDataEventAttrs('input', 'spi-pi-recalc') + '></td>' +
-      '<td style="width:80px;"><input id="spi-line-pct-' + idx + '" type="number" min="0" max="100" step="0.5" class="form-control form-control-sm" value="' + escapeHtml(String(l.paymentPct || 0)) + '" ' + ktplDataEventAttrs('input', 'spi-pi-recalc') + '></td>' +
-      '<td id="spi-line-pay-' + idx + '" style="text-align:right;font-family:var(--font-mono);font-weight:700;">' + escapeHtml(spiClientInr_(amt)) + '</td>' +
-      '<td>' + (lines.length > 1 ? ('<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('spi-remove-pi-line', String(idx)) + '>&times;</button>') : '') + '</td>' +
+      '<td style="text-align:center;font-weight:700;color:var(--slate);">' + (idx + 1) + '</td>' +
+      '<td style="min-width:210px;"><input id="spi-line-desc-' + idx + '" type="text" class="form-control spi-pi-line-input" value="' + escapeHtml(l.description) + '" ' + ktplDataEventAttrs('input', 'spi-pi-recalc') + '></td>' +
+      '<td style="width:110px;min-width:110px;"><input id="spi-line-qty-' + idx + '" type="number" min="0.01" step="any" aria-label="Line Quantity" class="form-control spi-pi-line-input spi-num-input" style="min-width:92px;" value="' + escapeHtml(qtyVal) + '" ' + ktplDataEventAttrs('input', 'spi-pi-recalc') + '></td>' +
+      '<td style="width:155px;min-width:155px;"><input id="spi-line-unit-' + idx + '" type="number" min="0" step="any" aria-label="Ex-Works Unit Price" class="form-control spi-pi-line-input spi-num-input" style="min-width:136px;" value="' + escapeHtml(unitVal) + '" ' + ktplDataEventAttrs('input', 'spi-pi-recalc') + '></td>' +
+      '<td style="width:132px;min-width:132px;"><div class="spi-pct-input-wrap"><input id="spi-line-pct-' + idx + '" type="number" min="0" max="100" step="0.5" aria-label="Line Payment Percentage" class="form-control spi-pi-line-input spi-num-input" style="min-width:74px;" value="' + escapeHtml(pctVal) + '" ' + ktplDataEventAttrs('input', 'spi-pi-recalc') + '><span class="spi-pct-suffix">%</span></div></td>' +
+      '<td id="spi-line-pay-' + idx + '" style="text-align:right;font-family:var(--font-mono);font-weight:700;white-space:nowrap;">' + escapeHtml(spiClientInr_(amt)) + '</td>' +
+      '<td style="text-align:center;">' + (lines.length > 1 ? ('<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('spi-remove-pi-line', String(idx)) + '>&times;</button>') : '') + '</td>' +
       '</tr>';
   });
-  tbl += '</tbody></table>';
+  tbl += '</tbody></table></div>';
   wrap.innerHTML = tbl;
 }
 
@@ -33670,11 +33802,14 @@ function recalcProformaModalTotals_() {
   var box = document.getElementById('spi-pi-totals-box');
   if (!box) return;
   var lines = readProformaModalLinesFromDom_();
+  SalesProformaState.modalDraftLines = lines;
   var baseSum = 0;
   var payableBeforeGst = 0;
   lines.forEach(function(l, idx) {
-    var lineGross = spiClientNum_(l.qty * l.unitPrice);
-    var linePay = spiClientNum_((lineGross * l.paymentPct) / 100);
+    var q = (l.qty !== '' && l.qty !== null && l.qty !== undefined && isFinite(Number(l.qty))) ? Math.max(0, Number(l.qty)) : 0;
+    var u = (l.unitPrice !== '' && l.unitPrice !== null && l.unitPrice !== undefined && isFinite(Number(l.unitPrice))) ? Math.max(0, Number(l.unitPrice)) : 0;
+    var lineGross = spiClientNum_(q * u);
+    var linePay = calcProformaLinePayable_(l);
     baseSum = spiClientNum_(baseSum + lineGross);
     payableBeforeGst = spiClientNum_(payableBeforeGst + linePay);
     var payCell = document.getElementById('spi-line-pay-' + idx);
@@ -33758,16 +33893,18 @@ function openProformaInvoicePreviewModal_(piId) {
   var logoImg = document.querySelector('img.ktpl-brand-logo');
   var logoSrc = logoImg ? logoImg.src : '';
   var rowsHtml = (pi.lineItems || []).map(function(l, idx) {
+    var linePayPct = (l.paymentPct !== undefined && l.paymentPct !== '' && l.paymentPct !== null) ? l.paymentPct : pi.paymentPct;
     return '<tr>' +
       '<td style="text-align:center;">' + escapeHtml(String(l.sNo || (idx + 1))) + '</td>' +
       '<td>' + escapeHtml(l.description) + '</td>' +
       '<td style="text-align:center;">' + escapeHtml(String(l.qty)) + '</td>' +
       '<td style="text-align:right;">' + escapeHtml(spiClientPrintInr_(l.unitPrice)) + '</td>' +
+      '<td style="text-align:center;">' + escapeHtml(String(linePayPct)) + '%</td>' +
       '<td style="text-align:right;">' + escapeHtml(spiClientPrintInr_(l.amountPayable)) + '</td>' +
       '</tr>';
   }).join('');
   if (pi.gstRatePct !== '' && pi.gstRatePct !== null && Number(pi.gstRatePct) > 0) {
-    rowsHtml += '<tr><td></td><td><strong>GST @ ' + escapeHtml(String(pi.gstRatePct)) + '%</strong></td><td></td><td></td><td style="text-align:right;">' + escapeHtml(spiClientPrintInr_(pi.gstAmount)) + '</td></tr>';
+    rowsHtml += '<tr><td></td><td><strong>GST @ ' + escapeHtml(String(pi.gstRatePct)) + '%</strong></td><td></td><td></td><td></td><td style="text-align:right;">' + escapeHtml(spiClientPrintInr_(pi.gstAmount)) + '</td></tr>';
   }
 
   var h = '';
@@ -33812,16 +33949,17 @@ function openProformaInvoicePreviewModal_(piId) {
   if (pi.descriptionNote) h += '  <div style="font-size:11.5px;color:#334155;margin-bottom:8px;">' + escapeHtml(pi.descriptionNote) + '</div>';
   h += '  <div style="text-align:center;font-weight:700;letter-spacing:0.6px;margin:10px 0 6px 0;">PROFORMA INVOICE</div>';
 
-  h += '  <table class="spi-pi-table"><thead><tr>' +
+  h += '  <div style="overflow-x:auto;"><table class="spi-pi-table"><thead><tr>' +
     '<th style="width:45px;text-align:center;">S.NO</th>' +
     '<th>Description</th>' +
     '<th style="width:55px;text-align:center;">Qty</th>' +
-    '<th style="width:130px;text-align:right;">Ex-Works Unit Price in INR</th>' +
-    '<th style="width:135px;text-align:right;">Amount Payable ' + escapeHtml(String(pi.paymentPct)) + '% in INR</th>' +
+    '<th style="width:125px;text-align:right;">Ex-Works Unit Price in INR</th>' +
+    '<th style="width:55px;text-align:center;">Pay %</th>' +
+    '<th style="width:130px;text-align:right;">Amount Payable in INR</th>' +
     '</tr></thead><tbody>' + rowsHtml +
-    '<tr><td></td><td style="font-weight:700;">TOTAL</td><td></td><td></td><td style="text-align:right;font-weight:700;">' + escapeHtml(spiClientPrintInr_(pi.totalPayable)) + '</td></tr>' +
-    '<tr><td colspan="5">In words (' + escapeHtml(pi.amountInWords || spiClientWords_(pi.totalPayable)) + ').</td></tr>' +
-    '</tbody></table>';
+    '<tr><td></td><td style="font-weight:700;">TOTAL</td><td></td><td></td><td></td><td style="text-align:right;font-weight:700;">' + escapeHtml(spiClientPrintInr_(pi.totalPayable)) + '</td></tr>' +
+    '<tr><td colspan="6">In words (' + escapeHtml(pi.amountInWords || spiClientWords_(pi.totalPayable)) + ').</td></tr>' +
+    '</tbody></table></div>';
 
   if (pi.termsAndRemarks) {
     h += '  <div style="margin-top:8px;font-size:11px;"><strong>Terms &amp; Remarks:</strong> ' + escapeHtml(pi.termsAndRemarks) + '</div>';
@@ -33917,13 +34055,13 @@ function downloadProformaInvoicePdf_(piId) {
     y += 12;
 
     // Table headers
-    var colW = [38, usableW - 38 - 38 - 95 - 105, 38, 95, 105];
+    var colW = [36, usableW - 36 - 40 - 92 - 44 - 98, 40, 92, 44, 98];
     var drawRow = function(cells, isHdr, rowH) {
       var x = m;
       if (isHdr) doc.setFillColor(241, 245, 249);
       cells.forEach(function(txt, ci) {
         doc.rect(x, y, colW[ci], rowH, isHdr ? 'FD' : 'D');
-        var align = (ci === 0 || ci === 2) ? 'center' : (ci >= 3 ? 'right' : 'left');
+        var align = (ci === 0 || ci === 2 || ci === 4) ? 'center' : ((ci === 3 || ci === 5) ? 'right' : 'left');
         var tx = align === 'center' ? (x + colW[ci] / 2) : (align === 'right' ? (x + colW[ci] - 5) : (x + 5));
         doc.text(doc.splitTextToSize(String(txt || ''), colW[ci] - 8), tx, y + 13, { align: align });
         x += colW[ci];
@@ -33933,18 +34071,19 @@ function downloadProformaInvoicePdf_(piId) {
 
     doc.setFontSize(8.5);
     doc.setTextColor(17, 24, 39);
-    drawRow(['S.NO', 'Description', 'Qty', 'Ex-Works Unit Price\nin INR', 'Amount Payable\n' + pi.paymentPct + '% in INR'], true, 28);
+    drawRow(['S.NO', 'Description', 'Qty', 'Ex-Works Unit Price\nin INR', 'Pay %', 'Amount Payable\n(' + pi.paymentPct + '%) INR'], true, 28);
     doc.setFont('helvetica', 'normal');
     (pi.lineItems || []).forEach(function(l, idx) {
+      var linePayPct = (l.paymentPct !== undefined && l.paymentPct !== '' && l.paymentPct !== null) ? l.paymentPct : pi.paymentPct;
       var descLines = doc.splitTextToSize(l.description || '', colW[1] - 8);
       var rh = Math.max(22, descLines.length * 11 + 8);
-      drawRow([l.sNo || (idx + 1), l.description, l.qty, spiClientPrintInr_(l.unitPrice), spiClientPrintInr_(l.amountPayable)], false, rh);
+      drawRow([l.sNo || (idx + 1), l.description, l.qty, spiClientPrintInr_(l.unitPrice), String(linePayPct) + '%', spiClientPrintInr_(l.amountPayable)], false, rh);
     });
     if (pi.gstRatePct !== '' && pi.gstRatePct !== null && Number(pi.gstRatePct) > 0) {
-      drawRow(['', 'GST @ ' + pi.gstRatePct + '%', '', '', spiClientPrintInr_(pi.gstAmount)], false, 22);
+      drawRow(['', 'GST @ ' + pi.gstRatePct + '%', '', '', '', spiClientPrintInr_(pi.gstAmount)], false, 22);
     }
     doc.setFont('helvetica', 'bold');
-    drawRow(['', 'TOTAL', '', '', spiClientPrintInr_(pi.totalPayable)], false, 22);
+    drawRow(['', 'TOTAL', '', '', '', spiClientPrintInr_(pi.totalPayable)], false, 22);
     doc.setFont('helvetica', 'normal');
     doc.rect(m, y, usableW, 24, 'D');
     doc.text('In words (' + (pi.amountInWords || spiClientWords_(pi.totalPayable)) + ').', m + 6, y + 15);
