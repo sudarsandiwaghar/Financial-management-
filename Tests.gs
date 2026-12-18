@@ -13934,6 +13934,11 @@ function runSalesProformaAndPoEmailTests(options) {
           htmlStr.indexOf('submitUnifiedSalesEditSave_') !== -1 &&
           htmlStr.indexOf('spi-edit-modal-shell') !== -1 &&
           htmlStr.indexOf('spi-edit-scroll-body') !== -1 &&
+          htmlStr.indexOf('spi-pagination-bar') !== -1 &&
+          htmlStr.indexOf("paginateTableByKey_('spi-ledgers'") !== -1 &&
+          htmlStr.indexOf('sortSalesProformaLedgers_') !== -1 &&
+          htmlStr.indexOf('doc.setFillColor(243, 244, 246)') !== -1 &&
+          htmlStr.indexOf('drawPiTableHeader') !== -1 &&
           htmlStr.indexOf('spi-pi-lines-scroll') !== -1 &&
           htmlStr.indexOf('spi-pct-input-wrap') !== -1 &&
           htmlStr.indexOf('spi-num-input') !== -1 &&

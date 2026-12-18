@@ -5976,7 +5976,7 @@ function renderTablePaginationBarHtml_(paged, opts) {
 
   var h = '<div class="table-pagination" id="' + escapeHtml(barId) + '" style="flex-wrap:wrap;gap:10px;">';
   h += '  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">';
-  h += '    <span>Page <strong>' + cur + '</strong> of <strong>' + total + '</strong> (' + paged.startItem + '–' + paged.endItem + ' of ' + paged.totalItems + ' ' + escapeHtml(itemLabel) + ')</span>';
+  h += '    <span>Showing <strong>' + paged.startItem + '–' + paged.endItem + '</strong> of <strong>' + paged.totalItems + '</strong> ' + escapeHtml(itemLabel) + ' · Page <strong>' + cur + '</strong> of <strong>' + total + '</strong></span>';
   h += '    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--slate);">Rows / page';
   h += '      <select id="' + escapeHtml(sizeSelectId) + '" class="form-control" style="width:auto;padding:3px 8px;font-size:12px;height:28px;" ' + sizeAttr + '>';
   pageSizes.forEach(function(sz) {
@@ -6053,6 +6053,8 @@ function rerenderPaginationTarget_(key) {
     if (DeptPrState && DeptPrState.data) renderDeptPrView(DeptPrState.data);
   } else if (k === 'pcc-alerts') {
     if (ProjectCostState && ProjectCostState.data) renderProjectCostDashboard(ProjectCostState.data);
+  } else if (k === 'spi-ledgers') {
+    if (SalesProformaState && SalesProformaState.data) renderSalesProformaTablesOnly_();
   } else if (k.indexOf('div-orders:') === 0 || k.indexOf('div-alerts:') === 0) {
     var divKey = k.slice(k.indexOf(':') + 1);
     var meta = (AppState.financeAlertsMeta && AppState.financeAlertsMeta[divKey]) || null;
@@ -31878,6 +31880,7 @@ var AppPwaState = {
       case 'nav-finance-approvals': navigateToFinanceApprovalsView(); break;
       case 'nav-finance-alerts': navigateToFinanceAlertsView(); break;
       case 'nav-sales-proforma': navigateToSalesProformaView(); break;
+      case 'spi-sort-col': toggleSalesProformaSort_(a0 || ''); break;
       case 'spi-reset-filters': resetSalesProformaFilters_(); break;
       case 'spi-open-edit': openSalesPaymentEditModal_(a0 || '', a1 || ''); break;
       case 'spi-edit-section': switchSalesEditModalSection_(a0 || 'PROJECT'); break;
@@ -32876,6 +32879,8 @@ var SalesProformaState = {
   receiptById: {},
   creditAdjustments: [],
   activeTab: 'ACTIVE_WIP',
+  sortBy: '',
+  sortDir: 'asc',
   editState: {
     trackerId: '',
     activeSection: 'PROJECT'
@@ -33049,7 +33054,54 @@ function loadSalesProformaView(loadOpts) {
 
 function setSalesProformaTab_(viewKey) {
   SalesProformaState.activeTab = viewKey || 'ACTIVE_WIP';
+  resetTablePaginationPage_('spi-ledgers');
   renderSalesProformaTablesOnly_();
+}
+
+function toggleSalesProformaSort_(colKey) {
+  if (!colKey) return;
+  if (SalesProformaState.sortBy === colKey) {
+    SalesProformaState.sortDir = (SalesProformaState.sortDir === 'asc') ? 'desc' : 'asc';
+  } else {
+    SalesProformaState.sortBy = colKey;
+    SalesProformaState.sortDir = 'asc';
+  }
+  resetTablePaginationPage_('spi-ledgers');
+  renderSalesProformaTablesOnly_();
+}
+
+function sortSalesProformaLedgers_(list) {
+  var rows = (list || []).slice();
+  var col = SalesProformaState.sortBy;
+  if (!col) return rows;
+  var dir = (SalesProformaState.sortDir === 'desc') ? -1 : 1;
+  var numericCols = {
+    mouldCost: true,
+    gstRatePct: true,
+    gstAmount: true,
+    totalIncludingGst: true,
+    totalReceived: true,
+    pendingAmount: true,
+    remainingBalanceInclGst: true,
+    sopReceived: true
+  };
+  rows.sort(function(a, b) {
+    var va = a ? a[col] : '';
+    var vb = b ? b[col] : '';
+    if (numericCols[col]) {
+      var na = (va === '' || va === null || va === undefined) ? -1 : Number(va);
+      var nb = (vb === '' || vb === null || vb === undefined) ? -1 : Number(vb);
+      if (!isFinite(na)) na = -1;
+      if (!isFinite(nb)) nb = -1;
+      if (na < nb) return -1 * dir;
+      if (na > nb) return 1 * dir;
+      return 0;
+    }
+    var sa = String(va === null || va === undefined ? '' : va).toLowerCase();
+    var sb = String(vb === null || vb === undefined ? '' : vb).toLowerCase();
+    return sa.localeCompare(sb) * dir;
+  });
+  return rows;
 }
 
 function onSalesProformaFilterChanged_() {
@@ -33066,6 +33118,7 @@ function onSalesProformaFilterChanged_() {
     dateFrom: readVal('spi-f-date-from', ''),
     dateTo: readVal('spi-f-date-to', '')
   };
+  resetTablePaginationPage_('spi-ledgers');
   renderSalesProformaTablesOnly_();
 }
 
@@ -33079,6 +33132,9 @@ function resetSalesProformaFilters_() {
     dateFrom: '',
     dateTo: ''
   };
+  SalesProformaState.sortBy = '';
+  SalesProformaState.sortDir = 'asc';
+  resetTablePaginationPage_('spi-ledgers');
   renderSalesProformaWorkspace_();
 }
 
@@ -33184,24 +33240,34 @@ function renderSalesProformaTablesOnly_() {
   if (!region) return;
   var viewMode = SalesProformaState.activeTab || 'ACTIVE_WIP';
   var ledgers = SalesProformaState.ledgers || [];
-  var rows = filterSalesProformaLedgers_(ledgers, viewMode);
+  var filteredRows = filterSalesProformaLedgers_(ledgers, viewMode);
+  var sortedRows = sortSalesProformaLedgers_(filteredRows);
+  var paged = paginateTableByKey_('spi-ledgers', sortedRows, 10);
+  var rows = paged.rows;
 
   var renderSingleEditActionCell = function(r) {
     return '<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('spi-open-edit', r.trackerId) + '>Edit</button>';
   };
+  var renderSortableTh = function(colKey, label, isNum) {
+    var isSorted = (SalesProformaState.sortBy === colKey);
+    var arrow = isSorted ? (SalesProformaState.sortDir === 'desc' ? '▼' : '▲') : '↕';
+    var cls = 'spi-sortable' + (isNum ? ' spi-num' : '');
+    return '<th class="' + cls + '" ' + ktplDataActionAttrs('spi-sort-col', colKey) + ' title="Sort by ' + escapeHtml(label) + '">' +
+      escapeHtml(label) + '<span class="spi-sort-ind" aria-hidden="true">' + arrow + '</span></th>';
+  };
 
   if (viewMode === 'SALES') {
     var sHtml = '<div class="spi-excel-wrap"><table class="spi-excel-table"><thead><tr>' +
-      '<th>Mould Number</th>' +
-      '<th>Customer Name</th>' +
-      '<th>Customer PO Number</th>' +
-      '<th class="spi-num">Full Mould Cost</th>' +
-      '<th class="spi-num">GST Amount</th>' +
-      '<th class="spi-num">Total Including GST</th>' +
-      '<th class="spi-num">Previous Payments</th>' +
-      '<th class="spi-num">Remaining Balance</th>' +
-      '<th>Tally Invoice Status</th>' +
-      '<th>SOP Payment Status</th>' +
+      renderSortableTh('mouldNumber', 'Mould Number', false) +
+      renderSortableTh('customerName', 'Customer Name', false) +
+      renderSortableTh('customerPoNumber', 'Customer PO Number', false) +
+      renderSortableTh('mouldCost', 'Full Mould Cost', true) +
+      renderSortableTh('gstAmount', 'GST Amount', true) +
+      renderSortableTh('totalIncludingGst', 'Total Including GST', true) +
+      renderSortableTh('totalReceived', 'Previous Payments', true) +
+      renderSortableTh('remainingBalanceInclGst', 'Remaining Balance', true) +
+      renderSortableTh('tallyInvoiceStatus', 'Tally Invoice Status', false) +
+      renderSortableTh('sopReceived', 'SOP Payment Status', false) +
       '<th>Action</th>' +
       '</tr></thead><tbody>';
     if (rows.length === 0) {
@@ -33225,21 +33291,22 @@ function renderSalesProformaTablesOnly_() {
       });
     }
     sHtml += '</tbody></table></div>';
+    sHtml += renderKeyedPaginationBarHtml_('spi-ledgers', paged, 'records', 'spi-pagination-bar');
     region.innerHTML = sHtml;
     return;
   }
 
   var html = '<div class="spi-excel-wrap"><table class="spi-excel-table"><thead><tr>' +
-    '<th>Mould Number</th>' +
-    '<th>Customer Name</th>' +
-    '<th>Project Name</th>' +
-    '<th>Customer PO Number</th>' +
-    '<th class="spi-num">Mould Cost</th>' +
-    '<th class="spi-num">GST %</th>' +
-    '<th class="spi-num">Total Including GST</th>' +
-    '<th class="spi-num">Total Received</th>' +
-    '<th class="spi-num">Pending Amount</th>' +
-    '<th>WIP / Sales Status</th>' +
+    renderSortableTh('mouldNumber', 'Mould Number', false) +
+    renderSortableTh('customerName', 'Customer Name', false) +
+    renderSortableTh('projectName', 'Project Name', false) +
+    renderSortableTh('customerPoNumber', 'Customer PO Number', false) +
+    renderSortableTh('mouldCost', 'Mould Cost', true) +
+    renderSortableTh('gstRatePct', 'GST %', true) +
+    renderSortableTh('totalIncludingGst', 'Total Including GST', true) +
+    renderSortableTh('totalReceived', 'Total Received', true) +
+    renderSortableTh('pendingAmount', 'Pending Amount', true) +
+    renderSortableTh('wipStatus', 'WIP / Sales Status', false) +
     '<th>Action</th>' +
     '</tr></thead><tbody>';
   if (rows.length === 0) {
@@ -33274,6 +33341,7 @@ function renderSalesProformaTablesOnly_() {
     });
   }
   html += '</tbody></table></div>';
+  html += renderKeyedPaginationBarHtml_('spi-ledgers', paged, 'records', 'spi-pagination-bar');
   region.innerHTML = html;
 }
 
@@ -33950,12 +34018,12 @@ function openProformaInvoicePreviewModal_(piId) {
   h += '  <div style="text-align:center;font-weight:700;letter-spacing:0.6px;margin:10px 0 6px 0;">PROFORMA INVOICE</div>';
 
   h += '  <div style="overflow-x:auto;"><table class="spi-pi-table"><thead><tr>' +
-    '<th style="width:45px;text-align:center;">S.NO</th>' +
-    '<th>Description</th>' +
-    '<th style="width:55px;text-align:center;">Qty</th>' +
-    '<th style="width:125px;text-align:right;">Ex-Works Unit Price in INR</th>' +
-    '<th style="width:55px;text-align:center;">Pay %</th>' +
-    '<th style="width:130px;text-align:right;">Amount Payable in INR</th>' +
+    '<th style="width:45px;text-align:center;background:#f3f4f6;color:#111827;font-weight:700;">S.No.</th>' +
+    '<th style="background:#f3f4f6;color:#111827;font-weight:700;">Description</th>' +
+    '<th style="width:55px;text-align:center;background:#f3f4f6;color:#111827;font-weight:700;">Qty</th>' +
+    '<th style="width:125px;text-align:right;background:#f3f4f6;color:#111827;font-weight:700;">Ex-Works Unit Price in INR</th>' +
+    '<th style="width:55px;text-align:center;background:#f3f4f6;color:#111827;font-weight:700;">Pay %</th>' +
+    '<th style="width:130px;text-align:right;background:#f3f4f6;color:#111827;font-weight:700;">Amount Payable in INR</th>' +
     '</tr></thead><tbody>' + rowsHtml +
     '<tr><td></td><td style="font-weight:700;">TOTAL</td><td></td><td></td><td></td><td style="text-align:right;font-weight:700;">' + escapeHtml(spiClientPrintInr_(pi.totalPayable)) + '</td></tr>' +
     '<tr><td colspan="6">In words (' + escapeHtml(pi.amountInWords || spiClientWords_(pi.totalPayable)) + ').</td></tr>' +
@@ -33996,12 +34064,13 @@ function downloadProformaInvoicePdf_(piId) {
     var JsPDF = window.jspdf.jsPDF;
     var doc = new JsPDF({ unit: 'pt', format: 'a4' });
     var pageW = doc.internal.pageSize.getWidth();
+    var pageH = doc.internal.pageSize.getHeight();
     var m = 42;
     var usableW = pageW - m * 2;
     var y = 36;
 
     if (logoSrc && logoSrc.indexOf('data:image/') === 0) {
-      try { doc.addImage(logoSrc, 'JPEG', m, y, 52, 56); } catch (eImg) {}
+      try { doc.addImage(logoSrc, logoSrc.indexOf('data:image/png') === 0 ? 'PNG' : 'JPEG', m, y, 52, 56); } catch (eImg) {}
     }
 
     doc.setFont('helvetica', 'bold');
@@ -34054,13 +34123,21 @@ function downloadProformaInvoicePdf_(piId) {
     doc.text('PROFORMA INVOICE', pageW / 2, y, { align: 'center' });
     y += 12;
 
-    // Table headers
+    // Table headers (set light grey fill and dark text per cell so jsPDF text color never overrides header fill)
     var colW = [36, usableW - 36 - 40 - 92 - 44 - 98, 40, 92, 44, 98];
     var drawRow = function(cells, isHdr, rowH) {
       var x = m;
-      if (isHdr) doc.setFillColor(241, 245, 249);
+      doc.setDrawColor(51, 65, 85);
+      doc.setLineWidth(0.6);
       cells.forEach(function(txt, ci) {
-        doc.rect(x, y, colW[ci], rowH, isHdr ? 'FD' : 'D');
+        if (isHdr) {
+          doc.setFillColor(243, 244, 246);
+          doc.rect(x, y, colW[ci], rowH, 'FD');
+        } else {
+          doc.setFillColor(255, 255, 255);
+          doc.rect(x, y, colW[ci], rowH, 'D');
+        }
+        doc.setTextColor(17, 24, 39);
         var align = (ci === 0 || ci === 2 || ci === 4) ? 'center' : ((ci === 3 || ci === 5) ? 'right' : 'left');
         var tx = align === 'center' ? (x + colW[ci] / 2) : (align === 'right' ? (x + colW[ci] - 5) : (x + 5));
         doc.text(doc.splitTextToSize(String(txt || ''), colW[ci] - 8), tx, y + 13, { align: align });
@@ -34068,35 +34145,62 @@ function downloadProformaInvoicePdf_(piId) {
       });
       y += rowH;
     };
+    var drawPiTableHeader = function() {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(17, 24, 39);
+      drawRow(['S.No.', 'Description', 'Qty', 'Ex-Works Unit Price\nin INR', 'Pay %', 'Amount Payable\n(' + pi.paymentPct + '%) INR'], true, 30);
+    };
+    var ensurePiPageSpace = function(neededH, repeatHeader) {
+      if (y + neededH > pageH - 52) {
+        doc.addPage();
+        y = 40;
+        if (repeatHeader) {
+          drawPiTableHeader();
+        }
+      }
+    };
 
-    doc.setFontSize(8.5);
-    doc.setTextColor(17, 24, 39);
-    drawRow(['S.NO', 'Description', 'Qty', 'Ex-Works Unit Price\nin INR', 'Pay %', 'Amount Payable\n(' + pi.paymentPct + '%) INR'], true, 28);
+    drawPiTableHeader();
     doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
     (pi.lineItems || []).forEach(function(l, idx) {
       var linePayPct = (l.paymentPct !== undefined && l.paymentPct !== '' && l.paymentPct !== null) ? l.paymentPct : pi.paymentPct;
       var descLines = doc.splitTextToSize(l.description || '', colW[1] - 8);
       var rh = Math.max(22, descLines.length * 11 + 8);
+      ensurePiPageSpace(rh, true);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
       drawRow([l.sNo || (idx + 1), l.description, l.qty, spiClientPrintInr_(l.unitPrice), String(linePayPct) + '%', spiClientPrintInr_(l.amountPayable)], false, rh);
     });
     if (pi.gstRatePct !== '' && pi.gstRatePct !== null && Number(pi.gstRatePct) > 0) {
+      ensurePiPageSpace(22, true);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
       drawRow(['', 'GST @ ' + pi.gstRatePct + '%', '', '', '', spiClientPrintInr_(pi.gstAmount)], false, 22);
     }
+    ensurePiPageSpace(46, true);
     doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
     drawRow(['', 'TOTAL', '', '', '', spiClientPrintInr_(pi.totalPayable)], false, 22);
     doc.setFont('helvetica', 'normal');
+    doc.setTextColor(17, 24, 39);
     doc.rect(m, y, usableW, 24, 'D');
     doc.text('In words (' + (pi.amountInWords || spiClientWords_(pi.totalPayable)) + ').', m + 6, y + 15);
     y += 34;
 
     if (pi.termsAndRemarks) {
       var remLines = doc.splitTextToSize('Terms & Remarks: ' + pi.termsAndRemarks, usableW);
+      ensurePiPageSpace(remLines.length * 11 + 12, false);
       doc.setFontSize(8.5);
+      doc.setTextColor(17, 24, 39);
       doc.text(remLines, m, y);
       y += remLines.length * 11 + 8;
     }
 
+    ensurePiPageSpace(185, false);
     doc.setFontSize(9.5);
+    doc.setTextColor(17, 24, 39);
     doc.text('Kindly make the payment to our account as per the details given below:', m, y);
     y += 10;
 
