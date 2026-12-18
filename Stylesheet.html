@@ -7170,6 +7170,40 @@
     font-family: var(--font-mono, monospace);
     white-space: nowrap;
   }
+  .spi-status-col {
+    text-align: center !important;
+    white-space: nowrap;
+  }
+  .spi-status-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 5px 12px;
+    border-radius: 9999px;
+    font-family: var(--font-heading);
+    font-weight: 700;
+    font-size: 11px;
+    line-height: 1.25;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    min-width: max-content;
+  }
+  .spi-status-pill.is-wip {
+    background: var(--success-tint);
+    color: var(--success);
+    border: 1px solid var(--success-border);
+  }
+  .spi-status-pill.is-closed {
+    background: #fee2e2;
+    color: #991b1b;
+    border: 1px solid var(--red-border);
+  }
+  .spi-status-pill.is-neutral {
+    background: var(--surface-muted);
+    color: var(--slate);
+    border: 1px solid var(--line);
+  }
   .spi-tabs-bar {
     display: flex;
     gap: 8px;
@@ -7430,11 +7464,21 @@
     padding: 2px 4px 18px 2px;
   }
   .spi-edit-section-card {
-    background: var(--surface-subtle);
-    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.56);
+    border: 1px solid var(--primary-border);
     border-radius: 10px;
     padding: 14px;
     margin-bottom: 12px;
+  }
+  #mould-cost-modal .spi-edit-section-card .form-control,
+  #mould-cost-modal .spi-edit-section-card .spi-pct-input-wrap,
+  #mould-cost-modal .spi-edit-section-card .spi-pi-lines-scroll,
+  #mould-cost-modal .spi-edit-section-card .spi-excel-wrap {
+    background: rgba(255, 255, 255, 0.78);
+  }
+  #mould-cost-modal .spi-edit-section-card .spi-pi-lines-table th,
+  #mould-cost-modal .spi-edit-section-card .spi-excel-table th {
+    background: rgba(241, 245, 242, 0.88);
   }
   .spi-edit-section-card h4 {
     margin: 0 0 10px 0;

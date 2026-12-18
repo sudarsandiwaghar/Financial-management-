@@ -13934,6 +13934,7 @@ function runSalesProformaAndPoEmailTests(options) {
           htmlStr.indexOf('submitUnifiedSalesEditSave_') !== -1 &&
           htmlStr.indexOf('spi-edit-modal-shell') !== -1 &&
           htmlStr.indexOf('spi-edit-scroll-body') !== -1 &&
+          htmlStr.indexOf('spi-status-pill') !== -1 &&
           htmlStr.indexOf('spi-pagination-bar') !== -1 &&
           htmlStr.indexOf("paginateTableByKey_('spi-ledgers'") !== -1 &&
           htmlStr.indexOf('sortSalesProformaLedgers_') !== -1 &&

@@ -33248,10 +33248,10 @@ function renderSalesProformaTablesOnly_() {
   var renderSingleEditActionCell = function(r) {
     return '<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('spi-open-edit', r.trackerId) + '>Edit</button>';
   };
-  var renderSortableTh = function(colKey, label, isNum) {
+  var renderSortableTh = function(colKey, label, isNum, extraCls) {
     var isSorted = (SalesProformaState.sortBy === colKey);
     var arrow = isSorted ? (SalesProformaState.sortDir === 'desc' ? '▼' : '▲') : '↕';
-    var cls = 'spi-sortable' + (isNum ? ' spi-num' : '');
+    var cls = 'spi-sortable' + (isNum ? ' spi-num' : '') + (extraCls ? (' ' + extraCls) : '');
     return '<th class="' + cls + '" ' + ktplDataActionAttrs('spi-sort-col', colKey) + ' title="Sort by ' + escapeHtml(label) + '">' +
       escapeHtml(label) + '<span class="spi-sort-ind" aria-hidden="true">' + arrow + '</span></th>';
   };
@@ -33306,7 +33306,7 @@ function renderSalesProformaTablesOnly_() {
     renderSortableTh('totalIncludingGst', 'Total Including GST', true) +
     renderSortableTh('totalReceived', 'Total Received', true) +
     renderSortableTh('pendingAmount', 'Pending Amount', true) +
-    renderSortableTh('wipStatus', 'WIP / Sales Status', false) +
+    renderSortableTh('wipStatus', 'WIP / Sales Status', false, 'spi-status-col') +
     '<th>Action</th>' +
     '</tr></thead><tbody>';
   if (rows.length === 0) {
@@ -33322,8 +33322,7 @@ function renderSalesProformaTablesOnly_() {
       var statusLabel = r.viewStage === 'CLOSED'
         ? ('Closed / Cancelled' + (r.availableCreditForTransfer > 0 ? (' · Avail Credit: ' + spiClientInr_(r.availableCreditForTransfer)) : ''))
         : ((r.wipStatus || 'Not Started') + ' · ' + (r.wipStage || 'Design'));
-      var pillBg = r.viewStage === 'CLOSED' ? '#fee2e2' : (r.wipStatus === 'WORK IN PROGRESS' ? '#dcfce7' : 'var(--surface-muted)');
-      var pillFg = r.viewStage === 'CLOSED' ? '#991b1b' : (r.wipStatus === 'WORK IN PROGRESS' ? '#166534' : 'var(--slate)');
+      var pillToneCls = r.viewStage === 'CLOSED' ? 'is-closed' : (r.wipStatus === 'WORK IN PROGRESS' ? 'is-wip' : 'is-neutral');
 
       html += '<tr>' +
         '<td><code>' + escapeHtml(r.mouldNumber || '—') + '</code></td>' +
@@ -33335,7 +33334,7 @@ function renderSalesProformaTablesOnly_() {
         '<td class="spi-num"><strong>' + escapeHtml(spiClientInr_(r.totalIncludingGst)) + '</strong></td>' +
         '<td class="spi-num" style="color:#166534;font-weight:700;">' + escapeHtml(spiClientInr_(r.totalReceived)) + '</td>' +
         '<td class="spi-num" style="color:#9a3412;font-weight:700;">' + escapeHtml(spiClientInr_(r.pendingAmount)) + '</td>' +
-        '<td><span style="display:inline-block;padding:2px 8px;border-radius:999px;background:' + pillBg + ';color:' + pillFg + ';font-weight:700;font-size:10.5px;">' + escapeHtml(statusLabel) + '</span></td>' +
+        '<td class="spi-status-col"><span class="spi-status-pill ' + pillToneCls + '">' + escapeHtml(statusLabel) + '</span></td>' +
         '<td>' + renderSingleEditActionCell(r) + '</td>' +
         '</tr>';
     });
@@ -33409,7 +33408,7 @@ function buildSalesEditSectionProformaHtml_(l, canManage) {
     h += '      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong style="font-size:12px;">Proforma Line Items</strong><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('spi-add-pi-line') + '>+ Add Line Item</button></div>';
     h += '      <div id="spi-pi-lines-wrap"></div>';
     h += '    </div>';
-    h += '    <div id="spi-pi-totals-box" style="margin-top:8px;padding:10px 12px;background:#ffffff;border:1px solid var(--line);border-radius:8px;font-size:12px;"></div>';
+    h += '    <div id="spi-pi-totals-box" style="margin-top:8px;padding:10px 12px;background:rgba(255,255,255,0.72);border:1px solid var(--line);border-radius:8px;font-size:12px;"></div>';
     h += '    <div class="form-group" style="margin-top:8px;"><label>Terms &amp; Conditions / Remarks</label><textarea id="spi-pi-terms" rows="2" class="form-control">' + escapeHtml(l.termsSummary || '') + '</textarea></div>';
     h += '    <div style="display:flex;justify-content:flex-end;margin-top:10px;">';
     h += '      <button type="submit" id="spi-pi-submit-btn" class="button button-primary button-sm">Generate &amp; Save Proforma Invoice</button>';
@@ -33452,7 +33451,7 @@ function buildSalesEditSectionPaymentsHtml_(l, canManage) {
   h += '  <h4>C. Customer Payments (Advance · Trial · Before Dispatch · SOP)</h4>';
   h += '  <div class="spi-edit-stage-grid">';
   (l.stageBreakdown || []).forEach(function(sb) {
-    h += '<div style="border:1px solid var(--line);border-radius:8px;padding:9px;background:#ffffff;">' +
+    h += '<div style="border:1px solid var(--line);border-radius:8px;padding:9px;background:rgba(255,255,255,0.72);">' +
       '<div style="font-size:11px;font-weight:700;color:var(--slate);">' + escapeHtml(sb.stage) + ' (' + sb.agreedPct + '%)</div>' +
       '<div style="font-size:12px;margin-top:2px;">Expected: <strong>' + escapeHtml(spiClientInr_(sb.expectedAmount)) + '</strong></div>' +
       '<div style="font-size:12px;color:#166534;font-weight:700;">Received: ' + escapeHtml(spiClientInr_(sb.receivedAmount)) + '</div>' +
@@ -33461,7 +33460,7 @@ function buildSalesEditSectionPaymentsHtml_(l, canManage) {
   });
   h += '  </div>';
 
-  h += '  <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:9px 12px;background:#ffffff;border:1px solid var(--line);border-radius:8px;font-size:12px;margin-bottom:12px;">' +
+  h += '  <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:9px 12px;background:rgba(255,255,255,0.72);border:1px solid var(--line);border-radius:8px;font-size:12px;margin-bottom:12px;">' +
     '<span><strong>Mould Cost:</strong> ' + escapeHtml(spiClientInr_(l.mouldCost)) + '</span>' +
     '<span><strong>Total Incl. GST:</strong> ' + escapeHtml(spiClientInr_(l.totalIncludingGst)) + '</span>' +
     '<span style="color:#166534;"><strong>Total Received:</strong> ' + escapeHtml(spiClientInr_(l.totalReceived)) + '</span>' +
@@ -33518,7 +33517,7 @@ function buildSalesEditSectionGstSalesHtml_(l, canManage) {
   h += '  <h4>D. GST &amp; Tally Sales Invoicing</h4>';
   h += '  <input type="hidden" id="spi-tg-base-cost" value="' + escapeHtml(String(l.mouldCost || 0)) + '">';
   h += '  <input type="hidden" id="spi-tg-prev-rec" value="' + escapeHtml(String(l.totalReceived || 0)) + '">';
-  h += '  <div id="spi-tg-preview-box" style="padding:10px 12px;background:#ffffff;border:1px solid var(--line);border-radius:8px;margin-bottom:12px;font-size:12px;"></div>';
+  h += '  <div id="spi-tg-preview-box" style="padding:10px 12px;background:rgba(255,255,255,0.72);border:1px solid var(--line);border-radius:8px;margin-bottom:12px;font-size:12px;"></div>';
   h += '  <div class="spi-edit-grid-2">';
   h += '    <div class="form-group"><label>Editable GST % (Saved via Save Changes)</label><input id="spi-tg-gst" type="number" min="0" max="50" step="0.5" class="form-control"' + (!canManage || isClosed ? ' readonly' : '') + ' value="' + escapeHtml(l.gstRatePct === '' ? '' : String(l.gstRatePct)) + '" placeholder="e.g. 18" ' + ktplDataEventAttrs('input', 'spi-tally-gst-preview') + '></div>';
   h += '    <div class="form-group"><label>Tally Invoice Number (Optional)</label><input id="spi-tg-inv-no" type="text" class="form-control"' + (!canManage || isClosed ? ' readonly' : '') + ' value="' + escapeHtml(l.tallyInvoiceNo || '') + '" placeholder="Tally Sales Invoice No."></div>';
@@ -33538,7 +33537,7 @@ function buildSalesEditSectionGstSalesHtml_(l, canManage) {
   h += '  </div>';
 
   if (l.viewStage === 'ACTIVE_WIP' && canManage) {
-    h += '  <div style="margin-top:14px;padding:12px;background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">';
+    h += '  <div style="margin-top:14px;padding:12px;background:rgba(255,255,255,0.72);border:1px solid var(--line);border-radius:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">';
     h += '    <div>';
     h += '      <strong style="font-size:12.5px;">Move Mould from Active WIP to Sales View</strong>';
     h += '      <div style="font-size:11.5px;color:var(--slate);margin-top:2px;">Requires Trial / Operational completion. Current WIP Stage: <strong>' + escapeHtml(l.wipStage || 'Design') + '</strong></div>';
