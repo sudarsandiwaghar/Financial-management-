@@ -6723,5 +6723,126 @@
       display: none;
     }
   }
+
+  /* ── Finance Sales Proforma Invoices & Customer Payment Tracking ───────── */
+  .spi-excel-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+  .spi-excel-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11.5px;
+    min-width: 1680px;
+  }
+  .spi-excel-table th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: #f1f5f9;
+    color: #0f172a;
+    font-weight: 700;
+    text-align: left;
+    padding: 8px 9px;
+    border-bottom: 2px solid #cbd5e1;
+    border-right: 1px solid #e2e8f0;
+    white-space: nowrap;
+  }
+  .spi-excel-table td {
+    padding: 7px 9px;
+    border-bottom: 1px solid #e2e8f0;
+    border-right: 1px solid #f1f5f9;
+    vertical-align: middle;
+    color: #1e293b;
+  }
+  .spi-excel-table tbody tr:hover {
+    background: #f8fafc;
+  }
+  .spi-num {
+    text-align: right;
+    font-family: var(--font-mono, monospace);
+    white-space: nowrap;
+  }
+  .spi-tabs-bar {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--line, #e2e8f0);
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+  }
+  .spi-tab-btn {
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155;
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 7px 13px;
+    border-radius: 8px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .spi-tab-btn.is-active {
+    background: #0c6122;
+    border-color: #0c6122;
+    color: #ffffff;
+  }
+  .spi-filter-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 8px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+  }
+  .spi-pi-sheet {
+    background: #ffffff;
+    color: #111827;
+    border: 1px solid #94a3b8;
+    border-radius: 6px;
+    padding: 24px 28px;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .spi-pi-header {
+    display: flex;
+    gap: 16px;
+    align-items: flex-start;
+    border-bottom: 1.5px solid #1e293b;
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+  }
+  .spi-pi-table, .spi-pi-bank-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 10px 0;
+  }
+  .spi-pi-table th, .spi-pi-table td,
+  .spi-pi-bank-table th, .spi-pi-bank-table td {
+    border: 1px solid #334155;
+    padding: 6px 8px;
+    font-size: 11.5px;
+  }
+  .spi-pi-table th {
+    background: #f1f5f9;
+    font-weight: 700;
+  }
+  .spi-pi-bank-table {
+    max-width: 440px;
+  }
+  .spi-pi-bank-table td:first-child {
+    width: 110px;
+    font-weight: 600;
+    background: #f8fafc;
+  }
 </style>
 

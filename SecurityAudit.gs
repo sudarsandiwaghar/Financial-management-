@@ -55,6 +55,8 @@ function scrubSecurityString_(val, maxLen) {
   s = s.replace(/pbkdf2_sha256\$[^\s"',}]+/gi, '[REDACTED_HASH]');
   s = s.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*\b/g, '[REDACTED_JWT]');
   s = s.replace(/\bsess_[A-Za-z0-9_-]{8,}\b/gi, '[REDACTED_SESSION]');
+  s = s.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}\b/gi, '[REDACTED_SESSION]');
+  s = s.replace(/\bGOCSPX-[A-Za-z0-9_-]{10,}\b/g, '[REDACTED_OAUTH_SECRET]');
   s = s.replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+=*\b/gi, 'Bearer [REDACTED]');
   s = s.replace(/https?:\/\/(?:drive|docs)\.google\.com\/[^\s"',}]+/gi, '[REDACTED_DRIVE_URL]');
   s = s.replace(/(password|secret|token|client_secret|code_verifier|id_token)\s*[:=]\s*[^\s,;}"']+/gi, '$1=[REDACTED]');
@@ -119,12 +121,72 @@ function maskSecurityActorIdentifier_(rawIdentifier, isKnownOrAuthenticated) {
   return prefix + '***@' + domain;
 }
 
+var _secAuditLockDepth = 0;
+
+function hasActiveOuterScriptLockForAudit_() {
+  return (
+    _secAuditLockDepth > 0 ||
+    (typeof _configScriptLockDepth === 'number' && _configScriptLockDepth > 0) ||
+    (typeof _mouldScriptLockDepth === 'number' && _mouldScriptLockDepth > 0) ||
+    (typeof projectCostingLockDepth_ === 'number' && projectCostingLockDepth_ > 0) ||
+    (typeof _pbScriptLockDepth === 'number' && _pbScriptLockDepth > 0) ||
+    (typeof _poScriptLockDepth === 'number' && _poScriptLockDepth > 0) ||
+    (typeof _oauthTxLockDepth === 'number' && _oauthTxLockDepth > 0)
+  );
+}
+
+function withSecurityAuditScriptLock_(fn) {
+  if (hasActiveOuterScriptLockForAudit_() || typeof LockService === 'undefined' || !LockService || typeof LockService.getScriptLock !== 'function') {
+    _secAuditLockDepth++;
+    try {
+      return { locked: true, value: fn() };
+    } finally {
+      _secAuditLockDepth--;
+    }
+  }
+  var lock = null;
+  var locked = false;
+  try {
+    lock = LockService.getScriptLock();
+    if (!lock || typeof lock.tryLock !== 'function') {
+      return { locked: false, error: 'Audit lock service unavailable' };
+    }
+    locked = Boolean(lock.tryLock(3000));
+    if (!locked) {
+      return { locked: false, error: 'Audit sheet lock busy' };
+    }
+    _secAuditLockDepth++;
+    try {
+      return { locked: true, value: fn() };
+    } finally {
+      _secAuditLockDepth--;
+    }
+  } catch (eLock) {
+    return { locked: false, error: scrubSecurityString_(eLock && eLock.message, 120) };
+  } finally {
+    if (locked && lock) {
+      try { lock.releaseLock(); } catch (eRelAud) {}
+    }
+  }
+}
+
 function getSecurityAuditSpreadsheetId_() {
   if (typeof getScriptProp_ !== 'function' || typeof PROP_KEYS === 'undefined') return '';
   var id = String(getScriptProp_(PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID) || '').trim();
   if (!id) return '';
   if (typeof isValidDriveOrSheetId_ === 'function' && !isValidDriveOrSheetId_(id)) {
     return '';
+  }
+  var opIds = [
+    getScriptProp_(PROP_KEYS.WORKBOOK_ID),
+    getScriptProp_(PROP_KEYS.MOULD_WORKBOOK_ID),
+    getScriptProp_(PROP_KEYS.BOM_COSTING_WORKBOOK_ID)
+  ];
+  for (var i = 0; i < opIds.length; i++) {
+    if (opIds[i] && String(opIds[i]).trim() === id) {
+      Logger.log('SecurityAudit: Refusing audit sheet write due to operational workbook ID collision.');
+      return '';
+    }
   }
   return id;
 }
@@ -163,18 +225,7 @@ function appendSecurityEventToDedicatedSheet_(evt) {
   if (typeof SpreadsheetApp === 'undefined' || typeof SpreadsheetApp.openById !== 'function') {
     return { configured: true, appended: false, error: 'SpreadsheetApp unavailable' };
   }
-  var lock = null;
-  var locked = false;
-  try {
-    if (typeof LockService !== 'undefined' && LockService && typeof LockService.getScriptLock === 'function') {
-      lock = LockService.getScriptLock();
-      if (lock && typeof lock.tryLock === 'function') {
-        locked = lock.tryLock(3000);
-        if (!locked) {
-          return { configured: true, appended: false, error: 'Audit sheet lock busy' };
-        }
-      }
-    }
+  var lockRes = withSecurityAuditScriptLock_(function() {
     var ss = SpreadsheetApp.openById(sheetId);
     if (!ss) return { configured: true, appended: false, error: 'Audit workbook not returned' };
     var sh = ss.getSheetByName(SECURITY_AUDIT_SHEET_NAME);
@@ -210,13 +261,11 @@ function appendSecurityEventToDedicatedSheet_(evt) {
     ].map(safeCell);
     sh.appendRow(row);
     return { configured: true, appended: true };
-  } catch (e) {
-    return { configured: true, appended: false, error: scrubSecurityString_(e && e.message, 120) };
-  } finally {
-    if (locked && lock) {
-      try { lock.releaseLock(); } catch (eRelAud) {}
-    }
+  });
+  if (!lockRes.locked) {
+    return { configured: true, appended: false, error: lockRes.error || 'Audit sheet lock busy' };
   }
+  return lockRes.value || { configured: true, appended: false };
 }
 
 function sendSecurityAlertEmailSafely_(alertRec) {
@@ -311,9 +360,11 @@ function recordSecurityAlert_(alertSpec) {
     alertRec.emailsSentCount = emailRes.sentCount;
 
     if (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.SECURITY_ALERT_FEED) {
-      var alerts = readSecurityBoundedFeed_(PROP_KEYS.SECURITY_ALERT_FEED);
-      alerts.unshift(alertRec);
-      writeSecurityBoundedFeed_(PROP_KEYS.SECURITY_ALERT_FEED, alerts, SECURITY_ALERT_FEED_MAX_EVENTS);
+      withSecurityAuditScriptLock_(function() {
+        var alerts = readSecurityBoundedFeed_(PROP_KEYS.SECURITY_ALERT_FEED);
+        alerts.unshift(alertRec);
+        writeSecurityBoundedFeed_(PROP_KEYS.SECURITY_ALERT_FEED, alerts, SECURITY_ALERT_FEED_MAX_EVENTS);
+      });
     }
 
     Logger.log('KTPL_SEC_ALERT ' + JSON.stringify(alertRec));
@@ -357,21 +408,23 @@ function evaluateSecurityAlertTriggers_(evt) {
     if (evt.outcome === 'DENIED' && (evt.category === 'RBAC' || et === 'TAMPERING_REJECTED' || et === 'ATTACHMENT_ACCESS_DENIED')) {
       var hitCount = 1;
       try {
-        if (typeof CacheService !== 'undefined') {
-          var cache = CacheService.getScriptCache();
-          if (cache) {
-            var ck = 'sec_probe_cnt';
-            var raw = cache.get(ck);
-            var st = raw ? JSON.parse(raw) : null;
-            var nowMs = new Date().getTime();
-            if (!st || !st.windowStart || (nowMs - st.windowStart) > (SECURITY_PROBE_ALERT_WINDOW_SEC * 1000)) {
-              st = { windowStart: nowMs, count: 0 };
+        withSecurityAuditScriptLock_(function() {
+          if (typeof CacheService !== 'undefined') {
+            var cache = CacheService.getScriptCache();
+            if (cache) {
+              var ck = 'sec_probe_cnt';
+              var raw = cache.get(ck);
+              var st = raw ? JSON.parse(raw) : null;
+              var nowMs = new Date().getTime();
+              if (!st || !st.windowStart || (nowMs - st.windowStart) > (SECURITY_PROBE_ALERT_WINDOW_SEC * 1000)) {
+                st = { windowStart: nowMs, count: 0 };
+              }
+              st.count += 1;
+              hitCount = st.count;
+              cache.put(ck, JSON.stringify(st), SECURITY_PROBE_ALERT_WINDOW_SEC);
             }
-            st.count += 1;
-            hitCount = st.count;
-            cache.put(ck, JSON.stringify(st), SECURITY_PROBE_ALERT_WINDOW_SEC);
           }
-        }
+        });
       } catch (eProbe) {}
 
       if (hitCount >= SECURITY_PROBE_ALERT_THRESHOLD || et === 'TAMPERING_REJECTED') {
@@ -393,6 +446,7 @@ function evaluateSecurityAlertTriggers_(evt) {
     if (evt.category === 'ADMIN' && (
       et === 'USER_ASSIGNMENT_SAVED' ||
       et === 'USER_ASSIGNMENT_DELETED' ||
+      et === 'PASSWORD_RESET_BY_ADMIN' ||
       et === 'PURCHASE_POLICY_UPDATED' ||
       et === 'PROJECT_DELETED' ||
       et === 'PURCHASE_REQUEST_DELETED' ||
@@ -445,12 +499,22 @@ function recordSecurityEvent_(spec) {
 
     var propSaved = false;
     if (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.SECURITY_AUDIT_FEED) {
-      var feed = readSecurityBoundedFeed_(PROP_KEYS.SECURITY_AUDIT_FEED);
-      feed.unshift(evt);
-      propSaved = writeSecurityBoundedFeed_(PROP_KEYS.SECURITY_AUDIT_FEED, feed, SECURITY_AUDIT_FEED_MAX_EVENTS);
+      var propLockRes = withSecurityAuditScriptLock_(function() {
+        var feed = readSecurityBoundedFeed_(PROP_KEYS.SECURITY_AUDIT_FEED);
+        feed.unshift(evt);
+        return writeSecurityBoundedFeed_(PROP_KEYS.SECURITY_AUDIT_FEED, feed, SECURITY_AUDIT_FEED_MAX_EVENTS);
+      });
+      propSaved = Boolean(propLockRes && propLockRes.locked && propLockRes.value);
     }
 
     var sheetRes = appendSecurityEventToDedicatedSheet_(evt);
+    if (sheetRes && sheetRes.configured && !sheetRes.appended && sheetRes.error) {
+      try {
+        if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+          console.warn('SecurityAudit: Audit Sheet append skipped (' + scrubSecurityString_(sheetRes.error, 100) + ')');
+        }
+      } catch (eWarnSh) {}
+    }
 
     try {
       var logLine = 'KTPL_SEC_AUDIT ' + JSON.stringify(evt);

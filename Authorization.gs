@@ -171,9 +171,10 @@ function enforceDivisionAccess_(userProfile, divisionKey) {
   }
 
   if (!canAccessDivision_(userProfile, divisionKey)) {
-    Logger.log('Access Denied: User ' + userProfile.email + ' attempted unauthorized access to division ' + divisionKey);
+    var safeDivLog = (typeof scrubSecurityString_ === 'function') ? scrubSecurityString_(divisionKey, 60) : String(divisionKey || '');
+    Logger.log('Access Denied: User ' + userProfile.email + ' attempted unauthorized access to division ' + safeDivLog);
     emitRbacDeniedEvent_('DIVISION_ACCESS_DENIED', userProfile, 'DIVISION', divisionKey,
-      'Unauthorized access attempt to division ' + divisionKey + '.', 'WARN');
+      'Unauthorized access attempt to division ' + safeDivLog + '.', 'WARN');
     return {
       ok: false,
       error: {
@@ -212,9 +213,10 @@ function enforceSheetAccess_(userProfile, sheetName) {
   }
 
   if (!canAccessDivision_(userProfile, divisionKey)) {
-    Logger.log('Access Denied: User ' + userProfile.email + ' attempted unauthorized access to sheet ' + sheetName);
+    var safeSheetLog = (typeof scrubSecurityString_ === 'function') ? scrubSecurityString_(sheetName, 80) : String(sheetName || '');
+    Logger.log('Access Denied: User ' + userProfile.email + ' attempted unauthorized access to sheet ' + safeSheetLog);
     emitRbacDeniedEvent_('SHEET_ACCESS_DENIED', userProfile, 'WORKSHEET', sheetName,
-      'Unauthorized access attempt to sheet ' + sheetName + '.', 'WARN');
+      'Unauthorized access attempt to sheet ' + safeSheetLog + '.', 'WARN');
     return {
       ok: false,
       error: {
@@ -435,7 +437,8 @@ function enforceFinancePolicyAdminAccess_(userProfile, actionLabel) {
   var authErr = enforceDivisionAccess_(userProfile, 'FINANCE');
   if (authErr) return authErr;
   if (userProfile.role === 'COO' && userProfile.isAdmin !== true) {
-    Logger.log('Access Denied: Non-admin COO ' + userProfile.email + ' attempted Finance admin action: ' + (actionLabel || 'policy update'));
+    var safeActionLog = (typeof scrubSecurityString_ === 'function') ? scrubSecurityString_(actionLabel || 'policy update', 80) : String(actionLabel || 'policy update');
+    Logger.log('Access Denied: Non-admin COO ' + userProfile.email + ' attempted Finance admin action: ' + safeActionLog);
     emitRbacDeniedEvent_('ADMIN_ACCESS_DENIED', userProfile, 'FINANCE_POLICY', actionLabel || '', 'Non-admin COO attempted Finance admin action.', 'HIGH');
     return {
       ok: false,
@@ -678,9 +681,12 @@ function getSalesAndProjectRoleCapabilities_(userProfile) {
     canEditSalesMasterFields: hasSalesWrite,
     canEditPaymentTerms: Boolean(hasSalesWrite || (isPlantHead && !isBoardDirector)),
     canRecordSalesPayments: Boolean(hasSalesWrite || hasFinanceWrite),
-    canUpdateOperationalMilestones: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || (u.division === 'SALES' && !isBoardDirector)),
+    canUpdateOperationalMilestones: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || isFinance || (u.division === 'SALES' && !isBoardDirector)),
     canSyncDepartmentMilestones: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || u.division === 'SALES' || isFinance),
     canEditFinanceHandover: hasFinanceWrite,
+    canAccessSalesProforma: Boolean(!isPurchaseOnly && !isProjectTeam && (hasFinanceWrite || isBoardDirector || isPlantHead || isCeo || isAdmin)),
+    canManageSalesProforma: Boolean(hasFinanceWrite),
+    canUpdateSalesWipStage: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || hasFinanceWrite || (u.division === 'SALES' && !isBoardDirector)),
     canOverrideProtectedLocks: Boolean(isAdmin || isCeo),
     isReadOnlyDirector: isBoardDirector,
     isDesignatedProjectTeam: Boolean(isProjectTeam && !isAdmin && !isCeo && !isPlantHead && u.division !== 'SALES' && u.division !== 'FINANCE')
@@ -739,6 +745,70 @@ function enforceSalesTrackerFinanceHandoverAccess_(userProfile) {
       error: {
         code: 'FORBIDDEN',
         message: 'Only authorized Finance or Admin users can update invoice, GST, and final handover settlements.'
+      }
+    };
+  }
+  return null;
+}
+
+function canAccessSalesProformaWorkspace_(userProfile) {
+  if (!userProfile || !userProfile.authenticated) return false;
+  if (isStrictPurchaseOnlyScope_(userProfile) || isStrictSalesOnlyScope_(userProfile) || isEmployeeMilestoneOnlyScope_(userProfile)) return false;
+  return Boolean(getSalesAndProjectRoleCapabilities_(userProfile).canAccessSalesProforma);
+}
+
+function canManageSalesProformaFinance_(userProfile) {
+  if (!userProfile || !userProfile.authenticated) return false;
+  if (isStrictPurchaseOnlyScope_(userProfile) || isStrictSalesOnlyScope_(userProfile) || isEmployeeMilestoneOnlyScope_(userProfile)) return false;
+  return Boolean(getSalesAndProjectRoleCapabilities_(userProfile).canManageSalesProforma);
+}
+
+function enforceSalesProformaReadAccess_(userProfile) {
+  var authErr = enforceAuth_(userProfile);
+  if (authErr) return authErr;
+  if (!canAccessSalesProformaWorkspace_(userProfile)) {
+    emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'SALES_PROFORMA_READ', '',
+      'Unauthorized account attempted Sales Proforma Invoice & Customer Payment workspace access.', 'WARN');
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Sales Proforma Invoice & Customer Payment Tracking is restricted to Finance, Executives, and authorized Oversight roles.'
+      }
+    };
+  }
+  return null;
+}
+
+function enforceSalesProformaWriteAccess_(userProfile, actionLabel) {
+  var authErr = enforceAuth_(userProfile);
+  if (authErr) return authErr;
+  if (!canManageSalesProformaFinance_(userProfile)) {
+    emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'SALES_PROFORMA_WRITE', actionLabel || '',
+      'Unauthorized account attempted Finance Sales Proforma or Customer Payment write: ' + (actionLabel || ''), 'HIGH');
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Only authorized Finance, CEO, or Super-Admin users can create Proforma Invoices, record Customer Receipts, modify GST/Tally billing, or adjust mould credits.'
+      }
+    };
+  }
+  return null;
+}
+
+function enforceSalesWipStageUpdateAccess_(userProfile) {
+  var authErr = enforceAuth_(userProfile);
+  if (authErr) return authErr;
+  var caps = getSalesAndProjectRoleCapabilities_(userProfile);
+  if (!caps.canUpdateOperationalMilestones && !caps.canUpdateSalesWipStage) {
+    emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'SALES_WIP_STAGE_WRITE', '',
+      'Unauthorized account attempted Sales WIP operational stage update.', 'WARN');
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Only authorized Finance, Sales/BD, Plant Head, Project Team, CEO, or Admin teams can update WIP operational stages.'
       }
     };
   }

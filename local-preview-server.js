@@ -29,6 +29,7 @@ const GS_LOAD_ORDER = [
   'PurchaseBills.gs',
   'PurchaseOrders.gs',
   'SalesProjectTracker.gs',
+  'SalesProformaInvoices.gs',
   'FinanceAlerts.gs',
   'Reports.gs',
   'PresentationCleanup.gs',
@@ -1027,6 +1028,7 @@ function buildRenderedIndexHtml(reqUrlObj) {
   page = replaceTemplate(page, '<?= initialPoVerifyRef ?>', initRef);
   page = replaceTemplate(page, '<?= initialPoVerifyToken ?>', initVt);
   page = replaceTemplate(page, '<?= initialPoVerifyRev ?>', initRev);
+  page = replaceTemplate(page, '<?= initialStagingMode ?>', (typeof gas.isStagingSafeMode_ === 'function' && gas.isStagingSafeMode_()) ? 'true' : 'false');
   const pwaHeadLinks = '<link rel="manifest" href="/manifest.webmanifest">\n  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">';
   page = replaceTemplate(page, '<link rel="apple-touch-icon" href="<?!= getKtplFaviconDataUri(); ?>">', pwaHeadLinks);
   page = replaceTemplate(page, "<?!= include('Stylesheet'); ?>", '<link rel="stylesheet" href="/preview.css">');
@@ -1083,7 +1085,9 @@ function getSecurityHeaders(extraHeaders) {
   return Object.assign({
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'SAMEORIGIN',
-    'Referrer-Policy': 'no-referrer'
+    'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()',
+    'Content-Security-Policy': "default-src 'self' https://script.google.com https://*.googleusercontent.com; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; worker-src 'self' blob:; manifest-src 'self'; connect-src 'self' https://script.google.com https://*.googleusercontent.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self';"
   }, extraHeaders || {});
 }
 
@@ -1095,13 +1099,81 @@ function parseCookies(cookieHeader) {
     if (idx === -1) continue;
     const k = part.slice(0, idx).trim();
     const v = part.slice(idx + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    if (k) {
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch (_err) {
+        out[k] = '';
+      }
+    }
   }
   return out;
 }
 
+function authorizePreviewDriveFileDownload_(user, fileId) {
+  if (!user || !user.authenticated) return false;
+  if (user.isAdmin === true || (typeof gas.canAccessPurchaseFinance_ === 'function' && gas.canAccessPurchaseFinance_(user))) {
+    return true;
+  }
+  const cleanFileId = String(fileId || '').trim();
+  if (!cleanFileId) return false;
+
+  const isPoEditor = typeof gas.isPurchaseOrdersEditorRole_ === 'function' && gas.isPurchaseOrdersEditorRole_(user);
+  const canPbDesk = typeof gas.canAccessPurchaseBillsDesk_ === 'function' && gas.canAccessPurchaseBillsDesk_(user);
+  const canPrAccess = typeof gas.canAccessPurchaseRequests_ === 'function' && gas.canAccessPurchaseRequests_(user);
+  if (!isPoEditor && !canPbDesk && !canPrAccess) {
+    return false;
+  }
+
+  const userEmailLower = String(user.email || '').trim().toLowerCase();
+  const deskDept = typeof gas.getPurchaseDeskDepartmentScope_ === 'function' ? gas.getPurchaseDeskDepartmentScope_(user) : '';
+
+  const bills = typeof gas.loadAllPurchaseBills_ === 'function' ? gas.loadAllPurchaseBills_() : [];
+  for (const b of bills) {
+    if (!b) continue;
+    const bIds = [b.attachmentFileId, b.gstCertificateFileId, b.msmeCertificateFileId].filter(Boolean);
+    if (bIds.indexOf(cleanFileId) !== -1) {
+      return Boolean(deskDept && b.department === deskDept);
+    }
+  }
+  const prs = typeof gas.loadAllPurchaseRequests_ === 'function' ? gas.loadAllPurchaseRequests_() : [];
+  for (const p of prs) {
+    if (!p) continue;
+    if (p.attachmentFileId === cleanFileId) {
+      return Boolean(deskDept && p.department === deskDept);
+    }
+  }
+  const grns = typeof gas.loadAllPurchaseGrns_ === 'function' ? gas.loadAllPurchaseGrns_() : [];
+  for (const g of grns) {
+    if (!g || g.attachmentFileId !== cleanFileId) continue;
+    if (isPoEditor) return true;
+    const orders = typeof gas.loadAllPurchaseOrders_ === 'function' ? gas.loadAllPurchaseOrders_() : [];
+    const po = orders.find((o) => o && o.poId === g.poId);
+    return Boolean(deskDept && po && po.buyerDepartment === deskDept);
+  }
+
+  const metaMap = typeof gas.getPurchaseAttachmentMetaMap_ === 'function' ? gas.getPurchaseAttachmentMetaMap_() : {};
+  const meta = metaMap && metaMap[cleanFileId];
+  if (meta) {
+    if (meta.uploadedBy && String(meta.uploadedBy).trim().toLowerCase() === userEmailLower) {
+      return true;
+    }
+    if (deskDept && meta.departmentScope && meta.departmentScope === deskDept) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const server = http.createServer((req, res) => {
-  const reqUrl = new URL(req.url || '/', 'http://' + HOST + ':' + PORT);
+  let reqUrl;
+  try {
+    reqUrl = new URL(req.url || '/', 'http://' + HOST + ':' + PORT);
+  } catch (_eUrl) {
+    res.writeHead(400, getSecurityHeaders({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }));
+    res.end('Malformed request URL');
+    return;
+  }
 
   if (req.method === 'GET' && (reqUrl.pathname === '/' || reqUrl.pathname === '/index.html')) {
     const hasQuery = Boolean(reqUrl.search && reqUrl.search.length > 1);
@@ -1178,7 +1250,7 @@ const server = http.createServer((req, res) => {
     const cookies = parseCookies(req.headers.cookie);
     const authHdr = String(req.headers.authorization || '');
     const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
-    const token = bearer || cookies.ktpl_preview_sess || reqUrl.searchParams.get('token') || '';
+    const token = bearer || cookies.ktpl_preview_sess || '';
     const user = token ? gas.resolveCurrentUser_(token) : null;
     if (!user || !user.authenticated) {
       res.writeHead(401, getSecurityHeaders({
@@ -1189,7 +1261,22 @@ const server = http.createServer((req, res) => {
       return;
     }
 
-    const fileId = reqUrl.pathname.slice('/__drive/'.length);
+    let fileId = '';
+    try {
+      fileId = decodeURIComponent(reqUrl.pathname.slice('/__drive/'.length));
+    } catch (_eFid) {
+      res.writeHead(400, getSecurityHeaders({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }));
+      res.end('Invalid attachment identifier');
+      return;
+    }
+    if (!authorizePreviewDriveFileDownload_(user, fileId)) {
+      res.writeHead(403, getSecurityHeaders({
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store'
+      }));
+      res.end(JSON.stringify({ ok: false, error: { code: 'FORBIDDEN', message: 'You do not have permission to download this attachment.' } }));
+      return;
+    }
     const rec = dbState.driveFiles[fileId];
     if (!rec || rec.trashed) {
       res.writeHead(404, getSecurityHeaders({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }));
@@ -1210,7 +1297,7 @@ const server = http.createServer((req, res) => {
     const cookies = parseCookies(req.headers.cookie);
     const authHdr = String(req.headers.authorization || '');
     const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
-    const token = bearer || cookies.ktpl_preview_sess || reqUrl.searchParams.get('token') || '';
+    const token = bearer || cookies.ktpl_preview_sess || '';
     const user = token ? gas.resolveCurrentUser_(token) : null;
     if (!user || !user.authenticated) {
       res.writeHead(401, getSecurityHeaders({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }));
@@ -1230,7 +1317,14 @@ const server = http.createServer((req, res) => {
       return;
     }
 
-    const wbId = decodeURIComponent(reqUrl.pathname.slice('/__workbook/'.length));
+    let wbId = '';
+    try {
+      wbId = decodeURIComponent(reqUrl.pathname.slice('/__workbook/'.length));
+    } catch (_eWb) {
+      res.writeHead(400, getSecurityHeaders({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }));
+      res.end('<html><body><h2>Invalid Workbook Reference</h2></body></html>');
+      return;
+    }
     const wbData = dbState.workbooks[wbId] || dbState.workbooks[gas.getWorkbookId_()];
     if (!wbData || !Array.isArray(wbData.sheetOrder) || wbData.sheetOrder.length === 0) {
       res.writeHead(404, getSecurityHeaders({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }));
@@ -1536,11 +1630,34 @@ const server = http.createServer((req, res) => {
       return;
     }
 
-    let body = '';
-    req.on('data', (chunk) => { body += chunk; });
+    const MAX_API_BODY_BYTES = 8 * 1024 * 1024;
+    const chunks = [];
+    let totalBytes = 0;
+    let bodyTooLarge = false;
+    req.on('data', (chunk) => {
+      if (bodyTooLarge) return;
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_API_BODY_BYTES) {
+        bodyTooLarge = true;
+        res.writeHead(413, getSecurityHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }));
+        res.end(JSON.stringify({ ok: false, error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body exceeds 8 MB limit.' } }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
     req.on('end', () => {
+      if (bodyTooLarge) return;
+      let parsed;
       try {
-        const parsed = JSON.parse(body || '{}');
+        const body = Buffer.concat(chunks).toString('utf8');
+        parsed = JSON.parse(body || '{}');
+      } catch (_eJson) {
+        res.writeHead(400, getSecurityHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }));
+        res.end(JSON.stringify({ ok: false, error: { code: 'INVALID_JSON', message: 'Malformed JSON request payload.' } }));
+        return;
+      }
+      try {
         const fnName = String(parsed.fn || '').trim();
         const args = Array.isArray(parsed.args) ? parsed.args : [];
         if (!fnName.startsWith('api_') || typeof gas[fnName] !== 'function') {
@@ -1583,7 +1700,7 @@ function startServer(port = PORT, host = HOST) {
     console.log('Loaded ' + GS_LOAD_ORDER.length + ' Apps Script (.gs) modules | Workbook sheets: ' + sheetCount + ' | DB: ' + DB_PATH);
     if (Array.isArray(seededLocalPreviewCreds) && seededLocalPreviewCreds.length > 0) {
       seededLocalPreviewCreds.forEach(function(cred) {
-        console.log('Local preview account ready [' + cred.label + ']: ' + cred.email + ' | Temporary password: ' + cred.password);
+        console.log('Local preview account ready [' + cred.label + ']: ' + cred.email);
       });
     }
   });

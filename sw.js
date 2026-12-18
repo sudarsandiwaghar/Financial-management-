@@ -240,7 +240,7 @@ self.addEventListener('fetch', function(event) {
     return;
   }
 
-  if (isStaticShellPath_(urlObj)) {
+  if (isStaticShellPath_(urlObj) && urlObj.search === '') {
     event.respondWith(
       caches.open(KTPL_SW_CACHE_NAME).then(function(cache) {
         return cache.match(urlObj.pathname).then(function(cached) {

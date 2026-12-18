@@ -91,10 +91,14 @@ function getOverviewDashboard_(userProfile, syncOpts) {
   var readOpts = { forceRefresh: Boolean(syncOpts.forceRefresh) };
 
   var accessibleDivisions = userProfile.accessibleDivisions || [];
+  var ovStrictPurchase = (typeof isStrictPurchaseOnlyScope_ === 'function' && isStrictPurchaseOnlyScope_(userProfile)) ? '1' : '0';
+  var ovMouldCost = (typeof canAccessMouldCosting_ === 'function' && canAccessMouldCosting_(userProfile)) ? '1' : '0';
   var ovScopeKey = [
     userProfile.role || '',
     userProfile.division || '',
     userProfile.isAdmin ? '1' : '0',
+    ovStrictPurchase,
+    ovMouldCost,
     accessibleDivisions.map(function(it) {
       return (typeof it === 'object' && it && it.key) ? it.key : String(it || '');
     }).sort().join(',')

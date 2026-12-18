@@ -736,6 +736,14 @@ function isSafePublicKtplWebAppUrl_(url) {
 }
 
 function resolvePublicKtplWebAppUrl_() {
+  var isStaging = (typeof isStagingSafeMode_ === 'function') && isStagingSafeMode_();
+  var prodDefaultUrl = (typeof KTPL_COMPANY_PROFILE !== 'undefined' && KTPL_COMPANY_PROFILE && KTPL_COMPANY_PROFILE.webAppUrl)
+    ? String(KTPL_COMPANY_PROFILE.webAppUrl).split('?')[0].split('#')[0]
+    : 'https://script.google.com/macros/s/AKfycbx-Ce4gxb9OQ8Cp65esVXv335OyJjQyJUTWC9iOKVRKnqgNZtyDl_95pi-IVAgAlImcvA/exec';
+  var stagingDefaultUrl = (typeof STAGING_WEB_APP_PUBLIC_URL !== 'undefined' && STAGING_WEB_APP_PUBLIC_URL)
+    ? String(STAGING_WEB_APP_PUBLIC_URL).split('?')[0].split('#')[0]
+    : 'https://script.google.com/macros/s/AKfycbygkWuFr0fPjStOsItjk1DuH5bzLz3w-VoGgHX2i1nDuc_nnaz896gd4zQ_y9_8RQodbg/exec';
+
   var candidates = [];
   try {
     var propUrl = PropertiesService.getScriptProperties().getProperty(
@@ -749,13 +757,18 @@ function resolvePublicKtplWebAppUrl_() {
       if (svc) candidates.push(svc.split('?')[0].split('#')[0]);
     }
   } catch (eSvc) {}
-  if (typeof KTPL_COMPANY_PROFILE !== 'undefined' && KTPL_COMPANY_PROFILE && KTPL_COMPANY_PROFILE.webAppUrl) {
-    candidates.push(String(KTPL_COMPANY_PROFILE.webAppUrl).split('?')[0].split('#')[0]);
+  if (isStaging) {
+    candidates.push(stagingDefaultUrl);
+  } else {
+    candidates.push(prodDefaultUrl);
   }
   for (var i = 0; i < candidates.length; i++) {
-    if (isSafePublicKtplWebAppUrl_(candidates[i])) return purchaseTrim_(candidates[i]);
+    var cUrl = purchaseTrim_(candidates[i]);
+    if (!cUrl) continue;
+    if (isStaging && cUrl === prodDefaultUrl) continue;
+    if (isSafePublicKtplWebAppUrl_(cUrl)) return cUrl;
   }
-  return 'https://script.google.com/macros/s/AKfycbx-Ce4gxb9OQ8Cp65esVXv335OyJjQyJUTWC9iOKVRKnqgNZtyDl_95pi-IVAgAlImcvA/exec';
+  return isStaging ? stagingDefaultUrl : prodDefaultUrl;
 }
 
 function allocateNextKtplPoNumber_(fiscalYear, existingOrders) {
@@ -1271,6 +1284,28 @@ function normalizePurchaseOrderRecord_(raw, externalLinesByPoId) {
   if (supStateVal) poOut.supplierState = supStateVal;
   var supCountryVal = purchaseTrim_(raw.supplierCountry || raw.Supplier_Country);
   if (supCountryVal) poOut.supplierCountry = supCountryVal;
+  var emailDispatch = (raw.supplierEmailStatus || raw.supplierEmailRecipient)
+    ? {
+        status: purchaseTrim_(raw.supplierEmailStatus),
+        recipient: purchaseTrim_(raw.supplierEmailRecipient),
+        sentAt: purchaseTrim_(raw.supplierEmailSentAt),
+        revisionNo: parseInt(raw.supplierEmailRevision, 10) || 0,
+        error: purchaseTrim_(raw.supplierEmailError)
+      }
+    : ((typeof getPoEmailDispatchEntry_ === 'function') ? getPoEmailDispatchEntry_(poOut.poId) : null);
+  if (emailDispatch && emailDispatch.status) {
+    poOut.supplierEmailStatus = emailDispatch.status;
+    poOut.supplierEmailRecipient = emailDispatch.recipient || '';
+    poOut.supplierEmailSentAt = emailDispatch.sentAt || '';
+    poOut.supplierEmailRevision = emailDispatch.revisionNo || 0;
+    poOut.supplierEmailError = emailDispatch.error || '';
+  } else {
+    poOut.supplierEmailStatus = 'NOT_SENT';
+    poOut.supplierEmailRecipient = '';
+    poOut.supplierEmailSentAt = '';
+    poOut.supplierEmailRevision = 0;
+    poOut.supplierEmailError = '';
+  }
   return poOut;
 }
 
@@ -1360,6 +1395,11 @@ function compactPoForPropertyStore_(po) {
   if (copy.receiptStatus === 'NOT_RECEIVED') delete copy.receiptStatus;
   if (!copy.isFullyReceived) delete copy.isFullyReceived;
   if (!copy.receiptCompletedAt) delete copy.receiptCompletedAt;
+  delete copy.supplierEmailStatus;
+  delete copy.supplierEmailRecipient;
+  delete copy.supplierEmailSentAt;
+  delete copy.supplierEmailRevision;
+  delete copy.supplierEmailError;
   return copy;
 }
 
@@ -1406,7 +1446,7 @@ function persistPurchaseOrderWithLines_(po, existingOrders) {
       restorePrimaryProps();
       return {
         ok: false,
-        error: errorResponse_('PERSISTENCE_FAILED', propLinesRes.message || 'Unable to persist Purchase Order line items.')
+        error: errorResponse_('PERSISTENCE_FAILED', 'Unable to persist Purchase Order line items cleanly.')
       };
     }
     if (!propLinesRes.ok && anyLineSynced && nextLines.length > 1) {
@@ -2166,7 +2206,8 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
         previousAdditionalCharges: existingPo.additionalCharges || 0,
         previousFinalPayableAmount: existingPo.finalPayableAmount || existingPo.totalPoValue,
         previousDirectorAuthorizedBy: existingPo.directorAuthorizedBy || '',
-        previousIssuedAt: existingPo.issuedAt || ''
+        previousIssuedAt: existingPo.issuedAt || '',
+        previousTokenHash: existingPo.verificationToken ? computePoTokenDigest_(existingPo.verificationToken) : ''
       });
       nextRevisionNo += 1;
     }
@@ -2669,9 +2710,23 @@ function transitionPurchaseOrderForUser_(userProfile, payload) {
     appendPurchaseAuditEvent_(userProfile, 'PO', updated.poId, auditAction, curStatus, targetStatus,
       updated.finalPayableAmount || updated.totalPoValue, updated.poNumber, remarks || ('PO moved to ' + targetStatus));
 
+    var emailDispatch = null;
+    if (targetStatus === 'ISSUED') {
+      emailDispatch = dispatchIssuedPoSupplierEmail_(updated, userProfile, { forceResend: false });
+      if (emailDispatch && emailDispatch.dispatch) {
+        var retTarget = persistRes.data || updated;
+        retTarget.supplierEmailStatus = emailDispatch.dispatch.status || '';
+        retTarget.supplierEmailRecipient = emailDispatch.dispatch.recipient || '';
+        retTarget.supplierEmailSentAt = emailDispatch.dispatch.sentAt || '';
+        retTarget.supplierEmailRevision = emailDispatch.dispatch.revisionNo || 0;
+        retTarget.supplierEmailError = emailDispatch.dispatch.error || '';
+      }
+    }
+
     return {
       ok: true,
       data: persistRes.data,
+      emailDispatch: emailDispatch ? emailDispatch.dispatch : null,
       syncWarnings: syncWarnings,
       message: 'Purchase Order ' + updated.poNumber + ' moved to "' + targetStatus + '"' +
         (syncWarnings.length ? ' (cross-workbook sync queued for recovery).' : '.')
@@ -3167,7 +3222,10 @@ function getPurchaseOrdersWorkspaceData_(userProfile, syncOpts) {
 
   var svcUrl = resolvePublicKtplWebAppUrl_();
   var srvNowIso = new Date().toISOString();
-  var companyProfOut = (typeof KTPL_COMPANY_PROFILE !== 'undefined') ? KTPL_COMPANY_PROFILE : {};
+  var baseProf = (typeof KTPL_COMPANY_PROFILE !== 'undefined') ? KTPL_COMPANY_PROFILE : {};
+  var companyProfOut = {};
+  Object.keys(baseProf).forEach(function(pk) { companyProfOut[pk] = baseProf[pk]; });
+  companyProfOut.webAppUrl = svcUrl;
 
   if (!syncOpts.forceRefresh && syncOpts.sinceUpdatedAt && syncOpts.catalogToken && catTok && String(syncOpts.catalogToken) === String(catTok)) {
     var sinceStr = String(syncOpts.sinceUpdatedAt);
@@ -3531,7 +3589,8 @@ function executeCrossWorkbookSyncWithRecovery_(userProfile, syncType, targetEnti
     }
     errMsg = (res.error && res.error.message) || res.error || res.message || 'Downstream workbook sync failed.';
   } catch (eSync) {
-    errMsg = (eSync && eSync.message) ? eSync.message : String(eSync);
+    Logger.log('PurchaseOrders: executeCrossWorkbookSyncWithRecovery error [' + syncType + ']: ' + ((eSync && eSync.message) ? eSync.message : eSync));
+    errMsg = 'Downstream workbook sync deferred due to transient workbook error.';
   }
 
   var nowIso = purchaseNowIso_();
@@ -3767,9 +3826,33 @@ function getPoVerificationRecordForUser_(userProfile, poRef) {
   };
 }
 
+function computePoTokenDigest_(tokenStr) {
+  var clean = purchaseTrim_(tokenStr);
+  if (!clean || typeof computeSha256Hex_ !== 'function') return '';
+  return computeSha256Hex_(clean);
+}
+
+function matchPoVerificationToken_(matchedPo, cleanVt) {
+  var storedVt = purchaseTrim_(matchedPo && matchedPo.verificationToken);
+  if (storedVt && constantTimeEqualStrings_(cleanVt, storedVt)) {
+    return { matched: true, tokenType: 'CURRENT', boundRev: null };
+  }
+  var amHist = (matchedPo && Array.isArray(matchedPo.amendmentHistory)) ? matchedPo.amendmentHistory : [];
+  var candidateHash = computePoTokenDigest_(cleanVt);
+  if (candidateHash) {
+    for (var ai = amHist.length - 1; ai >= 0; ai--) {
+      var entry = amHist[ai];
+      if (entry && entry.previousTokenHash && constantTimeEqualStrings_(candidateHash, String(entry.previousTokenHash))) {
+        return { matched: true, tokenType: 'SUPERSEDED_REVISION', boundRev: Math.max(0, Number(entry.revisionNo) || 0) };
+      }
+    }
+  }
+  return { matched: false, tokenType: 'NONE', boundRev: null };
+}
+
 function checkPublicPoVerifyRateLimit_(refKey) {
   var WINDOW_SEC = 60;
-  var MAX_GLOBAL_PER_MIN = 60;
+  var MAX_GLOBAL_PER_MIN = 120;
   var MAX_PER_REF_PER_MIN = 15;
   var cache = null;
   try {
@@ -3870,6 +3953,167 @@ function buildPublicPoInvalidResponse_() {
  * internal remarks, or unrelated records. Returns identical response for
  * missing/malformed/tampered references to prevent enumeration.
  */
+function emitPublicQrSecurityEvent_(eventType, severity, summary, metaObj) {
+  try {
+    if (typeof recordSecurityEvent_ !== 'function') return;
+    recordSecurityEvent_({
+      category: 'PROCUREMENT',
+      eventType: eventType || 'PUBLIC_QR_EVENT',
+      severity: severity || 'WARN',
+      outcome: 'DENIED',
+      actor: 'PUBLIC_SECURITY_DESK_QR',
+      actorKnown: false,
+      actorRole: 'ANONYMOUS_QR',
+      targetEntity: 'PURCHASE_ORDER_QR',
+      resourceId: (metaObj && metaObj.gsnPrefix) ? String(metaObj.gsnPrefix) : '',
+      summary: summary || 'Public PO QR security event.',
+      meta: metaObj || {}
+    });
+  } catch (eAudPub) {}
+}
+
+function rotatePoVerificationTokenForUser_(userProfile, payload) {
+  var authErr = enforceAuth_(userProfile);
+  if (authErr) return authErr;
+  var poReadErr = enforcePurchaseOrdersAccess_(userProfile);
+  if (poReadErr) return poReadErr;
+
+  var canRotate = Boolean(
+    userProfile.isAdmin === true ||
+    (typeof isPurchaseOrdersEditorRole_ === 'function' && isPurchaseOrdersEditorRole_(userProfile))
+  );
+  if (!canRotate) {
+    if (typeof emitRbacDeniedEvent_ === 'function') {
+      emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', userProfile, 'PO_QR_TOKEN_ROTATE',
+        purchaseTrim_(payload && payload.poId),
+        'Unauthorized account attempted to revoke/rotate PO QR verification token.', 'HIGH');
+    }
+    return errorResponse_('FORBIDDEN', 'Only Purchase Desk, Finance Department, or Super Admins can revoke or rotate a PO QR verification token.');
+  }
+
+  payload = payload || {};
+  var poId = purchaseTrim_(payload.poId);
+  var reason = purchaseTrim_(payload.reason || payload.remarks);
+  if (!poId) {
+    return errorResponse_('INVALID_INPUT', 'Purchase Order ID is required to rotate QR verification token.');
+  }
+  if (!reason || reason.length < 5) {
+    return errorResponse_('REASON_REQUIRED', 'Please enter a brief audit reason (at least 5 characters) before revoking the existing PO QR token.');
+  }
+  if (typeof validateFreeTextFields_ === 'function') {
+    var rotTxtErr = validateFreeTextFields_([[reason, 'Rotation Reason', 240, false]]);
+    if (rotTxtErr) return rotTxtErr;
+  }
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    return errorResponse_('CONCURRENT_LOCKED', 'Another Purchase Order update is in progress. Please retry.');
+  }
+  try {
+    var allOrders = loadAllPurchaseOrders_();
+    var target = null;
+    for (var i = 0; i < allOrders.length; i++) {
+      if (allOrders[i] && allOrders[i].poId === poId) {
+        target = allOrders[i];
+        break;
+      }
+    }
+    if (!target) {
+      return errorResponse_('NOT_FOUND', 'Purchase Order "' + poId + '" was not found.');
+    }
+    if (target.status === 'CANCELLED' || target.status === 'REJECTED' || target.status === 'SUPERSEDED' || target.supersededByPoId) {
+      return errorResponse_('PO_ROTATION_NOT_ALLOWED', 'Cannot rotate QR token for a ' + target.status + ' Purchase Order.');
+    }
+    if (!target.gsn) {
+      return errorResponse_('INVALID_STATE', 'Purchase Order does not have an assigned GSN yet.');
+    }
+
+    var newToken = '';
+    try {
+      for (var attempt = 0; attempt < 4; attempt++) {
+        var candidate = allocatePoVerificationToken_(target.poId, target.gsn);
+        if (candidate && candidate !== target.verificationToken) {
+          newToken = candidate;
+          break;
+        }
+      }
+      if (!newToken) throw new Error('Token rotation did not produce a distinct token');
+    } catch (eTokRot) {
+      return errorResponse_((eTokRot && eTokRot.code) ? eTokRot.code : 'SECURITY_SERVICE_UNAVAILABLE',
+        'Secure PO QR token rotation service is unavailable right now.');
+    }
+
+    var nowIso = purchaseNowIso_();
+    var updatedPo = JSON.parse(JSON.stringify(target));
+    updatedPo.verificationToken = newToken;
+    updatedPo.updatedBy = userProfile.email;
+    updatedPo.updatedAt = nowIso;
+    if (Array.isArray(updatedPo.amendmentHistory)) {
+      updatedPo.amendmentHistory = updatedPo.amendmentHistory.map(function(ah) {
+        if (!ah || typeof ah !== 'object') return ah;
+        var copyAh = JSON.parse(JSON.stringify(ah));
+        delete copyAh.previousTokenHash;
+        return copyAh;
+      });
+    }
+    if (!Array.isArray(updatedPo.approvalHistory)) updatedPo.approvalHistory = [];
+    updatedPo.approvalHistory.push({
+      historyId: purchaseGenId_('POH'),
+      revisionNo: updatedPo.revisionNo || 0,
+      poNumberSnapshot: updatedPo.poNumber || updatedPo.poId,
+      totalPayableSnapshot: updatedPo.totalPoValue || 0,
+      action: 'PO_QR_TOKEN_ROTATED',
+      fromStatus: updatedPo.status,
+      toStatus: updatedPo.status,
+      stage: 'QR_CAPABILITY',
+      actorEmail: userProfile.email,
+      actorName: userProfile.displayName || userProfile.email,
+      actorRole: (typeof resolvePoSignerRoleLabel_ === 'function') ? resolvePoSignerRoleLabel_(userProfile, 'QR_ROTATE') : (userProfile.roleLabel || userProfile.role),
+      timestamp: nowIso,
+      remarks: 'Previous PO QR token revoked & rotated: ' + reason
+    });
+
+    var persistRes = persistPurchaseOrderWithLines_(updatedPo, allOrders);
+    if (!persistRes || !persistRes.ok) {
+      return (persistRes && persistRes.error) || errorResponse_('PERSISTENCE_FAILED', 'Failed to rotate PO verification token.');
+    }
+    patchPurchaseOrderVerificationFieldsInSheetOnly_(updatedPo.poId, updatedPo.gsn, newToken);
+
+    if (typeof appendPurchaseAuditEvent_ === 'function') {
+      appendPurchaseAuditEvent_(userProfile, 'PO', updatedPo.poId, 'PO_QR_TOKEN_ROTATED',
+        updatedPo.status, updatedPo.status, updatedPo.totalPoValue || 0,
+        (updatedPo.poNumber || '') + ',' + (updatedPo.gsn || ''),
+        'Revoked prior QR token and issued fresh verification token. Reason: ' + reason);
+    }
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'PROCUREMENT',
+        eventType: 'PO_QR_TOKEN_ROTATED',
+        severity: 'HIGH',
+        outcome: 'SUCCESS',
+        actor: userProfile.email,
+        actorKnown: true,
+        actorRole: userProfile.role,
+        division: userProfile.division || '',
+        targetEntity: 'PURCHASE_ORDER_QR',
+        resourceId: updatedPo.poId,
+        summary: 'Revoked and rotated PO QR verification token for ' + (updatedPo.poNumber || updatedPo.poId) + '.',
+        meta: { poNumber: updatedPo.poNumber || '', gsn: updatedPo.gsn || '', revisionNo: updatedPo.revisionNo || 0 }
+      });
+    }
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PO', 'PB']);
+
+    return {
+      ok: true,
+      data: persistRes.data || updatedPo,
+      message: 'Previous QR verification link revoked immediately and replaced with a new token for ' + (updatedPo.poNumber || updatedPo.poId) + '. Re-print or share the updated PO PDF.'
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function verifyPublicPurchaseOrderQr_(gsnInput, tokenInput, revInput) {
   var cleanGsn = purchaseTrim_(gsnInput).toUpperCase();
   var cleanVt = purchaseTrim_(tokenInput);
@@ -3877,6 +4121,12 @@ function verifyPublicPurchaseOrderQr_(gsnInput, tokenInput, revInput) {
 
   var rl = checkPublicPoVerifyRateLimit_(cleanGsn || 'EMPTY');
   if (!rl.allowed) {
+    emitPublicQrSecurityEvent_(
+      rl.code === 'RATE_LIMIT_UNAVAILABLE' ? 'RATE_LIMIT_UNAVAILABLE' : 'PUBLIC_QR_RATE_LIMITED',
+      'WARN',
+      'Blocked public PO QR verification lookup (' + (rl.code || 'RATE_LIMITED') + ').',
+      { gsnPrefix: cleanGsn ? cleanGsn.slice(0, 18) : 'EMPTY', reason: rl.code || 'RATE_LIMITED' }
+    );
     if (rl.code === 'RATE_LIMIT_UNAVAILABLE') {
       return errorResponse_('RATE_LIMIT_UNAVAILABLE', 'Verification rate-limiting service is temporarily unavailable. Please try again shortly.');
     }
@@ -3908,14 +4158,23 @@ function verifyPublicPurchaseOrderQr_(gsnInput, tokenInput, revInput) {
   }
 
   var matched = matches[0];
-  var storedVt = purchaseTrim_(matched.verificationToken);
-  if (!storedVt || !constantTimeEqualStrings_(cleanVt, storedVt)) {
+  var tokMatch = matchPoVerificationToken_(matched, cleanVt);
+  if (!tokMatch.matched) {
+    emitPublicQrSecurityEvent_('PUBLIC_QR_TOKEN_REJECTED', 'WARN',
+      'Rejected public PO QR verification due to invalid or revoked verification token.',
+      { gsnPrefix: cleanGsn.slice(0, 18) });
     return buildPublicPoInvalidResponse_();
   }
 
   var curRev = Math.max(0, Number(matched.revisionNo) || 0);
   if (scannedRev !== null && scannedRev > curRev) {
     return buildPublicPoInvalidResponse_();
+  }
+  if (tokMatch.tokenType === 'SUPERSEDED_REVISION') {
+    scannedRev = tokMatch.boundRev;
+  } else if (curRev > 0 && scannedRev === null) {
+    // Once a PO has been amended (curRev > 0), omitting ?rev= cannot pose as the latest active revision.
+    scannedRev = 0;
   }
 
   var verResult = 'Invalid';
@@ -4144,7 +4403,7 @@ function migratePurchaseOrderGsnsForUser_(userProfile, options) {
     if (migratedCount > 0 && propOrders.length > 0) {
       var propSave = savePurchaseJsonProp_(PROP_KEYS.PURCHASE_ORDERS_STORE, propOrders);
       if (!propSave.ok && sheetSyncedCount === 0) {
-        return errorResponse_('PERSISTENCE_FAILED', propSave.message || 'Failed to persist migrated GSNs.');
+        return errorResponse_('PERSISTENCE_FAILED', 'Failed to persist migrated GSNs cleanly.');
       }
     }
 
@@ -4267,7 +4526,7 @@ function escapePoCsvCell_(val) {
   var s = String(val === null || val === undefined ? '' : val);
   if (typeof sanitizeSpreadsheetCell_ === 'function') {
     s = String(sanitizeSpreadsheetCell_(s));
-  } else if (/^[=+\-@\t\r]/.test(s)) {
+  } else if (/^[\s]*[=+\-@\t\r]/.test(s)) {
     s = "'" + s;
   }
   if (s.indexOf('"') !== -1 || s.indexOf(',') !== -1 || s.indexOf('\n') !== -1 || s.indexOf('\r') !== -1) {
@@ -4556,9 +4815,25 @@ function allocateUniqueGrnIdentity_(existingGrns, refDateIso) {
   };
 }
 
+function deleteGrnSheetRowById_(grnId) {
+  if (!grnId || typeof getPoWorkbookSafe_ !== 'function') return;
+  try {
+    var wb = getPoWorkbookSafe_();
+    if (!wb) return;
+    var sh = wb.getSheetByName(PO_SHEET_NAMES.GRNS);
+    if (!sh || sh.getLastRow() <= 1) return;
+    var vals = sh.getDataRange().getValues();
+    for (var r = vals.length - 1; r >= 1; r--) {
+      if (String(vals[r][0] || '').trim() === String(grnId).trim()) {
+        sh.deleteRow(r + 1);
+      }
+    }
+  } catch (eDelGrn) {}
+}
+
 function checkPublicPoGrnRateLimit_(refKey) {
   var WINDOW_SEC = 60;
-  var MAX_GLOBAL_PER_MIN = 30;
+  var MAX_GLOBAL_PER_MIN = 60;
   var MAX_PER_REF_PER_MIN = 10;
   var cache = null;
   try {
@@ -4641,13 +4916,19 @@ function resolveValidatedPublicPoForGrn_(gsnInput, tokenInput, revInput, ordersO
     return { validToken: false, grnEligible: false, reasonCode: 'INVALID_REFERENCE', message: 'Record not found or invalid verification link.' };
   }
   var matched = matches[0];
-  var storedVt = purchaseTrim_(matched.verificationToken);
-  if (!storedVt || !constantTimeEqualStrings_(cleanVt, storedVt)) {
+  var tokMatchGrn = matchPoVerificationToken_(matched, cleanVt);
+  if (!tokMatchGrn.matched) {
     return { validToken: false, grnEligible: false, reasonCode: 'INVALID_REFERENCE', message: 'Record not found or invalid verification link.' };
   }
   var curRev = Math.max(0, Number(matched.revisionNo) || 0);
   if (scannedRev !== null && scannedRev > curRev) {
     return { validToken: false, grnEligible: false, reasonCode: 'INVALID_REFERENCE', message: 'Record not found or invalid verification link.' };
+  }
+  if (tokMatchGrn.tokenType === 'SUPERSEDED_REVISION') {
+    scannedRev = tokMatchGrn.boundRev;
+  } else if (curRev > 0 && scannedRev === null) {
+    // Require explicit current revision parameter once amended so stripped ?rev= links stay blocked.
+    scannedRev = 0;
   }
   if (matched.status === 'REJECTED') {
     return { validToken: false, grnEligible: false, reasonCode: 'PO_REJECTED', message: 'This Purchase Order record is not authorized or valid for goods receipt.' };
@@ -4970,6 +5251,12 @@ function submitPublicPoGrn_(payload) {
 
   var rl = checkPublicPoGrnRateLimit_(cleanGsn || 'EMPTY');
   if (!rl.allowed) {
+    emitPublicQrSecurityEvent_(
+      rl.code === 'RATE_LIMIT_UNAVAILABLE' ? 'RATE_LIMIT_UNAVAILABLE' : 'PUBLIC_QR_GRN_RATE_LIMITED',
+      'WARN',
+      'Blocked anonymous GRN submission (' + (rl.code || 'RATE_LIMITED') + ').',
+      { gsnPrefix: cleanGsn ? cleanGsn.slice(0, 18) : 'EMPTY', reason: rl.code || 'RATE_LIMITED' }
+    );
     if (rl.code === 'RATE_LIMIT_UNAVAILABLE') {
       return errorResponse_('RATE_LIMIT_UNAVAILABLE', 'GRN rate-limiting service is temporarily unavailable. Please retry shortly.');
     }
@@ -5015,12 +5302,20 @@ function submitPublicPoGrn_(payload) {
       requireExtension: true,
       requireBase64: true
     });
-    if (!preAttChk.ok) return preAttChk.error;
+    if (!preAttChk.ok) {
+      emitPublicQrSecurityEvent_('PUBLIC_QR_GRN_ATTACHMENT_REJECTED', 'WARN',
+        'Blocked invalid supplier invoice upload on anonymous GRN submission.',
+        { gsnPrefix: cleanGsn ? cleanGsn.slice(0, 18) : 'EMPTY', errorCode: (preAttChk.error && preAttChk.error.error && preAttChk.error.error.code) || 'INVALID_UPLOAD' });
+      return preAttChk.error;
+    }
   }
 
   var reqLines = Array.isArray(payload.lines) ? payload.lines : [];
   if (reqLines.length === 0) {
     return errorResponse_('INVALID_INPUT', 'At least one PO line quantity must be submitted.');
+  }
+  if (reqLines.length > 200) {
+    return errorResponse_('INVALID_INPUT', 'At most 200 GRN lines can be submitted per receipt.');
   }
 
   var seenReqKeys = {};
@@ -5081,6 +5376,9 @@ function submitPublicPoGrn_(payload) {
     var allGrns = loadAllPurchaseGrns_();
     var resolved = resolveValidatedPublicPoForGrn_(cleanGsn, cleanVt, rawRevStr, allOrders, allGrns);
     if (!resolved.validToken || !resolved.matched) {
+      emitPublicQrSecurityEvent_('PUBLIC_QR_GRN_TOKEN_REJECTED', 'WARN',
+        'Rejected anonymous GRN submission due to invalid or revoked PO QR token.',
+        { gsnPrefix: cleanGsn ? cleanGsn.slice(0, 18) : 'EMPTY', reasonCode: resolved.reasonCode || 'INVALID_REFERENCE' });
       return errorResponse_('INVALID_REFERENCE', resolved.message || 'Record not found or invalid verification link.');
     }
 
@@ -5119,28 +5417,13 @@ function submitPublicPoGrn_(payload) {
         return errorResponse_('INVALID_INPUT', 'Duplicate line entry for PO line #' + lsMatch.lineNo + '.');
       }
       if (ent.receiveQty > lsMatch.outstandingQty + 0.0001) {
+        emitPublicQrSecurityEvent_('PUBLIC_QR_GRN_OVER_RECEIPT_BLOCKED', 'WARN',
+          'Blocked anonymous GRN submission exceeding remaining PO quantity.',
+          { gsnPrefix: cleanGsn ? cleanGsn.slice(0, 18) : 'EMPTY', poId: matched.poId, lineNo: lsMatch.lineNo });
         return errorResponse_('QTY_EXCEEDS_OUTSTANDING',
           'Quantity ' + ent.receiveQty + ' for "' + lsMatch.description + '" exceeds outstanding quantity (' + lsMatch.outstandingQty + ' ' + lsMatch.uom + '). Over-receipts are not allowed.');
       }
       resolvedEntriesByLineId[lsMatch.poLineId] = ent.receiveQty;
-    }
-
-    var attSaveRes = (rawAtt && (rawAtt.base64Data || rawAtt.fileName))
-      ? savePublicGrnInvoiceAttachment_(rawAtt, cleanGsn, matched.poNumber || matched.poId)
-      : { ok: true, skipped: true, attachmentFileId: '', attachmentName: '', attachmentMimeType: '' };
-    if (!attSaveRes.ok) {
-      return attSaveRes.error;
-    }
-
-    var idAlloc = null;
-    try {
-      idAlloc = allocateUniqueGrnIdentity_(allGrns, supplierInvoiceDate || purchaseTodayIso_());
-    } catch (eAlloc) {
-      if (attSaveRes.fileRef && typeof attSaveRes.fileRef.setTrashed === 'function') {
-        try { attSaveRes.fileRef.setTrashed(true); } catch (eTrAlloc) {}
-      }
-      return errorResponse_((eAlloc && eAlloc.code) ? eAlloc.code : 'SECURITY_SERVICE_UNAVAILABLE',
-        'Unable to allocate a unique GRN number securely.');
     }
 
     var nowIso = purchaseNowIso_();
@@ -5172,10 +5455,39 @@ function submitPublicPoGrn_(payload) {
     });
 
     if (grnLinesOut.length === 0 || totalGrnReceivedNow <= 0) {
-      if (attSaveRes.fileRef && typeof attSaveRes.fileRef.setTrashed === 'function') {
-        try { attSaveRes.fileRef.setTrashed(true); } catch (eTrZero) {}
-      }
       return errorResponse_('INVALID_QUANTITY', 'At least one PO line must have a positive received quantity.');
+    }
+
+    var attSaveRes = (rawAtt && (rawAtt.base64Data || rawAtt.fileName))
+      ? savePublicGrnInvoiceAttachment_(rawAtt, cleanGsn, matched.poNumber || matched.poId)
+      : { ok: true, skipped: true, attachmentFileId: '', attachmentName: '', attachmentMimeType: '' };
+    if (!attSaveRes.ok) {
+      return attSaveRes.error;
+    }
+
+    var cleanupUploadedAttachment = function() {
+      if (attSaveRes.attachmentFileId && typeof unregisterPurchaseAttachmentMeta_ === 'function') {
+        try { unregisterPurchaseAttachmentMeta_(attSaveRes.attachmentFileId); } catch (eUnreg) {}
+      }
+      if (attSaveRes.fileRef && typeof attSaveRes.fileRef.setTrashed === 'function') {
+        try { attSaveRes.fileRef.setTrashed(true); } catch (eTrAtt) {}
+      }
+    };
+
+    var props = PropertiesService.getScriptProperties();
+    var counterKeyGrn = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.PURCHASE_GRN_COUNTER)
+      ? PROP_KEYS.PURCHASE_GRN_COUNTER
+      : 'PURCHASE_GRN_COUNTER';
+    var prevGrnCounter = null;
+    try { prevGrnCounter = props.getProperty(counterKeyGrn); } catch (eSnapCnt) {}
+
+    var idAlloc = null;
+    try {
+      idAlloc = allocateUniqueGrnIdentity_(allGrns, supplierInvoiceDate || purchaseTodayIso_());
+    } catch (eAlloc) {
+      cleanupUploadedAttachment();
+      return errorResponse_((eAlloc && eAlloc.code) ? eAlloc.code : 'SECURITY_SERVICE_UNAVAILABLE',
+        'Unable to allocate a unique GRN number securely.');
     }
 
     var allLinesCompleteNow = (updatedPo.lines || []).length > 0 && (updatedPo.lines || []).every(function(l) {
@@ -5216,18 +5528,23 @@ function submitPublicPoGrn_(payload) {
       updatedAt: nowIso
     });
 
-    var props = PropertiesService.getScriptProperties();
     var propKeyGrn = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.PURCHASE_GRNS_STORE)
       ? PROP_KEYS.PURCHASE_GRNS_STORE
       : 'PURCHASE_GRNS_STORE';
     var prevGrnsProp = null;
     try { prevGrnsProp = props.getProperty(propKeyGrn); } catch (eSnapG) {}
 
+    var rollbackGrnCounter = function() {
+      try {
+        if (prevGrnCounter !== null && prevGrnCounter !== undefined) props.setProperty(counterKeyGrn, prevGrnCounter);
+        else props.deleteProperty(counterKeyGrn);
+      } catch (eRbCnt) {}
+    };
+
     var grnPersistRes = persistPurchaseGrn_(newGrn, allGrns);
     if (!grnPersistRes || !grnPersistRes.ok) {
-      if (attSaveRes.fileRef && typeof attSaveRes.fileRef.setTrashed === 'function') {
-        try { attSaveRes.fileRef.setTrashed(true); } catch (eTrGp) {}
-      }
+      rollbackGrnCounter();
+      cleanupUploadedAttachment();
       return (grnPersistRes && grnPersistRes.error) || errorResponse_('PERSISTENCE_FAILED', 'Unable to save Goods Receipt Note.');
     }
 
@@ -5237,9 +5554,9 @@ function submitPublicPoGrn_(payload) {
         if (prevGrnsProp !== null && prevGrnsProp !== undefined) props.setProperty(propKeyGrn, prevGrnsProp);
         else props.deleteProperty(propKeyGrn);
       } catch (eRbGrn) {}
-      if (attSaveRes.fileRef && typeof attSaveRes.fileRef.setTrashed === 'function') {
-        try { attSaveRes.fileRef.setTrashed(true); } catch (eTrPo) {}
-      }
+      deleteGrnSheetRowById_(newGrn.grnId);
+      rollbackGrnCounter();
+      cleanupUploadedAttachment();
       return (poPersistRes && poPersistRes.error) || errorResponse_('PERSISTENCE_FAILED', 'Unable to update PO received quantities cleanly.');
     }
 
@@ -5308,5 +5625,336 @@ function submitPublicPoGrn_(payload) {
     };
   } finally {
     try { lock.releaseLock(); } catch (eRelMain) {}
+  }
+}
+
+// ─── Issued PO Supplier PDF Email Dispatch (Idempotent + Staging Safe) ──────
+
+function getPoEmailDispatchMap_() {
+  try {
+    var key = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.PO_EMAIL_DISPATCH_STORE)
+      ? PROP_KEYS.PO_EMAIL_DISPATCH_STORE
+      : 'PO_EMAIL_DISPATCH_STORE';
+    var raw = PropertiesService.getScriptProperties().getProperty(key);
+    if (!raw) return {};
+    var parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function getPoEmailDispatchEntry_(poId) {
+  var id = purchaseTrim_(poId);
+  if (!id) return null;
+  var map = getPoEmailDispatchMap_();
+  return map[id] || null;
+}
+
+function savePoEmailDispatchEntry_(poId, entry) {
+  var id = purchaseTrim_(poId);
+  if (!id || !entry) return false;
+  try {
+    var key = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.PO_EMAIL_DISPATCH_STORE)
+      ? PROP_KEYS.PO_EMAIL_DISPATCH_STORE
+      : 'PO_EMAIL_DISPATCH_STORE';
+    var map = getPoEmailDispatchMap_();
+    map[id] = entry;
+    var json = JSON.stringify(map);
+    if (json.length > 8200) {
+      var keys = Object.keys(map).sort(function(a, b) {
+        var ta = String((map[a] && (map[a].sentAt || map[a].lastAttemptAt)) || '');
+        var tb = String((map[b] && (map[b].sentAt || map[b].lastAttemptAt)) || '');
+        return tb.localeCompare(ta);
+      });
+      var pruned = {};
+      for (var i = 0; i < keys.length && i < 60; i++) {
+        pruned[keys[i]] = map[keys[i]];
+      }
+      json = JSON.stringify(pruned);
+    }
+    PropertiesService.getScriptProperties().setProperty(key, json);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function escapePoEmailHtml_(val) {
+  return String(val === null || val === undefined ? '' : val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function resolveSupplierContactEmailForPo_(po) {
+  if (!po) return '';
+  var explicit = purchaseTrim_(po.supplierEmail || po.supplierContactEmail);
+  if (explicit && isValidSupplierEmailFormat_(explicit)) return explicit.toLowerCase();
+  var supId = purchaseTrim_(po.supplierId);
+  var supKey = normalizePurchaseMatchKey_(po.supplierName);
+  var profiles = [];
+  try {
+    profiles = loadAllSupplierProfiles_();
+  } catch (eSup) {
+    profiles = [];
+  }
+  for (var i = 0; i < profiles.length; i++) {
+    var s = profiles[i];
+    if (!s) continue;
+    if ((supId && s.supplierId === supId) || (supKey && normalizePurchaseMatchKey_(s.supplierName) === supKey)) {
+      var ce = purchaseTrim_(s.contactEmail);
+      if (ce && isValidSupplierEmailFormat_(ce)) return ce.toLowerCase();
+    }
+  }
+  if (typeof loadPurchaseReferenceCatalogs_ === 'function') {
+    try {
+      var cat = loadPurchaseReferenceCatalogs_();
+      var catList = (cat && Array.isArray(cat.suppliers)) ? cat.suppliers : [];
+      for (var j = 0; j < catList.length; j++) {
+        var cs = catList[j];
+        if (!cs) continue;
+        if ((supId && cs.supplierId === supId) || (supKey && normalizePurchaseMatchKey_(cs.supplierName) === supKey)) {
+          var cce = purchaseTrim_(cs.contactEmail);
+          if (cce && isValidSupplierEmailFormat_(cce)) return cce.toLowerCase();
+        }
+      }
+    } catch (eCat) {}
+  }
+  return '';
+}
+
+function buildIssuedPoPdfHtml_(po) {
+  var co = (typeof KTPL_COMPANY_PROFILE !== 'undefined') ? KTPL_COMPANY_PROFILE : {};
+  var lines = Array.isArray(po.lines) ? po.lines : [];
+  var lineRowsHtml = lines.map(function(l, idx) {
+    return '<tr>' +
+      '<td style="text-align:center;">' + (idx + 1) + '</td>' +
+      '<td>' + escapePoEmailHtml_(l.mouldNumber || '') + '</td>' +
+      '<td>' + escapePoEmailHtml_(l.description || '') + '</td>' +
+      '<td style="text-align:right;">' + Number(l.poQty || 0) + '</td>' +
+      '<td>' + escapePoEmailHtml_(l.uom || 'Nos') + '</td>' +
+      '<td style="text-align:right;">₹' + Number(l.unitRate || 0).toFixed(2) + '</td>' +
+      '<td style="text-align:right;">₹' + Number(l.lineAmount || 0).toFixed(2) + '</td>' +
+      '</tr>';
+  }).join('');
+
+  return '<!DOCTYPE html><html><head><meta charset="utf-8"><style>' +
+    'body{font-family:Arial,Helvetica,sans-serif;color:#111;font-size:11px;margin:24px;}' +
+    'h1{margin:0;font-size:16px;color:#0c6122;}' +
+    '.box{border:1px solid #333;padding:8px;margin-top:8px;}' +
+    'table{width:100%;border-collapse:collapse;margin-top:10px;}' +
+    'th,td{border:1px solid #444;padding:5px 6px;font-size:10.5px;}' +
+    'th{background:#ecfeeb;text-align:left;}' +
+    '</style></head><body>' +
+    '<div style="display:flex;justify-content:space-between;border-bottom:2px solid #0c6122;padding-bottom:8px;">' +
+    '  <div><h1>' + escapePoEmailHtml_(co.legalName || 'KARTHIGEYA TOOLROOM PVT.LTD.') + '</h1>' +
+    '  <div>' + escapePoEmailHtml_(co.address || '') + '</div>' +
+    '  <div>GSTIN: ' + escapePoEmailHtml_(co.gstin || '') + ' | Email: ' + escapePoEmailHtml_(co.email || '') + ' | Phone: ' + escapePoEmailHtml_(co.phone || '') + '</div></div>' +
+    '  <div style="text-align:right;"><strong>PURCHASE ORDER</strong><br>PO No: <strong>' + escapePoEmailHtml_(po.poNumber) + '</strong><br>GSN: ' + escapePoEmailHtml_(po.gsn || '—') + '<br>Date: ' + escapePoEmailHtml_(po.poDate || '') + '</div>' +
+    '</div>' +
+    '<div class="box">' +
+    '  <strong>Supplier:</strong> ' + escapePoEmailHtml_(po.supplierLegalName || po.supplierName || '') + '<br>' +
+    '  <strong>Address:</strong> ' + escapePoEmailHtml_(po.supplierAddress || '') + '<br>' +
+    '  <strong>GSTIN:</strong> ' + escapePoEmailHtml_(po.supplierGstin || '') + ' | <strong>Payment Terms:</strong> ' + escapePoEmailHtml_(po.paymentTerms || '') +
+    ' | <strong>Credit Days:</strong> ' + escapePoEmailHtml_(String(po.creditDays !== undefined && po.creditDays !== null ? po.creditDays : '')) +
+    '</div>' +
+    '<table><thead><tr><th>#</th><th>Mould No</th><th>Description</th><th>Qty</th><th>UOM</th><th>Unit Price</th><th>Amount</th></tr></thead><tbody>' +
+    lineRowsHtml + '</tbody></table>' +
+    '<div class="box" style="text-align:right;">' +
+    '  Subtotal: ₹' + Number(po.subtotalAmount || 0).toFixed(2) + ' | Tax Note: ' + escapePoEmailHtml_(po.taxNote || 'Extra at Actuals') +
+    ' | GST: ₹' + Number(po.gstAmount || 0).toFixed(2) + '<br>' +
+    '  <strong>Total PO Value: ₹' + Number(po.finalPayableAmount || po.totalPoValue || 0).toFixed(2) + '</strong><br>' +
+    '  <em>' + escapePoEmailHtml_(po.amountInWords || '') + '</em>' +
+    '</div>' +
+    '<div class="box" style="font-size:10px;">' +
+    '  <strong>Approvals:</strong> Prepared: ' + escapePoEmailHtml_(po.preparedName || '—') + ' (' + escapePoEmailHtml_(po.preparedRole || '') + ')' +
+    ' | Finance: ' + escapePoEmailHtml_(po.financeCheckedName || '—') + ' (' + escapePoEmailHtml_(po.financeCheckedRole || '') + ')' +
+    ' | Plant Head: ' + escapePoEmailHtml_(po.plantHeadApprovedName || '—') + ' (' + escapePoEmailHtml_(po.plantHeadApprovedRole || '') + ')' +
+    ' | Director: ' + escapePoEmailHtml_(po.directorAuthorizedName || '—') + ' (' + escapePoEmailHtml_(po.directorAuthorizedRole || '') + ')' +
+    '</div>' +
+    '</body></html>';
+}
+
+function dispatchIssuedPoSupplierEmail_(po, actorProfile, opts) {
+  opts = opts || {};
+  if (!po || !po.poId || po.status !== 'ISSUED') {
+    return { ok: false, error: errorResponse_('INVALID_STATE', 'Only ISSUED Purchase Orders can be emailed to suppliers.') };
+  }
+
+  var existing = getPoEmailDispatchEntry_(po.poId);
+  var curRev = Number(po.revisionNo || 0) || 0;
+  if (!opts.forceResend && existing &&
+      (existing.status === 'SENT' || existing.status === 'SENT_STAGING_TEST') &&
+      Number(existing.revisionNo || 0) === curRev) {
+    return { ok: true, skippedDuplicate: true, dispatch: existing };
+  }
+
+  var nowIso = purchaseNowIso_();
+  var intendedSupplierEmail = resolveSupplierContactEmailForPo_(po);
+  var stagingMode = (typeof isStagingSafeMode_ === 'function') ? isStagingSafeMode_() : false;
+  var externalDisabled = (typeof isExternalEmailsDisabled_ === 'function') ? isExternalEmailsDisabled_() : false;
+  var allowlist = (typeof getAllowedNotificationEmails_ === 'function') ? getAllowedNotificationEmails_() : [];
+
+  var recipient = '';
+  var nextStatus = '';
+  var statusNote = '';
+
+  if (stagingMode) {
+    if (externalDisabled) {
+      nextStatus = 'BLOCKED_STAGING';
+      statusNote = 'Email blocked in Staging (DISABLE_EXTERNAL_EMAILS=true).';
+    } else if (allowlist.length > 0) {
+      recipient = allowlist[0];
+      nextStatus = 'SENT_STAGING_TEST';
+    } else {
+      nextStatus = 'BLOCKED_STAGING';
+      statusNote = 'No staging test email configured in ALLOWED_NOTIFICATION_EMAILS.';
+    }
+  } else {
+    if (externalDisabled) {
+      nextStatus = 'BLOCKED_EXTERNAL_DISABLED';
+      statusNote = 'External emails disabled by Script Property configuration.';
+    } else if (!intendedSupplierEmail) {
+      nextStatus = 'NO_SUPPLIER_EMAIL';
+      statusNote = 'Supplier profile has no valid contact email configured.';
+    } else {
+      recipient = intendedSupplierEmail;
+      nextStatus = 'SENT';
+    }
+  }
+
+  var baseEntry = {
+    poId: po.poId,
+    poNumber: po.poNumber || '',
+    revisionNo: curRev,
+    intendedSupplierEmail: intendedSupplierEmail,
+    recipient: recipient,
+    status: nextStatus,
+    sentAt: '',
+    lastAttemptAt: nowIso,
+    error: statusNote,
+    triggeredBy: (actorProfile && actorProfile.email) || 'system'
+  };
+
+  if (!recipient) {
+    savePoEmailDispatchEntry_(po.poId, baseEntry);
+    return { ok: true, sent: false, dispatch: baseEntry };
+  }
+
+  if (typeof MailApp === 'undefined' || !MailApp || typeof MailApp.sendEmail !== 'function') {
+    baseEntry.status = 'MAILAPP_UNAVAILABLE';
+    baseEntry.error = 'Apps Script MailApp service is unavailable.';
+    savePoEmailDispatchEntry_(po.poId, baseEntry);
+    return { ok: false, sent: false, dispatch: baseEntry };
+  }
+
+  try {
+    if (typeof MailApp.getRemainingDailyQuota === 'function' && MailApp.getRemainingDailyQuota() <= 0) {
+      baseEntry.status = 'FAILED';
+      baseEntry.error = 'Apps Script daily MailApp quota exhausted.';
+      savePoEmailDispatchEntry_(po.poId, baseEntry);
+      return { ok: false, sent: false, dispatch: baseEntry };
+    }
+
+    var safePoNum = String(po.poNumber || po.poId).replace(/[^A-Za-z0-9_.-]/g, '_');
+    var poHtml = buildIssuedPoPdfHtml_(po);
+    var attachments = [];
+    if (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.newBlob === 'function') {
+      var htmlBlob = Utilities.newBlob(poHtml, 'text/html', safePoNum + '.html');
+      if (htmlBlob && typeof htmlBlob.getAs === 'function') {
+        try {
+          var pdfBlob = htmlBlob.getAs('application/pdf');
+          if (pdfBlob && typeof pdfBlob.setName === 'function') pdfBlob.setName('KTPL_PO_' + safePoNum + '.pdf');
+          if (pdfBlob) attachments.push(pdfBlob);
+        } catch (ePdf) {
+          attachments.push(htmlBlob);
+        }
+      } else if (htmlBlob) {
+        attachments.push(htmlBlob);
+      }
+    }
+
+    var subjectPrefix = stagingMode ? '[STAGING TEST] ' : '';
+    var subject = subjectPrefix + 'KTPL Issued Purchase Order: ' + (po.poNumber || po.poId) + (po.supplierName ? (' — ' + po.supplierName) : '');
+    var plainBody = 'Dear ' + (po.supplierLegalName || po.supplierName || 'Supplier') + ',\n\n' +
+      'Please find attached the approved and issued KTPL Purchase Order ' + (po.poNumber || po.poId) +
+      ' (GSN: ' + (po.gsn || 'N/A') + ', Date: ' + (po.poDate || '') + ', Total: INR ' + Number(po.finalPayableAmount || po.totalPoValue || 0).toFixed(2) + ').\n' +
+      (stagingMode ? ('\n[Staging Test Mode] Intended Supplier Email: ' + (intendedSupplierEmail || 'Not set') + '\n') : '') +
+      '\nRegards,\nKarthigeya Toolroom Private Limited';
+
+    MailApp.sendEmail({
+      to: recipient,
+      subject: subject,
+      body: plainBody,
+      htmlBody: poHtml,
+      attachments: attachments
+    });
+
+    baseEntry.sentAt = nowIso;
+    baseEntry.error = '';
+    savePoEmailDispatchEntry_(po.poId, baseEntry);
+
+    appendPurchaseAuditEvent_(actorProfile || { email: 'SYSTEM', role: 'SYSTEM' }, 'PO', po.poId,
+      'PO_SUPPLIER_EMAIL_SENT', 'ISSUED', 'ISSUED',
+      po.finalPayableAmount || po.totalPoValue || 0, po.poNumber,
+      'Issued PO PDF emailed to ' + recipient + ' (' + nextStatus + ').');
+
+    return { ok: true, sent: true, dispatch: baseEntry };
+  } catch (eMail) {
+    baseEntry.status = 'FAILED';
+    baseEntry.error = 'Mail dispatch failed: ' + (eMail && eMail.message ? String(eMail.message).slice(0, 140) : 'Unknown error');
+    savePoEmailDispatchEntry_(po.poId, baseEntry);
+    Logger.log('PurchaseOrders: Supplier email dispatch failed for PO ' + po.poNumber + ': ' + baseEntry.error);
+    return { ok: false, sent: false, dispatch: baseEntry };
+  }
+}
+
+function resendIssuedPoSupplierEmailForUser_(userProfile, payload) {
+  var authErr = enforcePurchaseOrdersAccess_(userProfile);
+  if (authErr) return authErr;
+
+  payload = payload || {};
+  var caps = getPoWorkflowCapabilities_(userProfile);
+  if (!caps.canCreatePo && !caps.canVerifyFinance && !caps.canApproveDirector && !caps.isAdmin) {
+    return errorResponse_('FORBIDDEN', 'Only Purchase Desk, Finance, Directors, or Admin can trigger supplier PO email dispatch.');
+  }
+
+  var poId = purchaseTrim_(payload.poId);
+  if (!poId) return errorResponse_('INVALID_INPUT', 'poId is required.');
+
+  var lock = LockService.getScriptLock();
+  if (!lock || !lock.tryLock(10000)) {
+    return errorResponse_('CONCURRENT_LOCKED', 'Purchase Order email dispatch lock busy. Please retry.');
+  }
+  try {
+    var orders = loadAllPurchaseOrders_();
+    var target = null;
+    for (var i = 0; i < orders.length; i++) {
+      if (orders[i] && orders[i].poId === poId) { target = orders[i]; break; }
+    }
+    if (!target) return errorResponse_('NOT_FOUND', 'Purchase Order not found.');
+    if (target.status !== 'ISSUED') {
+      return errorResponse_('INVALID_STATE', 'Purchase Order must be ISSUED before emailing the supplier.');
+    }
+    var res = dispatchIssuedPoSupplierEmail_(target, userProfile, { forceResend: Boolean(payload.forceResend) });
+    return {
+      ok: Boolean(res && res.ok),
+      data: {
+        poId: target.poId,
+        poNumber: target.poNumber,
+        dispatch: res ? res.dispatch : null,
+        skippedDuplicate: Boolean(res && res.skippedDuplicate)
+      },
+      message: (res && res.skippedDuplicate)
+        ? ('Email already delivered for ' + target.poNumber + ' (Rev ' + (target.revisionNo || 0) + ') to ' + ((res.dispatch && res.dispatch.recipient) || '') + '.')
+        : (res && res.sent)
+          ? ('Issued PO PDF sent to ' + ((res.dispatch && res.dispatch.recipient) || '') + '.')
+          : (((res && res.dispatch && res.dispatch.error) || 'Supplier email was not sent.'))
+    };
+  } finally {
+    try { lock.releaseLock(); } catch (eRel) {}
   }
 }

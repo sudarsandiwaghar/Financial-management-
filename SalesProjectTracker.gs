@@ -79,9 +79,11 @@ var SALES_TRACKER_ADVANCE_PROGRESS_OPTIONS = [
 var SALES_TRACKER_CURRENT_STATUS_OPTIONS = [
   'Active',
   'In Progress',
+  'WORK IN PROGRESS',
   'Hold',
   'Completed',
-  'Closed'
+  'Closed',
+  'Cancelled'
 ];
 
 var SALES_TRACKER_TRIAL_STATUS_OPTIONS = [
@@ -641,7 +643,7 @@ function normalizeSalesTrackerRow_(raw, idx) {
 
   var mouldCost = isFinite(mouldCostNum) ? mouldCostNum : 0;
   var receivedCost = isFinite(receivedCostNum) ? receivedCostNum : 0;
-  var pendingCost = isFinite(pendingCostNum) ? pendingCostNum : 0;
+  var pendingCost = isFinite(pendingCostNum) ? pendingCostNum : salesTrackerRound2_(Math.max(0, mouldCost - receivedCost));
   var quantity = (isFinite(qtyNum) && qtyNum > 0) ? qtyNum : 1;
 
   var calc = computeSalesTrackerPercentages_(mouldCost, receivedCost, pendingCost);
@@ -725,6 +727,7 @@ function normalizeSalesTrackerRow_(raw, idx) {
     financeInvoiceNo: String(raw.financeInvoiceNo || '').trim(),
     financeInvoiceStatus: finInvSt,
     financeSettledAt: String(raw.financeSettledAt || '').trim(),
+    wipStatus: String(raw.wipStatus || '').trim(),
     createdAt: raw.createdAt || '',
     updatedAt: raw.updatedAt || '',
     updatedBy: raw.updatedBy || ''
@@ -851,6 +854,7 @@ function saveSalesTrackerMetaStore_(rows) {
     if (r.financeInvoiceNo) entry.in = r.financeInvoiceNo;
     if (r.financeInvoiceStatus && r.financeInvoiceStatus !== 'Not Invoiced') entry.is = r.financeInvoiceStatus;
     if (r.financeSettledAt) entry.sa = r.financeSettledAt;
+    if (r.wipStatus) entry.ws = r.wipStatus;
     if (r.advancePct || r.trialPct || r.beforeDispatchPct || r.sopPct) {
       entry.pct = [r.advancePct || '', r.trialPct || '', r.beforeDispatchPct || '', r.sopPct || ''].join('|');
     }
@@ -893,6 +897,7 @@ function mergeSalesTrackerMetaIntoRow_(raw, metaMap) {
   if (m.in && !copy.financeInvoiceNo) copy.financeInvoiceNo = m.in;
   if (m.is && (!copy.financeInvoiceStatus || copy.financeInvoiceStatus === 'Not Invoiced')) copy.financeInvoiceStatus = m.is;
   if (m.sa && !copy.financeSettledAt) copy.financeSettledAt = m.sa;
+  if (m.ws && !copy.wipStatus) copy.wipStatus = m.ws;
   if (m.pd && !copy.projectDate) copy.projectDate = m.pd;
   if (m.pct && (!copy.advancePct || !copy.sopPct)) {
     var parts = String(m.pct).split('|');
@@ -1523,6 +1528,7 @@ function validateAndBuildSalesTrackerRow_(payload, existingRow, actorEmail, nowI
       financeInvoiceNo: (existingRow && existingRow.financeInvoiceNo) || '',
       financeInvoiceStatus: (existingRow && existingRow.financeInvoiceStatus) || 'Not Invoiced',
       financeSettledAt: (existingRow && existingRow.financeSettledAt) || '',
+      wipStatus: (existingRow && existingRow.wipStatus) || '',
       createdAt: existingRow ? (existingRow.createdAt || nowIso) : nowIso,
       updatedAt: nowIso,
       updatedBy: actorEmail
@@ -1554,6 +1560,7 @@ function compactSalesTrackerRowForProp_(r) {
   if (r.customerPoNumber) obj.customerPoNumber = r.customerPoNumber;
   if (r.linkedPoId) obj.linkedPoId = r.linkedPoId;
   if (r.linkedPoNumber) obj.linkedPoNumber = r.linkedPoNumber;
+  if (r.wipStatus) obj.wipStatus = r.wipStatus;
   if (r.updatedAt) obj.updatedAt = r.updatedAt;
   if (r.updatedBy) obj.updatedBy = r.updatedBy;
   return obj;
@@ -1760,6 +1767,9 @@ function saveSalesProjectTrackerRowForUser_(userProfile, payload) {
     if (!persistRes || !persistRes.ok) {
       return (persistRes && persistRes.error) || errorResponse_('PERSISTENCE_FAILED', 'Unable to save Sales Project Tracker row.');
     }
+    if (typeof syncSalesTrackerStageToFinanceProfile_ === 'function') {
+      syncSalesTrackerStageToFinanceProfile_(built.row.trackerId, built.row.mouldNumber, built.row.mouldStatus, userProfile.email);
+    }
 
     var budgetSyncRes = null;
     if (typeof syncSalesTrackerMoldsToProjectCosting_ === 'function') {
@@ -1873,6 +1883,9 @@ function updateSalesProjectTrackerMilestoneForUser_(userProfile, payload) {
     var persistRes = persistSalesTrackerRows_(rows);
     if (!persistRes || !persistRes.ok) {
       return (persistRes && persistRes.error) || errorResponse_('PERSISTENCE_FAILED', 'Unable to save milestone update.');
+    }
+    if (typeof syncSalesTrackerStageToFinanceProfile_ === 'function') {
+      syncSalesTrackerStageToFinanceProfile_(rows[idx].trackerId, rows[idx].mouldNumber, rows[idx].mouldStatus, userProfile.email);
     }
     if (typeof recordSecurityEvent_ === 'function') {
       recordSecurityEvent_({
@@ -1990,67 +2003,67 @@ function syncApprovedMilestonesFromWorkbookForUser_(userProfile, options) {
     return errorResponse_('FORBIDDEN', 'You do not have permission to synchronize departmental project milestones.');
   }
 
-  var wb = (typeof openWorkbook_ === 'function') ? openWorkbook_() : null;
-  var sourcePrefixes = ['PROD_', 'PM_', 'RND_', 'RDPD_', 'QAQC_', 'MAINT_', 'ME_'];
-  var approvedByTool = {};
-  var scannedSheets = [];
-
-  if (wb && typeof wb.getSheets === 'function') {
-    var sheets = wb.getSheets() || [];
-    sheets.forEach(function(sh) {
-      var name = String((sh && typeof sh.getName === 'function') ? sh.getName() : '');
-      var matchesDept = sourcePrefixes.some(function(p) { return name.indexOf(p) === 0; });
-      if (!matchesDept) return;
-      scannedSheets.push(name);
-      var lastR = sh.getLastRow();
-      var lastC = sh.getLastColumn();
-      if (lastR <= 1 || lastC < 2) return;
-      var vals = sh.getRange(1, 1, lastR, lastC).getValues();
-      var hdrs = (vals[0] || []).map(function(h) { return String(h || '').trim().toLowerCase(); });
-      var toolIdx = -1;
-      var statusIdx = -1;
-      var trialIdx = -1;
-      hdrs.forEach(function(h, i) {
-        if (toolIdx === -1 && /(tool|mould|mold).*(no|num|id)|^tool$|^mould$/.test(h)) toolIdx = i;
-        if (trialIdx === -1 && /(trial|milestone|stage)/.test(h)) trialIdx = i;
-        if (statusIdx === -1 && /(approval|status|decision|result)/.test(h)) statusIdx = i;
-      });
-      if (toolIdx === -1 || (trialIdx === -1 && statusIdx === -1)) return;
-      for (var r = 1; r < vals.length; r++) {
-        var rowVals = vals[r] || [];
-        var rawTool = String(rowVals[toolIdx] || '').trim();
-        if (!rawTool) continue;
-        var stRaw = String((statusIdx !== -1 ? rowVals[statusIdx] : '') || '').trim();
-        var trRaw = String((trialIdx !== -1 ? rowVals[trialIdx] : '') || '').trim();
-        var combined = (trRaw + ' ' + stRaw).toLowerCase();
-        var mappedTrial = '';
-        var mappedMile = '';
-        if (/final.*approv|sop.*approv|pass.*final|sop.*done/.test(combined)) {
-          mappedTrial = 'Final Trial Approved';
-          mappedMile = 'SOP / Final Handover Eligible';
-        } else if (/dispatch/.test(combined)) {
-          mappedTrial = 'Final Trial Approved';
-          mappedMile = 'Before Dispatch Eligible';
-        } else if (/t1.*approv|trial.*approv|approved|completed|verified/.test(combined)) {
-          mappedTrial = 'T1 Trial Approved';
-          mappedMile = 'Trial Eligible';
-        }
-        if (mappedTrial) {
-          approvedByTool[rawTool.toLowerCase()] = {
-            trialStatus: mappedTrial,
-            operationalMilestone: mappedMile,
-            sourceSheet: name
-          };
-        }
-      }
-    });
-  }
-
   var lock = LockService.getScriptLock();
   if (!lock || !lock.tryLock(10000)) {
     return errorResponse_('CONCURRENT_LOCKED', 'Sales Project Tracker is busy. Please retry.');
   }
   try {
+    var wb = (typeof openWorkbook_ === 'function') ? openWorkbook_() : null;
+    var sourcePrefixes = ['PROD_', 'PM_', 'RND_', 'RDPD_', 'QAQC_', 'MAINT_', 'ME_'];
+    var approvedByTool = {};
+    var scannedSheets = [];
+
+    if (wb && typeof wb.getSheets === 'function') {
+      var sheets = wb.getSheets() || [];
+      sheets.forEach(function(sh) {
+        var name = String((sh && typeof sh.getName === 'function') ? sh.getName() : '');
+        var matchesDept = sourcePrefixes.some(function(p) { return name.indexOf(p) === 0; });
+        if (!matchesDept) return;
+        scannedSheets.push(name);
+        var lastR = sh.getLastRow();
+        var lastC = sh.getLastColumn();
+        if (lastR <= 1 || lastC < 2) return;
+        var vals = sh.getRange(1, 1, lastR, lastC).getValues();
+        var hdrs = (vals[0] || []).map(function(h) { return String(h || '').trim().toLowerCase(); });
+        var toolIdx = -1;
+        var statusIdx = -1;
+        var trialIdx = -1;
+        hdrs.forEach(function(h, i) {
+          if (toolIdx === -1 && /(tool|mould|mold).*(no|num|id)|^tool$|^mould$/.test(h)) toolIdx = i;
+          if (trialIdx === -1 && /(trial|milestone|stage)/.test(h)) trialIdx = i;
+          if (statusIdx === -1 && /(approval|status|decision|result)/.test(h)) statusIdx = i;
+        });
+        if (toolIdx === -1 || (trialIdx === -1 && statusIdx === -1)) return;
+        for (var r = 1; r < vals.length; r++) {
+          var rowVals = vals[r] || [];
+          var rawTool = String(rowVals[toolIdx] || '').trim();
+          if (!rawTool) continue;
+          var stRaw = String((statusIdx !== -1 ? rowVals[statusIdx] : '') || '').trim();
+          var trRaw = String((trialIdx !== -1 ? rowVals[trialIdx] : '') || '').trim();
+          var combined = (trRaw + ' ' + stRaw).toLowerCase();
+          var mappedTrial = '';
+          var mappedMile = '';
+          if (/final.*approv|sop.*approv|pass.*final|sop.*done/.test(combined)) {
+            mappedTrial = 'Final Trial Approved';
+            mappedMile = 'SOP / Final Handover Eligible';
+          } else if (/dispatch/.test(combined)) {
+            mappedTrial = 'Final Trial Approved';
+            mappedMile = 'Before Dispatch Eligible';
+          } else if (/t1.*approv|trial.*approv|approved|completed|verified/.test(combined)) {
+            mappedTrial = 'T1 Trial Approved';
+            mappedMile = 'Trial Eligible';
+          }
+          if (mappedTrial) {
+            approvedByTool[rawTool.toLowerCase()] = {
+              trialStatus: mappedTrial,
+              operationalMilestone: mappedMile,
+              sourceSheet: name
+            };
+          }
+        }
+      });
+    }
+
     var rows = loadSalesProjectTrackerRowsReadOnly_().rows.slice();
     var updatedTools = [];
     var nowIso = new Date().toISOString();
@@ -2584,6 +2597,9 @@ function confirmSalesTrackerImportForUser_(userProfile, payload) {
   var incoming = Array.isArray(payload.rows) ? payload.rows : [];
   if (incoming.length === 0) {
     return errorResponse_('INVALID_INPUT', 'No rows were submitted for import.');
+  }
+  if (incoming.length > 500) {
+    return errorResponse_('INVALID_INPUT', 'At most 500 Sales Project Tracker rows can be imported per batch.');
   }
 
   var lock = LockService.getScriptLock();
