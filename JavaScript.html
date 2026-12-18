@@ -33912,6 +33912,7 @@ function downloadProformaInvoicePdf_(piId) {
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
+    doc.setTextColor(12, 97, 34);
     doc.text('PROFORMA INVOICE', pageW / 2, y, { align: 'center' });
     y += 12;
 
@@ -33931,6 +33932,7 @@ function downloadProformaInvoicePdf_(piId) {
     };
 
     doc.setFontSize(8.5);
+    doc.setTextColor(17, 24, 39);
     drawRow(['S.NO', 'Description', 'Qty', 'Ex-Works Unit Price\nin INR', 'Amount Payable\n' + pi.paymentPct + '% in INR'], true, 28);
     doc.setFont('helvetica', 'normal');
     (pi.lineItems || []).forEach(function(l, idx) {
@@ -33998,6 +34000,8 @@ function downloadCustomerReceiptPdf_(receiptId) {
     return;
   }
   var co = getSalesProformaCompany_();
+  var logoImg = document.querySelector('img.ktpl-brand-logo');
+  var logoSrc = logoImg ? logoImg.src : '';
   loadExternalScriptOnce(
     'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js',
     function() { return Boolean(window.jspdf && window.jspdf.jsPDF); }
@@ -34006,24 +34010,31 @@ function downloadCustomerReceiptPdf_(receiptId) {
     var doc = new JsPDF({ unit: 'pt', format: 'a4' });
     var pageW = doc.internal.pageSize.getWidth();
     var m = 42;
-    var y = 44;
-
+    var y = 36;
+    if (logoSrc && logoSrc.indexOf('data:image/') === 0) {
+      try { doc.addImage(logoSrc, logoSrc.indexOf('data:image/png') === 0 ? 'PNG' : 'JPEG', m, y, 52, 56); } catch (eImg) {}
+    }
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(14);
-    doc.text(co.legalName, m, y);
+    doc.setTextColor(12, 97, 34);
+    doc.text(co.legalName, m + 64, y + 16);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
-    doc.text(co.address + ' | GST: ' + co.gstin, m, y + 16);
-    y += 36;
+    doc.setTextColor(17, 24, 39);
+    doc.text(co.address, m + 64, y + 31);
+    doc.text('GST: ' + co.gstin, m + 64, y + 45);
+    y += 74;
     doc.line(m, y, pageW - m, y);
     y += 22;
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
+    doc.setTextColor(12, 97, 34);
     doc.text('CUSTOMER PAYMENT RECEIPT', pageW / 2, y, { align: 'center' });
     y += 24;
 
     doc.setFontSize(10);
+    doc.setTextColor(17, 24, 39);
     var rows = [
       ['Receipt Number', rec.receiptNumber],
       ['Received Date', spiClientDisplayDate_(rec.receivedDate)],
