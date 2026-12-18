@@ -53,7 +53,8 @@ var PURCHASE_BILL_HEADERS = [
   'Purchase_Reviewed_By', 'Purchase_Reviewed_At', 'Purchase_Note',
   'Returned_From_Stage', 'Returned_To_Stage',
   'Finance_Final_Approved_By', 'Finance_Final_Approved_At', 'Finance_Final_Action', 'Finance_Final_Note',
-  'Supplier_Date'
+  'Supplier_Date',
+  'Quotation_File_ID', 'Quotation_URL', 'Quotation_Name', 'Quotation_MIME_Type'
 ];
 
 var PURCHASE_REQUEST_HEADERS = [
@@ -312,9 +313,15 @@ function sanitizePurchaseAttachmentFieldsForClient_(rec) {
   if (!out.msmeCertificateFileId && out.msmeCertificateUrl) {
     out.msmeCertificateFileId = extractDriveFileIdFromRef_('', out.msmeCertificateUrl);
   }
+  if (!out.quotationFileId && out.quotationUrl) {
+    out.quotationFileId = extractDriveFileIdFromRef_('', out.quotationUrl);
+  }
+  out.hasBillQuotation = Boolean(out.quotationFileId || out.quotationUrl);
+  out.hasQuotation = Boolean(out.hasQuotation || (out.billMode === 'PO_BACKED' ? out.poQuotationFileId : (out.quotationFileId || out.quotationUrl)));
   out.attachmentUrl = redactDriveAttachmentUrl_(out.attachmentUrl);
   out.gstCertificateUrl = redactDriveAttachmentUrl_(out.gstCertificateUrl);
   out.msmeCertificateUrl = redactDriveAttachmentUrl_(out.msmeCertificateUrl);
+  out.quotationUrl = redactDriveAttachmentUrl_(out.quotationUrl);
   out.webLink = redactDriveAttachmentUrl_(out.webLink);
   return out;
 }
@@ -328,6 +335,7 @@ function sanitizePurchaseBillForDeskUser_(b) {
   var attFileId = b.attachmentFileId || extractDriveFileIdFromRef_('', b.attachmentUrl);
   var gstFileId = b.gstCertificateFileId || extractDriveFileIdFromRef_('', b.gstCertificateUrl);
   var msmeFileId = b.msmeCertificateFileId || extractDriveFileIdFromRef_('', b.msmeCertificateUrl);
+  var quotFileId = b.quotationFileId || extractDriveFileIdFromRef_('', b.quotationUrl);
   return {
     billId: b.billId,
     billMode: b.billMode,
@@ -402,6 +410,19 @@ function sanitizePurchaseBillForDeskUser_(b) {
     attachmentUrl: '',
     attachmentName: b.attachmentName || '',
     hasAttachment: Boolean(attFileId || b.attachmentUrl),
+    quotationSource: b.quotationSource || (b.billMode === 'PO_BACKED' ? 'PO' : 'BILL'),
+    quotationFileId: quotFileId || '',
+    quotationUrl: '',
+    quotationName: b.quotationName || '',
+    quotationMimeType: b.quotationMimeType || '',
+    hasQuotation: Boolean(b.hasQuotation),
+    hasBillQuotation: Boolean(quotFileId || b.quotationUrl),
+    poQuotationNo: b.poQuotationNo || '',
+    poQuotationDate: b.poQuotationDate || '',
+    poQuotationFileId: b.poQuotationFileId || '',
+    poQuotationName: b.poQuotationName || '',
+    poQuotationMimeType: b.poQuotationMimeType || '',
+    effectivePoIdForQuotation: b.effectivePoIdForQuotation || b.poId || '',
     notes: b.notes || '',
     returnNote: b.returnNote || '',
     returnedBy: b.returnedBy || '',
@@ -633,7 +654,8 @@ function verifyAttachmentLinkOwnership_(fileId, userProfile, targetDept, current
     var bIds = [
       b.attachmentFileId || extractDriveFileIdFromRef_('', b.attachmentUrl),
       b.gstCertificateFileId || extractDriveFileIdFromRef_('', b.gstCertificateUrl),
-      b.msmeCertificateFileId || extractDriveFileIdFromRef_('', b.msmeCertificateUrl)
+      b.msmeCertificateFileId || extractDriveFileIdFromRef_('', b.msmeCertificateUrl),
+      b.quotationFileId || extractDriveFileIdFromRef_('', b.quotationUrl)
     ].filter(Boolean);
     if (bIds.indexOf(fid) !== -1) {
       if (!isFinance && ((b.department && targetDept && b.department !== targetDept) ||
@@ -1004,6 +1026,10 @@ function normalizeBillLifecycleFields_(b) {
   b.msmeCertificateFileId = purchaseTrim_(b.msmeCertificateFileId);
   b.msmeCertificateUrl = purchaseTrim_(b.msmeCertificateUrl);
   b.msmeCertificateName = purchaseTrim_(b.msmeCertificateName);
+  b.quotationFileId = purchaseTrim_(b.quotationFileId);
+  b.quotationUrl = purchaseTrim_(b.quotationUrl);
+  b.quotationName = purchaseTrim_(b.quotationName);
+  b.quotationMimeType = purchaseTrim_(b.quotationMimeType);
   b.webLink = purchaseTrim_(b.webLink || b.attachmentUrl);
   b.supplierDate = parsePurchaseDateIso_(b.supplierDate);
   b.purchaseDate = parsePurchaseDateIso_(b.purchaseDate);
@@ -1208,6 +1234,10 @@ function loadAllPurchaseBills_() {
       msmeCertificateFileId: purchaseTrim_(r.MSME_Certificate_File_ID),
       msmeCertificateUrl: purchaseTrim_(r.MSME_Certificate_URL),
       msmeCertificateName: purchaseTrim_(r.MSME_Certificate_Name),
+      quotationFileId: purchaseTrim_(r.Quotation_File_ID),
+      quotationUrl: purchaseTrim_(r.Quotation_URL),
+      quotationName: purchaseTrim_(r.Quotation_Name),
+      quotationMimeType: purchaseTrim_(r.Quotation_MIME_Type),
       webLink: purchaseTrim_(r.Web_Link || r.Attachment_URL),
       supplierDate: parsePurchaseDateIso_(r.Supplier_Date),
       purchaseDate: parsePurchaseDateIso_(r.Purchase_Date),
@@ -1667,7 +1697,8 @@ function billToSheetRow_(b) {
     nb.purchaseReviewedBy || '', nb.purchaseReviewedAt || '', nb.purchaseNote || '',
     nb.returnedFromStage || '', nb.returnedToStage || '',
     nb.financeFinalApprovedBy || '', nb.financeFinalApprovedAt || '', nb.financeFinalAction || '', nb.financeFinalNote || '',
-    nb.supplierDate || ''
+    nb.supplierDate || '',
+    nb.quotationFileId || '', nb.quotationUrl || '', nb.quotationName || '', nb.quotationMimeType || ''
   ];
 }
 
@@ -1878,6 +1909,12 @@ function extractBomItemsFromSheetSafe_(sheet, items, seenKeys, stats) {
     if (projVal === 'OCR_HEADER_UNVERIFIED' || partVal === 'OCR_PART_UNVERIFIED') continue;
     seenKeys[key] = true;
     var desc = idxDesc >= 0 ? purchaseTrim_(row[idxDesc]) : '';
+    var rawQtyCell = idxQty >= 0 ? row[idxQty] : '';
+    var sourceQtyStr = idxSourceQty >= 0 ? purchaseTrim_(row[idxSourceQty]) : purchaseTrim_(rawQtyCell);
+    var qtyNum = (typeof parseBomSourceQuantity_ === 'function')
+      ? parseBomSourceQuantity_(rawQtyCell !== '' && rawQtyCell !== null ? rawQtyCell : sourceQtyStr)
+      : (idxQty >= 0 ? parseMouldNum_(rawQtyCell) : 0);
+    if (qtyNum === null || !(qtyNum > 0)) qtyNum = 0;
     var unitRate = idxUnitRate >= 0 ? parseMouldNum_(row[idxUnitRate]) : 0;
     var extCost = idxExtCost >= 0 ? parseMouldNum_(row[idxExtCost]) : 0;
     if (!(extCost > 0) && unitRate > 0 && qtyNum > 0) {
@@ -1889,12 +1926,6 @@ function extractBomItemsFromSheetSafe_(sheet, items, seenKeys, stats) {
     var jobVal = idxJob >= 0 ? purchaseTrim_(row[idxJob]) : '';
     var mouldVal = idxMould >= 0 ? purchaseTrim_(row[idxMould]) : '';
     if (!mouldVal && jobVal) mouldVal = jobVal;
-    var rawQtyCell = idxQty >= 0 ? row[idxQty] : '';
-    var sourceQtyStr = idxSourceQty >= 0 ? purchaseTrim_(row[idxSourceQty]) : purchaseTrim_(rawQtyCell);
-    var qtyNum = (typeof parseBomSourceQuantity_ === 'function')
-      ? parseBomSourceQuantity_(rawQtyCell !== '' && rawQtyCell !== null ? rawQtyCell : sourceQtyStr)
-      : (idxQty >= 0 ? parseMouldNum_(rawQtyCell) : 0);
-    if (qtyNum === null || !(qtyNum > 0)) qtyNum = 0;
     var isValidatedForPo = Boolean(desc && ocrStatus !== 'REVIEW_REQUIRED' && ocrStatus !== 'UNCERTAIN_HEADER');
     items.push({
       stableKey: key,
@@ -2126,6 +2157,12 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
         paymentTerms: rec.paymentTerms || '',
         creditDays: rawRecCredit,
         creditDaysMissing: recCreditMissing,
+        quotationNo: rec.quotationNo || '',
+        quotationDate: rec.quotationDate || '',
+        quotationAttachmentFileId: rec.quotationAttachmentFileId || '',
+        quotationAttachmentName: rec.quotationAttachmentName || '',
+        quotationAttachmentMimeType: rec.quotationAttachmentMimeType || '',
+        hasQuotationAttachment: Boolean(rec.quotationAttachmentFileId && rec.quotationAttachmentName),
         updatedAt: rec.updatedAt || '',
         lines: Array.isArray(rec.lines) ? rec.lines : [],
         totalReceivedQty: rec.totalReceivedQty || 0,
@@ -2265,6 +2302,12 @@ function loadPurchaseReferenceCatalogs_(bills, prs) {
             paymentTerms: kpo.paymentTerms,
             creditDays: kpo.creditDays,
             creditDaysMissing: Boolean(kpo.creditDaysMissing),
+            quotationNo: kpo.quotationNo || '',
+            quotationDate: kpo.quotationDate || '',
+            quotationAttachmentFileId: kpo.quotationAttachmentFileId || '',
+            quotationAttachmentName: kpo.quotationAttachmentName || '',
+            quotationAttachmentMimeType: kpo.quotationAttachmentMimeType || '',
+            hasQuotationAttachment: Boolean(kpo.quotationAttachmentFileId && kpo.quotationAttachmentName),
             updatedAt: kpo.updatedAt || '',
             totalReceivedQty: kpo.totalReceivedQty || 0,
             remainingToReceiveQty: kpo.remainingToReceiveQty !== undefined ? kpo.remainingToReceiveQty : (kpo.totalPoQty || 0),
@@ -2871,13 +2914,21 @@ function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectB
   clone.billedQty = sumBillLineQty > 0 ? sumBillLineQty : explicitBillQty;
   clone.billedUom = lineUoms.length === 1 ? lineUoms[0] : (purchaseTrim_(clone.billedUom) || (lineUoms.length > 1 ? 'Mixed' : ''));
 
-  if (clone.poRef) {
+  if (clone.poRef || clone.poId) {
     var poNorm = normalizePurchaseMatchKey_(clone.poRef);
-    var poMeta = poMap[poNorm];
+    var poMeta = (poNorm && poMap[poNorm]) ||
+      (clone.poId && catalogsOpt && catalogsOpt.poById && catalogsOpt.poById[clone.poId]) ||
+      null;
+    if (poMeta && !clone.poId && poMeta.poId) clone.poId = poMeta.poId;
     clone.poBilledToDate = poMeta ? poMeta.billedToDate : total;
     clone.poApprovedAmountLive = poMeta ? poMeta.poAmount : (Number(clone.poApprovedAmount) || 0);
     clone.poRemainingBalance = purchaseRound2_(clone.poApprovedAmountLive - clone.poBilledToDate);
     if (poMeta) {
+      clone.poQuotationNo = poMeta.quotationNo || '';
+      clone.poQuotationDate = poMeta.quotationDate || '';
+      clone.poQuotationFileId = poMeta.quotationAttachmentFileId || '';
+      clone.poQuotationName = poMeta.quotationAttachmentName || '';
+      clone.poQuotationMimeType = poMeta.quotationAttachmentMimeType || '';
       clone.poStatus = poMeta.status || clone.poStatus || '';
       clone.poCreditDaysMissing = Boolean(poMeta.creditDaysMissing);
       clone.poCreditDays = poMeta.creditDaysMissing ? null : poMeta.creditDays;
@@ -2942,6 +2993,28 @@ function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectB
     clone.poTotalQty = 0;
     clone.poBilledQtyTotal = 0;
     clone.poRemainingQty = 0;
+    clone.poQuotationNo = '';
+    clone.poQuotationDate = '';
+    clone.poQuotationFileId = '';
+    clone.poQuotationName = '';
+    clone.poQuotationMimeType = '';
+  }
+
+  if (clone.billMode === 'PO_BACKED' || clone.poRef) {
+    var hasPoQuot = Boolean(clone.poQuotationFileId && clone.poQuotationName);
+    clone.quotationSource = 'PO';
+    clone.effectivePoIdForQuotation = clone.poId || '';
+    clone.quotationName = hasPoQuot ? clone.poQuotationName : '';
+    clone.quotationMimeType = hasPoQuot ? (clone.poQuotationMimeType || '') : '';
+    clone.hasQuotation = hasPoQuot;
+  } else {
+    var hasNonPoQuot = Boolean(clone.quotationFileId || clone.quotationUrl);
+    clone.quotationSource = 'BILL';
+    clone.effectivePoIdForQuotation = '';
+    clone.hasQuotation = hasNonPoQuot;
+    if (hasNonPoQuot && !clone.quotationName) {
+      clone.quotationName = 'Supplier Quotation';
+    }
   }
 
   clone.isDemoRecord = Boolean(clone.isDemoRecord);
@@ -3246,6 +3319,12 @@ function getPurchaseBillsWorkspaceData_(userProfile, syncOpts) {
           paymentTerms: po.paymentTerms || '',
           creditDays: po.creditDaysMissing ? null : po.creditDays,
           creditDaysMissing: Boolean(po.creditDaysMissing),
+          quotationNo: po.quotationNo || '',
+          quotationDate: po.quotationDate || '',
+          quotationAttachmentFileId: po.quotationAttachmentFileId || '',
+          quotationAttachmentName: po.quotationAttachmentName || '',
+          quotationAttachmentMimeType: po.quotationAttachmentMimeType || '',
+          hasQuotationAttachment: Boolean(po.quotationAttachmentFileId && po.quotationAttachmentName),
           totalPoQty: po.totalPoQty || 0,
           totalBilledQty: po.totalBilledQty || 0,
           remainingPoQty: po.remainingPoQty !== undefined ? po.remainingPoQty : (po.totalPoQty || 0),
@@ -4252,14 +4331,30 @@ function savePurchaseBillForUser_(userProfile, payload) {
       attachmentName: payload.msmeCertificateName
     });
     if (!msmeCertRes.ok) return msmeCertRes.error;
+    var quotRes = (billMode === 'NON_PO')
+      ? validateAttachmentInput_({
+          attachmentFileId: payload.quotationFileId,
+          attachmentUrl: payload.quotationUrl,
+          attachmentName: payload.quotationName
+        })
+      : { ok: true, attachmentFileId: '', attachmentUrl: '', attachmentName: '' };
+    if (!quotRes.ok) return quotRes.error;
+    if (billMode === 'NON_PO' && (quotRes.attachmentFileId || quotRes.attachmentUrl) && payload.quotationName) {
+      var billQuotNameCheck = purchaseTrim_(payload.quotationName);
+      if (billQuotNameCheck && !/\.(pdf|xls|xlsx|csv)$/i.test(billQuotNameCheck)) {
+        return errorResponse_('INVALID_ATTACHMENT', 'Quotation file must be PDF (.pdf), Excel (.xls/.xlsx), or CSV (.csv).');
+      }
+    }
     var existingAttIds = existingBill ? [
       existingBill.attachmentFileId || extractDriveFileIdFromRef_('', existingBill.attachmentUrl),
       existingBill.gstCertificateFileId || extractDriveFileIdFromRef_('', existingBill.gstCertificateUrl),
-      existingBill.msmeCertificateFileId || extractDriveFileIdFromRef_('', existingBill.msmeCertificateUrl)
+      existingBill.msmeCertificateFileId || extractDriveFileIdFromRef_('', existingBill.msmeCertificateUrl),
+      existingBill.quotationFileId || extractDriveFileIdFromRef_('', existingBill.quotationUrl)
     ].filter(Boolean) : [];
     var attOwnerErr = verifyAttachmentLinkOwnership_(attRes.attachmentFileId, userProfile, department, 'BILL', editBillId, existingAttIds, bills, prs) ||
       verifyAttachmentLinkOwnership_(gstCertRes.attachmentFileId, userProfile, department, 'BILL', editBillId, existingAttIds, bills, prs) ||
-      verifyAttachmentLinkOwnership_(msmeCertRes.attachmentFileId, userProfile, department, 'BILL', editBillId, existingAttIds, bills, prs);
+      verifyAttachmentLinkOwnership_(msmeCertRes.attachmentFileId, userProfile, department, 'BILL', editBillId, existingAttIds, bills, prs) ||
+      verifyAttachmentLinkOwnership_(quotRes.attachmentFileId, userProfile, department, 'BILL', editBillId, existingAttIds, bills, prs);
     if (attOwnerErr) return attOwnerErr;
 
     var webLinkRes = validateWebLinkUrl_(payload.webLink);
@@ -4619,6 +4714,10 @@ function savePurchaseBillForUser_(userProfile, payload) {
       attachmentFileId: attRes.attachmentFileId,
       attachmentUrl: attRes.attachmentUrl,
       attachmentName: attRes.attachmentName,
+      quotationFileId: quotRes.attachmentFileId,
+      quotationUrl: quotRes.attachmentUrl,
+      quotationName: (quotRes.attachmentFileId || quotRes.attachmentUrl) ? quotRes.attachmentName : '',
+      quotationMimeType: (quotRes.attachmentFileId || quotRes.attachmentUrl) ? purchaseTrim_(payload.quotationMimeType).toLowerCase() : '',
       notes: purchaseTrim_(payload.notes),
       approvalNote: '',
       rejectionReason: '',
@@ -4676,7 +4775,7 @@ function savePurchaseBillForUser_(userProfile, payload) {
         })
       : null;
     bindAttachmentMetaToRecord_(
-      [attRes.attachmentFileId, gstCertRes.attachmentFileId, msmeCertRes.attachmentFileId],
+      [attRes.attachmentFileId, gstCertRes.attachmentFileId, msmeCertRes.attachmentFileId, quotRes.attachmentFileId],
       'BILL', record.billId, record.department);
     var updatedBills = loadAllPurchaseBills_();
     var syncWarnings = [];
@@ -6356,23 +6455,127 @@ function updatePurchasePolicyConfigForUser_(userProfile, payload) {
   }, 'Purchase policy configuration lock busy. Please retry.');
 }
 
+function provisionPrivatePurchaseAttachmentsFolderForUser_(userProfile) {
+  var authErr = (typeof enforceFinancePolicyAdminAccess_ === 'function')
+    ? enforceFinancePolicyAdminAccess_(userProfile, 'provision private Drive attachments folder')
+    : enforceDivisionAccess_(userProfile, 'FINANCE');
+  if (authErr) return authErr;
+
+  if (typeof DriveApp === 'undefined' || !DriveApp || typeof DriveApp.createFolder !== 'function') {
+    return errorResponse_('DRIVE_UNAVAILABLE', 'Google Drive service is unavailable in this environment.');
+  }
+
+  var current = getPurchasePolicyConfig_();
+  if (current && current.attachmentsFolderId) {
+    try {
+      var existingFolder = DriveApp.getFolderById(current.attachmentsFolderId);
+      if (existingFolder) {
+        return {
+          ok: true,
+          data: {
+            attachmentsFolderId: current.attachmentsFolderId,
+            folderName: typeof existingFolder.getName === 'function' ? existingFolder.getName() : 'KTPL_Purchase_Attachments_Private',
+            alreadyConfigured: true
+          },
+          message: 'Private Drive attachments folder is already configured.'
+        };
+      }
+    } catch (eExist) {}
+  }
+
+  var folderName = 'KTPL_Purchase_Attachments_Private';
+  var folder = null;
+  try {
+    folder = DriveApp.createFolder(folderName);
+  } catch (eCreate) {
+    return errorResponse_('DRIVE_FOLDER_CREATE_FAILED', 'Unable to create private Drive folder: ' + (eCreate && eCreate.message ? eCreate.message : 'Drive error'));
+  }
+  if (!folder || typeof folder.getId !== 'function') {
+    return errorResponse_('DRIVE_FOLDER_CREATE_FAILED', 'Drive folder creation returned no folder ID.');
+  }
+
+  if (typeof folder.setSharing === 'function' && DriveApp.Access && DriveApp.Permission) {
+    try {
+      folder.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+    } catch (eAcl) {
+      Logger.log('PurchaseBills: folder setSharing warning: ' + eAcl.message);
+    }
+  }
+
+  var newFolderId = String(folder.getId() || '').trim();
+  var next = {
+    porterCycleDays: current.porterCycleDays || 15,
+    dueSoonWindowDays: current.dueSoonWindowDays || 7,
+    defaultCurrency: current.defaultCurrency || 'INR',
+    attachmentsFolderId: newFolderId,
+    connectBillsToThresholdAlerts: false,
+    updatedBy: userProfile.email,
+    updatedAt: purchaseNowIso_()
+  };
+
+  savePurchaseJsonProp_(PROP_KEYS.PURCHASE_POLICY_CONFIG, next);
+  if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['PB', 'PO', 'CAT_PB']);
+  appendPurchaseAuditEvent_(userProfile, 'POLICY', 'PURCHASE_POLICY', 'ATTACHMENTS_FOLDER_PROVISIONED',
+    '', newFolderId, 0, '',
+    'Provisioned private Drive attachments folder "' + folderName + '".');
+  if (typeof recordSecurityEvent_ === 'function') {
+    recordSecurityEvent_({
+      category: 'ADMIN',
+      eventType: 'PURCHASE_POLICY_UPDATED',
+      severity: 'HIGH',
+      outcome: 'SUCCESS',
+      actor: userProfile.email,
+      actorKnown: true,
+      actorRole: userProfile.role,
+      division: userProfile.division || '',
+      targetEntity: 'PURCHASE_POLICY',
+      resourceId: 'PURCHASE_POLICY',
+      summary: 'Provisioned private Drive attachments folder for Purchase & PO uploads.',
+      meta: { attachmentsFolderConfigured: true }
+    });
+  }
+
+  return {
+    ok: true,
+    data: {
+      attachmentsFolderId: newFolderId,
+      folderName: folderName,
+      alreadyConfigured: false
+    },
+    message: 'Private Drive folder "' + folderName + '" created and configured. You can now upload quotation files.'
+  };
+}
+
 function uploadPurchaseAttachmentForUser_(userProfile, payload) {
   var authErr = enforceAuth_(userProfile);
   if (authErr) return authErr;
 
   payload = payload || {};
   var scope = purchaseTrim_(payload.scope).toUpperCase() || 'BILL';
-  if (scope === 'PR' && typeof canAccessPurchaseRequests_ === 'function' && !canAccessPurchaseRequests_(userProfile)) {
+  var isPoQuotationScope = (scope === 'PO_QUOTATION');
+  var isBillQuotationScope = (scope === 'BILL_QUOTATION');
+  var isQuotationUpload = (isPoQuotationScope || isBillQuotationScope);
+  if (isPoQuotationScope) {
+    if (typeof enforcePurchaseOrdersAccess_ === 'function') {
+      var poAccessErr = enforcePurchaseOrdersAccess_(userProfile);
+      if (poAccessErr) return poAccessErr;
+    }
+    var poCaps = (typeof getPoRoleCapabilities_ === 'function') ? getPoRoleCapabilities_(userProfile) : {};
+    if (!poCaps.canCreatePo && !poCaps.canEditPo && !poCaps.canAmendPo) {
+      return errorResponse_('FORBIDDEN', 'Only Purchase Department, Finance Department, or Super Admins can upload PO quotation files.');
+    }
+  } else if (scope === 'PR' && typeof canAccessPurchaseRequests_ === 'function' && !canAccessPurchaseRequests_(userProfile)) {
     return errorResponse_('FORBIDDEN', 'Purchase Requests are not enabled for your account scope.');
-  }
-  if (scope !== 'PR' && !canAccessPurchaseBillsDesk_(userProfile)) {
+  } else if (scope !== 'PR' && !canAccessPurchaseBillsDesk_(userProfile)) {
     return errorResponse_('FORBIDDEN', 'Only Finance, Executive, or authorized Purchase Desk users can upload Purchase Bill attachments.');
   }
 
   var isFinance = canAccessPurchaseFinance_(userProfile);
   var uploaderDept = isFinance
     ? ''
-    : (scope === 'PR' ? validatePurchaseDepartmentKey_(userProfile.division) : getPurchaseDeskDepartmentScope_(userProfile));
+    : (isPoQuotationScope
+        ? (validatePurchaseDepartmentKey_(userProfile.division) || getPurchaseDeskDepartmentScope_(userProfile) || 'SUPPLY_CHAIN')
+        : (scope === 'PR' ? validatePurchaseDepartmentKey_(userProfile.division) : getPurchaseDeskDepartmentScope_(userProfile)));
   if (!isFinance && !uploaderDept) {
     return errorResponse_('FORBIDDEN', 'Department upload requires an assigned division / department scope.');
   }
@@ -6380,19 +6583,36 @@ function uploadPurchaseAttachmentForUser_(userProfile, payload) {
   var fileName = purchaseTrim_(payload.fileName);
   var mimeType = purchaseTrim_(payload.mimeType).toLowerCase();
   var b64 = purchaseTrim_(payload.base64Data);
-  var allowedMimes = ['application/pdf', 'image/png', 'image/jpeg', 'text/csv',
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'];
+  if (isQuotationUpload && fileName && (!mimeType || mimeType === 'application/octet-stream')) {
+    if (/\.pdf$/i.test(fileName)) mimeType = 'application/pdf';
+    else if (/\.xlsx$/i.test(fileName)) mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    else if (/\.xls$/i.test(fileName)) mimeType = 'application/vnd.ms-excel';
+    else if (/\.csv$/i.test(fileName)) mimeType = 'text/csv';
+  }
+  var allowedMimes = isQuotationUpload
+    ? ['application/pdf', 'text/csv', 'application/csv', 'text/plain', 'application/vnd.ms-excel',
+       'application/msexcel', 'application/x-msexcel', 'application/x-ms-excel', 'application/xls',
+       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
+    : ['application/pdf', 'image/png', 'image/jpeg', 'text/csv',
+       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'];
+  var allowedKinds = isQuotationUpload ? ['PDF', 'XLS', 'XLSX', 'CSV'] : ['PDF', 'PNG', 'JPEG', 'CSV', 'XLSX'];
 
   if (!fileName || !b64 || allowedMimes.indexOf(mimeType) === -1) {
-    return errorResponse_('INVALID_ATTACHMENT', 'Provide a valid PDF, PNG, JPEG, CSV, or XLSX attachment.');
+    return errorResponse_(
+      'INVALID_ATTACHMENT',
+      isQuotationUpload
+        ? 'Provide a valid PDF (.pdf), Excel (.xls/.xlsx), or CSV (.csv) quotation file.'
+        : 'Provide a valid PDF, PNG, JPEG, CSV, or XLSX attachment.'
+    );
   }
   var bytes = null;
+  var resolvedFileKind = '';
   if (typeof validateUploadedFileContent_ === 'function') {
     var upCheck = validateUploadedFileContent_({
       fileName: fileName,
       mimeType: mimeType,
       base64Data: b64,
-      allowedKinds: ['PDF', 'PNG', 'JPEG', 'CSV', 'XLSX'],
+      allowedKinds: allowedKinds,
       requireExtension: true,
       requireBase64: true
     });
@@ -6400,6 +6620,7 @@ function uploadPurchaseAttachmentForUser_(userProfile, payload) {
       return upCheck.error;
     }
     bytes = upCheck.bytes;
+    resolvedFileKind = upCheck.fileKind || '';
   } else {
     if (b64.length > 7000000) {
       return errorResponse_('FILE_TOO_LARGE', 'Attachment exceeds 5 MB upload limit.');
@@ -6408,6 +6629,12 @@ function uploadPurchaseAttachmentForUser_(userProfile, payload) {
     if (bytes.length > 5 * 1024 * 1024) {
       return errorResponse_('FILE_TOO_LARGE', 'Attachment exceeds 5 MB upload limit.');
     }
+  }
+  if (isQuotationUpload) {
+    if (resolvedFileKind === 'PDF') mimeType = 'application/pdf';
+    else if (resolvedFileKind === 'XLSX') mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    else if (resolvedFileKind === 'XLS') mimeType = 'application/vnd.ms-excel';
+    else if (resolvedFileKind === 'CSV') mimeType = 'text/csv';
   }
 
   // Fail closed when the designated private attachments folder is not configured
@@ -6471,6 +6698,8 @@ function uploadPurchaseAttachmentForUser_(userProfile, payload) {
       attachmentFileId: fileId,
       attachmentUrl: '',
       attachmentName: file.getName(),
+      mimeType: mimeType,
+      fileKind: resolvedFileKind || '',
       hasAttachment: true,
       privacyMode: 'PRIVATE_AUTHENTICATED'
     }
@@ -6488,12 +6717,12 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
 
   payload = payload || {};
   var entityType = purchaseTrim_(payload.entityType).toUpperCase();
-  var entityId = purchaseTrim_(payload.entityId || payload.billId || payload.prId);
+  var entityId = purchaseTrim_(payload.entityId || payload.poId || payload.billId || payload.prId);
   var attachmentKind = purchaseTrim_(payload.attachmentKind || payload.kind || entityType).toUpperCase();
   var requestedFileId = purchaseTrim_(payload.fileId || payload.attachmentFileId);
 
-  if ((entityType !== 'BILL' && entityType !== 'PR' && entityType !== 'GRN') || !entityId) {
-    return errorResponse_('INVALID_INPUT', 'Attachment download requires a valid entityType (BILL, PR, or GRN) and entityId.');
+  if ((entityType !== 'BILL' && entityType !== 'PR' && entityType !== 'GRN' && entityType !== 'PO') || !entityId) {
+    return errorResponse_('INVALID_INPUT', 'Attachment access requires a valid entityType (BILL, PR, GRN, or PO) and entityId.');
   }
   if (entityId.indexOf('DEMO-') === 0) {
     return errorResponse_('DEMO_ISOLATED', 'Demo Sample fixtures have no downloadable live Drive files.');
@@ -6502,8 +6731,33 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
   var isFinance = canAccessPurchaseFinance_(userProfile);
   var expectedFileId = '';
   var expectedFileName = '';
+  var expectedMimeType = '';
+  var poContextMeta = null;
 
-  if (entityType === 'GRN') {
+  if (entityType === 'PO') {
+    if (typeof enforcePurchaseOrdersAccess_ === 'function') {
+      var poReadErr = enforcePurchaseOrdersAccess_(userProfile);
+      if (poReadErr) return poReadErr;
+    }
+    var poOrdersList = (typeof loadAllPurchaseOrders_ === 'function') ? loadAllPurchaseOrders_() : [];
+    var targetPo = null;
+    for (var poi = 0; poi < poOrdersList.length; poi++) {
+      if (poOrdersList[poi] && poOrdersList[poi].poId === entityId) { targetPo = poOrdersList[poi]; break; }
+    }
+    if (!targetPo) return errorResponse_('NOT_FOUND', 'Purchase Order "' + entityId + '" was not found.');
+    expectedFileId = extractDriveFileIdFromRef_(targetPo.quotationAttachmentFileId, '');
+    expectedFileName = targetPo.quotationAttachmentName || '';
+    expectedMimeType = targetPo.quotationAttachmentMimeType || '';
+    poContextMeta = {
+      poNumber: targetPo.poNumber || targetPo.poId,
+      quotationNo: targetPo.quotationNo || '',
+      quotationDate: targetPo.quotationDate || '',
+      supplierName: targetPo.supplierName || ''
+    };
+    if (!expectedFileId) {
+      return errorResponse_('ATTACHMENT_NOT_FOUND', 'No quotation attached to this Purchase Order.');
+    }
+  } else if (entityType === 'GRN') {
     var canPoEditor = (typeof isPurchaseOrdersEditorRole_ === 'function') && isPurchaseOrdersEditorRole_(userProfile);
     if (!isFinance && !canPoEditor && !canAccessPurchaseBillsDesk_(userProfile)) {
       return errorResponse_('FORBIDDEN', 'Authenticated Finance or Purchase Desk authorization is required to access GRN supplier invoices.');
@@ -6536,8 +6790,14 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
   } else if (entityType === 'BILL') {
     var billDeskErr = enforcePurchaseBillsDeskAccess_(userProfile);
     if (billDeskErr) return billDeskErr;
-    var deskDept = isFinance ? '' : getPurchaseDeskDepartmentScope_(userProfile);
-    if (!isFinance && !deskDept) {
+    var isQuotationReq = (attachmentKind === 'QUOTATION' || attachmentKind === 'BILL_QUOTATION');
+    var isStageReviewerBill = Boolean(
+      isFinance ||
+      (typeof canApprovePurchaseBillPlantHead_ === 'function' && canApprovePurchaseBillPlantHead_(userProfile)) ||
+      (typeof canApprovePurchaseBillDirector_ === 'function' && canApprovePurchaseBillDirector_(userProfile))
+    );
+    var deskDept = isStageReviewerBill ? '' : getPurchaseDeskDepartmentScope_(userProfile);
+    if (!isStageReviewerBill && !deskDept) {
       return errorResponse_('FORBIDDEN', 'Purchase Desk account requires an assigned department scope.');
     }
     var bills = loadAllPurchaseBills_();
@@ -6546,7 +6806,18 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
       if (bills[bi] && bills[bi].billId === entityId) { targetBill = bills[bi]; break; }
     }
     if (!targetBill) return errorResponse_('NOT_FOUND', 'Purchase Bill "' + entityId + '" was not found.');
-    if (!isFinance && targetBill.department !== deskDept) {
+    var isStage1PurchRev = Boolean(
+      isQuotationReq &&
+      (userProfile.isAdmin === true || userProfile.division === 'SUPPLY_CHAIN') &&
+      typeof canPurchaseReviewPurchaseBill_ === 'function' &&
+      canPurchaseReviewPurchaseBill_(userProfile) &&
+      (function() {
+        var stB = getEffectiveBillApprovalStatus_(targetBill);
+        return stB === 'PURCHASE_REVIEW' ||
+          (stB === 'RETURNED_FOR_CORRECTION' && (!targetBill.returnedToStage || targetBill.returnedToStage === 'PURCHASE_REVIEW'));
+      })()
+    );
+    if (!isStageReviewerBill && targetBill.department !== deskDept && !isStage1PurchRev) {
       return errorResponse_('FORBIDDEN', 'You cannot download attachments for another department\'s Purchase Bill.');
     }
     if (attachmentKind === 'GST' || attachmentKind === 'GST_CERT') {
@@ -6555,6 +6826,45 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
     } else if (attachmentKind === 'MSME' || attachmentKind === 'MSME_CERT') {
       expectedFileId = extractDriveFileIdFromRef_(targetBill.msmeCertificateFileId, targetBill.msmeCertificateUrl);
       expectedFileName = targetBill.msmeCertificateName || 'msme-certificate.pdf';
+    } else if (isQuotationReq) {
+      if (targetBill.billMode === 'PO_BACKED' || targetBill.poRef || targetBill.poId) {
+        var billOrders = (typeof loadAllPurchaseOrders_ === 'function') ? loadAllPurchaseOrders_() : [];
+        var billPoNorm = normalizePurchaseMatchKey_(targetBill.poRef);
+        var linkedBillPo = null;
+        for (var bpi = 0; bpi < billOrders.length; bpi++) {
+          var candPo = billOrders[bpi];
+          if (!candPo) continue;
+          if ((targetBill.poId && candPo.poId === targetBill.poId) ||
+              (billPoNorm && normalizePurchaseMatchKey_(candPo.poNumber || candPo.poRef) === billPoNorm)) {
+            linkedBillPo = candPo;
+            break;
+          }
+        }
+        if (!linkedBillPo || !linkedBillPo.quotationAttachmentFileId) {
+          return errorResponse_('ATTACHMENT_NOT_FOUND', 'No quotation attached to the Purchase Order linked to this bill.');
+        }
+        expectedFileId = extractDriveFileIdFromRef_(linkedBillPo.quotationAttachmentFileId, '');
+        expectedFileName = linkedBillPo.quotationAttachmentName || 'po-quotation';
+        expectedMimeType = linkedBillPo.quotationAttachmentMimeType || '';
+        poContextMeta = {
+          poNumber: linkedBillPo.poNumber || linkedBillPo.poId,
+          billNumber: targetBill.billNumber || targetBill.billId,
+          quotationNo: linkedBillPo.quotationNo || '',
+          quotationDate: linkedBillPo.quotationDate || '',
+          supplierName: linkedBillPo.supplierName || targetBill.supplierName || ''
+        };
+      } else {
+        expectedFileId = extractDriveFileIdFromRef_(targetBill.quotationFileId, targetBill.quotationUrl);
+        expectedFileName = targetBill.quotationName || 'bill-quotation';
+        expectedMimeType = targetBill.quotationMimeType || '';
+        poContextMeta = {
+          billNumber: targetBill.billNumber || targetBill.billId,
+          supplierName: targetBill.supplierName || ''
+        };
+        if (!expectedFileId) {
+          return errorResponse_('ATTACHMENT_NOT_FOUND', 'No quotation attached to this Purchase Bill.');
+        }
+      }
     } else {
       expectedFileId = extractDriveFileIdFromRef_(targetBill.attachmentFileId, targetBill.attachmentUrl || targetBill.webLink);
       expectedFileName = targetBill.attachmentName || 'bill-attachment.pdf';
@@ -6659,16 +6969,26 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
       summary: 'Authenticated download of ' + attachmentKind + ' attachment for ' + entityType + ' ' + entityId + '.'
     });
   }
+  var resolvedOutName = (typeof file.getName === 'function' ? file.getName() : '') || expectedFileName || 'attachment.pdf';
+  var resolvedOutMime = expectedMimeType || (blob && typeof blob.getContentType === 'function' ? blob.getContentType() : '') || 'application/pdf';
+  var outData = {
+    entityType: entityType,
+    entityId: entityId,
+    attachmentKind: attachmentKind,
+    fileName: resolvedOutName,
+    mimeType: resolvedOutMime,
+    base64Data: Utilities.base64Encode(bytes || [])
+  };
+  if (poContextMeta) {
+    if (poContextMeta.poNumber) outData.poNumber = poContextMeta.poNumber;
+    if (poContextMeta.billNumber) outData.billNumber = poContextMeta.billNumber;
+    if (poContextMeta.quotationNo) outData.quotationNo = poContextMeta.quotationNo;
+    if (poContextMeta.quotationDate) outData.quotationDate = poContextMeta.quotationDate;
+    if (poContextMeta.supplierName) outData.supplierName = poContextMeta.supplierName;
+  }
   return {
     ok: true,
-    data: {
-      entityType: entityType,
-      entityId: entityId,
-      attachmentKind: attachmentKind,
-      fileName: (typeof file.getName === 'function' ? file.getName() : '') || expectedFileName || 'attachment.pdf',
-      mimeType: (blob && typeof blob.getContentType === 'function' ? blob.getContentType() : '') || 'application/pdf',
-      base64Data: Utilities.base64Encode(bytes || [])
-    }
+    data: outData
   };
 }
 
@@ -7251,7 +7571,7 @@ function collectXmlElementText_(el) {
 
 function parseSafeXlsxXml_(xmlStr, label) {
   var txt = String(xmlStr || '');
-  if (txt.length > 2500000) {
+  if (txt.length > 10000000) {
     throw new Error('Malformed .xlsx: ' + (label || 'XML part') + ' exceeds safe size limit.');
   }
   if (/<!\s*(?:DOCTYPE|ENTITY)/i.test(txt)) {
@@ -7264,28 +7584,45 @@ function parseSafeXlsxXml_(xmlStr, label) {
   }
 }
 
-function parseXlsxBlobToMatrix_(blob) {
+function parseXlsxBlobToSheetMatrices_(blob) {
   if (!blob) throw new Error('Malformed .xlsx: empty upload blob.');
   if (typeof Utilities === 'undefined' || typeof Utilities.unzip !== 'function' || typeof XmlService === 'undefined') {
     throw new Error('Excel (.xlsx) unzip/XML parser is unavailable in this runtime.');
   }
   var entries;
   try {
-    entries = Utilities.unzip(blob);
+    // Google Apps Script Utilities.unzip() requires a ZIP content type; .xlsx uploads arrive as spreadsheetml.
+    var zipBlob = (typeof blob.copyBlob === 'function') ? blob.copyBlob() : blob;
+    if (typeof zipBlob.setContentType === 'function') {
+      zipBlob.setContentType('application/zip');
+    }
+    entries = Utilities.unzip(zipBlob);
   } catch (eZip) {
-    throw new Error('Malformed .xlsx: corrupted ZIP archive.');
+    try {
+      entries = Utilities.unzip(blob);
+    } catch (eZip2) {
+      throw new Error('Malformed .xlsx: corrupted ZIP archive.');
+    }
   }
-  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 100) {
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 1000) {
     throw new Error('Malformed .xlsx: archive entry count invalid.');
   }
   var byName = {};
+  var byLowerName = {};
   for (var i = 0; i < entries.length; i++) {
-    byName[entries[i].getName()] = entries[i];
+    var entryPath = String(entries[i].getName() || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    byName[entryPath] = entries[i];
+    byLowerName[entryPath.toLowerCase()] = entries[i];
   }
+  var lookupZipEntry = function(relPath) {
+    var norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    return byName[norm] || byLowerName[norm.toLowerCase()] || null;
+  };
 
   var sharedStrings = [];
-  if (byName['xl/sharedStrings.xml']) {
-    var ssDoc = parseSafeXlsxXml_(byName['xl/sharedStrings.xml'].getDataAsString('UTF-8'), 'sharedStrings.xml');
+  var ssEntry = lookupZipEntry('xl/sharedStrings.xml');
+  if (ssEntry) {
+    var ssDoc = parseSafeXlsxXml_(ssEntry.getDataAsString('UTF-8'), 'sharedStrings.xml');
     var ssChildren = ssDoc.getRootElement().getChildren();
     for (var sIdx = 0; sIdx < ssChildren.length; sIdx++) {
       sharedStrings.push(collectXmlElementText_(ssChildren[sIdx]));
@@ -7294,9 +7631,10 @@ function parseXlsxBlobToMatrix_(blob) {
 
   var dateStyleSet = {};
   var builtinDateIds = { 14:1, 15:1, 16:1, 17:1, 18:1, 19:1, 20:1, 21:1, 22:1, 27:1, 28:1, 29:1, 30:1, 36:1, 45:1, 46:1, 47:1, 50:1, 57:1 };
-  if (byName['xl/styles.xml']) {
+  var stylesEntry = lookupZipEntry('xl/styles.xml');
+  if (stylesEntry) {
     try {
-      var stDoc = parseSafeXlsxXml_(byName['xl/styles.xml'].getDataAsString('UTF-8'), 'styles.xml');
+      var stDoc = parseSafeXlsxXml_(stylesEntry.getDataAsString('UTF-8'), 'styles.xml');
       var stRoot = stDoc.getRootElement();
       var customDateFmts = {};
       var stChildren = stRoot.getChildren();
@@ -7328,83 +7666,155 @@ function parseXlsxBlobToMatrix_(blob) {
         }
       }
     } catch (eStyle) {
-      if (eStyle && String(eStyle.message || '').indexOf('Malformed .xlsx:') === 0) throw eStyle;
+      // Non-fatal: continue parsing cells without date style inference if styles.xml cannot be parsed safely.
+      if (eStyle && String(eStyle.message || '').indexOf('unsafe DOCTYPE/ENTITY') !== -1) throw eStyle;
     }
   }
 
-  var sheetEntry = byName['xl/worksheets/sheet1.xml'];
-  if (!sheetEntry) {
-    var keys = Object.keys(byName).sort();
-    for (var k = 0; k < keys.length; k++) {
-      if (keys[k].indexOf('xl/worksheets/sheet') === 0 && keys[k].slice(-4) === '.xml') {
-        sheetEntry = byName[keys[k]];
-        break;
+  var candidateSheets = [];
+  var wbEntry = lookupZipEntry('xl/workbook.xml');
+  var relsEntry = lookupZipEntry('xl/_rels/workbook.xml.rels');
+  if (wbEntry && relsEntry) {
+    try {
+      var relDoc = parseSafeXlsxXml_(relsEntry.getDataAsString('UTF-8'), 'workbook.xml.rels');
+      var ridToPath = {};
+      var relKids = relDoc.getRootElement().getChildren();
+      for (var rli = 0; rli < relKids.length; rli++) {
+        var rIdAttr = relKids[rli].getAttribute('Id');
+        var rTgtAttr = relKids[rli].getAttribute('Target');
+        if (rIdAttr && rTgtAttr) {
+          var rawTgt = String(rTgtAttr.getValue() || '').replace(/\\/g, '/').replace(/^(?:\.\.\/)+/, '').replace(/^\/+/, '');
+          ridToPath[rIdAttr.getValue()] = rawTgt.toLowerCase().indexOf('xl/') === 0 ? rawTgt : ('xl/' + rawTgt);
+        }
+      }
+      var wbDoc = parseSafeXlsxXml_(wbEntry.getDataAsString('UTF-8'), 'workbook.xml');
+      var wbKids = wbDoc.getRootElement().getChildren();
+      for (var wki = 0; wki < wbKids.length; wki++) {
+        if (wbKids[wki].getName() === 'sheets') {
+          var shKids = wbKids[wki].getChildren();
+          for (var ski = 0; ski < shKids.length; ski++) {
+            var shAttrs = shKids[ski].getAttributes ? shKids[ski].getAttributes() : [];
+            var shRid = '';
+            var shName = '';
+            for (var ai = 0; ai < shAttrs.length; ai++) {
+              if (shAttrs[ai].getName() === 'id') shRid = shAttrs[ai].getValue();
+              else if (shAttrs[ai].getName() === 'name') shName = shAttrs[ai].getValue();
+            }
+            var shPath = shRid ? ridToPath[shRid] : '';
+            var shZip = shPath ? lookupZipEntry(shPath) : null;
+            if (shZip && !candidateSheets.some(function(c) { return c.entry === shZip; })) {
+              candidateSheets.push({ sheetName: shName || ('Sheet ' + (candidateSheets.length + 1)), entry: shZip });
+            }
+          }
+        }
+      }
+    } catch (eWbMap) {
+      if (eWbMap && String(eWbMap.message || '').indexOf('unsafe DOCTYPE/ENTITY') !== -1) throw eWbMap;
+    }
+  }
+  if (candidateSheets.length === 0) {
+    var sheet1 = lookupZipEntry('xl/worksheets/sheet1.xml');
+    if (sheet1) candidateSheets.push({ sheetName: 'Sheet1', entry: sheet1 });
+    var allKeysSorted = Object.keys(byName).sort();
+    for (var k = 0; k < allKeysSorted.length; k++) {
+      var lowK = allKeysSorted[k].toLowerCase();
+      if (lowK.indexOf('xl/worksheets/sheet') === 0 && lowK.slice(-4) === '.xml') {
+        var shCandidate = byName[allKeysSorted[k]];
+        if (!candidateSheets.some(function(c) { return c.entry === shCandidate; })) {
+          candidateSheets.push({ sheetName: 'Sheet ' + (candidateSheets.length + 1), entry: shCandidate });
+        }
       }
     }
   }
-  if (!sheetEntry) throw new Error('No worksheet found inside .xlsx workbook.');
+  if (candidateSheets.length === 0) throw new Error('No worksheet found inside .xlsx workbook.');
 
-  var wsDoc = parseSafeXlsxXml_(sheetEntry.getDataAsString('UTF-8'), 'worksheet XML');
-  var wsRoot = wsDoc.getRootElement();
-  var sheetData = null;
-  var wsChildren = wsRoot.getChildren();
-  for (var wc = 0; wc < wsChildren.length; wc++) {
-    if (wsChildren[wc].getName() === 'sheetData') { sheetData = wsChildren[wc]; break; }
+  var parseSingleSheetEntry = function(entry) {
+    var wsDoc = parseSafeXlsxXml_(entry.getDataAsString('UTF-8'), 'worksheet XML');
+    var wsRoot = wsDoc.getRootElement();
+    var sheetData = null;
+    var wsChildren = wsRoot.getChildren();
+    for (var wc = 0; wc < wsChildren.length; wc++) {
+      if (wsChildren[wc].getName() === 'sheetData') { sheetData = wsChildren[wc]; break; }
+    }
+    if (!sheetData) return [];
+
+    var outMat = [];
+    var rowEls = sheetData.getChildren();
+    if (rowEls.length > 5000) {
+      throw new Error('Malformed .xlsx: worksheet exceeds maximum 5,000 row safety limit.');
+    }
+    for (var ri = 0; ri < rowEls.length; ri++) {
+      var rowOut = [];
+      var cEls = rowEls[ri].getChildren();
+      for (var ci = 0; ci < cEls.length; ci++) {
+        var cEl = cEls[ci];
+        var refAttr = cEl.getAttribute('r');
+        var colIdx = rowOut.length;
+        if (refAttr) {
+          var mRef = /^([A-Z]{1,3})\d{1,7}$/i.exec(refAttr.getValue());
+          if (!mRef) throw new Error('Malformed .xlsx: invalid cell reference coordinate.');
+          colIdx = excelColLettersToIndex_(mRef[1].toUpperCase());
+        }
+        var tAttr = cEl.getAttribute('t');
+        var cellType = tAttr ? tAttr.getValue() : '';
+        var sAttr = cEl.getAttribute('s');
+        var styleIdx = sAttr ? sAttr.getValue() : '';
+
+        var val = '';
+        var cKids = cEl.getChildren();
+        var vText = '';
+        var isText = '';
+        for (var ck = 0; ck < cKids.length; ck++) {
+          if (cKids[ck].getName() === 'v') vText = cKids[ck].getText() || '';
+          else if (cKids[ck].getName() === 'is') isText = collectXmlElementText_(cKids[ck]);
+        }
+        if (cellType === 's') {
+          var sPos = parseInt(vText, 10);
+          val = (isFinite(sPos) && sharedStrings[sPos] !== undefined) ? sharedStrings[sPos] : '';
+        } else if (cellType === 'inlineStr' || cellType === 'str') {
+          val = isText || vText;
+        } else if (cellType === 'b') {
+          val = vText === '1' ? 'TRUE' : 'FALSE';
+        } else if (cellType === 'e') {
+          val = '';
+        } else if (vText !== '' && styleIdx && dateStyleSet[styleIdx] && /^\d+(\.\d+)?$/.test(vText)) {
+          val = excelSerialToIso_(vText) || vText;
+        } else {
+          val = vText;
+        }
+        // Real Excel files often save empty styled cells (borders/fills) far out to column XFD; skip empty trailing cells cleanly, reject non-empty OOB columns.
+        if (colIdx > 100) {
+          if (purchaseTrim_(val) === '') continue;
+          throw new Error('Malformed .xlsx: column coordinate exceeds safe 100-column limit.');
+        }
+        while (rowOut.length <= colIdx) rowOut.push('');
+        rowOut[colIdx] = val;
+      }
+      if (rowOut.some(function(cell) { return purchaseTrim_(cell) !== ''; })) {
+        outMat.push(rowOut);
+      }
+    }
+    return outMat;
+  };
+
+  var sheetResults = [];
+  for (var si = 0; si < candidateSheets.length; si++) {
+    var parsedSheet = parseSingleSheetEntry(candidateSheets[si].entry);
+    if (parsedSheet.length > 0) {
+      sheetResults.push({ sheetName: candidateSheets[si].sheetName, matrix: parsedSheet });
+    }
   }
-  if (!sheetData) return [];
+  return sheetResults;
+}
 
+function parseXlsxBlobToMatrix_(blob) {
+  var sheets = parseXlsxBlobToSheetMatrices_(blob);
   var matrix = [];
-  var rowEls = sheetData.getChildren();
-  if (rowEls.length > 5000) {
-    throw new Error('Malformed .xlsx: worksheet exceeds maximum 5,000 row safety limit.');
-  }
-  for (var ri = 0; ri < rowEls.length; ri++) {
-    var rowOut = [];
-    var cEls = rowEls[ri].getChildren();
-    for (var ci = 0; ci < cEls.length; ci++) {
-      var cEl = cEls[ci];
-      var refAttr = cEl.getAttribute('r');
-      var colIdx = rowOut.length;
-      if (refAttr) {
-        var mRef = /^([A-Z]{1,3})\d{1,6}$/i.exec(refAttr.getValue());
-        if (!mRef) throw new Error('Malformed .xlsx: invalid cell reference coordinate.');
-        colIdx = excelColLettersToIndex_(mRef[1].toUpperCase());
-      }
-      if (colIdx > 100) {
-        throw new Error('Malformed .xlsx: column coordinate exceeds safe 100-column limit.');
-      }
-      while (rowOut.length <= colIdx) rowOut.push('');
-
-      var tAttr = cEl.getAttribute('t');
-      var cellType = tAttr ? tAttr.getValue() : '';
-      var sAttr = cEl.getAttribute('s');
-      var styleIdx = sAttr ? sAttr.getValue() : '';
-
-      var val = '';
-      var cKids = cEl.getChildren();
-      var vText = '';
-      var isText = '';
-      for (var ck = 0; ck < cKids.length; ck++) {
-        if (cKids[ck].getName() === 'v') vText = cKids[ck].getText() || '';
-        else if (cKids[ck].getName() === 'is') isText = collectXmlElementText_(cKids[ck]);
-      }
-      if (cellType === 's') {
-        var sPos = parseInt(vText, 10);
-        val = (isFinite(sPos) && sharedStrings[sPos] !== undefined) ? sharedStrings[sPos] : '';
-      } else if (cellType === 'inlineStr' || cellType === 'str') {
-        val = isText || vText;
-      } else if (cellType === 'b') {
-        val = vText === '1' ? 'TRUE' : 'FALSE';
-      } else if (vText !== '' && styleIdx && dateStyleSet[styleIdx] && /^\d+(\.\d+)?$/.test(vText)) {
-        val = excelSerialToIso_(vText) || vText;
-      } else {
-        val = vText;
-      }
-      rowOut[colIdx] = val;
+  for (var i = 0; i < sheets.length; i++) {
+    if (sheets[i].matrix && sheets[i].matrix.length > matrix.length) {
+      matrix = sheets[i].matrix;
     }
-    if (rowOut.some(function(cell) { return purchaseTrim_(cell) !== ''; })) {
-      matrix.push(rowOut);
-    }
+    if (matrix.length >= 2) break;
   }
   return matrix;
 }

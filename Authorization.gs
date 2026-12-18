@@ -8,6 +8,21 @@
  * Frontend UI hiding is never treated as a security boundary.
  */
 
+var EXTRA_DIVISION_ACCESS_BY_EMAIL = {
+  'finance.ktpl@karthigeya.com': ['SALES'],
+  'finance.ktpl@kartikageya.com': ['SALES']
+};
+
+function getExtraAuthorizedDivisionsForEmail_(email) {
+  var normalized = String(email || '').trim().toLowerCase();
+  if (!normalized || !EXTRA_DIVISION_ACCESS_BY_EMAIL[normalized]) {
+    return [];
+  }
+  return EXTRA_DIVISION_ACCESS_BY_EMAIL[normalized].filter(function(dk) {
+    return Boolean(dk && DIVISIONS[dk]);
+  });
+}
+
 function getAccessibleDivisions_(roleKey, divisionKey, options) {
   if (!roleKey || !ROLES[roleKey]) {
     return [];
@@ -35,10 +50,17 @@ function getAccessibleDivisions_(roleKey, divisionKey, options) {
   }
 
   if (roleKey === 'DEPARTMENT_HEAD') {
+    var assigned = [];
     if (divisionKey && DIVISIONS[divisionKey]) {
-      return [divisionKey];
+      assigned.push(divisionKey);
     }
-    return [];
+    var extras = getExtraAuthorizedDivisionsForEmail_(opts.email);
+    for (var ei = 0; ei < extras.length; ei++) {
+      if (assigned.indexOf(extras[ei]) === -1) {
+        assigned.push(extras[ei]);
+      }
+    }
+    return assigned;
   }
 
   if (roleKey === 'EMPLOYEE') {
@@ -531,8 +553,26 @@ function isCostingUser_(userProfile) {
 }
 
 /**
- * Separates technical BOM (Design), Target Price (Costing), Actual Price (Purchase),
- * and Finance Rate (Finance / Authorized Rate Editor) strictly on the server.
+ * Identifies the Purchase Department Head (Supply Chain / Procurement Desk Head)
+ * who is uniquely authorized to upload BOM files, add BOM rows, and edit technical BOM rows.
+ */
+function isPurchaseDepartmentHead_(userProfile) {
+  if (!userProfile || !userProfile.authenticated || !userProfile.role || !ROLES[userProfile.role]) {
+    return false;
+  }
+  if (userProfile.isEmployee === true || userProfile.role === 'EMPLOYEE' || isEmployeeMilestoneOnlyScope_(userProfile)) {
+    return false;
+  }
+  if (userProfile.role !== 'DEPARTMENT_HEAD') return false;
+  if (userProfile.isAdmin === true || canAccessDivision_(userProfile, 'FINANCE')) return false;
+  return Boolean(userProfile.isPurchaseDesk === true || userProfile.division === 'SUPPLY_CHAIN');
+}
+
+/**
+ * Separates technical BOM ownership (Purchase Department Head), Target Price (Costing),
+ * Actual Price (Purchase), and Finance Rate (Finance / Authorized Rate Editor) strictly on the server.
+ * Only Purchase Department Head can upload files, add rows, or edit BOM rows; all other non-employee
+ * users may view the BOM table read-only without modifying it.
  */
 function getBomWorkflowCapabilities_(userProfile) {
   var auth = Boolean(userProfile && userProfile.authenticated && userProfile.role && ROLES[userProfile.role]);
@@ -540,6 +580,7 @@ function getBomWorkflowCapabilities_(userProfile) {
     return {
       isDesign: false,
       isPurchase: false,
+      isPurchaseHead: false,
       isFinance: false,
       isCosting: false,
       isRateEditor: false,
@@ -561,22 +602,31 @@ function getBomWorkflowCapabilities_(userProfile) {
     };
   }
   var isFin = Boolean(auth && (userProfile.isAdmin === true || canAccessDivision_(userProfile, 'FINANCE')));
-  var isPurch = Boolean(auth && userProfile.isPurchaseDesk === true && !isFin);
+  var isPurchaseHead = isPurchaseDepartmentHead_(userProfile);
+  var isPurch = Boolean(auth && (isPurchaseHead || (userProfile.isPurchaseDesk === true && !isFin)));
   var isDesign = isDesignUser_(userProfile);
   var isRate = Boolean(auth && !isDesign && !isPurch && isAuthorizedRateEditor_(userProfile));
   var isCosting = Boolean(auth && !isDesign && isCostingUser_(userProfile));
+  var canViewBom = Boolean(
+    auth && (
+      isFin || isDesign || isPurch || isPurchaseHead || isRate || isCosting ||
+      userProfile.role === 'COO' || userProfile.role === 'BOARD' || userProfile.role === 'CEO' ||
+      userProfile.isAdmin === true || Boolean(userProfile.division)
+    )
+  );
 
   return {
     isDesign: isDesign,
     isPurchase: isPurch,
+    isPurchaseHead: isPurchaseHead,
     isFinance: isFin,
     isCosting: isCosting,
     isRateEditor: isRate,
-    canAccessBomWorkspace: Boolean(auth && (isFin || isDesign || isRate || isCosting)),
-    canViewTechnicalBom: Boolean(auth && (isFin || isDesign || isPurch || isRate || isCosting)),
-    canEditTechnicalBom: Boolean(auth && (isDesign || isFin)),
-    canImportTechnicalBom: Boolean(auth && (isDesign || isFin)),
-    canExportTechnicalBom: Boolean(auth && (isDesign || isFin)),
+    canAccessBomWorkspace: canViewBom,
+    canViewTechnicalBom: canViewBom,
+    canEditTechnicalBom: Boolean(auth && (isPurchaseHead || userProfile.isAdmin === true)),
+    canImportTechnicalBom: Boolean(auth && (isPurchaseHead || userProfile.isAdmin === true)),
+    canExportTechnicalBom: Boolean(auth && (isPurchaseHead || isFin || isDesign || isRate || isCosting || userProfile.role === 'CEO' || userProfile.role === 'BOARD' || userProfile.isAdmin === true)),
     canViewTargetPrice: Boolean(auth && !isDesign && isCosting),
     canEditTargetPrice: Boolean(auth && !isDesign && isCosting),
     canViewActualPrice: Boolean(auth && !isDesign && (isFin || isPurch || isCosting)),
@@ -604,7 +654,7 @@ function enforceBomWorkspaceAccess_(userProfile) {
       ok: false,
       error: {
         code: 'FORBIDDEN',
-        message: 'BOM access requires Design (R&D) or Finance / Costing authorization.'
+        message: 'BOM access requires an authorized non-restricted portal account.'
       }
     };
   }
@@ -667,26 +717,30 @@ function getSalesAndProjectRoleCapabilities_(userProfile) {
   var isFinance = Boolean(canAccessDivision_(u, 'FINANCE'));
   var isProjectTeam = Boolean(u.isProjectTeam === true);
   var isPurchaseOnly = isStrictPurchaseOnlyScope_(u);
+  var hasExplicitSalesAccess = Boolean(
+    u.division === 'SALES' ||
+    (u.role === 'DEPARTMENT_HEAD' && getExtraAuthorizedDivisionsForEmail_(u.email).indexOf('SALES') !== -1 && isSales)
+  );
 
-  var hasSalesWrite = Boolean((isAdmin || isCeo || (u.division === 'SALES' && !isBoardDirector)) && !isPurchaseOnly && !isProjectTeam);
+  var hasSalesWrite = Boolean((isAdmin || isCeo || (hasExplicitSalesAccess && !isBoardDirector)) && !isPurchaseOnly && !isProjectTeam);
   var hasFinanceWrite = Boolean((isAdmin || isCeo || (u.division === 'FINANCE' && !isBoardDirector)) && !isPurchaseOnly && !isProjectTeam);
-  var canViewFin = Boolean(!isProjectTeam || isAdmin || isCeo || isBoardDirector || isPlantHead || isFinance || u.division === 'SALES');
+  var canViewFin = Boolean(!isProjectTeam || isAdmin || isCeo || isBoardDirector || isPlantHead || isFinance || hasExplicitSalesAccess);
   var canViewTracker = Boolean(!isPurchaseOnly && (isAdmin || isCeo || isBoardDirector || isPlantHead || isSales || isFinance || isProjectTeam));
 
   return {
     canViewSalesTracker: canViewTracker,
-    canViewEcn: Boolean(isAdmin || isCeo || isBoardDirector || u.division === 'SALES' || isFinance),
+    canViewEcn: Boolean(isAdmin || isCeo || isBoardDirector || hasExplicitSalesAccess || isFinance),
     canViewFinancialAmounts: canViewFin,
     canCreateSalesProject: hasSalesWrite,
     canEditSalesMasterFields: hasSalesWrite,
     canEditPaymentTerms: Boolean(hasSalesWrite || (isPlantHead && !isBoardDirector)),
     canRecordSalesPayments: Boolean(hasSalesWrite || hasFinanceWrite),
-    canUpdateOperationalMilestones: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || isFinance || (u.division === 'SALES' && !isBoardDirector)),
-    canSyncDepartmentMilestones: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || u.division === 'SALES' || isFinance),
+    canUpdateOperationalMilestones: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || isFinance || (hasExplicitSalesAccess && !isBoardDirector)),
+    canSyncDepartmentMilestones: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || hasExplicitSalesAccess || isFinance),
     canEditFinanceHandover: hasFinanceWrite,
     canAccessSalesProforma: Boolean(!isPurchaseOnly && !isProjectTeam && (hasFinanceWrite || isBoardDirector || isPlantHead || isCeo || isAdmin)),
     canManageSalesProforma: Boolean(hasFinanceWrite),
-    canUpdateSalesWipStage: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || hasFinanceWrite || (u.division === 'SALES' && !isBoardDirector)),
+    canUpdateSalesWipStage: Boolean(isAdmin || isCeo || isPlantHead || isProjectTeam || hasFinanceWrite || (hasExplicitSalesAccess && !isBoardDirector)),
     canOverrideProtectedLocks: Boolean(isAdmin || isCeo),
     isReadOnlyDirector: isBoardDirector,
     isDesignatedProjectTeam: Boolean(isProjectTeam && !isAdmin && !isCeo && !isPlantHead && u.division !== 'SALES' && u.division !== 'FINANCE')

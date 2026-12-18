@@ -598,7 +598,10 @@ var PURCHASE_ORDER_HEADERS = [
   'Last_Amended_By', 'Last_Amended_At', 'Amendment_History_JSON', 'GSN',
   'Verification_Token', 'Supersedes_PO_ID', 'Superseded_By_PO_ID', 'Superseded_By_PO_Number', 'Superseded_By_GSN',
   'Prepared_Role', 'Finance_Checked_Role', 'Plant_Head_Approved_Role', 'Director_Authorized_Role',
-  'Supplier_State', 'Supplier_Country'
+  'Supplier_State', 'Supplier_Country',
+  'Email_Status', 'Email_Recipient', 'Email_CC', 'Email_Sent_At', 'Email_Sent_By',
+  'Email_Revision_No', 'Email_Last_Error', 'Email_History_JSON', 'Supplier_Email',
+  'Quotation_Attachment_File_ID', 'Quotation_Attachment_Name', 'Quotation_Attachment_Mime_Type'
 ];
 
 var PURCHASE_ORDER_LINE_HEADERS = [
@@ -1274,6 +1277,31 @@ function normalizePurchaseOrderRecord_(raw, externalLinesByPoId) {
     updatedBy: purchaseTrim_(raw.updatedBy || raw.Updated_By),
     updatedAt: purchaseTrim_(raw.updatedAt || raw.Updated_At)
   };
+  var supEmailVal = purchaseTrim_(raw.supplierEmail || raw.Supplier_Email).toLowerCase();
+  if (supEmailVal) poOut.supplierEmail = supEmailVal;
+  var poEmailStatusVal = purchaseTrim_(raw.poEmailStatus !== undefined ? raw.poEmailStatus : raw.Email_Status).toUpperCase();
+  if (poEmailStatusVal) poOut.poEmailStatus = poEmailStatusVal;
+  var poEmailRecipientVal = purchaseTrim_(raw.poEmailRecipient !== undefined ? raw.poEmailRecipient : raw.Email_Recipient);
+  if (poEmailRecipientVal) poOut.poEmailRecipient = poEmailRecipientVal;
+  else if (poEmailStatusVal && supEmailVal) poOut.poEmailRecipient = supEmailVal;
+  var poEmailCcVal = purchaseTrim_(raw.poEmailCc !== undefined ? raw.poEmailCc : raw.Email_CC);
+  if (poEmailCcVal) poOut.poEmailCc = poEmailCcVal;
+  var poEmailSentAtVal = purchaseTrim_(raw.poEmailSentAt !== undefined ? raw.poEmailSentAt : raw.Email_Sent_At);
+  if (poEmailSentAtVal) poOut.poEmailSentAt = poEmailSentAtVal;
+  var poEmailSentByVal = purchaseTrim_(raw.poEmailSentBy !== undefined ? raw.poEmailSentBy : raw.Email_Sent_By);
+  if (poEmailSentByVal) poOut.poEmailSentBy = poEmailSentByVal;
+  else if (poEmailStatusVal === 'SENT' && poOut.directorAuthorizedBy) poOut.poEmailSentBy = poOut.directorAuthorizedBy;
+  var rawEmailRev = raw.poEmailRevisionNo !== undefined ? raw.poEmailRevisionNo : raw.Email_Revision_No;
+  if (rawEmailRev !== '' && rawEmailRev !== null && rawEmailRev !== undefined) {
+    var parsedEmailRev = parseInt(rawEmailRev, 10);
+    if (isFinite(parsedEmailRev) && parsedEmailRev >= 0) poOut.poEmailRevisionNo = parsedEmailRev;
+  } else if (poEmailStatusVal === 'SENT') {
+    poOut.poEmailRevisionNo = poOut.revisionNo;
+  }
+  var poEmailLastErrVal = purchaseTrim_(raw.poEmailLastError !== undefined ? raw.poEmailLastError : raw.Email_Last_Error);
+  if (poEmailLastErrVal) poOut.poEmailLastError = poEmailLastErrVal;
+  var poEmailHistoryVal = parseJsonArraySafe_(raw.poEmailHistory !== undefined ? raw.poEmailHistory : raw.Email_History_JSON);
+  if (poEmailHistoryVal.length > 0) poOut.poEmailHistory = poEmailHistoryVal;
   var closedAtVal = purchaseTrim_(raw.closedAt || raw.Closed_At);
   if (closedAtVal) poOut.closedAt = closedAtVal;
   var priorPreCloseVal = purchaseTrim_(raw.priorPreCloseStatus || '');
@@ -1284,27 +1312,14 @@ function normalizePurchaseOrderRecord_(raw, externalLinesByPoId) {
   if (supStateVal) poOut.supplierState = supStateVal;
   var supCountryVal = purchaseTrim_(raw.supplierCountry || raw.Supplier_Country);
   if (supCountryVal) poOut.supplierCountry = supCountryVal;
-  var emailDispatch = (raw.supplierEmailStatus || raw.supplierEmailRecipient)
-    ? {
-        status: purchaseTrim_(raw.supplierEmailStatus),
-        recipient: purchaseTrim_(raw.supplierEmailRecipient),
-        sentAt: purchaseTrim_(raw.supplierEmailSentAt),
-        revisionNo: parseInt(raw.supplierEmailRevision, 10) || 0,
-        error: purchaseTrim_(raw.supplierEmailError)
-      }
-    : ((typeof getPoEmailDispatchEntry_ === 'function') ? getPoEmailDispatchEntry_(poOut.poId) : null);
-  if (emailDispatch && emailDispatch.status) {
-    poOut.supplierEmailStatus = emailDispatch.status;
-    poOut.supplierEmailRecipient = emailDispatch.recipient || '';
-    poOut.supplierEmailSentAt = emailDispatch.sentAt || '';
-    poOut.supplierEmailRevision = emailDispatch.revisionNo || 0;
-    poOut.supplierEmailError = emailDispatch.error || '';
-  } else {
-    poOut.supplierEmailStatus = 'NOT_SENT';
-    poOut.supplierEmailRecipient = '';
-    poOut.supplierEmailSentAt = '';
-    poOut.supplierEmailRevision = 0;
-    poOut.supplierEmailError = '';
+  var quotAttId = purchaseTrim_(raw.quotationAttachmentFileId || raw.Quotation_Attachment_File_ID);
+  var quotAttName = purchaseTrim_(raw.quotationAttachmentName || raw.Quotation_Attachment_Name);
+  var quotAttMime = purchaseTrim_(raw.quotationAttachmentMimeType || raw.Quotation_Attachment_Mime_Type).toLowerCase();
+  if (quotAttId) {
+    poOut.quotationAttachmentFileId = quotAttId;
+    if (quotAttName) poOut.quotationAttachmentName = quotAttName;
+    if (quotAttMime) poOut.quotationAttachmentMimeType = quotAttMime;
+    poOut.hasQuotationAttachment = true;
   }
   return poOut;
 }
@@ -1346,7 +1361,19 @@ function purchaseOrderToSheetRow_(po) {
     po.plantHeadApprovedRole || '',
     po.directorAuthorizedRole || '',
     po.supplierState || '',
-    po.supplierCountry || ''
+    po.supplierCountry || '',
+    po.poEmailStatus || '',
+    po.poEmailRecipient || '',
+    po.poEmailCc || '',
+    po.poEmailSentAt || '',
+    po.poEmailSentBy || '',
+    (po.poEmailRevisionNo === null || po.poEmailRevisionNo === undefined) ? '' : po.poEmailRevisionNo,
+    po.poEmailLastError || '',
+    JSON.stringify(po.poEmailHistory || []),
+    po.supplierEmail || '',
+    po.quotationAttachmentFileId || '',
+    po.quotationAttachmentName || '',
+    po.quotationAttachmentMimeType || ''
   ];
 }
 
@@ -1395,11 +1422,17 @@ function compactPoForPropertyStore_(po) {
   if (copy.receiptStatus === 'NOT_RECEIVED') delete copy.receiptStatus;
   if (!copy.isFullyReceived) delete copy.isFullyReceived;
   if (!copy.receiptCompletedAt) delete copy.receiptCompletedAt;
-  delete copy.supplierEmailStatus;
-  delete copy.supplierEmailRecipient;
-  delete copy.supplierEmailSentAt;
-  delete copy.supplierEmailRevision;
-  delete copy.supplierEmailError;
+  delete copy.lines;
+  delete copy.poEmailHistory;
+  delete copy.hasQuotationAttachment;
+  if (copy.poEmailRecipient && copy.poEmailRecipient === copy.supplierEmail) delete copy.poEmailRecipient;
+  if (copy.poEmailStatus === 'SENT' && copy.poEmailSentBy && copy.poEmailSentBy === copy.directorAuthorizedBy) delete copy.poEmailSentBy;
+  if (copy.poEmailStatus === 'SENT' && copy.poEmailRevisionNo === copy.revisionNo) delete copy.poEmailRevisionNo;
+  if (Array.isArray(copy.approvalHistory) && copy.approvalHistory.length > 0) {
+    copy.approvalHistory = copy.approvalHistory.filter(function(h) {
+      return h && h.stage !== 'EMAIL_DISPATCH';
+    });
+  }
   return copy;
 }
 
@@ -1565,6 +1598,7 @@ function checkPoProtectedPayloadTampering_(payload, userProfile, options) {
     (!purchaseTrim_(payload.poId) && purchaseTrim_(payload.verificationToken)) ||
     Boolean(payload.supersededByPoId || payload.supersededByPoNumber || payload.supersededByGsn) ||
     Boolean(payload.financeCheckedRole || payload.plantHeadApprovedRole || payload.directorAuthorizedRole) ||
+    Boolean(payload.poEmailStatus || payload.poEmailRecipient || payload.poEmailCc || payload.poEmailSentAt || payload.poEmailSentBy || payload.poEmailHistory) ||
     (payload.status && ['DRAFT', 'SUBMITTED'].indexOf(String(payload.status).toUpperCase()) === -1) ||
     (payload.createdBy && purchaseTrim_(payload.createdBy).toLowerCase() !== actorLower && !purchaseTrim_(payload.poId))
   );
@@ -1694,6 +1728,7 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
   var buyerDepartment = validatePurchaseDepartmentKey_(payload.buyerDepartment || payload.department || (userProfile && userProfile.division)) || 'SUPPLY_CHAIN';
   var supplierQuery = purchaseTrim_(payload.supplierName);
   var supplierIdReq = purchaseTrim_(payload.supplierId);
+  var rawSupplierEmail = (typeof payload.supplierEmail === 'string') ? payload.supplierEmail.trim() : '';
   var quotationNo = purchaseTrim_(payload.quotationNo);
   var quotationDate = parsePurchaseDateIso_(payload.quotationDate);
   var deliveryType = purchaseTrim_(payload.expectedDeliveryType || 'IMMEDIATE').toUpperCase() === 'DATE' ? 'DATE' : 'IMMEDIATE';
@@ -1805,6 +1840,59 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     }
     if (!supplierQuery && !supplierIdReq) {
       return errorResponse_('SUPPLIER_REQUIRED', 'Please select a Supplier Name.');
+    }
+    var effectiveSupplierEmail = rawSupplierEmail;
+    if (!effectiveSupplierEmail && isAmendment && existingPo && existingPo.supplierEmail) {
+      effectiveSupplierEmail = String(existingPo.supplierEmail).trim();
+    }
+    if (!effectiveSupplierEmail) {
+      return errorResponse_('SUPPLIER_EMAIL_REQUIRED', 'Supplier Email is required. Enter the supplier email address manually for this PO.');
+    }
+    var isSupEmailValid = (typeof isValidStrictEmailAddress_ === 'function')
+      ? isValidStrictEmailAddress_(effectiveSupplierEmail)
+      : /^[^\s@,;<>\\"'()]+@[^\s@,;<>\\"'()]+\.[^\s@,;<>\\"'()]+$/.test(effectiveSupplierEmail);
+    if (!isSupEmailValid) {
+      return errorResponse_('INVALID_SUPPLIER_EMAIL', 'Invalid Supplier Email format. Enter a single valid email address (for example: orders@supplier.com).');
+    }
+    effectiveSupplierEmail = effectiveSupplierEmail.toLowerCase();
+
+    var clearQuotAtt = Boolean(payload.clearQuotationAttachment);
+    var reqQuotAttId = clearQuotAtt ? '' : purchaseTrim_(payload.quotationAttachmentFileId);
+    var reqQuotAttName = clearQuotAtt ? '' : purchaseTrim_(payload.quotationAttachmentName);
+    var reqQuotAttMime = clearQuotAtt ? '' : purchaseTrim_(payload.quotationAttachmentMimeType).toLowerCase();
+    var finalQuotAttId = '';
+    var finalQuotAttName = '';
+    var finalQuotAttMime = '';
+    if (!clearQuotAtt) {
+      if (reqQuotAttId) {
+        var existingMatchesQuot = Boolean(existingPo && existingPo.quotationAttachmentFileId && existingPo.quotationAttachmentFileId === reqQuotAttId);
+        if (existingMatchesQuot) {
+          finalQuotAttId = existingPo.quotationAttachmentFileId;
+          finalQuotAttName = reqQuotAttName || existingPo.quotationAttachmentName || '';
+          finalQuotAttMime = reqQuotAttMime || existingPo.quotationAttachmentMimeType || '';
+        } else {
+          var qMetaMap = (typeof getPurchaseAttachmentMetaMap_ === 'function') ? getPurchaseAttachmentMetaMap_() : {};
+          var qMeta = qMetaMap[reqQuotAttId];
+          var qPolicy = (typeof getPurchasePolicyConfig_ === 'function') ? getPurchasePolicyConfig_() : null;
+          var qExpectedFolder = (qPolicy && qPolicy.attachmentsFolderId) ? String(qPolicy.attachmentsFolderId) : '';
+          if (!qMeta || qMeta.scope !== 'PO_QUOTATION' || (qExpectedFolder && String(qMeta.folderId || '') !== qExpectedFolder)) {
+            return errorResponse_('INVALID_ATTACHMENT', 'Uploaded quotation file could not be verified. Please re-upload a PDF, Excel (.xls/.xlsx), or CSV file.');
+          }
+          if (qMeta.entityId && (!existingPo || qMeta.entityId !== existingPo.poId)) {
+            return errorResponse_('FORBIDDEN', 'This quotation file is already bound to another Purchase Order.');
+          }
+          finalQuotAttId = reqQuotAttId;
+          finalQuotAttName = purchaseTrim_(qMeta.fileName || reqQuotAttName);
+          finalQuotAttMime = purchaseTrim_(qMeta.mimeType || reqQuotAttMime).toLowerCase();
+        }
+        if (!finalQuotAttName || !/\.(pdf|xlsx|xls|csv)$/i.test(finalQuotAttName)) {
+          return errorResponse_('INVALID_ATTACHMENT', 'Quotation file must be a PDF (.pdf), Excel (.xls/.xlsx), or CSV (.csv) document.');
+        }
+      } else if (existingPo && existingPo.quotationAttachmentFileId) {
+        finalQuotAttId = existingPo.quotationAttachmentFileId;
+        finalQuotAttName = existingPo.quotationAttachmentName || '';
+        finalQuotAttMime = existingPo.quotationAttachmentMimeType || '';
+      }
     }
 
     var catalogs = loadPurchaseReferenceCatalogs_();
@@ -2267,9 +2355,13 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
       supplierCountry: supplierCountry,
       supplierGstin: supplierGstin,
       supplierPan: supplierPan,
+      supplierEmail: effectiveSupplierEmail,
       supplierContact: matchedSupplier.contactInfo || '',
       quotationNo: quotationNo,
       quotationDate: quotationDate,
+      quotationAttachmentFileId: finalQuotAttId,
+      quotationAttachmentName: finalQuotAttName,
+      quotationAttachmentMimeType: finalQuotAttMime,
       expectedDeliveryType: deliveryType,
       expectedDeliveryDate: expectedDeliveryDate,
       currency: 'INR',
@@ -2318,6 +2410,14 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
       directorAuthorizedRole: '',
       directorAuthorizedAt: '',
       directorRemarks: '',
+      poEmailStatus: isAmendment ? '' : (existingPo ? existingPo.poEmailStatus : ''),
+      poEmailRecipient: isAmendment ? '' : (existingPo ? existingPo.poEmailRecipient : ''),
+      poEmailCc: isAmendment ? '' : (existingPo ? existingPo.poEmailCc : ''),
+      poEmailSentAt: isAmendment ? '' : (existingPo ? existingPo.poEmailSentAt : ''),
+      poEmailSentBy: isAmendment ? '' : (existingPo ? existingPo.poEmailSentBy : ''),
+      poEmailRevisionNo: isAmendment ? null : (existingPo ? existingPo.poEmailRevisionNo : null),
+      poEmailLastError: isAmendment ? '' : (existingPo ? existingPo.poEmailLastError : ''),
+      poEmailHistory: existingPo && Array.isArray(existingPo.poEmailHistory) ? existingPo.poEmailHistory : [],
       approvalHistory: history,
       createdBy: existingPo ? existingPo.createdBy : userProfile.email,
       createdAt: existingPo ? existingPo.createdAt : nowIso,
@@ -2327,6 +2427,17 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
 
     var persistRes = persistPurchaseOrderWithLines_(record, existingOrders);
     if (!persistRes.ok) return persistRes.error;
+
+    if (finalQuotAttId && typeof getPurchaseAttachmentMetaMap_ === 'function' && typeof savePurchaseAttachmentMetaMap_ === 'function') {
+      try {
+        var bindMetaMap = getPurchaseAttachmentMetaMap_();
+        if (bindMetaMap[finalQuotAttId]) {
+          bindMetaMap[finalQuotAttId].entityType = 'PO';
+          bindMetaMap[finalQuotAttId].entityId = poId;
+          savePurchaseAttachmentMetaMap_(bindMetaMap);
+        }
+      } catch (eBindQuot) {}
+    }
 
     var autoSavedSupplier = isAutoCreatedNewSupplier
       ? sanitizePurchaseAttachmentFieldsForClient_(matchedSupplier)
@@ -2710,26 +2821,47 @@ function transitionPurchaseOrderForUser_(userProfile, payload) {
     appendPurchaseAuditEvent_(userProfile, 'PO', updated.poId, auditAction, curStatus, targetStatus,
       updated.finalPayableAmount || updated.totalPoValue, updated.poNumber, remarks || ('PO moved to ' + targetStatus));
 
-    var emailDispatch = null;
+    var finalPoOutput = persistRes.data;
+    var emailDelivery = null;
     if (targetStatus === 'ISSUED') {
-      emailDispatch = dispatchIssuedPoSupplierEmail_(updated, userProfile, { forceResend: false });
-      if (emailDispatch && emailDispatch.dispatch) {
-        var retTarget = persistRes.data || updated;
-        retTarget.supplierEmailStatus = emailDispatch.dispatch.status || '';
-        retTarget.supplierEmailRecipient = emailDispatch.dispatch.recipient || '';
-        retTarget.supplierEmailSentAt = emailDispatch.dispatch.sentAt || '';
-        retTarget.supplierEmailRevision = emailDispatch.dispatch.revisionNo || 0;
-        retTarget.supplierEmailError = emailDispatch.dispatch.error || '';
+      var ordersWithIssued = existingOrders.filter(function(o) { return o && o.poId !== updated.poId; });
+      ordersWithIssued.push(persistRes.data);
+      var autoEmailRes = dispatchIssuedPurchaseOrderEmailLocked_(userProfile, persistRes.data, ordersWithIssued, {
+        triggerSource: 'AUTO_ON_ISSUE'
+      });
+      if (autoEmailRes && autoEmailRes.data) {
+        finalPoOutput = autoEmailRes.data;
       }
+      emailDelivery = {
+        ok: Boolean(autoEmailRes && autoEmailRes.ok),
+        status: (autoEmailRes && autoEmailRes.ok) ? 'SENT' : 'FAILED',
+        recipient: (autoEmailRes && autoEmailRes.emailLog && autoEmailRes.emailLog.recipient) || (finalPoOutput && finalPoOutput.supplierEmail) || '',
+        timestamp: (autoEmailRes && autoEmailRes.ok && autoEmailRes.emailLog && autoEmailRes.emailLog.timestamp) || (finalPoOutput && finalPoOutput.poEmailSentAt) || '',
+        attachmentName: (autoEmailRes && autoEmailRes.emailLog && autoEmailRes.emailLog.attachmentName) || '',
+        errorCode: (autoEmailRes && !autoEmailRes.ok && autoEmailRes.error) ? (autoEmailRes.error.code || 'EMAIL_SEND_FAILED') : '',
+        errorMessage: (autoEmailRes && !autoEmailRes.ok && autoEmailRes.error) ? (autoEmailRes.error.message || 'Automatic supplier email failed.') : ''
+      };
+    }
+
+    var finalMsg = 'Purchase Order ' + updated.poNumber + ' moved to "' + targetStatus + '"';
+    if (emailDelivery) {
+      if (emailDelivery.ok) {
+        finalMsg = 'Purchase Order ' + updated.poNumber + ' issued and emailed to ' + emailDelivery.recipient + '.';
+      } else {
+        finalMsg = 'Purchase Order ' + updated.poNumber + ' issued, but automatic email failed: ' + (emailDelivery.errorMessage || 'Email delivery failed.') + ' You can retry from the PO table.';
+      }
+    } else if (syncWarnings.length) {
+      finalMsg += ' (cross-workbook sync queued for recovery).';
+    } else {
+      finalMsg += '.';
     }
 
     return {
       ok: true,
-      data: persistRes.data,
-      emailDispatch: emailDispatch ? emailDispatch.dispatch : null,
+      data: finalPoOutput,
       syncWarnings: syncWarnings,
-      message: 'Purchase Order ' + updated.poNumber + ' moved to "' + targetStatus + '"' +
-        (syncWarnings.length ? ' (cross-workbook sync queued for recovery).' : '.')
+      emailDelivery: emailDelivery,
+      message: finalMsg
     };
   } finally {
     lock.releaseLock();
@@ -5628,59 +5760,19 @@ function submitPublicPoGrn_(payload) {
   }
 }
 
-// ─── Issued PO Supplier PDF Email Dispatch (Idempotent + Staging Safe) ──────
+// ─── Module 5: Issued Purchase Order PDF Generation & Supplier Email Dispatch ─
 
-function getPoEmailDispatchMap_() {
-  try {
-    var key = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.PO_EMAIL_DISPATCH_STORE)
-      ? PROP_KEYS.PO_EMAIL_DISPATCH_STORE
-      : 'PO_EMAIL_DISPATCH_STORE';
-    var raw = PropertiesService.getScriptProperties().getProperty(key);
-    if (!raw) return {};
-    var parsed = JSON.parse(raw);
-    return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
-  } catch (e) {
-    return {};
-  }
-}
+var PO_ISSUANCE_EMAIL_BODY_ = [
+  'Dear Sir/Madam,',
+  '',
+  'Please find the attached purchase document for your reference.',
+  '',
+  'This is an auto-generated mail. Please do not reply.',
+  '',
+  'Disclaimer: The information contained and transmitted by this EMAIL is proprietary to KTPL and is intended for use only by the individual or entity to which it is addressed, and may contain information that is privileged, confidential or exempt from disclosure under applicable law. If this is a forwarded message, the content of this E-MAIL may not have been sent with the authority of the Company. If you are not the intended recipient, an agent of the intended recipient or a person responsible for delivering the information to the named recipient, you are notified that any use, distribution, transmission, printing, copying or dissemination of this information in any way or manner is strictly prohibited. If you have received this communication in error, please delete this mail.'
+].join('\n');
 
-function getPoEmailDispatchEntry_(poId) {
-  var id = purchaseTrim_(poId);
-  if (!id) return null;
-  var map = getPoEmailDispatchMap_();
-  return map[id] || null;
-}
-
-function savePoEmailDispatchEntry_(poId, entry) {
-  var id = purchaseTrim_(poId);
-  if (!id || !entry) return false;
-  try {
-    var key = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.PO_EMAIL_DISPATCH_STORE)
-      ? PROP_KEYS.PO_EMAIL_DISPATCH_STORE
-      : 'PO_EMAIL_DISPATCH_STORE';
-    var map = getPoEmailDispatchMap_();
-    map[id] = entry;
-    var json = JSON.stringify(map);
-    if (json.length > 8200) {
-      var keys = Object.keys(map).sort(function(a, b) {
-        var ta = String((map[a] && (map[a].sentAt || map[a].lastAttemptAt)) || '');
-        var tb = String((map[b] && (map[b].sentAt || map[b].lastAttemptAt)) || '');
-        return tb.localeCompare(ta);
-      });
-      var pruned = {};
-      for (var i = 0; i < keys.length && i < 60; i++) {
-        pruned[keys[i]] = map[keys[i]];
-      }
-      json = JSON.stringify(pruned);
-    }
-    PropertiesService.getScriptProperties().setProperty(key, json);
-    return true;
-  } catch (e) {
-    return false;
-  }
-}
-
-function escapePoEmailHtml_(val) {
+function escapePoPdfHtml_(val) {
   return String(val === null || val === undefined ? '' : val)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -5689,272 +5781,1015 @@ function escapePoEmailHtml_(val) {
     .replace(/'/g, '&#39;');
 }
 
-function resolveSupplierContactEmailForPo_(po) {
-  if (!po) return '';
-  var explicit = purchaseTrim_(po.supplierEmail || po.supplierContactEmail);
-  if (explicit && isValidSupplierEmailFormat_(explicit)) return explicit.toLowerCase();
-  var supId = purchaseTrim_(po.supplierId);
-  var supKey = normalizePurchaseMatchKey_(po.supplierName);
-  var profiles = [];
+function formatPoPdfInr_(val) {
+  var num = Number(val);
+  if (!isFinite(num)) num = 0;
   try {
-    profiles = loadAllSupplierProfiles_();
-  } catch (eSup) {
-    profiles = [];
+    return num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  } catch (eFmt) {
+    return num.toFixed(2);
   }
-  for (var i = 0; i < profiles.length; i++) {
-    var s = profiles[i];
-    if (!s) continue;
-    if ((supId && s.supplierId === supId) || (supKey && normalizePurchaseMatchKey_(s.supplierName) === supKey)) {
-      var ce = purchaseTrim_(s.contactEmail);
-      if (ce && isValidSupplierEmailFormat_(ce)) return ce.toLowerCase();
+}
+
+function formatPoPdfSignerNameNoEmail_(raw) {
+  var s = purchaseTrim_(raw);
+  if (!s) return '';
+  if (s.indexOf('@') === -1) return s;
+  var local = s.split('@')[0] || '';
+  return local.split(/[._-]+/).filter(Boolean).map(function(w) {
+    return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+  }).join(' ');
+}
+
+function resolveServerPoSignatureStageDisplay_(po, stageKey) {
+  po = po || {};
+  if (stageKey === 'PREPARED') {
+    var completedP = Boolean(po.preparedAt || (po.poId && po.preparedName));
+    var nameP = formatPoPdfSignerNameNoEmail_(po.preparedName || po.preparedBy);
+    var roleP = purchaseTrim_(po.preparedRole);
+    if (!completedP && !nameP) return { completed: false, header: 'Prepared By', name: '', actionRole: '', date: '' };
+    return {
+      completed: true,
+      header: 'Prepared By',
+      name: nameP || 'Authorized Preparer',
+      actionRole: roleP ? ('Prepared by \u2014 ' + roleP) : 'Prepared',
+      date: po.preparedAt ? String(po.preparedAt).slice(0, 10) : ''
+    };
+  }
+  if (stageKey === 'CHECKED') {
+    var completedC = Boolean(po.financeCheckedAt && (po.financeCheckedName || po.financeCheckedBy));
+    if (!completedC) return { completed: false, header: 'Checked By', name: '', actionRole: '', date: '' };
+    return {
+      completed: true,
+      header: 'Checked By',
+      name: formatPoPdfSignerNameNoEmail_(po.financeCheckedName || po.financeCheckedBy),
+      actionRole: 'Checked by \u2014 ' + (purchaseTrim_(po.financeCheckedRole) || 'Finance Head'),
+      date: String(po.financeCheckedAt).slice(0, 10)
+    };
+  }
+  if (stageKey === 'PLANT_HEAD') {
+    var completedPh = Boolean(po.plantHeadApprovedAt && (po.plantHeadApprovedName || po.plantHeadApprovedBy));
+    if (!completedPh) return { completed: false, header: 'Approved By (Plant Head)', name: '', actionRole: '', date: '' };
+    return {
+      completed: true,
+      header: 'Approved By (Plant Head)',
+      name: formatPoPdfSignerNameNoEmail_(po.plantHeadApprovedName || po.plantHeadApprovedBy),
+      actionRole: 'Approved by \u2014 ' + (purchaseTrim_(po.plantHeadApprovedRole) || 'Plant Head'),
+      date: String(po.plantHeadApprovedAt).slice(0, 10)
+    };
+  }
+  var completedD = Boolean(po.directorAuthorizedAt && (po.directorAuthorizedName || po.directorAuthorizedBy));
+  if (!completedD) return { completed: false, header: 'Approved By (Director)', name: '', actionRole: '', date: '' };
+  return {
+    completed: true,
+    header: 'Approved By (Director)',
+    name: formatPoPdfSignerNameNoEmail_(po.directorAuthorizedName || po.directorAuthorizedBy),
+    actionRole: 'Approved by \u2014 ' + (purchaseTrim_(po.directorAuthorizedRole) || 'Director'),
+    date: String(po.directorAuthorizedAt).slice(0, 10)
+  };
+}
+
+function generateServerPoQrMatrix_(text) {
+  var bytes = [];
+  var s = String(text || '');
+  for (var i = 0; i < s.length; i++) {
+    var code = s.charCodeAt(i);
+    if (code < 128) bytes.push(code);
+    else if (code < 2048) { bytes.push(192 | (code >> 6)); bytes.push(128 | (code & 63)); }
+    else { bytes.push(224 | (code >> 12)); bytes.push(128 | ((code >> 6) & 63)); bytes.push(128 | (code & 63)); }
+  }
+  var VERSIONS = [
+    null,
+    [19, 7, 1, 19, 0, 0, []],
+    [34, 10, 1, 34, 0, 0, [6, 18]],
+    [55, 15, 1, 55, 0, 0, [6, 22]],
+    [80, 20, 1, 80, 0, 0, [6, 26]],
+    [108, 26, 1, 108, 0, 0, [6, 30]],
+    [136, 18, 2, 68, 0, 0, [6, 34]],
+    [156, 20, 2, 78, 0, 0, [6, 22, 38]],
+    [194, 24, 2, 97, 0, 0, [6, 24, 42]],
+    [232, 30, 2, 116, 0, 0, [6, 26, 46]],
+    [274, 18, 2, 68, 2, 69, [6, 28, 50]]
+  ];
+  var ver = 1;
+  for (; ver <= 10; ver++) {
+    var capBits = VERSIONS[ver][0] * 8;
+    var hdrBits = ver < 10 ? 12 : 20;
+    if (bytes.length * 8 + hdrBits <= capBits) break;
+  }
+  if (ver > 10) ver = 10;
+  var spec = VERSIONS[ver];
+  var totalDataBytes = spec[0];
+  var eccLen = spec[1];
+
+  var GF_EXP = new Array(512);
+  var GF_LOG = new Array(256);
+  var x = 1;
+  for (var gi = 0; gi < 255; gi++) {
+    GF_EXP[gi] = x;
+    GF_EXP[gi + 255] = x;
+    GF_LOG[x] = gi;
+    x <<= 1;
+    if (x & 256) x ^= 0x11D;
+  }
+  function gfMul(a, b) { return (a === 0 || b === 0) ? 0 : GF_EXP[GF_LOG[a] + GF_LOG[b]]; }
+  function rsGenPoly(deg) {
+    var g = [1];
+    for (var r1 = 0; r1 < deg; r1++) {
+      var next = [];
+      for (var z = 0; z < g.length + 1; z++) next.push(0);
+      for (var j1 = 0; j1 < g.length; j1++) {
+        next[j1] ^= g[j1];
+        next[j1 + 1] ^= gfMul(g[j1], GF_EXP[r1]);
+      }
+      g = next;
+    }
+    return g;
+  }
+  function rsEncode(data, nEcc) {
+    var gen = rsGenPoly(nEcc);
+    var res = [];
+    for (var z2 = 0; z2 < nEcc; z2++) res.push(0);
+    for (var i2 = 0; i2 < data.length; i2++) {
+      var factor = data[i2] ^ res[0];
+      res.shift();
+      res.push(0);
+      if (factor !== 0) {
+        for (var j2 = 0; j2 < nEcc; j2++) res[j2] ^= gfMul(gen[j2 + 1], factor);
+      }
+    }
+    return res;
+  }
+
+  var bits = [];
+  function pushBits(val, count) {
+    for (var b = count - 1; b >= 0; b--) bits.push((val >> b) & 1);
+  }
+  pushBits(4, 4);
+  pushBits(bytes.length, ver < 10 ? 8 : 16);
+  for (var bi = 0; bi < bytes.length && bits.length < totalDataBytes * 8; bi++) pushBits(bytes[bi], 8);
+  var maxBits = totalDataBytes * 8;
+  for (var t = 0; t < 4 && bits.length < maxBits; t++) bits.push(0);
+  while (bits.length % 8 !== 0) bits.push(0);
+  var padBytes = [0xEC, 0x11];
+  var pIdx = 0;
+  while (bits.length < maxBits) { pushBits(padBytes[pIdx % 2], 8); pIdx++; }
+
+  var codewords = [];
+  for (var ci = 0; ci < bits.length; ci += 8) {
+    var cVal = 0;
+    for (var b2 = 0; b2 < 8; b2++) cVal = (cVal << 1) | bits[ci + b2];
+    codewords.push(cVal);
+  }
+  var blocks = [];
+  var eccBlocks = [];
+  var offset = 0;
+  for (var b1 = 0; b1 < spec[2]; b1++) {
+    var blk = codewords.slice(offset, offset + spec[3]);
+    blocks.push(blk);
+    eccBlocks.push(rsEncode(blk, eccLen));
+    offset += spec[3];
+  }
+  for (var b3 = 0; b3 < spec[4]; b3++) {
+    var blk2 = codewords.slice(offset, offset + spec[5]);
+    blocks.push(blk2);
+    eccBlocks.push(rsEncode(blk2, eccLen));
+    offset += spec[5];
+  }
+  var finalStream = [];
+  var maxDataLen = Math.max(spec[3], spec[5]);
+  for (var k = 0; k < maxDataLen; k++) {
+    for (var bl = 0; bl < blocks.length; bl++) { if (k < blocks[bl].length) finalStream.push(blocks[bl][k]); }
+  }
+  for (var ek = 0; ek < eccLen; ek++) {
+    for (var bl2 = 0; bl2 < eccBlocks.length; bl2++) finalStream.push(eccBlocks[bl2][ek]);
+  }
+
+  var size = ver * 4 + 17;
+  var mod = [];
+  var isFunc = [];
+  for (var r = 0; r < size; r++) {
+    var mr = [], fr = [];
+    for (var c = 0; c < size; c++) { mr.push(0); fr.push(false); }
+    mod.push(mr);
+    isFunc.push(fr);
+  }
+  function setFunc(rr, cc, v) {
+    if (rr >= 0 && rr < size && cc >= 0 && cc < size) { mod[rr][cc] = v ? 1 : 0; isFunc[rr][cc] = true; }
+  }
+  function drawFinder(top, left) {
+    for (var dr = -1; dr <= 7; dr++) {
+      for (var dc = -1; dc <= 7; dc++) {
+        var rr = top + dr, cc = left + dc;
+        if (rr < 0 || rr >= size || cc < 0 || cc >= size) continue;
+        var inSep = (dr === -1 || dr === 7 || dc === -1 || dc === 7);
+        var inOuter = (dr === 0 || dr === 6 || dc === 0 || dc === 6);
+        var inCenter = (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4);
+        setFunc(rr, cc, !inSep && (inOuter || inCenter));
+      }
     }
   }
-  if (typeof loadPurchaseReferenceCatalogs_ === 'function') {
-    try {
-      var cat = loadPurchaseReferenceCatalogs_();
-      var catList = (cat && Array.isArray(cat.suppliers)) ? cat.suppliers : [];
-      for (var j = 0; j < catList.length; j++) {
-        var cs = catList[j];
-        if (!cs) continue;
-        if ((supId && cs.supplierId === supId) || (supKey && normalizePurchaseMatchKey_(cs.supplierName) === supKey)) {
-          var cce = purchaseTrim_(cs.contactEmail);
-          if (cce && isValidSupplierEmailFormat_(cce)) return cce.toLowerCase();
+  drawFinder(0, 0);
+  drawFinder(0, size - 7);
+  drawFinder(size - 7, 0);
+  for (var tp = 8; tp < size - 8; tp++) { setFunc(6, tp, tp % 2 === 0); setFunc(tp, 6, tp % 2 === 0); }
+  var align = spec[6];
+  for (var ai = 0; ai < align.length; ai++) {
+    for (var aj = 0; aj < align.length; aj++) {
+      var ar = align[ai], ac = align[aj];
+      if ((ar <= 8 && ac <= 8) || (ar <= 8 && ac >= size - 9) || (ar >= size - 9 && ac <= 8)) continue;
+      for (var dr2 = -2; dr2 <= 2; dr2++) {
+        for (var dc2 = -2; dc2 <= 2; dc2++) {
+          setFunc(ar + dr2, ac + dc2, Math.max(Math.abs(dr2), Math.abs(dc2)) === 2 || (dr2 === 0 && dc2 === 0));
         }
       }
-    } catch (eCat) {}
+    }
   }
-  return '';
+  setFunc(4 * ver + 9, 8, true);
+  for (var fi = 0; fi <= 8; fi++) { if (fi !== 6) { isFunc[8][fi] = true; isFunc[fi][8] = true; } }
+  for (var fi2 = 0; fi2 < 8; fi2++) { isFunc[8][size - 1 - fi2] = true; isFunc[size - 1 - fi2][8] = true; }
+  if (ver >= 7) {
+    var vRem = ver;
+    for (var vb = 0; vb < 12; vb++) vRem = (vRem << 1) ^ ((vRem >> 11) * 0x1F25);
+    var vCode = (ver << 12) | vRem;
+    for (var vi = 0; vi < 18; vi++) {
+      var bit = (vCode >> vi) & 1;
+      var va = Math.floor(vi / 3), vc = vi % 3;
+      setFunc(va, size - 11 + vc, bit);
+      setFunc(size - 11 + vc, va, bit);
+    }
+  }
+
+  var bitIdx = 0;
+  var totalStreamBits = finalStream.length * 8;
+  var col = size - 1;
+  var dir = -1;
+  while (col > 0) {
+    if (col === 6) col--;
+    for (var step = 0; step < size; step++) {
+      var rPos = (dir === -1) ? (size - 1 - step) : step;
+      for (var dc3 = 0; dc3 < 2; dc3++) {
+        var cPos = col - dc3;
+        if (!isFunc[rPos][cPos]) {
+          var bVal = 0;
+          if (bitIdx < totalStreamBits) { bVal = (finalStream[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1; bitIdx++; }
+          mod[rPos][cPos] = bVal;
+        }
+      }
+    }
+    dir = -dir;
+    col -= 2;
+  }
+
+  function applyFormat(mGrid, maskId) {
+    var fmtData = (1 << 3) | maskId;
+    var rem = fmtData;
+    for (var b = 0; b < 10; b++) rem = (rem << 1) ^ ((rem >> 9) * 0x537);
+    var fmt = ((fmtData << 10) | rem) ^ 0x5412;
+    for (var i3 = 0; i3 <= 5; i3++) {
+      mGrid[8][i3] = (fmt >> (14 - i3)) & 1;
+      mGrid[size - 1 - i3][8] = (fmt >> (14 - i3)) & 1;
+    }
+    mGrid[8][7] = (fmt >> 8) & 1;
+    mGrid[size - 7][8] = (fmt >> 8) & 1;
+    mGrid[8][8] = (fmt >> 7) & 1;
+    mGrid[7][8] = (fmt >> 6) & 1;
+    for (var j3 = 0; j3 < 6; j3++) mGrid[5 - j3][8] = (fmt >> (5 - j3)) & 1;
+    for (var k2 = 0; k2 < 8; k2++) mGrid[8][size - 8 + k2] = (fmt >> (7 - k2)) & 1;
+  }
+  function maskBit(maskId, r, c) {
+    if (maskId === 0) return (r + c) % 2 === 0;
+    if (maskId === 1) return r % 2 === 0;
+    if (maskId === 2) return c % 3 === 0;
+    if (maskId === 3) return (r + c) % 3 === 0;
+    if (maskId === 4) return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+    if (maskId === 5) return ((r * c) % 2 + (r * c) % 3) === 0;
+    if (maskId === 6) return (((r * c) % 2 + (r * c) % 3) % 2) === 0;
+    return (((r + c) % 2 + (r * c) % 3) % 2) === 0;
+  }
+  function penaltyScore(g) {
+    var pen = 0;
+    for (var r = 0; r < size; r++) {
+      var run = 1;
+      for (var c = 1; c < size; c++) {
+        if (g[r][c] === g[r][c - 1]) { run++; if (run === 5) pen += 3; else if (run > 5) pen += 1; } else run = 1;
+      }
+    }
+    for (var c = 0; c < size; c++) {
+      var run2 = 1;
+      for (var r = 1; r < size; r++) {
+        if (g[r][c] === g[r - 1][c]) { run2++; if (run2 === 5) pen += 3; else if (run2 > 5) pen += 1; } else run2 = 1;
+      }
+    }
+    return pen;
+  }
+
+  var bestGrid = null;
+  var bestScore = 1e9;
+  for (var mId = 0; mId < 8; mId++) {
+    var cand = mod.map(function(row, rr) {
+      return row.map(function(v, cc) { return isFunc[rr][cc] ? v : (v ^ (maskBit(mId, rr, cc) ? 1 : 0)); });
+    });
+    applyFormat(cand, mId);
+    var sc = penaltyScore(cand);
+    if (sc < bestScore) { bestScore = sc; bestGrid = cand; }
+  }
+  return { version: ver, size: size, modules: bestGrid };
+}
+
+function renderServerPoQrTableHtml_(url) {
+  if (!url) return '';
+  try {
+    var qr = generateServerPoQrMatrix_(url);
+    var s = qr.size;
+    var cellPx = s > 41 ? 1.5 : 1.8;
+    var out = '<table cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;background:#ffffff;border:3px solid #ffffff;outline:1px solid #cbd5e1;">';
+    for (var r = 0; r < s; r++) {
+      out += '<tr>';
+      for (var c = 0; c < s; c++) {
+        var bg = qr.modules[r][c] ? '#0f172a' : '#ffffff';
+        out += '<td style="width:' + cellPx + 'px;height:' + cellPx + 'px;background:' + bg + ';padding:0;margin:0;border:0;font-size:1px;line-height:1px;"></td>';
+      }
+      out += '</tr>';
+    }
+    out += '</table>';
+    return out;
+  } catch (eQr) {
+    return '';
+  }
+}
+
+function buildServerPoVerificationUrl_(po) {
+  if (!po || !po.poId || !po.gsn || !po.verificationToken) return '';
+  var baseUrl = resolvePublicKtplWebAppUrl_();
+  var rev = Math.max(0, Number(po.revisionNo) || 0);
+  var sep = baseUrl.indexOf('?') !== -1 ? '&' : '?';
+  return baseUrl + sep + 'verify=po&gsn=' + encodeURIComponent(po.gsn) +
+    '&vt=' + encodeURIComponent(po.verificationToken) +
+    '&rev=' + encodeURIComponent(String(rev));
+}
+
+function buildServerPoQuotationUrl_(po) {
+  if (!po || !po.poId || !po.quotationAttachmentFileId) return '';
+  var baseUrl = resolvePublicKtplWebAppUrl_();
+  var sep = baseUrl.indexOf('?') !== -1 ? '&' : '?';
+  return baseUrl + sep + 'view=po-quotation&poId=' + encodeURIComponent(po.poId);
+}
+
+/**
+ * Generates the official A4 HTML representation of a final ISSUED KTPL Purchase Order
+ * from the authoritative persisted PO record (never from client-supplied HTML/PDF).
+ */
+function buildPoLineBomDetailsText_(line) {
+  var l = line || {};
+  var parts = [];
+  var bomKey = purchaseTrim_(l.bomStableKey);
+  var partNo = purchaseTrim_(l.bomItemNo || l.partNumber);
+  var section = purchaseTrim_(l.bomSection);
+  var size = purchaseTrim_(l.finishedSize);
+  var material = purchaseTrim_(l.material);
+  if (bomKey) parts.push('BOM: ' + bomKey);
+  if (partNo) parts.push('P No. ' + partNo);
+  if (section) parts.push('Section: ' + section);
+  if (size) parts.push('Size: ' + size);
+  if (material) parts.push('Material: ' + material);
+  return parts.join(' \u00b7 ');
 }
 
 function buildIssuedPoPdfHtml_(po) {
-  var co = (typeof KTPL_COMPANY_PROFILE !== 'undefined') ? KTPL_COMPANY_PROFILE : {};
+  var co = (typeof KTPL_COMPANY_PROFILE !== 'undefined' && KTPL_COMPANY_PROFILE) ? KTPL_COMPANY_PROFILE : {
+    legalName: 'KARTHIGEYA TOOLROOM PVT.LTD.',
+    address: 'Plot No - 45 A & 46 Sidco Industrial Estate, Thirumudivakkam, Chennai - 600 044',
+    email: 'purchase@karthigeya.com',
+    phone: '8939990805',
+    gstin: '33AAKCK3187F1ZH',
+    shipTo: 'Karthigeya Tool Room'
+  };
+  var logoSrc = (typeof getKtplLogoDataUri === 'function') ? getKtplLogoDataUri() : '';
+  var delText = (po.expectedDeliveryType === 'DATE' && po.expectedDeliveryDate)
+    ? ('On or Before ' + po.expectedDeliveryDate)
+    : 'Immediate';
+  var vendorLocationLine = [po.supplierState, po.supplierCountry].filter(Boolean).join(', ');
+  var supPan = po.supplierPan || extractPanFromGstin_(po.supplierGstin || '');
   var lines = Array.isArray(po.lines) ? po.lines : [];
-  var lineRowsHtml = lines.map(function(l, idx) {
-    return '<tr>' +
-      '<td style="text-align:center;">' + (idx + 1) + '</td>' +
-      '<td>' + escapePoEmailHtml_(l.mouldNumber || '') + '</td>' +
-      '<td>' + escapePoEmailHtml_(l.description || '') + '</td>' +
-      '<td style="text-align:right;">' + Number(l.poQty || 0) + '</td>' +
-      '<td>' + escapePoEmailHtml_(l.uom || 'Nos') + '</td>' +
-      '<td style="text-align:right;">₹' + Number(l.unitRate || 0).toFixed(2) + '</td>' +
-      '<td style="text-align:right;">₹' + Number(l.lineAmount || 0).toFixed(2) + '</td>' +
-      '</tr>';
-  }).join('');
+  var totalQty = purchaseRound2_(lines.reduce(function(acc, l) { return acc + (Number(l && l.poQty) || 0); }, 0));
+  var subAmt = Number(po.subtotalAmount !== undefined ? po.subtotalAmount : po.totalPoValue) || 0;
+  var addChg = Number(po.additionalCharges) || 0;
+  var finalAmt = Number(po.finalPayableAmount !== undefined ? po.finalPayableAmount : po.totalPoValue) || 0;
+  var poPayTermsText = (po.creditDaysMissing || po.creditDays === null || po.creditDays === undefined)
+    ? 'Credit Days Missing'
+    : (po.creditDays + ' Days' + (po.paymentTerms ? (' \u2014 ' + po.paymentTerms) : ''));
+  var qrUrl = buildServerPoVerificationUrl_(po);
+  var qrTableHtml = qrUrl ? renderServerPoQrTableHtml_(qrUrl) : '';
 
-  return '<!DOCTYPE html><html><head><meta charset="utf-8"><style>' +
-    'body{font-family:Arial,Helvetica,sans-serif;color:#111;font-size:11px;margin:24px;}' +
-    'h1{margin:0;font-size:16px;color:#0c6122;}' +
-    '.box{border:1px solid #333;padding:8px;margin-top:8px;}' +
-    'table{width:100%;border-collapse:collapse;margin-top:10px;}' +
-    'th,td{border:1px solid #444;padding:5px 6px;font-size:10.5px;}' +
-    'th{background:#ecfeeb;text-align:left;}' +
-    '</style></head><body>' +
-    '<div style="display:flex;justify-content:space-between;border-bottom:2px solid #0c6122;padding-bottom:8px;">' +
-    '  <div><h1>' + escapePoEmailHtml_(co.legalName || 'KARTHIGEYA TOOLROOM PVT.LTD.') + '</h1>' +
-    '  <div>' + escapePoEmailHtml_(co.address || '') + '</div>' +
-    '  <div>GSTIN: ' + escapePoEmailHtml_(co.gstin || '') + ' | Email: ' + escapePoEmailHtml_(co.email || '') + ' | Phone: ' + escapePoEmailHtml_(co.phone || '') + '</div></div>' +
-    '  <div style="text-align:right;"><strong>PURCHASE ORDER</strong><br>PO No: <strong>' + escapePoEmailHtml_(po.poNumber) + '</strong><br>GSN: ' + escapePoEmailHtml_(po.gsn || '—') + '<br>Date: ' + escapePoEmailHtml_(po.poDate || '') + '</div>' +
-    '</div>' +
-    '<div class="box">' +
-    '  <strong>Supplier:</strong> ' + escapePoEmailHtml_(po.supplierLegalName || po.supplierName || '') + '<br>' +
-    '  <strong>Address:</strong> ' + escapePoEmailHtml_(po.supplierAddress || '') + '<br>' +
-    '  <strong>GSTIN:</strong> ' + escapePoEmailHtml_(po.supplierGstin || '') + ' | <strong>Payment Terms:</strong> ' + escapePoEmailHtml_(po.paymentTerms || '') +
-    ' | <strong>Credit Days:</strong> ' + escapePoEmailHtml_(String(po.creditDays !== undefined && po.creditDays !== null ? po.creditDays : '')) +
-    '</div>' +
-    '<table><thead><tr><th>#</th><th>Mould No</th><th>Description</th><th>Qty</th><th>UOM</th><th>Unit Price</th><th>Amount</th></tr></thead><tbody>' +
-    lineRowsHtml + '</tbody></table>' +
-    '<div class="box" style="text-align:right;">' +
-    '  Subtotal: ₹' + Number(po.subtotalAmount || 0).toFixed(2) + ' | Tax Note: ' + escapePoEmailHtml_(po.taxNote || 'Extra at Actuals') +
-    ' | GST: ₹' + Number(po.gstAmount || 0).toFixed(2) + '<br>' +
-    '  <strong>Total PO Value: ₹' + Number(po.finalPayableAmount || po.totalPoValue || 0).toFixed(2) + '</strong><br>' +
-    '  <em>' + escapePoEmailHtml_(po.amountInWords || '') + '</em>' +
-    '</div>' +
-    '<div class="box" style="font-size:10px;">' +
-    '  <strong>Approvals:</strong> Prepared: ' + escapePoEmailHtml_(po.preparedName || '—') + ' (' + escapePoEmailHtml_(po.preparedRole || '') + ')' +
-    ' | Finance: ' + escapePoEmailHtml_(po.financeCheckedName || '—') + ' (' + escapePoEmailHtml_(po.financeCheckedRole || '') + ')' +
-    ' | Plant Head: ' + escapePoEmailHtml_(po.plantHeadApprovedName || '—') + ' (' + escapePoEmailHtml_(po.plantHeadApprovedRole || '') + ')' +
-    ' | Director: ' + escapePoEmailHtml_(po.directorAuthorizedName || '—') + ' (' + escapePoEmailHtml_(po.directorAuthorizedRole || '') + ')' +
-    '</div>' +
-    '</body></html>';
+  var sigs = [
+    resolveServerPoSignatureStageDisplay_(po, 'PREPARED'),
+    resolveServerPoSignatureStageDisplay_(po, 'CHECKED'),
+    resolveServerPoSignatureStageDisplay_(po, 'PLANT_HEAD'),
+    resolveServerPoSignatureStageDisplay_(po, 'DIRECTOR')
+  ];
+
+  var h = '<!DOCTYPE html><html><head><meta charset="UTF-8"><style>';
+  h += '@page { size: A4 portrait; margin: 12mm 12mm 12mm 12mm; }';
+  h += 'body { font-family: Helvetica, Arial, sans-serif; color: #0f172a; font-size: 9.5px; line-height: 1.38; margin: 0; padding: 0; }';
+  h += '.header-tbl { width: 100%; border-collapse: collapse; border-bottom: 1.5px solid #1e293b; padding-bottom: 8px; margin-bottom: 8px; }';
+  h += '.company-name { font-size: 15px; font-weight: 700; color: #0f172a; margin: 0 0 2px 0; letter-spacing: 0.3px; }';
+  h += '.company-meta { font-size: 8.8px; color: #334155; margin: 1px 0; }';
+  h += '.po-title { text-align: center; font-size: 13px; font-weight: 700; letter-spacing: 1px; margin: 8px 0 8px 0; color: #0f172a; }';
+  h += '.meta-tbl { width: 100%; border-collapse: collapse; margin-bottom: 10px; }';
+  h += '.meta-tbl td { border: 1px solid #334155; vertical-align: top; padding: 6px 8px; }';
+  h += '.info-row { margin: 1.5px 0; }';
+  h += '.info-lbl { display: inline-block; width: 92px; font-weight: 700; }';
+  h += '.items-tbl { width: 100%; border-collapse: collapse; margin-bottom: 10px; }';
+  h += '.items-tbl th, .items-tbl td { border: 1px solid #334155; padding: 4.5px 5px; font-size: 8.8px; }';
+  h += '.items-tbl th { background: #f1f5f9; font-weight: 700; text-align: center; }';
+  h += '.box { border: 1px solid #334155; padding: 6px 8px; margin-bottom: 8px; }';
+  h += '.sig-tbl { width: 100%; border-collapse: collapse; margin-top: 14px; }';
+  h += '.sig-tbl td { width: 25%; text-align: center; vertical-align: bottom; padding: 6px 6px 2px 6px; }';
+  h += '.sig-line { border-top: 1px solid #334155; margin-top: 8px; padding-top: 4px; font-weight: 700; font-size: 8.5px; }';
+  h += '</style></head><body>';
+
+  h += '<table class="header-tbl"><tr>';
+  if (logoSrc && logoSrc.indexOf('data:image/') === 0) {
+    h += '<td style="width:60px;vertical-align:middle;padding-bottom:6px;"><img src="' + logoSrc + '" style="width:52px;height:52px;object-fit:contain;" alt="KTPL"></td>';
+  }
+  h += '<td style="text-align:center;vertical-align:middle;padding-bottom:6px;">';
+  h += '  <div class="company-name">' + escapePoPdfHtml_(co.legalName) + '</div>';
+  h += '  <div class="company-meta">' + escapePoPdfHtml_(co.address) + '</div>';
+  h += '  <div class="company-meta">Email : ' + escapePoPdfHtml_(co.email) + ' / Phone No : ' + escapePoPdfHtml_(co.phone) + '</div>';
+  h += '  <div class="company-meta"><strong>GST : ' + escapePoPdfHtml_(co.gstin) + '</strong></div>';
+  h += '</td>';
+  if (logoSrc && logoSrc.indexOf('data:image/') === 0) {
+    h += '<td style="width:60px;"></td>';
+  }
+  h += '</tr></table>';
+
+  h += '<div class="po-title">PURCHASE ORDER</div>';
+
+  h += '<table class="meta-tbl"><tr>';
+  h += '<td style="width:50%;">';
+  h += '  <div style="font-weight:700;margin-bottom:3px;">VENDOR NAME</div>';
+  h += '  <div style="font-weight:700;margin-bottom:2px;">' + escapePoPdfHtml_(po.supplierLegalName || po.supplierName || '\u2014') + '</div>';
+  h += '  <div style="white-space:pre-line;">' + escapePoPdfHtml_(po.supplierAddress || '\u2014') + '</div>';
+  if (vendorLocationLine) {
+    h += '  <div style="margin-top:2px;color:#334155;">' + escapePoPdfHtml_(vendorLocationLine) + '</div>';
+  }
+  h += '  <div style="margin-top:5px;"><strong>Supplier GSTIN:</strong> ' + escapePoPdfHtml_(po.supplierGstin || '\u2014') +
+    (supPan ? (' &nbsp;|&nbsp; <strong>PAN:</strong> ' + escapePoPdfHtml_(supPan)) : '') + '</div>';
+  h += '</td>';
+  h += '<td style="width:50%;">';
+  h += '  <div class="info-row"><span class="info-lbl">PO NUMBER</span>: <strong>' + escapePoPdfHtml_((po.poNumber || '') + (po.revisionNo > 0 ? (' (Rev ' + po.revisionNo + ')') : '')) + '</strong></div>';
+  h += '  <div class="info-row"><span class="info-lbl">GSN</span>: ' + escapePoPdfHtml_(po.gsn || '\u2014') + '</div>';
+  h += '  <div class="info-row"><span class="info-lbl">PO DATE</span>: ' + escapePoPdfHtml_(po.poDate || '\u2014') + '</div>';
+  h += '  <div class="info-row"><span class="info-lbl">BUYER (Dept)</span>: ' + escapePoPdfHtml_(po.buyerDepartment || 'Purchase') + '</div>';
+  var quotationUrl = buildServerPoQuotationUrl_(po);
+  var quotationFileHtml = (po.quotationAttachmentFileId && po.quotationAttachmentName && quotationUrl)
+    ? ('<a href="' + escapePoPdfHtml_(quotationUrl) + '" style="color:#0369a1;text-decoration:underline;font-weight:600;">' + escapePoPdfHtml_(po.quotationAttachmentName) + '</a>')
+    : '<span style="color:#64748b;font-style:italic;">No quotation attached</span>';
+  h += '  <div class="info-row"><span class="info-lbl">QUOTATION NO</span>: ' + escapePoPdfHtml_(po.quotationNo || '\u2014') + '</div>';
+  h += '  <div class="info-row"><span class="info-lbl">QUOTATION DATE</span>: ' + escapePoPdfHtml_(po.quotationDate || '\u2014') + '</div>';
+  h += '  <div class="info-row"><span class="info-lbl">QUOTATION FILE</span>: ' + quotationFileHtml + '</div>';
+  h += '  <div class="info-row"><span class="info-lbl">MOULD NO</span>: ' + escapePoPdfHtml_(po.mouldNumbersSummary || '\u2014') + '</div>';
+  h += '</td></tr></table>';
+
+  h += '<table class="items-tbl"><thead><tr>';
+  h += '<th style="width:6%;">SI.NO</th><th style="width:12%;">MOULD NO</th><th style="width:36%;">DESCRIPTION</th>';
+  h += '<th style="width:8%;">QTY</th><th style="width:8%;">UOM</th><th style="width:14%;">UNIT PRICE (Rs)</th><th style="width:16%;">AMOUNT (Rs)</th>';
+  h += '</tr></thead><tbody>';
+  for (var li = 0; li < lines.length; li++) {
+    var l = lines[li] || {};
+    var bomDetails = buildPoLineBomDetailsText_(l);
+    h += '<tr>';
+    h += '<td style="text-align:center;">' + escapePoPdfHtml_(String(l.lineNo || (li + 1))) + '</td>';
+    h += '<td style="text-align:center;">' + escapePoPdfHtml_(l.mouldNo || '\u2014') + '</td>';
+    h += '<td style="word-break:break-word;overflow-wrap:anywhere;">' + escapePoPdfHtml_(l.description || '') +
+      (bomDetails ? ('<div style="font-size:7.6px;line-height:1.35;color:#1d4ed8;margin-top:2px;word-break:break-word;overflow-wrap:anywhere;">' + escapePoPdfHtml_(bomDetails) + '</div>') : '') + '</td>';
+    h += '<td style="text-align:center;">' + escapePoPdfHtml_(String(l.poQty || 0)) + '</td>';
+    h += '<td style="text-align:center;">' + escapePoPdfHtml_(l.uom || "No's") + '</td>';
+    h += '<td style="text-align:right;">' + escapePoPdfHtml_(formatPoPdfInr_(l.unitPrice || 0)) + '</td>';
+    h += '<td style="text-align:right;font-weight:700;">' + escapePoPdfHtml_(formatPoPdfInr_(l.lineAmount || 0)) + '</td>';
+    h += '</tr>';
+  }
+  h += '<tr style="background:#f8fafc;">';
+  h += '<td colspan="3" style="text-align:right;font-weight:700;">TOTAL QTY</td>';
+  h += '<td style="text-align:center;font-weight:700;">' + escapePoPdfHtml_(String(totalQty)) + '</td>';
+  h += '<td></td>';
+  h += '<td style="text-align:right;font-weight:700;">SUBTOTAL (BASIC)</td>';
+  h += '<td style="text-align:right;font-weight:700;">INR ' + escapePoPdfHtml_(formatPoPdfInr_(subAmt)) + '</td>';
+  h += '</tr>';
+  h += '<tr><td colspan="5"></td><td style="text-align:right;font-weight:700;">GST (TERMS)</td><td style="text-align:right;">Extra at Actuals</td></tr>';
+  if (addChg > 0) {
+    h += '<tr><td colspan="5"></td><td style="text-align:right;font-weight:700;">ADDITIONAL CHARGES' +
+      (po.additionalChargesNote ? (' (' + escapePoPdfHtml_(po.additionalChargesNote) + ')') : '') +
+      '</td><td style="text-align:right;">INR ' + escapePoPdfHtml_(formatPoPdfInr_(addChg)) + '</td></tr>';
+  }
+  h += '<tr style="background:#f8fafc;"><td colspan="5"></td><td style="text-align:right;font-weight:700;">FINAL PAYABLE (Pre-GST)</td><td style="text-align:right;font-weight:700;">INR ' + escapePoPdfHtml_(formatPoPdfInr_(finalAmt)) + '</td></tr>';
+  h += '</tbody></table>';
+
+  h += '<div class="box"><strong>Amount In Words:</strong> ' + escapePoPdfHtml_(po.amountInWords || formatAmountInWordsInr_(finalAmt)) + '</div>';
+
+  h += '<table style="width:100%;border-collapse:collapse;margin-bottom:8px;"><tr>';
+  h += '<td style="border:1px solid #334155;padding:6px 8px;vertical-align:top;' + (qrTableHtml ? 'width:76%;' : 'width:100%;') + '">';
+  h += '  <div style="font-weight:700;text-decoration:underline;margin-bottom:3px;">TERMS &amp; CONDITIONS</div>';
+  h += '  <div>1. GST : Extra at Actuals</div>';
+  h += '  <div>2. Ship To : ' + escapePoPdfHtml_(po.shipTo || co.shipTo) + '</div>';
+  h += '  <div>3. Packing &amp; Forwarding : ' + escapePoPdfHtml_(po.packingForwarding || 'Supplier Scope') + '</div>';
+  h += '  <div>4. Expected Delivery Date : ' + escapePoPdfHtml_(delText) + '</div>';
+  h += '  <div>5. Payment Terms &amp; Credit Days : ' + escapePoPdfHtml_(poPayTermsText) + '</div>';
+  if (purchaseTrim_(po.poNotes)) {
+    h += '  <div style="margin-top:3px;white-space:pre-line;"><strong>6. Notes / Special Instructions :</strong> ' + escapePoPdfHtml_(purchaseTrim_(po.poNotes)) + '</div>';
+  }
+  h += '</td>';
+  if (qrTableHtml) {
+    h += '<td style="border:1px solid #334155;border-left:none;padding:6px;text-align:center;vertical-align:middle;width:24%;">';
+    h += '  <div style="display:inline-block;">' + qrTableHtml + '</div>';
+    h += '  <div style="font-size:7.2px;font-weight:700;margin-top:3px;">PO QR Verify (KTPL)</div>';
+    h += '  <div style="font-size:6.8px;color:#334155;word-break:break-all;">' + escapePoPdfHtml_(po.gsn || '') + '</div>';
+    h += '</td>';
+  }
+  h += '</tr></table>';
+
+  h += '<table class="sig-tbl"><tr>';
+  for (var si = 0; si < sigs.length; si++) {
+    var st = sigs[si];
+    h += '<td>';
+    if (st.completed) {
+      h += '<div style="font-weight:700;color:#0f5132;font-size:9px;">' + escapePoPdfHtml_(st.name) + '</div>';
+      h += '<div style="font-size:7.8px;color:#1e293b;">' + escapePoPdfHtml_(st.actionRole) + '</div>';
+      h += '<div style="font-size:7.6px;color:#475569;">' + escapePoPdfHtml_(st.date) + '</div>';
+    } else {
+      h += '<div style="color:#64748b;font-size:8.5px;">Pending</div>';
+    }
+    h += '<div class="sig-line">' + escapePoPdfHtml_(st.header) + '</div>';
+    h += '</td>';
+  }
+  h += '</tr></table>';
+  h += '</body></html>';
+  return h;
 }
 
-function dispatchIssuedPoSupplierEmail_(po, actorProfile, opts) {
+function buildIssuedPoPdfBlob_(po) {
+  var safeBase = String(po.poNumber || po.poId || 'KTPL_PO').replace(/[^A-Za-z0-9_-]/g, '_');
+  var pdfFileName = safeBase + '.pdf';
+  var html = buildIssuedPoPdfHtml_(po);
+  if (typeof Utilities === 'undefined' || !Utilities || typeof Utilities.newBlob !== 'function') {
+    throw new Error('Google Apps Script Utilities.newBlob is unavailable.');
+  }
+  var htmlBlob = Utilities.newBlob(html, 'text/html', safeBase + '.html');
+  if (!htmlBlob || typeof htmlBlob.getAs !== 'function') {
+    throw new Error('PDF conversion service (Blob.getAs) is unavailable.');
+  }
+  var pdfBlob = htmlBlob.getAs('application/pdf');
+  if (typeof pdfBlob.setName === 'function') {
+    pdfBlob.setName(pdfFileName);
+  }
+  return {
+    blob: pdfBlob,
+    fileName: pdfFileName
+  };
+}
+
+/**
+ * Core locked dispatcher that emails a final Director-approved and ISSUED Purchase Order PDF
+ * solely to the PO's manually entered supplier email address (no CC recipients).
+ *
+ * Called automatically when a PO reaches ISSUED status in transitionPurchaseOrderForUser_(),
+ * and also used by sendIssuedPurchaseOrderEmailForUser_() for safe Director retries.
+ */
+function dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOrders, opts) {
   opts = opts || {};
-  if (!po || !po.poId || po.status !== 'ISSUED') {
-    return { ok: false, error: errorResponse_('INVALID_STATE', 'Only ISSUED Purchase Orders can be emailed to suppliers.') };
+  if (!target) {
+    return errorResponse_('NOT_FOUND', 'Purchase Order record was not found.');
   }
 
-  var existing = getPoEmailDispatchEntry_(po.poId);
-  var curRev = Number(po.revisionNo || 0) || 0;
-  if (!opts.forceResend && existing &&
-      (existing.status === 'SENT' || existing.status === 'SENT_STAGING_TEST') &&
-      Number(existing.revisionNo || 0) === curRev) {
-    return { ok: true, skippedDuplicate: true, dispatch: existing };
+  var isFinalIssued = Boolean(
+    target.status === 'ISSUED' &&
+    target.directorAuthorizedAt &&
+    target.directorAuthorizedBy &&
+    target.issuedAt &&
+    target.poNumber &&
+    target.poNumber.indexOf('DRAFT-') !== 0 &&
+    target.poNumber.indexOf('SUB-') !== 0
+  );
+  if (!isFinalIssued) {
+    return errorResponse_('PO_NOT_ISSUED',
+      'Emails can only be sent after Director final approval and PO issuance (current status: ' + (target.status || 'UNKNOWN') + ').');
+  }
+
+  var currentRev = Math.max(0, Number(target.revisionNo) || 0);
+  var alreadySentPersisted = Boolean(
+    target.poEmailStatus === 'SENT' &&
+    target.poEmailRevisionNo !== null &&
+    target.poEmailRevisionNo !== undefined &&
+    Number(target.poEmailRevisionNo) === currentRev
+  );
+  var cacheKey = 'po_email_sent_' + target.poId + '_r' + currentRev;
+  var alreadySentCache = false;
+  try {
+    var cache = CacheService.getScriptCache();
+    if (cache && cache.get(cacheKey)) alreadySentCache = true;
+  } catch (eCacheRead) {}
+
+  if (alreadySentPersisted || alreadySentCache) {
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'ADMIN',
+        eventType: 'PO_EMAIL_DUPLICATE_BLOCKED',
+        severity: 'WARN',
+        outcome: 'DENIED',
+        actor: userProfile.email,
+        actorRole: userProfile.role,
+        division: userProfile.division || '',
+        targetEntity: 'PURCHASE_ORDER_EMAIL',
+        resourceId: target.poId,
+        summary: 'Prevented duplicate email send for issued PO ' + target.poNumber + ' (Rev ' + currentRev + ').',
+        meta: { poNumber: target.poNumber, revisionNo: currentRev, priorRecipient: target.poEmailRecipient || '' }
+      });
+    }
+    return errorResponse_('PO_EMAIL_ALREADY_SENT',
+      'Purchase Order ' + target.poNumber + (currentRev > 0 ? (' (Rev ' + currentRev + ')') : '') +
+      ' was already emailed to ' + (target.poEmailRecipient || 'the supplier') +
+      (target.poEmailSentAt ? (' at ' + target.poEmailSentAt) : '') +
+      '. Duplicate sends are blocked.');
+  }
+
+  var rawTargetEmail = purchaseTrim_(target.supplierEmail);
+  if (!rawTargetEmail && opts.fallbackSupplierEmail) {
+    rawTargetEmail = purchaseTrim_(opts.fallbackSupplierEmail);
   }
 
   var nowIso = purchaseNowIso_();
-  var intendedSupplierEmail = resolveSupplierContactEmailForPo_(po);
-  var stagingMode = (typeof isStagingSafeMode_ === 'function') ? isStagingSafeMode_() : false;
-  var externalDisabled = (typeof isExternalEmailsDisabled_ === 'function') ? isExternalEmailsDisabled_() : false;
-  var allowlist = (typeof getAllowedNotificationEmails_ === 'function') ? getAllowedNotificationEmails_() : [];
+  var actorName = getPoActorDisplayName_(userProfile);
+  var attachmentFileName = String(target.poNumber || target.poId).replace(/[^A-Za-z0-9_-]/g, '_') + '.pdf';
+  var isStaging = (typeof isStagingSafeMode_ === 'function' && isStagingSafeMode_());
 
-  var recipient = '';
-  var nextStatus = '';
-  var statusNote = '';
-
-  if (stagingMode) {
-    if (externalDisabled) {
-      nextStatus = 'BLOCKED_STAGING';
-      statusNote = 'Email blocked in Staging (DISABLE_EXTERNAL_EMAILS=true).';
-    } else if (allowlist.length > 0) {
-      recipient = allowlist[0];
-      nextStatus = 'SENT_STAGING_TEST';
-    } else {
-      nextStatus = 'BLOCKED_STAGING';
-      statusNote = 'No staging test email configured in ALLOWED_NOTIFICATION_EMAILS.';
+  var persistEmailAttempt_ = function(isSuccess, errCode, errMsg, usedRecipient, usedAttachmentName) {
+    var updated = JSON.parse(JSON.stringify(target));
+    var resultLabel = isSuccess ? 'SENT' : 'FAILED';
+    var recEmail = purchaseTrim_(usedRecipient).toLowerCase();
+    if (recEmail && !updated.supplierEmail) {
+      updated.supplierEmail = recEmail;
     }
-  } else {
-    if (externalDisabled) {
-      nextStatus = 'BLOCKED_EXTERNAL_DISABLED';
-      statusNote = 'External emails disabled by Script Property configuration.';
-    } else if (!intendedSupplierEmail) {
-      nextStatus = 'NO_SUPPLIER_EMAIL';
-      statusNote = 'Supplier profile has no valid contact email configured.';
-    } else {
-      recipient = intendedSupplierEmail;
-      nextStatus = 'SENT';
-    }
-  }
+    var logEntry = {
+      eventId: purchaseGenId_('POEM'),
+      result: resultLabel,
+      poNumber: updated.poNumber,
+      revisionNo: currentRev,
+      recipient: recEmail,
+      timestamp: nowIso,
+      actorEmail: userProfile.email,
+      actorName: actorName,
+      triggerSource: opts.triggerSource || 'MANUAL_RETRY',
+      attachmentName: usedAttachmentName || attachmentFileName,
+      errorCode: isSuccess ? '' : (errCode || 'EMAIL_SEND_FAILED'),
+      errorMessage: isSuccess ? '' : (errMsg || 'Email delivery failed.')
+    };
 
-  var baseEntry = {
-    poId: po.poId,
-    poNumber: po.poNumber || '',
-    revisionNo: curRev,
-    intendedSupplierEmail: intendedSupplierEmail,
-    recipient: recipient,
-    status: nextStatus,
-    sentAt: '',
-    lastAttemptAt: nowIso,
-    error: statusNote,
-    triggeredBy: (actorProfile && actorProfile.email) || 'system'
+    updated.poEmailStatus = resultLabel;
+    updated.poEmailRecipient = recEmail;
+    updated.poEmailCc = '';
+    updated.poEmailSentBy = userProfile.email;
+    updated.poEmailRevisionNo = isSuccess ? currentRev : updated.poEmailRevisionNo;
+    if (isSuccess) {
+      updated.poEmailSentAt = nowIso;
+      updated.poEmailLastError = '';
+    } else {
+      updated.poEmailLastError = (errCode ? (errCode + ': ') : '') + (errMsg || 'Email delivery failed.');
+    }
+    updated.poEmailHistory = Array.isArray(updated.poEmailHistory) ? updated.poEmailHistory.slice() : [];
+    updated.poEmailHistory.push(logEntry);
+    if (updated.poEmailHistory.length > 25) {
+      updated.poEmailHistory = updated.poEmailHistory.slice(-25);
+    }
+
+    var auditDetails = 'Result: ' + resultLabel +
+      ' | PO: ' + updated.poNumber +
+      (currentRev > 0 ? (' (Rev ' + currentRev + ')') : '') +
+      ' | To: ' + (recEmail || 'MISSING') +
+      ' | Timestamp: ' + nowIso +
+      ' | Attachment: ' + (usedAttachmentName || attachmentFileName) +
+      (isSuccess ? '' : (' | Error: ' + (errCode || 'EMAIL_SEND_FAILED') + ' - ' + (errMsg || 'Email send failed.')));
+
+    updated.approvalHistory = Array.isArray(updated.approvalHistory) ? updated.approvalHistory.slice() : [];
+    updated.approvalHistory.push(buildImmutablePoHistoryEntry_({
+      revisionNo: currentRev,
+      poNumberSnapshot: updated.poNumber,
+      totalPayableSnapshot: updated.finalPayableAmount || updated.totalPoValue || 0,
+      action: isSuccess ? 'PO_EMAIL_SENT' : 'PO_EMAIL_FAILED',
+      fromStatus: updated.status,
+      toStatus: updated.status,
+      stage: 'EMAIL_DISPATCH',
+      userProfile: userProfile,
+      actorName: actorName,
+      timestamp: nowIso,
+      remarks: auditDetails
+    }));
+    updated.updatedBy = userProfile.email;
+    updated.updatedAt = nowIso;
+
+    var saveRes = persistPurchaseOrderWithLines_(updated, existingOrders);
+    var finalPoData = (saveRes && saveRes.ok && saveRes.data) ? saveRes.data : updated;
+
+    appendPurchaseAuditEvent_(
+      userProfile,
+      'PO',
+      updated.poId,
+      isSuccess ? 'PO_EMAIL_SENT' : 'PO_EMAIL_FAILED',
+      updated.status,
+      isSuccess ? 'EMAIL_SENT' : 'EMAIL_FAILED',
+      updated.finalPayableAmount || updated.totalPoValue || 0,
+      updated.poNumber,
+      auditDetails
+    );
+
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'ADMIN',
+        eventType: isSuccess ? 'PO_EMAIL_SENT' : 'PO_EMAIL_FAILED',
+        severity: isSuccess ? 'INFO' : 'WARN',
+        outcome: isSuccess ? 'SUCCESS' : 'FAILED',
+        actor: userProfile.email,
+        actorRole: userProfile.role,
+        division: userProfile.division || '',
+        targetEntity: 'PURCHASE_ORDER_EMAIL',
+        resourceId: updated.poId,
+        summary: auditDetails,
+        meta: {
+          result: resultLabel,
+          poNumber: updated.poNumber,
+          revisionNo: currentRev,
+          recipient: recEmail,
+          timestamp: nowIso,
+          attachmentName: usedAttachmentName || attachmentFileName,
+          errorCode: isSuccess ? '' : (errCode || 'EMAIL_SEND_FAILED')
+        }
+      });
+    }
+
+    return { po: finalPoData, logEntry: logEntry };
   };
 
-  if (!recipient) {
-    savePoEmailDispatchEntry_(po.poId, baseEntry);
-    return { ok: true, sent: false, dispatch: baseEntry };
+  if (!rawTargetEmail) {
+    var missRes = persistEmailAttempt_(false, 'SUPPLIER_EMAIL_REQUIRED',
+      'Supplier email address is missing on this Purchase Order.', '', attachmentFileName);
+    return {
+      ok: false,
+      error: {
+        code: 'SUPPLIER_EMAIL_REQUIRED',
+        message: 'Supplier email address is missing on this Purchase Order. Enter a valid supplier email to retry.'
+      },
+      data: missRes.po,
+      emailLog: missRes.logEntry
+    };
+  }
+
+  var isStrictValid = (typeof isValidStrictEmailAddress_ === 'function')
+    ? isValidStrictEmailAddress_(rawTargetEmail)
+    : /^[^\s@,;<>\\"'()]+@[^\s@,;<>\\"'()]+\.[^\s@,;<>\\"'()]+$/.test(rawTargetEmail);
+  if (!isStrictValid) {
+    var badRes = persistEmailAttempt_(false, 'INVALID_SUPPLIER_EMAIL',
+      'Invalid supplier email address format on this Purchase Order.', rawTargetEmail, attachmentFileName);
+    return {
+      ok: false,
+      error: {
+        code: 'INVALID_SUPPLIER_EMAIL',
+        message: 'Invalid supplier email address. Enter a single valid email address (for example: sales@supplier.com).'
+      },
+      data: badRes.po,
+      emailLog: badRes.logEntry
+    };
+  }
+  var recipientEmail = rawTargetEmail.toLowerCase();
+
+  // Environment safety checks (respect DISABLE_EXTERNAL_EMAILS & STAGING_SAFE_MODE)
+  if (typeof isExternalEmailsDisabled_ === 'function' && isExternalEmailsDisabled_()) {
+    var disRes = persistEmailAttempt_(false, 'EXTERNAL_EMAILS_DISABLED',
+      'External email sending is disabled in this environment (DISABLE_EXTERNAL_EMAILS=true).', recipientEmail, attachmentFileName);
+    return {
+      ok: false,
+      error: {
+        code: 'EXTERNAL_EMAILS_DISABLED',
+        message: 'Email not sent: external emails are disabled in this environment (DISABLE_EXTERNAL_EMAILS=true). The PO remains issued.'
+      },
+      data: disRes.po,
+      emailLog: disRes.logEntry
+    };
+  }
+
+  if (typeof filterNotificationRecipients_ === 'function') {
+    var allowlist = (typeof getAllowedNotificationEmails_ === 'function') ? getAllowedNotificationEmails_() : [];
+    if (isStaging || allowlist.length > 0) {
+      var allowedTo = filterNotificationRecipients_([recipientEmail]);
+      if (allowedTo.length === 0) {
+        var stgToRes = persistEmailAttempt_(false, 'EMAIL_BLOCKED_BY_STAGING_POLICY',
+          'Recipient "' + recipientEmail + '" is not in ALLOWED_NOTIFICATION_EMAILS for this staging/restricted environment.', recipientEmail, attachmentFileName);
+        return {
+          ok: false,
+          error: {
+            code: 'EMAIL_BLOCKED_BY_STAGING_POLICY',
+            message: 'Email blocked by staging/environment allowlist policy for recipient "' + recipientEmail + '". The PO remains issued.'
+          },
+          data: stgToRes.po,
+          emailLog: stgToRes.logEntry
+        };
+      }
+    }
   }
 
   if (typeof MailApp === 'undefined' || !MailApp || typeof MailApp.sendEmail !== 'function') {
-    baseEntry.status = 'MAILAPP_UNAVAILABLE';
-    baseEntry.error = 'Apps Script MailApp service is unavailable.';
-    savePoEmailDispatchEntry_(po.poId, baseEntry);
-    return { ok: false, sent: false, dispatch: baseEntry };
+    var unavailRes = persistEmailAttempt_(false, 'MAILAPP_UNAVAILABLE',
+      'Google Apps Script MailApp service is unavailable or not authorized.', recipientEmail, attachmentFileName);
+    return {
+      ok: false,
+      error: {
+        code: 'MAILAPP_UNAVAILABLE',
+        message: 'Unable to send email: Apps Script MailApp service is unavailable. Verify script authorization and deployment.'
+      },
+      data: unavailRes.po,
+      emailLog: unavailRes.logEntry
+    };
+  }
+
+  var quotaLeft = 1;
+  try {
+    if (typeof MailApp.getRemainingDailyQuota === 'function') {
+      quotaLeft = MailApp.getRemainingDailyQuota();
+    }
+  } catch (eQuota) {
+    var quotaErrDetail = (eQuota && eQuota.message) ? String(eQuota.message).slice(0, 220) : String(eQuota);
+    var qErrRes = persistEmailAttempt_(false, 'MAIL_AUTHORIZATION_REQUIRED',
+      'MailApp authorization check failed: ' + quotaErrDetail, recipientEmail, attachmentFileName);
+    return {
+      ok: false,
+      error: {
+        code: 'MAIL_AUTHORIZATION_REQUIRED',
+        message: 'Email sending requires Google Apps Script mail authorization (' + quotaErrDetail + '). Run authorizeMailAppPermissions in Apps Script, approve permissions, and retry.'
+      },
+      data: qErrRes.po,
+      emailLog: qErrRes.logEntry
+    };
+  }
+  if (quotaLeft <= 0) {
+    var noQuotaRes = persistEmailAttempt_(false, 'EMAIL_QUOTA_EXCEEDED',
+      'Google Apps Script daily MailApp email quota has been exhausted (remaining: 0).', recipientEmail, attachmentFileName);
+    return {
+      ok: false,
+      error: {
+        code: 'EMAIL_QUOTA_EXCEEDED',
+        message: 'Daily Google Apps Script email quota is exhausted. The PO remains issued; please retry later or download and send the PDF manually.'
+      },
+      data: noQuotaRes.po,
+      emailLog: noQuotaRes.logEntry
+    };
+  }
+
+  // Generate the authoritative final issued PO PDF attachment
+  var pdfResult;
+  try {
+    pdfResult = buildIssuedPoPdfBlob_(target);
+    attachmentFileName = pdfResult.fileName || attachmentFileName;
+  } catch (ePdf) {
+    var pdfErrMsg = (ePdf && ePdf.message) ? ePdf.message : 'Unable to generate issued PO PDF attachment.';
+    var pdfFailRes = persistEmailAttempt_(false, 'PDF_GENERATION_FAILED', pdfErrMsg, recipientEmail, attachmentFileName);
+    return {
+      ok: false,
+      error: {
+        code: 'PDF_GENERATION_FAILED',
+        message: 'Failed to generate the issued PO PDF attachment: ' + pdfErrMsg + ' The PO remains issued.'
+      },
+      data: pdfFailRes.po,
+      emailLog: pdfFailRes.logEntry
+    };
+  }
+
+  var companyName = (typeof KTPL_COMPANY_PROFILE !== 'undefined' && KTPL_COMPANY_PROFILE && KTPL_COMPANY_PROFILE.legalName)
+    ? KTPL_COMPANY_PROFILE.legalName
+    : 'KARTHIGEYA TOOLROOM PVT.LTD.';
+  var envPrefix = isStaging ? '[STAGING] ' : '';
+  var subject = envPrefix + 'Purchase Order ' + target.poNumber +
+    (currentRev > 0 ? (' (Rev ' + currentRev + ')') : '') + ' - ' + companyName;
+
+  try {
+    MailApp.sendEmail({
+      to: recipientEmail,
+      subject: subject,
+      body: PO_ISSUANCE_EMAIL_BODY_,
+      name: companyName,
+      attachments: [pdfResult.blob]
+    });
+  } catch (eSend) {
+    var sendErrMsg = (eSend && eSend.message) ? eSend.message : String(eSend);
+    Logger.log('PurchaseOrders: dispatchIssuedPurchaseOrderEmailLocked_ MailApp error for ' + target.poNumber + ': ' + sendErrMsg);
+    var sendFailRes = persistEmailAttempt_(false, 'MAIL_SEND_FAILED', sendErrMsg, recipientEmail, attachmentFileName);
+    return {
+      ok: false,
+      error: {
+        code: 'MAIL_SEND_FAILED',
+        message: 'Failed to send email via Google Apps Script: ' + sendErrMsg + ' The PO remains issued.'
+      },
+      data: sendFailRes.po,
+      emailLog: sendFailRes.logEntry
+    };
   }
 
   try {
-    if (typeof MailApp.getRemainingDailyQuota === 'function' && MailApp.getRemainingDailyQuota() <= 0) {
-      baseEntry.status = 'FAILED';
-      baseEntry.error = 'Apps Script daily MailApp quota exhausted.';
-      savePoEmailDispatchEntry_(po.poId, baseEntry);
-      return { ok: false, sent: false, dispatch: baseEntry };
-    }
+    var cacheWrite = CacheService.getScriptCache();
+    if (cacheWrite) cacheWrite.put(cacheKey, nowIso, 3600);
+  } catch (eCacheWrite) {}
 
-    var safePoNum = String(po.poNumber || po.poId).replace(/[^A-Za-z0-9_.-]/g, '_');
-    var poHtml = buildIssuedPoPdfHtml_(po);
-    var attachments = [];
-    if (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.newBlob === 'function') {
-      var htmlBlob = Utilities.newBlob(poHtml, 'text/html', safePoNum + '.html');
-      if (htmlBlob && typeof htmlBlob.getAs === 'function') {
-        try {
-          var pdfBlob = htmlBlob.getAs('application/pdf');
-          if (pdfBlob && typeof pdfBlob.setName === 'function') pdfBlob.setName('KTPL_PO_' + safePoNum + '.pdf');
-          if (pdfBlob) attachments.push(pdfBlob);
-        } catch (ePdf) {
-          attachments.push(htmlBlob);
-        }
-      } else if (htmlBlob) {
-        attachments.push(htmlBlob);
-      }
-    }
-
-    var subjectPrefix = stagingMode ? '[STAGING TEST] ' : '';
-    var subject = subjectPrefix + 'KTPL Issued Purchase Order: ' + (po.poNumber || po.poId) + (po.supplierName ? (' — ' + po.supplierName) : '');
-    var plainBody = 'Dear ' + (po.supplierLegalName || po.supplierName || 'Supplier') + ',\n\n' +
-      'Please find attached the approved and issued KTPL Purchase Order ' + (po.poNumber || po.poId) +
-      ' (GSN: ' + (po.gsn || 'N/A') + ', Date: ' + (po.poDate || '') + ', Total: INR ' + Number(po.finalPayableAmount || po.totalPoValue || 0).toFixed(2) + ').\n' +
-      (stagingMode ? ('\n[Staging Test Mode] Intended Supplier Email: ' + (intendedSupplierEmail || 'Not set') + '\n') : '') +
-      '\nRegards,\nKarthigeya Toolroom Private Limited';
-
-    MailApp.sendEmail({
-      to: recipient,
-      subject: subject,
-      body: plainBody,
-      htmlBody: poHtml,
-      attachments: attachments
-    });
-
-    baseEntry.sentAt = nowIso;
-    baseEntry.error = '';
-    savePoEmailDispatchEntry_(po.poId, baseEntry);
-
-    appendPurchaseAuditEvent_(actorProfile || { email: 'SYSTEM', role: 'SYSTEM' }, 'PO', po.poId,
-      'PO_SUPPLIER_EMAIL_SENT', 'ISSUED', 'ISSUED',
-      po.finalPayableAmount || po.totalPoValue || 0, po.poNumber,
-      'Issued PO PDF emailed to ' + recipient + ' (' + nextStatus + ').');
-
-    return { ok: true, sent: true, dispatch: baseEntry };
-  } catch (eMail) {
-    baseEntry.status = 'FAILED';
-    baseEntry.error = 'Mail dispatch failed: ' + (eMail && eMail.message ? String(eMail.message).slice(0, 140) : 'Unknown error');
-    savePoEmailDispatchEntry_(po.poId, baseEntry);
-    Logger.log('PurchaseOrders: Supplier email dispatch failed for PO ' + po.poNumber + ': ' + baseEntry.error);
-    return { ok: false, sent: false, dispatch: baseEntry };
-  }
+  var okRes = persistEmailAttempt_(true, '', '', recipientEmail, attachmentFileName);
+  return {
+    ok: true,
+    data: okRes.po,
+    emailLog: okRes.logEntry,
+    message: 'Purchase Order ' + target.poNumber + ' PDF (' + attachmentFileName + ') emailed successfully to ' + recipientEmail + '.'
+  };
 }
 
-function resendIssuedPoSupplierEmailForUser_(userProfile, payload) {
+/**
+ * Safe retry endpoint for authorized Directors to retry emailing an ISSUED Purchase Order
+ * whose automatic email failed (or a legacy issued PO). Never sends duplicates and sends
+ * solely to the PO's manually entered supplier email address (no CC recipients).
+ */
+function sendIssuedPurchaseOrderEmailForUser_(userProfile, payload) {
   var authErr = enforcePurchaseOrdersAccess_(userProfile);
   if (authErr) return authErr;
 
-  payload = payload || {};
-  var caps = getPoWorkflowCapabilities_(userProfile);
-  if (!caps.canCreatePo && !caps.canVerifyFinance && !caps.canApproveDirector && !caps.isAdmin) {
-    return errorResponse_('FORBIDDEN', 'Only Purchase Desk, Finance, Directors, or Admin can trigger supplier PO email dispatch.');
+  var caps = getPoRoleCapabilities_(userProfile);
+  if (!caps.canApproveDirector) {
+    if (typeof emitRbacDeniedEvent_ === 'function') {
+      emitRbacDeniedEvent_('PO_EMAIL_FORBIDDEN', userProfile, 'PURCHASE_ORDER_EMAIL', purchaseTrim_(payload && payload.poId) || 'UNKNOWN',
+        'Non-Director user attempted to retry emailing an issued Purchase Order.', 'HIGH');
+    }
+    return errorResponse_('FORBIDDEN', 'Only authorized Directors (BOARD / CEO) can email issued Purchase Orders to suppliers.');
   }
 
+  payload = payload || {};
   var poId = purchaseTrim_(payload.poId);
-  if (!poId) return errorResponse_('INVALID_INPUT', 'poId is required.');
+  var rawOverrideEmail = (typeof payload.supplierEmail === 'string') ? payload.supplierEmail.trim() : '';
+  if (!poId) {
+    return errorResponse_('INVALID_INPUT', 'Purchase Order ID (poId) is required.');
+  }
+  if (rawOverrideEmail) {
+    var isStrictValid = (typeof isValidStrictEmailAddress_ === 'function')
+      ? isValidStrictEmailAddress_(rawOverrideEmail)
+      : /^[^\s@,;<>\\"'()]+@[^\s@,;<>\\"'()]+\.[^\s@,;<>\\"'()]+$/.test(rawOverrideEmail);
+    if (!isStrictValid) {
+      return errorResponse_('INVALID_SUPPLIER_EMAIL', 'Invalid supplier email address. Enter a single valid email address (for example: sales@supplier.com).');
+    }
+  }
 
   var lock = LockService.getScriptLock();
-  if (!lock || !lock.tryLock(10000)) {
-    return errorResponse_('CONCURRENT_LOCKED', 'Purchase Order email dispatch lock busy. Please retry.');
+  if (!lock.tryLock(15000)) {
+    return errorResponse_('CONCURRENT_LOCKED', 'Another Purchase Order email or update is in progress. Please wait a moment and retry.');
   }
   try {
-    var orders = loadAllPurchaseOrders_();
+    var existingOrders = loadAllPurchaseOrders_();
     var target = null;
-    for (var i = 0; i < orders.length; i++) {
-      if (orders[i] && orders[i].poId === poId) { target = orders[i]; break; }
+    for (var i = 0; i < existingOrders.length; i++) {
+      if (existingOrders[i] && existingOrders[i].poId === poId) {
+        target = existingOrders[i];
+        break;
+      }
     }
-    if (!target) return errorResponse_('NOT_FOUND', 'Purchase Order not found.');
-    if (target.status !== 'ISSUED') {
-      return errorResponse_('INVALID_STATE', 'Purchase Order must be ISSUED before emailing the supplier.');
+    if (!target) {
+      return errorResponse_('NOT_FOUND', 'Purchase Order "' + poId + '" was not found.');
     }
-    var res = dispatchIssuedPoSupplierEmail_(target, userProfile, { forceResend: Boolean(payload.forceResend) });
-    return {
-      ok: Boolean(res && res.ok),
-      data: {
-        poId: target.poId,
-        poNumber: target.poNumber,
-        dispatch: res ? res.dispatch : null,
-        skippedDuplicate: Boolean(res && res.skippedDuplicate)
-      },
-      message: (res && res.skippedDuplicate)
-        ? ('Email already delivered for ' + target.poNumber + ' (Rev ' + (target.revisionNo || 0) + ') to ' + ((res.dispatch && res.dispatch.recipient) || '') + '.')
-        : (res && res.sent)
-          ? ('Issued PO PDF sent to ' + ((res.dispatch && res.dispatch.recipient) || '') + '.')
-          : (((res && res.dispatch && res.dispatch.error) || 'Supplier email was not sent.'))
-    };
+
+    return dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOrders, {
+      triggerSource: 'MANUAL_RETRY',
+      fallbackSupplierEmail: rawOverrideEmail || ''
+    });
   } finally {
-    try { lock.releaseLock(); } catch (eRel) {}
+    lock.releaseLock();
   }
+}
+
+/**
+ * Safe read-only IDE helper to trigger Google's OAuth "Send email as you" consent
+ * prompt for MailApp and print the active deploying sender email and remaining daily
+ * MailApp quota in the Apps Script Execution Log.
+ * Fails closed if called outside the Apps Script IDE owner / local test context.
+ */
+function authorizeMailAppPermissions() {
+  if (typeof isIdeOwnerOrLocalTest_ !== 'function' || !isIdeOwnerOrLocalTest_()) {
+    return errorResponse_('FORBIDDEN', 'authorizeMailAppPermissions can only be run from the Apps Script Editor by the script owner.');
+  }
+  var senderEmail = '';
+  try {
+    senderEmail = Session.getEffectiveUser().getEmail() || '';
+  } catch (eUsr) {}
+  var quota = MailApp.getRemainingDailyQuota();
+  var externalDisabled = (typeof isExternalEmailsDisabled_ === 'function') ? isExternalEmailsDisabled_() : false;
+  var stagingMode = (typeof isStagingSafeMode_ === 'function') ? isStagingSafeMode_() : false;
+  var summary = {
+    ok: true,
+    status: 'AUTHORIZED_AND_READY',
+    senderEmail: senderEmail,
+    remainingDailyQuota: quota,
+    externalEmailsDisabled: externalDisabled,
+    stagingSafeMode: stagingMode
+  };
+  Logger.log('=== KTPL PO EMAIL AUTHORIZATION & DEPLOYMENT CHECK === ' + JSON.stringify(summary));
+  return summary;
 }

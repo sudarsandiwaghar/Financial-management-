@@ -5602,13 +5602,16 @@ function runPhase3Module2DesignBomTests(options) {
     var finUser = { authenticated: true, email: 'fin.m2@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
     var purchUser = { authenticated: true, email: 'purch.m2@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
 
-    // 1. Design accesses technical BOM ONLY (strict confidential price redaction); non-Design/non-Finance blocked
+    var empBomUser = { authenticated: true, email: 'emp.m2@karthigeya.com', role: 'EMPLOYEE', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+    // 1. Authorized non-employee users view technical BOM read-only (price redacted for non-Finance); Finance gets full costing; Employee stays FORBIDDEN
     var uploadRemoved = (typeof api_getDesignBomWorkspace === 'undefined') &&
       (typeof api_uploadDesignBom === 'undefined') &&
       (typeof getDesignBomUploadWorkspaceForUser === 'undefined') &&
       (typeof uploadDesignBomRowsForUser === 'undefined');
+    rootGlobal.resolveCurrentUser_ = function() { return empBomUser; };
+    var empBomDeny = getBomCostingWorkspaceData_({ sessionToken: 'tok-emp' });
     rootGlobal.resolveCurrentUser_ = function() { return prodUser; };
-    var prodBomDeny = getBomCostingWorkspaceData_({ sessionToken: 'tok-prod' });
+    var prodBomWs = getBomCostingWorkspaceData_({ sessionToken: 'tok-prod' });
     rootGlobal.resolveCurrentUser_ = function() { return rndUser; };
     var rndTechWs = getBomCostingWorkspaceData_({ sessionToken: 'tok-rnd' });
     var rndSampleRow = ((rndTechWs && rndTechWs.data && rndTechWs.data.rows) || []).filter(function(r) {
@@ -5616,6 +5619,8 @@ function runPhase3Module2DesignBomTests(options) {
     })[0];
     var rndZeroPriceLeaks = Boolean(
       rndTechWs && rndTechWs.ok && rndTechWs.data && rndTechWs.data.userRoleScope === 'DESIGN' &&
+      rndTechWs.data.permissions && rndTechWs.data.permissions.canEditTechnicalBom === false &&
+      rndTechWs.data.permissions.canImportTechnicalBom === false &&
       rndTechWs.data.summary && rndTechWs.data.summary.confidentialPricingRedacted === true &&
       rndTechWs.data.summary.estimatedBomCostTotal === undefined &&
       rndTechWs.data.headerMeta.approvedBudget === undefined &&
@@ -5626,14 +5631,24 @@ function runPhase3Module2DesignBomTests(options) {
       rndSampleRow.extendedCost === undefined && rndSampleRow.committedAmount === undefined &&
       rndSampleRow.actualSpend === undefined && rndSampleRow.financeNotes === undefined
     );
+    var prodReadOnlyRedacted = Boolean(
+      prodBomWs && prodBomWs.ok && prodBomWs.data &&
+      prodBomWs.data.permissions && prodBomWs.data.permissions.canViewTechnicalBom === true &&
+      prodBomWs.data.permissions.canEditTechnicalBom === false &&
+      prodBomWs.data.permissions.canImportTechnicalBom === false &&
+      prodBomWs.data.summary && prodBomWs.data.summary.confidentialPricingRedacted === true
+    );
     rootGlobal.resolveCurrentUser_ = function() { return finUser; };
     var finBomWs = getBomCostingWorkspaceData_({ sessionToken: 'tok-fin' });
-    record('1. Design reads technical BOM with confidential price redaction while Production stays FORBIDDEN and Finance gets full costing',
+    record('1. Non-employee users view technical BOM read-only with price redaction while Purchase Head holds upload/edit rights and Employee stays FORBIDDEN',
       Boolean(uploadRemoved &&
-        prodBomDeny && !prodBomDeny.ok && prodBomDeny.error.code === 'FORBIDDEN' &&
+        empBomDeny && !empBomDeny.ok && empBomDeny.error.code === 'FORBIDDEN' &&
+        prodReadOnlyRedacted &&
         rndZeroPriceLeaks &&
-        finBomWs && finBomWs.ok && finBomWs.data),
-      'UploadRemoved=' + uploadRemoved + ', ProdDeny=' + (prodBomDeny.error && prodBomDeny.error.code) + ', RndRedacted=' + rndZeroPriceLeaks);
+        finBomWs && finBomWs.ok && finBomWs.data &&
+        finBomWs.data.permissions.canImportTechnicalBom === false &&
+        finBomWs.data.permissions.canEditTechnicalBom === false),
+      'UploadRemoved=' + uploadRemoved + ', EmpDeny=' + (empBomDeny.error && empBomDeny.error.code) + ', ProdReadOnly=' + prodReadOnlyRedacted + ', RndRedacted=' + rndZeroPriceLeaks);
 
     // 2. Authoritative 3283_D5-SHELL_BOM_23MAR26.xlsx structure, compound qty & missing-qty accuracy
     var itemRows = ((finBomWs && finBomWs.data && finBomWs.data.rows) || []).filter(function(r) {
@@ -5660,25 +5675,27 @@ function runPhase3Module2DesignBomTests(options) {
         deskItem.extendedCost === 0 && deskItem.unitRate === undefined && deskItem.targetPrice === undefined),
       'DeskBomCount=' + deskBom.length);
 
-    // 4. BOM Upload preview: Design imports technical columns only (price cols redacted & price mapping FORBIDDEN)
-    var badFmtPrev = previewBomImportForUser_(finUser, { fileName: 'scan.pdf', fileKind: 'PDF' });
+    // 4. BOM Upload preview & RBAC: only Purchase Dept Head can preview/upload/import BOMs (with price redaction & price mapping FORBIDDEN)
+    var badFmtPrev = previewBomImportForUser_(purchUser, { fileName: 'scan.pdf', fileKind: 'PDF' });
     var prodUploadDeny = previewBomImportForUser_(prodUser, { fileName: 'extra.csv', csvText: 'P NO.,DESCRIPTION,QTY\n901,SPECIAL PIN,2' });
-    var rndPriceColPrev = previewBomImportForUser_(rndUser, {
+    var rndUploadDeny = previewBomImportForUser_(rndUser, { fileName: 'extra.csv', csvText: 'P NO.,DESCRIPTION,QTY\n901,SPECIAL PIN,2' });
+    var finUploadDeny = previewBomImportForUser_(finUser, { fileName: 'extra.csv', csvText: 'P NO.,DESCRIPTION,QTY\n901,SPECIAL PIN,2' });
+    var purchPriceColPrev = previewBomImportForUser_(purchUser, {
       fileName: 'design_with_prices.csv',
       csvText: 'P NO.,DESCRIPTION,QTY,Target Price,Finance Rate\n902,COOLING BAFFLE,3,450,520'
     });
-    var rndPriceMapDeny = previewBomImportForUser_(rndUser, {
+    var purchPriceMapDeny = previewBomImportForUser_(purchUser, {
       fileName: 'design_map_price.csv',
       csvText: 'P NO.,DESCRIPTION,QTY,Rate\n902,COOLING BAFFLE,3,520',
       columnMapping: { 0: 'itemNo', 1: 'description', 2: 'qtyRaw', 3: 'unitRate' }
     });
-    var rndPricePayloadDeny = confirmBomImportForUser_(rndUser, {
+    var purchPricePayloadDeny = confirmBomImportForUser_(purchUser, {
       fileName: 'design_confirm_price.csv',
       confirmImport: true,
       confirmDuplicatePolicyAck: true,
       rows: [{ include: true, mappedRecord: { itemNo: '902', description: 'COOLING BAFFLE', qtyRaw: '3', unitRate: 520, targetPrice: 450 } }]
     });
-    var csvPrev = previewBomImportForUser_(finUser, {
+    var csvPrev = previewBomImportForUser_(purchUser, {
       fileName: 'bom_additions.csv',
       csvText: 'Part Item,Comp Desc,Qty Req,Size Spec,Grade,Cond,Note,Group,Job No\n' +
         '1,CAVITY BOLSTER,1,700 X 700 X 300,C-45,FINISHED SIZE,MOULD BASE,MOULD BASE,3283\n' +
@@ -5686,16 +5703,18 @@ function runPhase3Module2DesignBomTests(options) {
         '901,SPECIAL SPRUE PIN,4,20 X 120,H-13,HARDENED,IMPORTED TEST,CUSTOM INSERTS,3283\n',
       columnMapping: { 0: 'itemNo', 1: 'description', 2: 'qtyRaw', 3: 'finishedSize', 4: 'material', 5: 'condition', 6: 'remarks', 7: 'bomSection', 8: 'jobNumber' }
     });
-    var unconfirmedImp = confirmBomImportForUser_(finUser, { fileName: 'bom_additions.csv', confirmImport: false, confirmDuplicatePolicyAck: false, rows: [] });
+    var unconfirmedImp = confirmBomImportForUser_(purchUser, { fileName: 'bom_additions.csv', confirmImport: false, confirmDuplicatePolicyAck: false, rows: [] });
     rootGlobal.resolveCurrentUser_ = function() { return { authenticated: false }; };
     var unauthPrevApi = api_previewBomImport({ fileName: 'extra.csv', csvText: 'DESCRIPTION,QTY\nPIN,1' }, 'invalid-token');
-    rootGlobal.resolveCurrentUser_ = function() { return finUser; };
-    record('4. BOM Upload enforces formats, allows Design technical preview with price redaction, and blocks Design price mapping/import',
+    rootGlobal.resolveCurrentUser_ = function() { return purchUser; };
+    record('4. BOM Upload enforces formats, restricts BOM upload/import to Purchase Head, redacts pricing, and blocks price mapping',
       Boolean(badFmtPrev && !badFmtPrev.ok && badFmtPrev.error.code === 'UNSUPPORTED_FILE_FORMAT' &&
         prodUploadDeny && !prodUploadDeny.ok && prodUploadDeny.error.code === 'FORBIDDEN' &&
-        rndPriceColPrev && rndPriceColPrev.ok && rndPriceColPrev.data.matrix[1][3] === '' && rndPriceColPrev.data.matrix[1][4] === '' &&
-        rndPriceMapDeny && !rndPriceMapDeny.ok && rndPriceMapDeny.error.code === 'FORBIDDEN' &&
-        rndPricePayloadDeny && !rndPricePayloadDeny.ok && rndPricePayloadDeny.error.code === 'FORBIDDEN' &&
+        rndUploadDeny && !rndUploadDeny.ok && rndUploadDeny.error.code === 'FORBIDDEN' &&
+        finUploadDeny && !finUploadDeny.ok && finUploadDeny.error.code === 'FORBIDDEN' &&
+        purchPriceColPrev && purchPriceColPrev.ok && purchPriceColPrev.data.matrix[1][3] === '' && purchPriceColPrev.data.matrix[1][4] === '' &&
+        purchPriceMapDeny && !purchPriceMapDeny.ok && purchPriceMapDeny.error.code === 'FORBIDDEN' &&
+        purchPricePayloadDeny && !purchPricePayloadDeny.ok && purchPricePayloadDeny.error.code === 'FORBIDDEN' &&
         unauthPrevApi && !unauthPrevApi.ok && unauthPrevApi.error.code === 'UNAUTHENTICATED' &&
         unconfirmedImp && !unconfirmedImp.ok && unconfirmedImp.error.code === 'CONFIRMATION_REQUIRED' &&
         csvPrev && csvPrev.ok && csvPrev.data &&
@@ -5706,14 +5725,14 @@ function runPhase3Module2DesignBomTests(options) {
       'PrevCounts=' + JSON.stringify(csvPrev && csvPrev.data && csvPrev.data.counts));
 
     // 5. Confirmed BOM import creates backup, adds uploaded item without overwriting 3283, surfaces in BOM & PO catalog
-    var confirmImp = confirmBomImportForUser_(finUser, {
+    var confirmImp = confirmBomImportForUser_(purchUser, {
       fileName: 'bom_additions.csv',
       duplicateMode: 'SKIP_EXISTING',
       confirmImport: true,
       confirmDuplicatePolicyAck: true,
       rows: (csvPrev && csvPrev.data && csvPrev.data.previewRows) || []
     });
-    var replayImp = confirmBomImportForUser_(finUser, {
+    var replayImp = confirmBomImportForUser_(purchUser, {
       fileName: 'bom_additions.csv',
       duplicateMode: 'SKIP_EXISTING',
       confirmImport: true,
@@ -5764,13 +5783,13 @@ function runPhase3Module2DesignBomTests(options) {
       stableKey: uploadedBomRow ? uploadedBomRow.stableKey : '',
       targetPrice: 500
     }, { sessionToken: 'tok-rnd' });
-    rootGlobal.resolveCurrentUser_ = function() { return finUser; };
-    var updPrev = previewBomImportForUser_(finUser, {
+    rootGlobal.resolveCurrentUser_ = function() { return purchUser; };
+    var updPrev = previewBomImportForUser_(purchUser, {
       fileName: 'bom_update.csv',
       duplicateMode: 'UPDATE_SOURCE_KEEP_COSTING',
       csvText: 'P NO.,DESCRIPTION,QTY,FINISHED SIZE,MATERIAL,CONDITION,REMARKS,BOM Section,Job No.\n901,SPECIAL SPRUE PIN,6,22 X 125,H-13,NITRIDED,REV-B TEST,CUSTOM INSERTS,3283\n'
     });
-    var updConfirm = confirmBomImportForUser_(finUser, {
+    var updConfirm = confirmBomImportForUser_(purchUser, {
       fileName: 'bom_update.csv',
       duplicateMode: 'UPDATE_SOURCE_KEEP_COSTING',
       confirmImport: true,
@@ -5793,19 +5812,29 @@ function runPhase3Module2DesignBomTests(options) {
         updated901.unitRate === 1250 && updated901.approvalStatus === 'Approved' && updated901.extendedCost === 7500),
       'Target=' + (updated901 && updated901.targetPrice) + ', Actual=' + (updated901 && updated901.actualPrice) + ', FinRate=' + (updated901 && updated901.unitRate));
 
-    // 7. Design user maintains technical BOM & sees ZERO confidential prices via API/Export/PO/Bills after prices saved
-    var rndTechCreate = saveBomTechnicalItemForUser_(rndUser, {
+    // 7. Purchase Head maintains technical BOM; Design/Finance cannot edit technical BOM; Design sees ZERO confidential prices everywhere
+    var rndTechEditDeny = saveBomTechnicalItemForUser_(rndUser, {
+      itemNo: '905',
+      description: 'BLOCKED DESIGN CREATE',
+      qtyRaw: '2+2'
+    });
+    var finTechEditDeny = saveBomTechnicalItemForUser_(finUser, {
+      itemNo: '905',
+      description: 'BLOCKED FIN CREATE',
+      qtyRaw: '2+2'
+    });
+    var purchTechCreate = saveBomTechnicalItemForUser_(purchUser, {
       itemNo: '905',
       description: 'GUIDE BUSH DESIGN TEST',
       qtyRaw: '2+2',
       finishedSize: '40 X 65',
       material: 'EN-353',
       condition: 'CASE HARDENED',
-      remarks: 'DESIGN ENTRY',
+      remarks: 'PURCHASE HEAD ENTRY',
       bomSection: 'GUIDE ELEMENTS',
       jobNumber: '3283'
     });
-    var rndTechUpdate = saveBomTechnicalItemForUser_(rndUser, {
+    var purchTechUpdate = saveBomTechnicalItemForUser_(purchUser, {
       stableKey: uploadedBomRow ? uploadedBomRow.stableKey : '',
       itemNo: '901',
       description: 'SPECIAL SPRUE PIN',
@@ -5813,19 +5842,19 @@ function runPhase3Module2DesignBomTests(options) {
       finishedSize: '24 X 130',
       material: 'H-13',
       condition: 'NITRIDED',
-      remarks: 'DESIGN TECH UPDATE',
+      remarks: 'PURCHASE HEAD TECH UPDATE',
       bomSection: 'CUSTOM INSERTS',
       jobNumber: '3283'
     });
-    var rndTechPriceInjectDeny = saveBomTechnicalItemForUser_(rndUser, {
+    var purchTechPriceInjectDeny = saveBomTechnicalItemForUser_(purchUser, {
       itemNo: '906',
       description: 'BLOCKED PRICE INJECT',
       qtyRaw: '1',
       unitRate: 999
     });
     rootGlobal.resolveCurrentUser_ = function() { return finUser; };
-    var finAfterDesignEdit = getBomCostingWorkspaceData_({ sessionToken: 'tok-fin' });
-    var row901AfterDesign = ((finAfterDesignEdit && finAfterDesignEdit.data && finAfterDesignEdit.data.rows) || []).filter(function(r) {
+    var finAfterTechEdit = getBomCostingWorkspaceData_({ sessionToken: 'tok-fin' });
+    var row901AfterTech = ((finAfterTechEdit && finAfterTechEdit.data && finAfterTechEdit.data.rows) || []).filter(function(r) {
       return r && uploadedBomRow && r.stableKey === uploadedBomRow.stableKey;
     })[0];
     rootGlobal.resolveCurrentUser_ = function() { return rndUser; };
@@ -5840,12 +5869,14 @@ function runPhase3Module2DesignBomTests(options) {
     var rndPoCsvDeny = buildPurchaseOrdersCsvForUser_(rndUser, {});
     var rndPoQrDeny = getPoVerificationRecordForUser_(rndUser, 'KTPL/PUR/001/26-27');
     var rndBillDeny = getPurchaseBillsWorkspaceData_(rndUser);
-    record('7. Design updates technical BOM safely, exports technical CSV only, and is blocked from confidential prices everywhere',
-      Boolean(rndTechCreate && rndTechCreate.ok && rndTechCreate.data.quantity === 4 && rndTechCreate.data.unitRate === undefined &&
-        rndTechUpdate && rndTechUpdate.ok && rndTechUpdate.data.finishedSize === '24 X 130' &&
-        rndTechPriceInjectDeny && !rndTechPriceInjectDeny.ok && rndTechPriceInjectDeny.error.code === 'FORBIDDEN' &&
-        row901AfterDesign && row901AfterDesign.finishedSize === '24 X 130' &&
-        row901AfterDesign.targetPrice === 1180 && row901AfterDesign.actualPrice === 1215 && row901AfterDesign.unitRate === 1250 &&
+    record('7. Purchase Head edits technical BOM safely while Design/Finance stay read-only on technical BOM and Design sees zero prices',
+      Boolean(rndTechEditDeny && !rndTechEditDeny.ok && rndTechEditDeny.error.code === 'FORBIDDEN' &&
+        finTechEditDeny && !finTechEditDeny.ok && finTechEditDeny.error.code === 'FORBIDDEN' &&
+        purchTechCreate && purchTechCreate.ok && purchTechCreate.data.quantity === 4 && purchTechCreate.data.unitRate === undefined &&
+        purchTechUpdate && purchTechUpdate.ok && purchTechUpdate.data.finishedSize === '24 X 130' &&
+        purchTechPriceInjectDeny && !purchTechPriceInjectDeny.ok && purchTechPriceInjectDeny.error.code === 'FORBIDDEN' &&
+        row901AfterTech && row901AfterTech.finishedSize === '24 X 130' &&
+        row901AfterTech.targetPrice === 1180 && row901AfterTech.actualPrice === 1215 && row901AfterTech.unitRate === 1250 &&
         rndRow901 && rndRow901.targetPrice === undefined && rndRow901.actualPrice === undefined && rndRow901.unitRate === undefined && rndRow901.extendedCost === undefined &&
         rndCsvTech && rndCsvTech.ok && rndCsvTech.data.exportScope === 'TECHNICAL_ONLY' &&
         rndCsvTech.data.csvText.indexOf('Finance Unit Rate') === -1 && rndCsvTech.data.csvText.indexOf('Target Price') === -1 && rndCsvTech.data.csvText.indexOf('1250') === -1 &&
@@ -5981,11 +6012,11 @@ function runPhase3Module3PoWorkflowTests(options) {
     ].filter(Boolean);
 
     // 1. Draft PO creation from multi-mould BOM, auto math, Indian words & inactive supplier block
-    var inactiveErr = savePurchaseOrderForUser_(purchUser, {
+    var inactiveErr = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       supplierName: 'Inactive Vendor Co',
       lines: [{ description: 'Item', poQty: 1, unitPrice: 100 }]
     });
-    var draftRes = savePurchaseOrderForUser_(purchUser, {
+    var draftRes = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       buyerDepartment: 'PRODUCTION',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: '29033/29040',
@@ -6011,13 +6042,13 @@ function runPhase3Module3PoWorkflowTests(options) {
       'PO=' + (po1 && po1.poNumber) + ', Val=' + (po1 && po1.totalPoValue) + ', Words=' + (po1 && po1.amountInWords));
 
     // 2. Duplicate BOM PO blocked unless explicit reason provided
-    var dupBomBlock = savePurchaseOrderForUser_(purchUser, {
+    var dupBomBlock = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'Q-DUP-1',
       quotationDate: '2026-09-24',
       lines: [{ bomStableKey: bomItems[0].stableKey, poQty: 1, unitPrice: 1000 }]
     });
-    var dupBomOverride = savePurchaseOrderForUser_(purchUser, {
+    var dupBomOverride = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'Q-DUP-2',
       quotationDate: '2026-09-24',
@@ -6110,7 +6141,7 @@ function runPhase3Module3PoWorkflowTests(options) {
         }
       }
     } catch (eRev) {}
-    var unvalidatedErr = (bRowIdx > 0) ? savePurchaseOrderForUser_(purchUser, {
+    var unvalidatedErr = (bRowIdx > 0) ? savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'Q-REV-1',
       quotationDate: '2026-09-25',
@@ -6121,7 +6152,7 @@ function runPhase3Module3PoWorkflowTests(options) {
     }
     var adminDeptHead = { authenticated: true, email: 'admin.head@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: true };
     var unlistedCeo = { authenticated: true, email: 'unlisted.ceo@karthigeya.com', role: 'CEO', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
-    var seqPoCreate = savePurchaseOrderForUser_(purchUser, {
+    var seqPoCreate = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       buyerDepartment: 'PRODUCTION',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'Q-SEQ-600',
@@ -6150,7 +6181,7 @@ function runPhase3Module3PoWorkflowTests(options) {
 
     // 6. Financial breakdown separation (Subtotal / GST Extra at Actuals / Additional Charges / Final Payable) + sequential Director approvals
     var ceoDirector2 = { authenticated: true, email: 'ceo.dir2@karthigeya.com', role: 'CEO', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
-    var fixedGstErr = savePurchaseOrderForUser_(purchUser, {
+    var fixedGstErr = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       buyerDepartment: 'PRODUCTION',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'Q-GST-BLK',
@@ -6159,7 +6190,7 @@ function runPhase3Module3PoWorkflowTests(options) {
       gstAmount: 9000,
       lines: [{ description: 'Item', poQty: 1, unitPrice: 50000 }]
     });
-    var brkPoRes = savePurchaseOrderForUser_(purchUser, {
+    var brkPoRes = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       buyerDepartment: 'PRODUCTION',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'Q-BRK-1',
@@ -6196,14 +6227,14 @@ function runPhase3Module3PoWorkflowTests(options) {
         ', StaleCode=' + (dirStaleReplay && dirStaleReplay.error && dirStaleReplay.error.code));
 
     // 7. Issued PO locked against silent edits; authorized amendment increments Revision_No, keeps PO number & re-routes approvals; PD cannot cancel issued PO; tamper rejected
-    var silentEditErr = savePurchaseOrderForUser_(purchUser, {
+    var silentEditErr = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       poId: brkIssued.poId,
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'Q-SILENT',
       quotationDate: '2026-09-26',
       lines: [{ description: 'Modified silently', poQty: 1, unitPrice: 100 }]
     });
-    var tamperErr = savePurchaseOrderForUser_(purchUser, {
+    var tamperErr = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       directorAuthorizedBy: 'spoof@karthigeya.com',
       lines: [{ description: 'Tamper', poQty: 1, unitPrice: 100 }]
@@ -6258,7 +6289,7 @@ function runPhase3Module3PoWorkflowTests(options) {
 
     // 9. Duplicate-submit nonce idempotency, unique SUB-PO number (no auto-approve), PO QR Verification RBAC & CSV register export
     var nonceStr = 'NONCE-PO-SUBMIT-' + new Date().getTime();
-    var subCreate1 = savePurchaseOrderForUser_(purchUser, {
+    var subCreate1 = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       clientSubmitNonce: nonceStr,
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'Q-NONCE-1',
@@ -6267,7 +6298,7 @@ function runPhase3Module3PoWorkflowTests(options) {
       lines: [{ description: 'Ejector Guide Bush', poQty: 4, unitPrice: 2500 }],
       submitNow: true
     });
-    var subCreate2 = savePurchaseOrderForUser_(purchUser, {
+    var subCreate2 = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       clientSubmitNonce: nonceStr,
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'Q-NONCE-1',
@@ -6294,12 +6325,12 @@ function runPhase3Module3PoWorkflowTests(options) {
     // 10. Unique persistent GSN lifecycle, retention, tamper rejection, safe backfill migration, cancelled/invalid/unknown QR verify & GSN CSV
     var brkGsnBeforeAmend = brkIssued && brkIssued.gsn;
     var amGsnAfterAmend = amPo && amPo.gsn;
-    var gsnForgeNew = savePurchaseOrderForUser_(purchUser, {
+    var gsnForgeNew = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       gsn: 'GSN-FORGED-9999',
       lines: [{ description: 'Forged GSN Item', poQty: 1, unitPrice: 100 }]
     });
-    var gsnEditDraft = savePurchaseOrderForUser_(purchUser, {
+    var gsnEditDraft = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'Q-GSN-EDIT',
       quotationDate: '2026-10-02',
@@ -6307,7 +6338,7 @@ function runPhase3Module3PoWorkflowTests(options) {
       lines: [{ description: 'GSN Retention Draft Line', poQty: 2, unitPrice: 400 }]
     });
     var draftGsn = gsnEditDraft && gsnEditDraft.data && gsnEditDraft.data.gsn;
-    var gsnEditRes = savePurchaseOrderForUser_(purchUser, {
+    var gsnEditRes = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       poId: gsnEditDraft && gsnEditDraft.data && gsnEditDraft.data.poId,
       expectedUpdatedAt: gsnEditDraft && gsnEditDraft.data && gsnEditDraft.data.updatedAt,
       supplierName: 'Imosys Engineering Company Pvt Ltd',
@@ -6316,7 +6347,7 @@ function runPhase3Module3PoWorkflowTests(options) {
       poDate: '2026-10-02',
       lines: [{ description: 'GSN Retention Draft Line Revised', poQty: 3, unitPrice: 450 }]
     });
-    var gsnTamperEdit = savePurchaseOrderForUser_(purchUser, {
+    var gsnTamperEdit = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       poId: gsnEditDraft && gsnEditDraft.data && gsnEditDraft.data.poId,
       expectedUpdatedAt: gsnEditRes && gsnEditRes.data && gsnEditRes.data.updatedAt,
       gsn: 'GSN-20261002-9999-XXXX',
@@ -6386,7 +6417,7 @@ function runPhase3Module3PoWorkflowTests(options) {
       'SubGSN=' + (subPo && subPo.gsn) + ', Migrated=' + (migRes && migRes.data && migRes.data.migratedCount) + ', Unique=' + Object.keys(uniqueGsnSet).length + '/' + allGsns.length);
 
     // 11. PO lines preserve BOM material, finishedSize, bomItemNo & condition verbatim (blank material stays blank)
-    var matSaveRes = savePurchaseOrderForUser_(purchUser, {
+    var matSaveRes = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       buyerDepartment: 'PRODUCTION',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'Q-MAT-TRACE',
@@ -6419,7 +6450,7 @@ function runPhase3Module3PoWorkflowTests(options) {
       'Mat0=' + (matLine0 && matLine0.material) + ', Mat1="' + (matLine1 && matLine1.material) + '"');
 
     // 12. Anonymous public PO QR verification: token entropy/stability, minimal fields, valid/cancelled/superseded/reissue/invalid/tamper/rate-limit & anon API isolation
-    var vtForgeNew = savePurchaseOrderForUser_(purchUser, {
+    var vtForgeNew = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       verificationToken: 'FORGED_CLIENT_TOKEN_1234',
       lines: [{ description: 'Forged VT Item', poQty: 1, unitPrice: 100 }]
@@ -6482,7 +6513,7 @@ function runPhase3Module3PoWorkflowTests(options) {
       !matSaveRes.data.plantHeadApprovedRole &&
       !matSaveRes.data.directorAuthorizedRole
     );
-    var roleForgeDeny = savePurchaseOrderForUser_(purchUser, {
+    var roleForgeDeny = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       directorAuthorizedRole: 'Director',
       lines: [{ description: 'Forged Role Item', poQty: 1, unitPrice: 100 }]
@@ -6507,7 +6538,7 @@ function runPhase3Module3PoWorkflowTests(options) {
     );
 
     // Reissue replacing cancelled PO -> supersedes old PO and updates supersededByPoNumber once issued
-    var reissueRes = savePurchaseOrderForUser_(purchUser, {
+    var reissueRes = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       buyerDepartment: 'PRODUCTION',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       supersedesPoId: gsnEditDraft.data.poId,
@@ -6594,14 +6625,14 @@ function runPhase3Module3PoWorkflowTests(options) {
     });
     savePurchaseJsonProp_(PROP_KEYS.SUPPLIER_PROFILES_STORE, propSupsRaw);
 
-    var missingCdErr = savePurchaseOrderForUser_(purchUser, {
+    var missingCdErr = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       buyerDepartment: 'PRODUCTION',
       supplierName: 'No Terms Tooling Co',
       quotationNo: 'Q-NOCD-1',
       quotationDate: '2026-10-05',
       lines: [{ description: 'Uncosted Terms Item', poQty: 1, unitPrice: 1200 }]
     });
-    var negCdErr = savePurchaseOrderForUser_(purchUser, {
+    var negCdErr = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       buyerDepartment: 'PRODUCTION',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'Q-NEG-CD',
@@ -6609,7 +6640,7 @@ function runPhase3Module3PoWorkflowTests(options) {
       creditDays: -5,
       lines: [{ description: 'Item', poQty: 1, unitPrice: 1200 }]
     });
-    var floatCdErr = savePurchaseOrderForUser_(purchUser, {
+    var floatCdErr = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       buyerDepartment: 'PRODUCTION',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'Q-FLT-CD',
@@ -6617,7 +6648,7 @@ function runPhase3Module3PoWorkflowTests(options) {
       creditDays: 12.5,
       lines: [{ description: 'Item', poQty: 1, unitPrice: 1200 }]
     });
-    var zeroCdOk = savePurchaseOrderForUser_(purchUser, {
+    var zeroCdOk = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       buyerDepartment: 'PRODUCTION',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'Q-ZERO-CD',
@@ -6689,15 +6720,15 @@ function runPhase3Module3PoWorkflowTests(options) {
     var capsCeoNonAdm = getPoRoleCapabilities_(ceoNonAdminUser);
     var capsCoo = getPoRoleCapabilities_(cooUser);
 
-    var boardSavePoDeny = savePurchaseOrderForUser_(boardUser, { supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'Test', poQty: 1, unitPrice: 100 }] });
-    var ceoNonAdmSaveDeny = savePurchaseOrderForUser_(ceoNonAdminUser, { supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'Test', poQty: 1, unitPrice: 100 }] });
-    var cooSavePoDeny = savePurchaseOrderForUser_(cooUser, { supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'Test', poQty: 1, unitPrice: 100 }] });
+    var boardSavePoDeny = savePurchaseOrderForUser_(boardUser, { supplierEmail: 'v@t.test', supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'Test', poQty: 1, unitPrice: 100 }] });
+    var ceoNonAdmSaveDeny = savePurchaseOrderForUser_(ceoNonAdminUser, { supplierEmail: 'v@t.test', supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'Test', poQty: 1, unitPrice: 100 }] });
+    var cooSavePoDeny = savePurchaseOrderForUser_(cooUser, { supplierEmail: 'v@t.test', supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'Test', poQty: 1, unitPrice: 100 }] });
     var boardAmendDeny = amendPurchaseOrderForUser_(boardUser, { poId: 'PO-LEGACY-NOCD', amendmentReason: 'Unauthorized amend', supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'T', poQty: 1, unitPrice: 100 }] });
     var boardSupDeny = saveSupplierProfileForUser_(boardUser, { supplierName: 'Board Test Sup', creditDays: 30 });
     var cooSupDeny = saveSupplierProfileForUser_(cooUser, { supplierName: 'Coo Test Sup', creditDays: 30 });
-    var prodPoDeny = savePurchaseOrderForUser_(prodNonPurchUser, { supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'Test', poQty: 1, unitPrice: 100 }] });
-    var finPoSaveOk = savePurchaseOrderForUser_(finUser, { buyerDepartment: 'FINANCE', supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'Finance Draft Item', poQty: 1, unitPrice: 500 }] });
-    var adminPoSaveOk = savePurchaseOrderForUser_(superAdminUser, { buyerDepartment: 'PRODUCTION', supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'SuperAdmin Draft Item', poQty: 1, unitPrice: 500 }] });
+    var prodPoDeny = savePurchaseOrderForUser_(prodNonPurchUser, { supplierEmail: 'v@t.test', supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'Test', poQty: 1, unitPrice: 100 }] });
+    var finPoSaveOk = savePurchaseOrderForUser_(finUser, { supplierEmail: 'v@t.test', buyerDepartment: 'FINANCE', supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'Finance Draft Item', poQty: 1, unitPrice: 500 }] });
+    var adminPoSaveOk = savePurchaseOrderForUser_(superAdminUser, { supplierEmail: 'v@t.test', buyerDepartment: 'PRODUCTION', supplierName: 'Imosys Engineering Company Pvt Ltd', creditDays: 30, lines: [{ description: 'SuperAdmin Draft Item', poQty: 1, unitPrice: 500 }] });
 
     record('14. PO & Supplier create/edit/amend capabilities restricted strictly to Purchase Dept, Finance Dept & Super Admins (BOARD/COO approval-only)',
       Boolean(capsPurch.canEditPo && capsPurch.canCreatePo && capsPurch.canAmendPo &&
@@ -6717,7 +6748,7 @@ function runPhase3Module3PoWorkflowTests(options) {
       'BoardEdit=' + capsBoard.canEditPo + ', CooEdit=' + capsCoo.canEditPo + ', FinOk=' + (finPoSaveOk && finPoSaveOk.ok) + ', AdminOk=' + (adminPoSaveOk && adminPoSaveOk.ok));
 
     // 15. Editing an in-review PO works for authorized editors and resets prior approvals, while ISSUED POs block silent edits
-    var draft15Res = savePurchaseOrderForUser_(purchUser, {
+    var draft15Res = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       buyerDepartment: 'PRODUCTION',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       supplierAddress: 'Plot No 91-B, Belgaum',
@@ -6729,7 +6760,7 @@ function runPhase3Module3PoWorkflowTests(options) {
     var reviewEditId = draft15Res && draft15Res.ok ? draft15Res.data.poId : '';
     var subRes15 = transitionPurchaseOrderForUser_(purchUser, { poId: reviewEditId, targetStatus: 'SUBMITTED', remarks: 'Submit for review edit test' });
     var finAppRes15 = transitionPurchaseOrderForUser_(finUser, { poId: reviewEditId, targetStatus: 'FINANCE_APPROVED', remarks: 'Finance approve before edit' });
-    var editInReviewRes = savePurchaseOrderForUser_(purchUser, {
+    var editInReviewRes = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       poId: reviewEditId,
       buyerDepartment: 'PRODUCTION',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
@@ -6744,7 +6775,7 @@ function runPhase3Module3PoWorkflowTests(options) {
     var finAgain15 = transitionPurchaseOrderForUser_(finUser, { poId: reviewEditId, targetStatus: 'FINANCE_APPROVED', remarks: 'Re-approve Fin' });
     var plantAgain15 = transitionPurchaseOrderForUser_(cooUser, { poId: reviewEditId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Approve Plant' });
     var dirIssue15 = transitionPurchaseOrderForUser_(boardUser, { poId: reviewEditId, targetStatus: 'ISSUED', remarks: 'Issue PO' });
-    var issuedSilentEditDeny = savePurchaseOrderForUser_(purchUser, {
+    var issuedSilentEditDeny = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       poId: reviewEditId,
       buyerDepartment: 'PRODUCTION',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
@@ -6851,7 +6882,7 @@ function runPhase3Module4BillIntegrationTests(options) {
       activeStatus: 'ACTIVE'
     });
 
-    var draftRes = savePurchaseOrderForUser_(purchUser, {
+    var draftRes = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       buyerDepartment: 'PRODUCTION',
       supplierName: 'Imosys Engineering Company Pvt Ltd',
       quotationNo: 'QT-401',
@@ -7575,7 +7606,7 @@ function runPurchaseOrderEndToEndTests(options) {
     var prApprove = transitionPurchaseRequestForUser_(finUser, { prId: prSave.data.prId, targetStatus: 'Approved' });
 
     // 2. PO created from Design BOM + PR, approved Finance -> Plant Head -> Directors -> ISSUED
-    var poCreate = savePurchaseOrderForUser_(purchUser, {
+    var poCreate = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       buyerDepartment: 'PRODUCTION',
       prId: prSave.data.prId,
       supplierName: 'Fluid Power Hydraulic Systems.',
@@ -7878,7 +7909,7 @@ function runAutoSyncAndCachingTests(options) {
       supplierGstin: '33AAACS1111A1Z5',
       creditDays: 30
     });
-    var poCreate = savePurchaseOrderForUser_(purchUser, {
+    var poCreate = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       poDate: '2026-12-10',
       buyerDepartment: 'SUPPLY_CHAIN',
       supplierId: supRes && supRes.data ? supRes.data.supplierId : '',
@@ -7894,7 +7925,7 @@ function runAutoSyncAndCachingTests(options) {
     var poId = poCreate && poCreate.data ? poCreate.data.poId : '';
     var poWs1 = getPurchaseOrdersWorkspaceData_(purchUser, {});
     var poWsUnchanged = getPurchaseOrdersWorkspaceData_(purchUser, { syncToken: poWs1.syncToken });
-    var poUpdate = savePurchaseOrderForUser_(purchUser, {
+    var poUpdate = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       poId: poId,
       expectedUpdatedAt: poCreate.data.updatedAt,
       poDate: '2026-12-10',
@@ -7914,7 +7945,7 @@ function runAutoSyncAndCachingTests(options) {
       catalogToken: poWs1.catalogToken,
       sinceUpdatedAt: poWs1.serverTime
     });
-    var poStaleConflict = savePurchaseOrderForUser_(purchUser, {
+    var poStaleConflict = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       poId: poId,
       expectedUpdatedAt: poCreate.data.updatedAt,
       poDate: '2026-12-10',
@@ -8680,7 +8711,7 @@ function runQrHardeningAndPasswordMigrationTests(options) {
     };
 
     // Batch A (2 POs max -> keeps PURCHASE_ORDERS_STORE under 8500 bytes): Draft + Issued
-    var draftPoRes = savePurchaseOrderForUser_(purchUser, {
+    var draftPoRes = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       poDate: '2026-12-10',
       buyerDepartment: 'PRODUCTION',
       supplierId: supId,
@@ -8694,7 +8725,7 @@ function runQrHardeningAndPasswordMigrationTests(options) {
     });
     var draftPo = draftPoRes && draftPoRes.data;
 
-    var issPoRes = savePurchaseOrderForUser_(purchUser, {
+    var issPoRes = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       poDate: '2026-12-10',
       buyerDepartment: 'PRODUCTION',
       supplierId: supId,
@@ -8763,7 +8794,7 @@ function runQrHardeningAndPasswordMigrationTests(options) {
 
     // Batch B (2 POs max): Cancelled + Rejected
     resetIsolatedPoBatch_();
-    var cancelPoRes = savePurchaseOrderForUser_(purchUser, {
+    var cancelPoRes = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       poDate: '2026-12-10',
       buyerDepartment: 'PRODUCTION',
       supplierId: supId,
@@ -8776,7 +8807,7 @@ function runQrHardeningAndPasswordMigrationTests(options) {
     var cancelPoId = cancelPoRes && cancelPoRes.data ? cancelPoRes.data.poId : '';
     transitionPurchaseOrderForUser_(finUser, { poId: cancelPoId, targetStatus: 'CANCELLED', remarks: 'Budget withdrawn' });
 
-    var rejPoRes = savePurchaseOrderForUser_(purchUser, {
+    var rejPoRes = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       poDate: '2026-12-10',
       buyerDepartment: 'PRODUCTION',
       supplierId: supId,
@@ -8795,7 +8826,7 @@ function runQrHardeningAndPasswordMigrationTests(options) {
 
     // Batch C (2 POs max): Superseded + Replacement Issued
     resetIsolatedPoBatch_();
-    var oldSupPoRes = savePurchaseOrderForUser_(purchUser, {
+    var oldSupPoRes = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       poDate: '2026-12-10',
       buyerDepartment: 'PRODUCTION',
       supplierId: supId,
@@ -8807,7 +8838,7 @@ function runQrHardeningAndPasswordMigrationTests(options) {
     });
     var oldSupPoId = oldSupPoRes && oldSupPoRes.data ? oldSupPoRes.data.poId : '';
     transitionPurchaseOrderForUser_(finUser, { poId: oldSupPoId, targetStatus: 'CANCELLED', remarks: 'Superseded setup' });
-    var replPoRes = savePurchaseOrderForUser_(purchUser, {
+    var replPoRes = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
       poDate: '2026-12-10',
       buyerDepartment: 'PRODUCTION',
       supplierId: supId,
@@ -8920,7 +8951,7 @@ function runQrHardeningAndPasswordMigrationTests(options) {
       } catch (eTokFail) {
         tokenFailClosed = Boolean(eTokFail && eTokFail.code === 'SECURITY_SERVICE_UNAVAILABLE');
       }
-      poSaveFailClosed = savePurchaseOrderForUser_(purchUser, {
+      poSaveFailClosed = savePurchaseOrderForUser_(purchUser, { supplierEmail: 'v@t.test',
         poDate: '2026-12-10',
         buyerDepartment: 'PRODUCTION',
         supplierId: supId,
@@ -9603,8 +9634,8 @@ function runOwaspAsvsSecurityTests(options) {
     bomSheetMock.getRange(1, 1, 1, BOM_3283_EXTENDED_HEADERS.length).setValues([BOM_3283_EXTENDED_HEADERS]);
     mockWb.insertSheet(BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS);
     var impLogSheet = mockWb.insertSheet(BOM_COSTING_CONFIG.SHEETS.IMPORT_LOG);
-    var rndBomUser = { authenticated: true, email: 'sales.asvs@example.invalid', role: 'DEPARTMENT_HEAD', division: 'RND', isAdmin: false, accessibleDivisions: ['RND'] };
-    var bomImpRes = confirmBomImportForUser_(rndBomUser, {
+    var purchBomUser = { authenticated: true, email: 'purch.asvs@example.invalid', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', isPurchaseDesk: true, isAdmin: false, accessibleDivisions: [] };
+    var bomImpRes = confirmBomImportForUser_(purchBomUser, {
       confirmImport: true,
       confirmDuplicatePolicyAck: true,
       fileName: '=cmd|\' /C calc\'!A0.xlsx',
@@ -9979,6 +10010,7 @@ function runPhase4SecurityHardeningTests(options) {
     var poCreated = savePurchaseOrderForUser_(purchActor, {
       supplierId: supIdP4,
       supplierName: 'P4 Secure Precision Vendors',
+      supplierEmail: 'supplier.phase4@example.invalid',
       buyerDepartment: 'PRODUCTION',
       poDate: '2026-12-12',
       quotationNo: 'QT-P4-01',
@@ -9999,6 +10031,7 @@ function runPhase4SecurityHardeningTests(options) {
       poId: origPoId,
       supplierId: supIdP4,
       supplierName: 'P4 Secure Precision Vendors',
+      supplierEmail: 'supplier.phase4@example.invalid',
       buyerDepartment: 'PRODUCTION',
       amendmentReason: 'Qty updated to 6',
       poDate: '2026-12-12',
@@ -11296,7 +11329,7 @@ function runPublicQrGrnFlowTests(options) {
     var supId = supRes && supRes.data && supRes.data.supplierId;
 
     var createIssuedPo = function(poDateStr, shipToStr, linesArr) {
-      var saved = savePurchaseOrderForUser_(resolveCurrentUser_(purchTok), {
+      var saved = savePurchaseOrderForUser_(resolveCurrentUser_(purchTok), { supplierEmail: 'v@t.test',
         poDate: poDateStr,
         buyerDepartment: 'PRODUCTION',
         supplierId: supId,
@@ -11549,7 +11582,7 @@ function runPublicQrGrnFlowTests(options) {
       fullRes && fullRes.data ? ('grn2=' + fullRes.data.grnNumber + ', poStatus=' + poAfter2.status) : 'failed');
 
     // 6. Ineligible POs (Cancelled, Superseded/Stale Rev, Draft) & Fail-Closed Rate-Limit
-    var draftPoRes = savePurchaseOrderForUser_(resolveCurrentUser_(purchTok), {
+    var draftPoRes = savePurchaseOrderForUser_(resolveCurrentUser_(purchTok), { supplierEmail: 'v@t.test',
       poDate: '2026-12-10',
       buyerDepartment: 'PRODUCTION',
       supplierId: supId,
@@ -11691,6 +11724,16 @@ function runPublicQrGrnFlowTests(options) {
       ', oldVerify=' + (oldVtVerifyAfterRot && oldVtVerifyAfterRot.data && oldVtVerifyAfterRot.data.verificationResult) +
       ', newGrnQty=' + (newVtSubmitAfterRot && newVtSubmitAfterRot.data && newVtSubmitAfterRot.data.totalReceivedQty));
 
+    // Trigger fresh over-receipt block within the latest audit FIFO window before inspecting telemetry
+    api_submitPublicPoGrn({
+      gsn: rotTargetPo.gsn,
+      verificationToken: newRotVt,
+      revisionNo: '0',
+      idempotencyKey: 'GRN_ROTATED_OVER_KEY3',
+      confirmSubmission: true,
+      lines: [{ poLineId: rotTargetPo.lines[0].poLineId, lineNo: 1, receiveQty: 99 }]
+    });
+
     // 9. Public QR/GRN abuse & token rotation emit structured KTPL_SEC_AUDIT events without leaking raw tokens
     var secFeedEvents = (typeof readSecurityBoundedFeed_ === 'function' && PROP_KEYS.SECURITY_AUDIT_FEED)
       ? readSecurityBoundedFeed_(PROP_KEYS.SECURITY_AUDIT_FEED)
@@ -11760,6 +11803,1635 @@ function runPublicQrGrnFlowTests(options) {
   };
 }
 
+
+function runPoIssuanceEmailTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPoIssuanceEmailTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  function record(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  }
+
+  var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : this;
+  var origMailApp = rootGlobal.MailApp;
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.SUPPLIER_PROFILES_STORE,
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
+    PROP_KEYS.PURCHASE_ORDER_COUNTER,
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE,
+    PROP_KEYS.PURCHASE_TEAM_EMAIL,
+    PROP_KEYS.DISABLE_EXTERNAL_EMAILS,
+    PROP_KEYS.STAGING_SAFE_MODE,
+    PROP_KEYS.ALLOWED_NOTIFICATION_EMAILS,
+    PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { if (k) backup[k] = props.getProperty(k); });
+
+  var sentEmailsLog = [];
+  var mockQuota = 50;
+  var mockSendError = null;
+
+  try {
+    backupKeys.forEach(function(k) { if (k) props.deleteProperty(k); });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+
+    rootGlobal.MailApp = {
+      getRemainingDailyQuota: function() { return mockQuota; },
+      sendEmail: function(opts) {
+        if (mockSendError) throw new Error(mockSendError);
+        sentEmailsLog.push(opts);
+      }
+    };
+
+    var purchUser = { authenticated: true, email: 'purch.em@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
+    var finUser = { authenticated: true, email: 'fin.em@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+    var cooUser = { authenticated: true, email: 'plant.em@karthigeya.com', role: 'COO', division: null, accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+    var boardUser = { authenticated: true, email: 'director.em@karthigeya.com', role: 'BOARD', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
+
+    // Create Supplier Master record with a DIFFERENT contactEmail to prove we never auto-fill or overwrite Supplier Master
+    var supMasterEmail = 'master-contact@acme-tools.invalid';
+    var supRes = saveSupplierProfileForUser_(purchUser, {
+      supplierName: 'Acme Precision Steels Pvt Ltd',
+      legalName: 'Acme Precision Steels Pvt Ltd',
+      registeredAddress: 'Plot 18, Ambattur Industrial Estate, Chennai - 600058',
+      supplierGstin: '33AABCA1234F1Z5',
+      contactPerson: 'Karthik',
+      contactEmail: supMasterEmail,
+      contactPhone: '9840112233',
+      creditDays: 45,
+      activeStatus: 'ACTIVE'
+    });
+
+    // 1. New PO requires manual Supplier Email (never auto-filled from Supplier Master) and validates strictly
+    var blankSupEmailErr = savePurchaseOrderForUser_(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Acme Precision Steels Pvt Ltd',
+      supplierEmail: '   ',
+      quotationNo: 'QT-EM-100',
+      quotationDate: '2026-12-01',
+      poDate: '2026-12-10',
+      lines: [{ description: 'P20 Cavity Steel Block', poQty: 1, uom: 'Nos', unitPrice: 1000 }]
+    });
+    var badSupEmailErr = savePurchaseOrderForUser_(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Acme Precision Steels Pvt Ltd',
+      supplierEmail: 'not-an-email',
+      quotationNo: 'QT-EM-100',
+      quotationDate: '2026-12-01',
+      poDate: '2026-12-10',
+      lines: [{ description: 'P20 Cavity Steel Block', poQty: 1, uom: 'Nos', unitPrice: 1000 }]
+    });
+    var multiSupEmailErr = savePurchaseOrderForUser_(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Acme Precision Steels Pvt Ltd',
+      supplierEmail: 'a@b.com,c@d.com',
+      quotationNo: 'QT-EM-100',
+      quotationDate: '2026-12-01',
+      poDate: '2026-12-10',
+      lines: [{ description: 'P20 Cavity Steel Block', poQty: 1, uom: 'Nos', unitPrice: 1000 }]
+    });
+    var crlfSupEmailErr = savePurchaseOrderForUser_(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Acme Precision Steels Pvt Ltd',
+      supplierEmail: 'a@b.com\r\nBcc:evil@x.com',
+      quotationNo: 'QT-EM-100',
+      quotationDate: '2026-12-01',
+      poDate: '2026-12-10',
+      lines: [{ description: 'P20 Cavity Steel Block', poQty: 1, uom: 'Nos', unitPrice: 1000 }]
+    });
+
+    var manualRecipient1 = 'orders.po1@vendor-example.com';
+    var createRes = savePurchaseOrderForUser_(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Acme Precision Steels Pvt Ltd',
+      supplierEmail: manualRecipient1,
+      quotationNo: 'QT-EM-101',
+      quotationDate: '2026-12-01',
+      poDate: '2026-12-10',
+      expectedDeliveryType: 'IMMEDIATE',
+      lines: [
+        { description: 'P20 Cavity Steel Block', poQty: 2, uom: 'Nos', unitPrice: 25000 }
+      ],
+      submitNow: true
+    });
+    var poId = createRes.data.poId;
+    var supAfterCreate = loadAllSupplierProfiles_().filter(function(s) {
+      return s && s.supplierName === 'Acme Precision Steels Pvt Ltd';
+    })[0];
+
+    record('1. New PO requires valid manual Supplier Email, never auto-fills from Supplier Master, and never overwrites Supplier Master',
+      Boolean(
+        supRes.ok &&
+        !blankSupEmailErr.ok && blankSupEmailErr.error.code === 'SUPPLIER_EMAIL_REQUIRED' &&
+        !badSupEmailErr.ok && badSupEmailErr.error.code === 'INVALID_SUPPLIER_EMAIL' &&
+        !multiSupEmailErr.ok && multiSupEmailErr.error.code === 'INVALID_SUPPLIER_EMAIL' &&
+        !crlfSupEmailErr.ok && crlfSupEmailErr.error.code === 'INVALID_SUPPLIER_EMAIL' &&
+        createRes.ok && createRes.data && createRes.data.supplierEmail === manualRecipient1 &&
+        supAfterCreate && supAfterCreate.contactEmail === supMasterEmail
+      ),
+      'Blank=' + (blankSupEmailErr.error && blankSupEmailErr.error.code) + ', SavedEmail=' + (createRes.data && createRes.data.supplierEmail) + ', MasterUntouched=' + Boolean(supAfterCreate && supAfterCreate.contactEmail === supMasterEmail));
+
+    // 2. Existing approval chain intact; no email sent before Director final approval
+    var sendBeforeFin = sendIssuedPurchaseOrderEmailForUser_(boardUser, { poId: poId });
+    var finApp = transitionPurchaseOrderForUser_(finUser, { poId: poId, targetStatus: 'FINANCE_APPROVED', remarks: 'Finance OK' });
+    var sendBeforePh = sendIssuedPurchaseOrderEmailForUser_(boardUser, { poId: poId });
+    var phApp = transitionPurchaseOrderForUser_(cooUser, { poId: poId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Plant Head OK' });
+    var sendBeforeDir = sendIssuedPurchaseOrderEmailForUser_(boardUser, { poId: poId });
+    var sentBeforeIssueCount = sentEmailsLog.length;
+
+    record('2. Existing approval chain intact; zero emails sent prior to Director final approval & issuance',
+      Boolean(
+        finApp.ok && phApp.ok &&
+        !sendBeforeFin.ok && sendBeforeFin.error.code === 'PO_NOT_ISSUED' &&
+        !sendBeforePh.ok && sendBeforePh.error.code === 'PO_NOT_ISSUED' &&
+        !sendBeforeDir.ok && sendBeforeDir.error.code === 'PO_NOT_ISSUED' &&
+        sentBeforeIssueCount === 0
+      ),
+      'SentBeforeIssue=' + sentBeforeIssueCount);
+
+    // 3. Director final approval automatically emails issued PO PDF to saved Supplier Email with ZERO CC & exact KTPL body
+    props.setProperty(PROP_KEYS.PURCHASE_TEAM_EMAIL, 'purchase-team@karthigeya.com');
+    var dirIssue = transitionPurchaseOrderForUser_(boardUser, { poId: poId, targetStatus: 'ISSUED', remarks: 'Director final approval' });
+    var dispatched = sentEmailsLog[0] || {};
+    var attBlob = Array.isArray(dispatched.attachments) ? dispatched.attachments[0] : null;
+    var attBytesStr = (attBlob && typeof attBlob.getDataAsString === 'function') ? attBlob.getDataAsString('utf8') : '';
+    var expectedBody = [
+      'Dear Sir/Madam,',
+      '',
+      'Please find the attached purchase document for your reference.',
+      '',
+      'This is an auto-generated mail. Please do not reply.',
+      '',
+      'Disclaimer: The information contained and transmitted by this EMAIL is proprietary to KTPL and is intended for use only by the individual or entity to which it is addressed, and may contain information that is privileged, confidential or exempt from disclosure under applicable law. If this is a forwarded message, the content of this E-MAIL may not have been sent with the authority of the Company. If you are not the intended recipient, an agent of the intended recipient or a person responsible for delivering the information to the named recipient, you are notified that any use, distribution, transmission, printing, copying or dissemination of this information in any way or manner is strictly prohibited. If you have received this communication in error, please delete this mail.'
+    ].join('\n');
+
+    var sentAuditMatch = loadAllPurchaseAuditLog_().filter(function(ev) {
+      return ev && ev.entityId === poId && ev.action === 'PO_EMAIL_SENT';
+    })[0];
+    var supAfterSend = loadAllSupplierProfiles_().filter(function(s) {
+      return s && s.supplierName === 'Acme Precision Steels Pvt Ltd';
+    })[0];
+
+    record('3. Director final approval automatically emails issued PO PDF to per-PO Supplier Email with ZERO CC, exact KTPL body & audit trail',
+      Boolean(
+        dirIssue.ok &&
+        dirIssue.data && dirIssue.data.status === 'ISSUED' &&
+        dirIssue.data.poEmailStatus === 'SENT' &&
+        Boolean(dirIssue.data.poEmailSentAt) &&
+        dirIssue.data.poEmailRecipient === manualRecipient1 &&
+        !dirIssue.data.poEmailCc &&
+        dirIssue.emailDelivery && dirIssue.emailDelivery.ok === true &&
+        !dirIssue.emailPromptEligible &&
+        !dirIssue.purchaseTeamEmail &&
+        sentEmailsLog.length === 1 &&
+        dispatched.to === manualRecipient1 &&
+        !('cc' in dispatched) && !dispatched.cc &&
+        dispatched.body === expectedBody &&
+        attBlob && attBlob.getContentType() === 'application/pdf' &&
+        /\.pdf$/i.test(attBlob.getName()) &&
+        attBytesStr.indexOf('%PDF-') === 0 &&
+        attBytesStr.indexOf(dirIssue.data.poNumber) !== -1 &&
+        sentAuditMatch && sentAuditMatch.linkedIds === dirIssue.data.poNumber &&
+        sentAuditMatch.details.indexOf('Result: SENT') !== -1 &&
+        sentAuditMatch.details.indexOf(manualRecipient1) !== -1 &&
+        sentAuditMatch.details.indexOf('CC:') === -1 &&
+        sentAuditMatch.details.indexOf(dirIssue.data.poNumber) !== -1 &&
+        supAfterSend && supAfterSend.contactEmail === supMasterEmail
+      ),
+      'To=' + dispatched.to + ', HasCC=' + Boolean(dispatched.cc) + ', BodyExact=' + (dispatched.body === expectedBody) + ', Status=' + (dirIssue.data && dirIssue.data.poEmailStatus));
+
+    // 4. Duplicate send prevention for the same issued PO revision
+    var dupSend = sendIssuedPurchaseOrderEmailForUser_(boardUser, { poId: poId });
+    record('4. Duplicate email retry after successful auto-send is strictly blocked',
+      Boolean(
+        !dupSend.ok && dupSend.error.code === 'PO_EMAIL_ALREADY_SENT' &&
+        sentEmailsLog.length === 1
+      ),
+      'DupCode=' + (dupSend.error && dupSend.error.code) + ', TotalSent=' + sentEmailsLog.length);
+
+    // 5. Failure during auto-email keeps PO ISSUED, marks FAILED (never SENT), blocks non-Directors, and allows safe Director retry
+    var manualRecipient2 = 'orders.po2@vendor-example.com';
+    var createRes2 = savePurchaseOrderForUser_(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Acme Precision Steels Pvt Ltd',
+      supplierEmail: manualRecipient2,
+      quotationNo: 'QT-EM-103',
+      quotationDate: '2026-12-02',
+      poDate: '2026-12-11',
+      expectedDeliveryType: 'IMMEDIATE',
+      lines: [{ description: 'Ejector Pin Set', poQty: 5, uom: 'Sets', unitPrice: 4000 }],
+      submitNow: true
+    });
+    var poId2 = createRes2.data.poId;
+    transitionPurchaseOrderForUser_(finUser, { poId: poId2, targetStatus: 'FINANCE_APPROVED', remarks: 'OK' });
+    transitionPurchaseOrderForUser_(cooUser, { poId: poId2, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'OK' });
+
+    mockSendError = 'Simulated SMTP transient outage';
+    var dirIssue2 = transitionPurchaseOrderForUser_(boardUser, { poId: poId2, targetStatus: 'ISSUED', remarks: 'Issued with transient mail error' });
+    mockSendError = null;
+
+    var failAuditMatch = loadAllPurchaseAuditLog_().filter(function(ev) {
+      return ev && ev.entityId === poId2 && ev.action === 'PO_EMAIL_FAILED';
+    })[0];
+    var po2AfterFail = loadAllPurchaseOrders_().filter(function(o) { return o && o.poId === poId2; })[0];
+    var purchDeny = sendIssuedPurchaseOrderEmailForUser_(purchUser, { poId: poId2 });
+    var finDeny = sendIssuedPurchaseOrderEmailForUser_(finUser, { poId: poId2 });
+    var cooDeny = sendIssuedPurchaseOrderEmailForUser_(cooUser, { poId: poId2 });
+
+    record('5. Auto-email failure keeps PO ISSUED, marks FAILED (not SENT), logs audit without CC, and blocks non-Director retries',
+      Boolean(
+        dirIssue2.ok &&
+        dirIssue2.data && dirIssue2.data.status === 'ISSUED' &&
+        dirIssue2.emailDelivery && dirIssue2.emailDelivery.ok === false &&
+        po2AfterFail && po2AfterFail.status === 'ISSUED' && po2AfterFail.poEmailStatus === 'FAILED' &&
+        !po2AfterFail.poEmailSentAt &&
+        failAuditMatch && failAuditMatch.linkedIds === dirIssue2.data.poNumber &&
+        failAuditMatch.details.indexOf(manualRecipient2) !== -1 &&
+        failAuditMatch.details.indexOf('CC:') === -1 &&
+        !purchDeny.ok && purchDeny.error.code === 'FORBIDDEN' &&
+        !finDeny.ok && finDeny.error.code === 'FORBIDDEN' &&
+        !cooDeny.ok && cooDeny.error.code === 'FORBIDDEN' &&
+        sentEmailsLog.length === 1
+      ),
+      'Po2Status=' + (po2AfterFail && po2AfterFail.status) + ', EmailStatus=' + (po2AfterFail && po2AfterFail.poEmailStatus) + ', NonDirBlocked=' + Boolean(!purchDeny.ok && !finDeny.ok && !cooDeny.ok));
+
+    // 6. Director safe retry uses PO's saved Supplier Email with zero CC, succeeds, and blocks second retry
+    var retryOk = sendIssuedPurchaseOrderEmailForUser_(boardUser, { poId: poId2 });
+    var retryDup = sendIssuedPurchaseOrderEmailForUser_(boardUser, { poId: poId2 });
+    var dispatched2 = sentEmailsLog[1] || {};
+    record('6. Director safe retry emails saved Supplier Email with zero CC, marks SENT with timestamp, and prevents duplicate retries',
+      Boolean(
+        retryOk.ok &&
+        retryOk.data && retryOk.data.poEmailStatus === 'SENT' &&
+        Boolean(retryOk.data.poEmailSentAt) &&
+        retryOk.data.poEmailRecipient === manualRecipient2 &&
+        !retryOk.data.poEmailCc &&
+        sentEmailsLog.length === 2 &&
+        dispatched2.to === manualRecipient2 &&
+        !('cc' in dispatched2) && !dispatched2.cc &&
+        !retryDup.ok && retryDup.error.code === 'PO_EMAIL_ALREADY_SENT'
+      ),
+      'RetryOk=' + Boolean(retryOk && retryOk.ok) + ', To2=' + dispatched2.to + ', DupCode=' + (retryDup.error && retryDup.error.code));
+
+    // 7. Tampering protection & updated UI contract (Supplier Email field in form, no confirmation dialog, zero CC UI)
+    var tamperPo = savePurchaseOrderForUser_(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Acme Precision Steels Pvt Ltd',
+      supplierEmail: 'tamper@vendor-example.com',
+      quotationNo: 'QT-EM-102',
+      quotationDate: '2026-12-01',
+      poDate: '2026-12-10',
+      poEmailStatus: 'SENT',
+      poEmailRecipient: 'forged@evil.test',
+      lines: [{ description: 'Guide Bush', poQty: 1, uom: 'Nos', unitPrice: 1000 }]
+    });
+    var uiHtml = typeof options.renderedHtml === 'string' ? options.renderedHtml : '';
+    var uiContractOk = !uiHtml || Boolean(
+      uiHtml.indexOf('id="po-f-sup-email"') !== -1 &&
+      uiHtml.indexOf('2B. Supplier Email *') !== -1 &&
+      uiHtml.indexOf('never auto-filled from Supplier Master') !== -1 &&
+      uiHtml.indexOf('function retryPoIssuanceEmailUi(') !== -1 &&
+      uiHtml.indexOf('function renderPoEmailStatusBadgeHtml_(') !== -1 &&
+      uiHtml.indexOf('function renderPoRowEmailActionButtonHtml_(') !== -1 &&
+      uiHtml.indexOf('Email sent to supplier') !== -1 &&
+      uiHtml.indexOf('Email failed') !== -1 &&
+      uiHtml.indexOf('Retry Email') !== -1 &&
+      uiHtml.indexOf('api_sendIssuedPurchaseOrderEmail') !== -1 &&
+      uiHtml.indexOf('autocomplete="off"') !== -1 &&
+      uiHtml.indexOf('function openPoIssuanceEmailDialog(') === -1 &&
+      uiHtml.indexOf('function skipPoIssuanceEmailUi(') === -1 &&
+      uiHtml.indexOf('po-email-cc-display') === -1 &&
+      uiHtml.indexOf('getConfiguredPurchaseTeamEmailClient_') === -1
+    );
+    record('7. PO email tampering blocked & UI contract verifies manual form field, zero confirmation dialog, zero CC, and table status/retry controls',
+      Boolean(!tamperPo.ok && tamperPo.error.code === 'PAYLOAD_TAMPERING_DETECTED' && uiContractOk),
+      'TamperBlocked=' + Boolean(tamperPo.error && tamperPo.error.code === 'PAYLOAD_TAMPERING_DETECTED') + ', UiContractOk=' + uiContractOk);
+
+    // 8. Saved per-PO Supplier Email & SENT status/timestamp persist across full cache clear / reload
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+    var reloadedOrders = loadAllPurchaseOrders_();
+    var reloadedPo1 = reloadedOrders.filter(function(o) { return o && o.poId === poId; })[0];
+    var reloadedPo2 = reloadedOrders.filter(function(o) { return o && o.poId === poId2; })[0];
+    record('8. Saved per-PO Supplier Email, SENT status, and sent timestamp persist across full reload with zero CC',
+      Boolean(
+        reloadedPo1 && reloadedPo1.status === 'ISSUED' &&
+        reloadedPo1.supplierEmail === manualRecipient1 &&
+        reloadedPo1.poEmailStatus === 'SENT' &&
+        Boolean(reloadedPo1.poEmailSentAt) &&
+        reloadedPo1.poEmailRecipient === manualRecipient1 &&
+        !reloadedPo1.poEmailCc &&
+        reloadedPo2 && reloadedPo2.status === 'ISSUED' &&
+        reloadedPo2.supplierEmail === manualRecipient2 &&
+        reloadedPo2.poEmailStatus === 'SENT' &&
+        Boolean(reloadedPo2.poEmailSentAt) &&
+        reloadedPo2.poEmailRecipient === manualRecipient2 &&
+        !reloadedPo2.poEmailCc
+      ),
+      'Po1=' + (reloadedPo1 && reloadedPo1.poEmailStatus) + '/' + (reloadedPo1 && reloadedPo1.supplierEmail) + ', Po2=' + (reloadedPo2 && reloadedPo2.poEmailStatus) + '/' + (reloadedPo2 && reloadedPo2.supplierEmail));
+  } finally {
+    if (origMailApp === undefined) delete rootGlobal.MailApp;
+    else rootGlobal.MailApp = origMailApp;
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+
+function runPoQuotationAttachmentTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPoQuotationAttachmentTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  function record(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.SUPPLIER_PROFILES_STORE,
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
+    PROP_KEYS.PURCHASE_ORDER_COUNTER,
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE,
+    PROP_KEYS.PURCHASE_POLICY_CONFIG,
+    PROP_KEYS.PURCHASE_ATTACHMENTS_META
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { if (k) backup[k] = props.getProperty(k); });
+
+  try {
+    backupKeys.forEach(function(k) { if (k) props.deleteProperty(k); });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+    var mockFolderId = 'local-po-quot-test-folder';
+    props.setProperty(PROP_KEYS.PURCHASE_POLICY_CONFIG, JSON.stringify({ attachmentsFolderId: mockFolderId }));
+
+    var purchUser = { authenticated: true, email: 'purch.q@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: ['SUPPLY_CHAIN'], isPurchaseDesk: true, isAdmin: false };
+    var finUser = { authenticated: true, email: 'fin.q@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+    var cooUser = { authenticated: true, email: 'plant.q@karthigeya.com', role: 'COO', division: null, accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+    var boardUser = { authenticated: true, email: 'dir.q@karthigeya.com', role: 'BOARD', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
+    var designUser = { authenticated: true, email: 'design.q@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'RND', accessibleDivisions: ['RND'], isAdmin: false };
+    var salesUser = { authenticated: true, email: 'sales.q@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SALES', accessibleDivisions: ['SALES'], isAdmin: false };
+
+    saveSupplierProfileForUser_(purchUser, {
+      supplierName: 'Quotation Test Tooling Pvt Ltd',
+      legalName: 'Quotation Test Tooling Pvt Ltd',
+      registeredAddress: 'Plot 21, SIDCO Industrial Estate, Chennai',
+      supplierGstin: '33AABCQ1234F1Z2',
+      creditDays: 30,
+      activeStatus: 'ACTIVE'
+    });
+
+    var pdfB64 = Utilities.base64Encode(Utilities.newBlob('%PDF-1.4\n%KTPL Quotation PDF\n%%EOF', 'application/pdf').getBytes());
+    var xlsxB64 = Utilities.base64Encode([0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+    var xlsB64 = Utilities.base64Encode([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00, 0x00]);
+    var csvB64 = Utilities.base64Encode(Utilities.newBlob('Item,Qty,Rate\nGuide Pin,4,1250\n', 'text/csv').getBytes());
+    var pngB64 = Utilities.base64Encode([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00]);
+
+    // 1. Upload validation accepts PDF, XLSX, XLS, CSV and rejects PNG / spoofed files
+    var upPdf = uploadPurchaseAttachmentForUser_(purchUser, { scope: 'PO_QUOTATION', fileName: 'Vendor_Quote_101.pdf', mimeType: 'application/pdf', base64Data: pdfB64 });
+    var upXlsx = uploadPurchaseAttachmentForUser_(purchUser, { scope: 'PO_QUOTATION', fileName: 'Vendor_Quote_101.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', base64Data: xlsxB64 });
+    var upXls = uploadPurchaseAttachmentForUser_(purchUser, { scope: 'PO_QUOTATION', fileName: 'Vendor_Quote_Legacy.xls', mimeType: 'application/vnd.ms-excel', base64Data: xlsB64 });
+    var upCsv = uploadPurchaseAttachmentForUser_(purchUser, { scope: 'PO_QUOTATION', fileName: 'Vendor_Quote_101.csv', mimeType: 'application/vnd.ms-excel', base64Data: csvB64 });
+    var rejectPng = uploadPurchaseAttachmentForUser_(purchUser, { scope: 'PO_QUOTATION', fileName: 'scan.png', mimeType: 'image/png', base64Data: pngB64 });
+    var rejectSpoofPdf = uploadPurchaseAttachmentForUser_(purchUser, { scope: 'PO_QUOTATION', fileName: 'fake.pdf', mimeType: 'application/pdf', base64Data: pngB64 });
+    var rejectSpoofXls = uploadPurchaseAttachmentForUser_(purchUser, { scope: 'PO_QUOTATION', fileName: 'fake.xls', mimeType: 'application/vnd.ms-excel', base64Data: csvB64 });
+    var rejectDesignUp = uploadPurchaseAttachmentForUser_(designUser, { scope: 'PO_QUOTATION', fileName: 'unauth.pdf', mimeType: 'application/pdf', base64Data: pdfB64 });
+
+    record('1. PO_QUOTATION upload accepts PDF, XLS, XLSX, CSV (with magic-byte check) and blocks PNG, spoofed files & unauthorized uploaders',
+      Boolean(
+        upPdf.ok && upPdf.data.attachmentFileId && upPdf.data.mimeType === 'application/pdf' &&
+        upXlsx.ok && upXlsx.data.attachmentFileId &&
+        upXls.ok && upXls.data.attachmentFileId && upXls.data.mimeType === 'application/vnd.ms-excel' &&
+        upCsv.ok && upCsv.data.attachmentFileId && upCsv.data.mimeType === 'text/csv' &&
+        !rejectPng.ok &&
+        !rejectSpoofPdf.ok && rejectSpoofPdf.error.code === 'INVALID_FILE_SIGNATURE' &&
+        !rejectSpoofXls.ok && rejectSpoofXls.error.code === 'INVALID_FILE_SIGNATURE' &&
+        !rejectDesignUp.ok && rejectDesignUp.error.code === 'FORBIDDEN'
+      ),
+      'PDF=' + upPdf.ok + ', XLSX=' + upXlsx.ok + ', XLS=' + upXls.ok + ', CSV=' + upCsv.ok + ', PngBlocked=' + !rejectPng.ok);
+
+    // 2. Save PO with quotation attachment persists across full reload, blocks forged fileIds, and supports PO without quotation
+    var forgedPo = savePurchaseOrderForUser_(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Quotation Test Tooling Pvt Ltd',
+      supplierEmail: 'orders@quote-test.invalid',
+      quotationNo: 'QT-FORGE',
+      quotationDate: '2026-12-10',
+      quotationAttachmentFileId: 'forged-drive-file-id',
+      quotationAttachmentName: 'forged.pdf',
+      poDate: '2026-12-12',
+      lines: [{ description: 'Core Pin', poQty: 2, uom: 'Nos', unitPrice: 1000 }]
+    });
+    var poWithQuot = savePurchaseOrderForUser_(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Quotation Test Tooling Pvt Ltd',
+      supplierEmail: 'orders@quote-test.invalid',
+      quotationNo: 'QT-101',
+      quotationDate: '2026-12-10',
+      quotationAttachmentFileId: upPdf.data.attachmentFileId,
+      quotationAttachmentName: upPdf.data.attachmentName,
+      quotationAttachmentMimeType: upPdf.data.mimeType,
+      poDate: '2026-12-12',
+      lines: [{ description: 'Core Pin Set', poQty: 4, uom: 'Nos', unitPrice: 1250 }],
+      submitNow: true
+    });
+    var poWithoutQuot = savePurchaseOrderForUser_(purchUser, {
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Quotation Test Tooling Pvt Ltd',
+      supplierEmail: 'orders@quote-test.invalid',
+      quotationNo: 'QT-102',
+      quotationDate: '2026-12-10',
+      poDate: '2026-12-12',
+      lines: [{ description: 'Guide Bush', poQty: 2, uom: 'Nos', unitPrice: 800 }],
+      submitNow: true
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+    var allPosReloaded = loadAllPurchaseOrders_();
+    var reloadedWith = allPosReloaded.filter(function(o) { return o && o.poId === poWithQuot.data.poId; })[0];
+    var reloadedWithout = allPosReloaded.filter(function(o) { return o && o.poId === poWithoutQuot.data.poId; })[0];
+
+    record('2. Quotation attachment persists with its PO across reload while forged file IDs are rejected',
+      Boolean(
+        !forgedPo.ok && forgedPo.error.code === 'INVALID_ATTACHMENT' &&
+        poWithQuot.ok && poWithoutQuot.ok &&
+        reloadedWith && reloadedWith.quotationAttachmentFileId === upPdf.data.attachmentFileId &&
+        reloadedWith.quotationAttachmentName === 'Vendor_Quote_101.pdf' &&
+        reloadedWith.quotationAttachmentMimeType === 'application/pdf' &&
+        reloadedWith.hasQuotationAttachment === true &&
+        reloadedWithout && !reloadedWithout.quotationAttachmentFileId && !reloadedWithout.hasQuotationAttachment
+      ),
+      'ReloadedName=' + (reloadedWith && reloadedWith.quotationAttachmentName) + ', ForgedBlocked=' + !forgedPo.ok);
+
+    // 3. RBAC enforcement: only PO-authorized users can retrieve the quotation attachment; unauthorized roles & missing attachments fail cleanly
+    var purchRead = getPurchaseAttachmentForUser_(purchUser, { entityType: 'PO', entityId: poWithQuot.data.poId, attachmentKind: 'PO_QUOTATION' });
+    var finRead = getPurchaseAttachmentForUser_(finUser, { entityType: 'PO', entityId: poWithQuot.data.poId, attachmentKind: 'PO_QUOTATION' });
+    var cooRead = getPurchaseAttachmentForUser_(cooUser, { entityType: 'PO', entityId: poWithQuot.data.poId, attachmentKind: 'PO_QUOTATION' });
+    var boardRead = getPurchaseAttachmentForUser_(boardUser, { entityType: 'PO', entityId: poWithQuot.data.poId, attachmentKind: 'PO_QUOTATION' });
+    var designDeny = getPurchaseAttachmentForUser_(designUser, { entityType: 'PO', entityId: poWithQuot.data.poId, attachmentKind: 'PO_QUOTATION' });
+    var salesDeny = getPurchaseAttachmentForUser_(salesUser, { entityType: 'PO', entityId: poWithQuot.data.poId, attachmentKind: 'PO_QUOTATION' });
+    var anonDeny = getPurchaseAttachmentForUser_({ authenticated: false }, { entityType: 'PO', entityId: poWithQuot.data.poId, attachmentKind: 'PO_QUOTATION' });
+    var missingQuotRes = getPurchaseAttachmentForUser_(finUser, { entityType: 'PO', entityId: poWithoutQuot.data.poId, attachmentKind: 'PO_QUOTATION' });
+
+    record('3. PO RBAC allows authorized PO users to open quotation and blocks unauthorized/anonymous users & missing attachments',
+      Boolean(
+        purchRead.ok && purchRead.data.fileName === 'Vendor_Quote_101.pdf' && purchRead.data.base64Data === pdfB64 &&
+        finRead.ok && cooRead.ok && boardRead.ok &&
+        !designDeny.ok && designDeny.error.code === 'FORBIDDEN' &&
+        !salesDeny.ok && salesDeny.error.code === 'FORBIDDEN' &&
+        !anonDeny.ok && anonDeny.error.code === 'UNAUTHENTICATED' &&
+        !missingQuotRes.ok && missingQuotRes.error.code === 'ATTACHMENT_NOT_FOUND'
+      ),
+      'Purch=' + purchRead.ok + ', Fin=' + finRead.ok + ', DesignDenied=' + (designDeny.error && designDeny.error.code) + ', MissingCode=' + (missingQuotRes.error && missingQuotRes.error.code));
+
+    // 4. Server PO PDF HTML includes clickable authenticated quotation link when present and "No quotation attached" when absent
+    var pdfHtmlWith = buildIssuedPoPdfHtml_(reloadedWith);
+    var pdfHtmlWithout = buildIssuedPoPdfHtml_(reloadedWithout);
+    var expectedHrefPart = 'view=po-quotation&amp;poId=' + encodeURIComponent(reloadedWith.poId);
+    record('4. Server-generated PO PDF renders clickable authenticated quotation link and clean "No quotation attached" fallback',
+      Boolean(
+        pdfHtmlWith.indexOf('QUOTATION FILE') !== -1 &&
+        pdfHtmlWith.indexOf(expectedHrefPart) !== -1 &&
+        pdfHtmlWith.indexOf('>Vendor_Quote_101.pdf</a>') !== -1 &&
+        pdfHtmlWithout.indexOf('QUOTATION FILE') !== -1 &&
+        pdfHtmlWithout.indexOf('No quotation attached') !== -1
+      ),
+      'HasLink=' + (pdfHtmlWith.indexOf(expectedHrefPart) !== -1) + ', HasMissingFallback=' + (pdfHtmlWithout.indexOf('No quotation attached') !== -1));
+
+    // 5. Client UI contract verifies upload chooser below Quotation No/Date, viewer, CSV/Excel support, jsPDF link, and CSP frame-src
+    var uiHtml = typeof options.renderedHtml === 'string' ? options.renderedHtml : '';
+    var uiOk = !uiHtml || Boolean(
+      uiHtml.indexOf('id="po-quot-upload-slot"') !== -1 &&
+      uiHtml.indexOf('id="po-f-quot-file"') !== -1 &&
+      uiHtml.indexOf('Upload Quotation File') !== -1 &&
+      uiHtml.indexOf('Choose Quotation File') !== -1 &&
+      uiHtml.indexOf('No quotation attached') !== -1 &&
+      uiHtml.indexOf('function openPoQuotationViewerUi(') !== -1 &&
+      uiHtml.indexOf('function openPoQuotationInNewTabUi_(') !== -1 &&
+      uiHtml.indexOf('function parseQuotationCsvText_(') !== -1 &&
+      uiHtml.indexOf('doc.textWithLink(') !== -1 &&
+      uiHtml.indexOf("frame-src 'self' blob:") !== -1 &&
+      uiHtml.indexOf('ktpl-po-quotation-id') !== -1
+    );
+    record('5. Client UI & CSP contract verified for quotation upload control, preview/PDF links, and inline PDF/Excel/CSV viewer',
+      uiOk,
+      'UiChecked=' + Boolean(uiHtml) + ', UiOk=' + uiOk);
+  } finally {
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+
+function runFinanceBusinessDevelopmentAccessTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runFinanceBusinessDevelopmentAccessTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  function record(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.USER_ROLE_MAP,
+    PROP_KEYS.USER_DIVISION_MAP,
+    PROP_KEYS.USER_STATUS_MAP,
+    PROP_KEYS.USER_PASSWORD_MAP,
+    PROP_KEYS.USER_SESSION_EPOCH_MAP,
+    PROP_KEYS.SALES_PROJECT_TRACKER_STORE
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { if (k) backup[k] = props.getProperty(k); });
+
+  var issuedTokens = [];
+  function mintSession_(email, role) {
+    var tok = 'fbd-' + Utilities.getUuid();
+    CacheService.getScriptCache().put('sess_' + tok, JSON.stringify({
+      email: email,
+      role: role,
+      sessionEpoch: 0,
+      issuedAt: new Date().getTime(),
+      expiresAt: new Date().getTime() + 60000
+    }), 60);
+    issuedTokens.push(tok);
+    return tok;
+  }
+
+  try {
+    var finTarget = 'finance.ktpl@karthigeya.com';
+    var finAlias = 'finance.ktpl@kartikageya.com';
+    var finOther = 'other.finance@karthigeya.com';
+    var prodOther = 'prod.other@karthigeya.com';
+
+    var roles = getJsonProp_(PROP_KEYS.USER_ROLE_MAP, {});
+    var divs = getJsonProp_(PROP_KEYS.USER_DIVISION_MAP, {});
+    var statuses = getJsonProp_(PROP_KEYS.USER_STATUS_MAP, {});
+    roles[finTarget] = 'DEPARTMENT_HEAD'; divs[finTarget] = 'FINANCE'; statuses[finTarget] = 'ACTIVE';
+    roles[finAlias] = 'DEPARTMENT_HEAD'; divs[finAlias] = 'FINANCE'; statuses[finAlias] = 'ACTIVE';
+    roles[finOther] = 'DEPARTMENT_HEAD'; divs[finOther] = 'FINANCE'; statuses[finOther] = 'ACTIVE';
+    roles[prodOther] = 'DEPARTMENT_HEAD'; divs[prodOther] = 'PRODUCTION'; statuses[prodOther] = 'ACTIVE';
+    props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(roles));
+    props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(divs));
+    props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(statuses));
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+
+    var finTargetTok = mintSession_(finTarget, 'DEPARTMENT_HEAD');
+    var finAliasTok = mintSession_(finAlias, 'DEPARTMENT_HEAD');
+    var finOtherTok = mintSession_(finOther, 'DEPARTMENT_HEAD');
+    var prodOtherTok = mintSession_(prodOther, 'DEPARTMENT_HEAD');
+
+    var finTargetUser = resolveCurrentUser_(finTargetTok);
+    var finAliasUser = resolveCurrentUser_(finAliasTok);
+    var finOtherUser = resolveCurrentUser_(finOtherTok);
+    var prodOtherUser = resolveCurrentUser_(prodOtherTok);
+    var finTargetClient = formatUserProfileForClient_(finTargetUser);
+    var finAliasClient = formatUserProfileForClient_(finAliasUser);
+    var finOtherClient = formatUserProfileForClient_(finOtherUser);
+
+    var targetDivKeys = (finTargetClient.accessibleDivisions || []).map(function(d) { return d.key; });
+    var aliasDivKeys = (finAliasClient.accessibleDivisions || []).map(function(d) { return d.key; });
+    var otherDivKeys = (finOtherClient.accessibleDivisions || []).map(function(d) { return d.key; });
+
+    // 1. finance.ktpl@karthigeya.com (and alias) receives both FINANCE and SALES as separate divisions while keeping FINANCE as primary division
+    record('1. finance.ktpl@karthigeya.com (& alias) has separate FINANCE and SALES divisions without altering primary Finance identity or other accounts',
+      Boolean(
+        finTargetUser.authenticated &&
+        finTargetUser.division === 'FINANCE' &&
+        targetDivKeys.length === 2 &&
+        targetDivKeys.indexOf('FINANCE') !== -1 &&
+        targetDivKeys.indexOf('SALES') !== -1 &&
+        targetDivKeys.indexOf('PRODUCTION') === -1 &&
+        aliasDivKeys.length === 2 &&
+        aliasDivKeys.indexOf('FINANCE') !== -1 &&
+        aliasDivKeys.indexOf('SALES') !== -1 &&
+        finTargetClient.canAccessPurchaseBills === true &&
+        finTargetClient.canAccessPurchaseOrders === true &&
+        finTargetClient.canAccessBomWorkspace === true &&
+        finTargetClient.canAccessOverview === true &&
+        finTargetClient.canAccessSalesTracker === true &&
+        otherDivKeys.length === 1 && otherDivKeys[0] === 'FINANCE' &&
+        (prodOtherUser.accessibleDivisions || []).length === 1 && prodOtherUser.accessibleDivisions[0] === 'PRODUCTION'
+      ),
+      'TargetDivs=' + targetDivKeys.join(',') + ', OtherFinDivs=' + otherDivKeys.join(','));
+
+    // 2. Server division & sheet access: finance.ktpl@kartikageya.com accesses FINANCE & SALES only; other accounts stay blocked from SALES
+    var finSelfFinDiv = api_getDivisionFullView('FINANCE', finTargetTok, { forceRefresh: true });
+    var finSelfSalesDiv = api_getDivisionFullView('SALES', finTargetTok, { forceRefresh: true });
+    var finSelfProdDiv = api_getDivisionFullView('PRODUCTION', finTargetTok, { forceRefresh: true });
+    var otherFinSalesDiv = api_getDivisionFullView('SALES', finOtherTok, { forceRefresh: true });
+    var prodSalesDiv = api_getDivisionFullView('SALES', prodOtherTok, { forceRefresh: true });
+
+    record('2. Server-side division endpoints allow FINANCE & SALES for finance.ktpl@kartikageya.com, block other divisions, and keep other Finance accounts blocked from SALES',
+      Boolean(
+        finSelfFinDiv && finSelfFinDiv.ok &&
+        finSelfSalesDiv && finSelfSalesDiv.ok &&
+        finSelfProdDiv && !finSelfProdDiv.ok && finSelfProdDiv.error.code === 'FORBIDDEN' &&
+        otherFinSalesDiv && !otherFinSalesDiv.ok && otherFinSalesDiv.error.code === 'FORBIDDEN' &&
+        prodSalesDiv && !prodSalesDiv.ok && prodSalesDiv.error.code === 'FORBIDDEN'
+      ),
+      'TargetFin=' + Boolean(finSelfFinDiv && finSelfFinDiv.ok) + ', TargetSales=' + Boolean(finSelfSalesDiv && finSelfSalesDiv.ok) + ', TargetProd=' + (finSelfProdDiv && finSelfProdDiv.error && finSelfProdDiv.error.code) + ', OtherFinSales=' + (otherFinSalesDiv && otherFinSalesDiv.error && otherFinSalesDiv.error.code));
+
+    // 3. Normal Business Development functions work for finance.ktpl@kartikageya.com, while other Finance accounts remain blocked from BD writes
+    var bdReadTarget = api_getSalesProjectTracker(finTargetTok, { forceRefresh: true });
+    var bdCreateTarget = api_saveSalesProjectTrackerRow({
+      customerName: 'FBD Access Test Customer',
+      mouldNumber: '9876',
+      projectName: 'Test BD Record via Finance Account',
+      projectDescription: 'Verify normal BD create access',
+      customerPoNumber: 'CUST/PO/9876',
+      quantity: 1,
+      mouldCost: 120000,
+      mouldStatus: 'Design',
+      advancePaymentProgress: 'Not Paid',
+      currentStatus: 'Active',
+      remarkPreset: '40_30_20_10'
+    }, finTargetTok);
+    var bdCreateOtherFin = api_saveSalesProjectTrackerRow({
+      customerName: 'Blocked Other Finance Customer',
+      mouldNumber: '9877',
+      projectName: 'Should Be Blocked',
+      quantity: 1,
+      mouldCost: 50000
+    }, finOtherTok);
+    var bdCapsTarget = getSalesAndProjectRoleCapabilities_(finTargetUser);
+    var bdCapsOther = getSalesAndProjectRoleCapabilities_(finOtherUser);
+
+    record('3. finance.ktpl@kartikageya.com can use normal Business Development & Finance handover functions while other Finance accounts remain blocked from BD creation',
+      Boolean(
+        bdReadTarget && bdReadTarget.ok &&
+        bdCreateTarget && bdCreateTarget.ok &&
+        bdCreateOtherFin && !bdCreateOtherFin.ok && bdCreateOtherFin.error.code === 'FORBIDDEN' &&
+        bdCapsTarget.canCreateSalesProject === true &&
+        bdCapsTarget.canEditSalesMasterFields === true &&
+        bdCapsTarget.canUpdateOperationalMilestones === true &&
+        bdCapsTarget.canEditFinanceHandover === true &&
+        bdCapsOther.canCreateSalesProject === false &&
+        bdCapsOther.canEditFinanceHandover === true
+      ),
+      'TargetCreate=' + Boolean(bdCreateTarget && bdCreateTarget.ok) + ', OtherFinCreateBlocked=' + Boolean(bdCreateOtherFin && !bdCreateOtherFin.ok));
+
+    // 4. Existing Finance & Accounts privileges remain unchanged for finance.ktpl@kartikageya.com
+    record('4. Existing Finance & Accounts access (Purchase Bills, Purchase Orders, BOM, Mould Costing write, System Health) stays intact',
+      Boolean(
+        !enforceDivisionAccess_(finTargetUser, 'FINANCE') &&
+        !enforcePurchaseBillsAccess_(finTargetUser) &&
+        !enforcePurchaseOrdersAccess_(finTargetUser) &&
+        !enforceBomWorkspaceAccess_(finTargetUser) &&
+        !enforceMouldCostingWriteAccess_(finTargetUser) &&
+        !enforceSystemHealthAccess_(finTargetUser)
+      ),
+      'All Finance checks passed');
+  } finally {
+    issuedTokens.forEach(function(t) {
+      try { CacheService.getScriptCache().remove('sess_' + t); } catch (eRem) {}
+    });
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+/**
+ * Isolated verification suite for:
+ *  1) Blue BOM details line in PO Preview, Downloaded PDF, and Server Issued PO PDF (omitted for manual lines).
+ *  2) Purchase Request PDF & Excel auto-fill upload, strict no-guessing behavior, and "Not found in uploaded file." notes.
+ */
+function runPoBomPdfAndPrAutofillTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runPoBomPdfAndPrAutofillTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  };
+  var renderedHtml = String(options.renderedHtml || '');
+
+  // 1. Server BOM details helper formats available BOM fields and omits manual lines
+  var bomLineText = buildPoLineBomDetailsText_({
+    bomStableKey: 'BOM-3283-C01',
+    bomItemNo: '14',
+    bomSection: 'Core & Cavity',
+    finishedSize: '240x180x65 mm',
+    material: 'P20+Ni'
+  });
+  var partialBomText = buildPoLineBomDetailsText_({
+    bomStableKey: 'BOM-3283-C02',
+    material: 'EN31'
+  });
+  var manualLineText = buildPoLineBomDetailsText_({
+    description: 'Manual Cutting Oil 20L',
+    poQty: 2,
+    unitPrice: 4500
+  });
+  record('1. Server buildPoLineBomDetailsText_ includes available BOM key, part number, section, size, material and returns empty for manual lines',
+    Boolean(
+      bomLineText === 'BOM: BOM-3283-C01 \u00b7 P No. 14 \u00b7 Section: Core & Cavity \u00b7 Size: 240x180x65 mm \u00b7 Material: P20+Ni' &&
+      partialBomText === 'BOM: BOM-3283-C02 \u00b7 Material: EN31' &&
+      manualLineText === ''
+    ),
+    'Full=' + bomLineText + ' | Partial=' + partialBomText + ' | Manual=' + JSON.stringify(manualLineText));
+
+  // 2. Server buildIssuedPoPdfHtml_ renders blue BOM details under BOM row and omits for manual row
+  var serverPdfHtml = buildIssuedPoPdfHtml_({
+    poId: 'PO-TEST-BOM-1',
+    poNumber: 'KTPL/PUR/999/26-27',
+    gsn: 'GSN-20261217-9999-TEST',
+    status: 'ISSUED',
+    poDate: '2026-12-17',
+    supplierLegalName: 'Test Steel Supplier',
+    lines: [
+      {
+        lineNo: 1,
+        mouldNo: '3283',
+        description: 'Core Insert Block',
+        bomStableKey: 'BOM-3283-C01',
+        bomItemNo: '14',
+        bomSection: 'Core & Cavity',
+        finishedSize: '240x180x65 mm',
+        material: 'P20+Ni',
+        poQty: 2,
+        uom: 'Nos',
+        unitPrice: 12500,
+        lineAmount: 25000
+      },
+      {
+        lineNo: 2,
+        mouldNo: '3283',
+        description: 'Manual Packing Crate',
+        poQty: 1,
+        uom: 'Nos',
+        unitPrice: 1500,
+        lineAmount: 1500
+      }
+    ],
+    subtotalAmount: 26500,
+    finalPayableAmount: 26500,
+    totalPoValue: 26500
+  });
+  var bomBlueMatches = (serverPdfHtml.match(/color:#1d4ed8/g) || []).length;
+  record('2. Server buildIssuedPoPdfHtml_ includes blue BOM details for BOM row only and omits extra line for manual row',
+    Boolean(
+      serverPdfHtml.indexOf('BOM: BOM-3283-C01') !== -1 &&
+      serverPdfHtml.indexOf('P No. 14') !== -1 &&
+      serverPdfHtml.indexOf('Section: Core &amp; Cavity') !== -1 &&
+      serverPdfHtml.indexOf('Size: 240x180x65 mm') !== -1 &&
+      serverPdfHtml.indexOf('Material: P20+Ni') !== -1 &&
+      bomBlueMatches === 1 &&
+      serverPdfHtml.indexOf('Manual Packing Crate</td>') !== -1
+    ),
+    'BlueMatches=' + bomBlueMatches);
+
+  // 3. Frontend HTML/JS wiring check for PO Preview/PDF BOM details & PR PDF/Excel auto-fill
+  if (renderedHtml) {
+    record('3. Frontend wires BOM details in draft preview, PO HTML preview, and jsPDF download with blue text and wrapping',
+      Boolean(
+        renderedHtml.indexOf('function buildPoLineBomDetailsTextClient_(l)') !== -1 &&
+        renderedHtml.indexOf('doc.setTextColor(29, 78, 216)') !== -1 &&
+        renderedHtml.indexOf('ktpl-po-bom-details-line') !== -1 &&
+        renderedHtml.indexOf('bomStableKey: l.bomStableKey') !== -1 &&
+        renderedHtml.indexOf('finishedSize: l.finishedSize') !== -1
+      ),
+      'Verified client PO preview + jsPDF BOM details hooks');
+
+    record('4. Frontend wires Purchase Request PDF/Excel upload button, strict extractors, and "Not found in uploaded file." notes without inline handlers',
+      Boolean(
+        renderedHtml.indexOf('open-pr-form-upload') !== -1 &&
+        renderedHtml.indexOf('pr-autofill-file-select') !== -1 &&
+        renderedHtml.indexOf('accept=".pdf,.xls,.xlsx"') !== -1 &&
+        renderedHtml.indexOf('Not found in uploaded file.') !== -1 &&
+        renderedHtml.indexOf('function extractPrDataFromSheetMatrix_') !== -1 &&
+        renderedHtml.indexOf('function extractPrDataFromPdfTextLines_') !== -1 &&
+        renderedHtml.indexOf('function applyExtractedPrDataToForm_') !== -1
+      ),
+      'Verified PR PDF/Excel auto-fill UI and parser functions');
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+function runBomUploadAliasSectionDupAndRbacTests(options) {
+  var opts = options || {};
+  var renderedHtml = String(opts.renderedHtml || '');
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(name, passed, details) {
+    results.push({ testName: name, name: name, passed: Boolean(passed), details: details || '', detail: details || '' });
+  };
+
+  var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : this;
+  var origResolveUser = rootGlobal.resolveCurrentUser_;
+  var origSpreadsheetApp = rootGlobal.SpreadsheetApp;
+
+  try {
+    var purchHead = {
+      authenticated: true,
+      email: 'purchase.head@karthigeya.com',
+      role: 'DEPARTMENT_HEAD',
+      division: 'SUPPLY_CHAIN',
+      accessibleDivisions: [],
+      isPurchaseDesk: true,
+      isAdmin: false
+    };
+    var finUser = { authenticated: true, email: 'finance.ktpl@kartikageya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+    var rndUser = { authenticated: true, email: 'design.rnd@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'RND', accessibleDivisions: ['RND'], isAdmin: false };
+    var prodUser = { authenticated: true, email: 'prod.head@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+    var cooUser = { authenticated: true, email: 'coo@karthigeya.com', role: 'COO', division: '', accessibleDivisions: [], isAdmin: false };
+
+    // Build isolated BOM workbook mock
+    var mockWb = (typeof createIsolatedMockSpreadsheet_ === 'function')
+      ? createIsolatedMockSpreadsheet_('MockBomUploadWb')
+      : null;
+    if (mockWb && rootGlobal.SpreadsheetApp) {
+      rootGlobal.SpreadsheetApp = Object.assign({}, origSpreadsheetApp || {}, {
+        openById: function() { return mockWb; }
+      });
+      var itemsSheet = mockWb.insertSheet(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS);
+      itemsSheet.getRange(1, 1, 1, BOM_3283_EXTENDED_HEADERS.length).setValues([BOM_3283_EXTENDED_HEADERS]);
+      mockWb.insertSheet(BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS);
+      mockWb.insertSheet(BOM_COSTING_CONFIG.SHEETS.IMPORT_LOG);
+      PropertiesService.getScriptProperties().setProperty(BOM_COSTING_CONFIG.PROP_WORKBOOK_ID, 'MockBomUploadWbId');
+    }
+
+    // 1. Multi-section + Finished Size alias mapping across multi-sheet payload (sheetMatrices)
+    var sheetMatrices = [
+      {
+        sheetName: 'Mould-5501',
+        matrix: [
+          ['PROJECT / MOULD NO: 5501', '', '', '', '', '', ''],
+          ['SECTION: MOULD BASE', '', '', '', '', '', ''],
+          ['P NO.', 'Part Description', 'Qty', 'Finished Size', 'Material', 'Remarks'],
+          ['1', 'TOP CLAMPING PLATE', '1', '550 x 450 x 45', 'C-45', 'FINISH MACHINED'],
+          ['2', 'CORE RETAINER PLATE', '2', '500 x 400 x 90', 'P-20', 'POCKETED'],
+          ['SECTION: EJECTION SYSTEM', '', '', '', '', '', ''],
+          ['11', 'EJECTOR PIN', '12', 'Dia 6 x 250', 'H-13', 'NITRIDED']
+        ]
+      },
+      {
+        sheetName: 'Cooling',
+        matrix: [
+          ['Job No: 5501', '', '', '', '', ''],
+          ['Section: COOLING CIRCUIT', '', '', '', '', ''],
+          ['Part No', 'Item Name', 'Nos', 'Finished Size', 'Grade', 'Note'],
+          ['21', 'O-RING SEAL', '8', 'ID 18 x 3', 'VITON', 'STD'],
+          ['TOTAL ITEMS: 4', '', '', '', '', '']
+        ]
+      }
+    ];
+    rootGlobal.resolveCurrentUser_ = function() { return purchHead; };
+    var xlsxPrev = previewBomImportForUser_(purchHead, {
+      fileName: 'mould_5501_multi_section.xlsx',
+      duplicateMode: 'SKIP_EXISTING',
+      sheetMatrices: sheetMatrices
+    });
+    var xlsxRows = (xlsxPrev && xlsxPrev.data && xlsxPrev.data.previewRows) || [];
+    var hasFinishedSizeMapped = xlsxPrev && xlsxPrev.ok &&
+      Object.keys(xlsxPrev.data.columnMapping || {}).some(function(idx) {
+        return xlsxPrev.data.columnMapping[idx] === 'finishedSize';
+      });
+    var allFourSectionsParsed = xlsxRows.length === 4 &&
+      xlsxRows[0].mappedRecord.bomSection === 'MOULD BASE' &&
+      xlsxRows[0].mappedRecord.finishedSize === '550 x 450 x 45' &&
+      xlsxRows[2].mappedRecord.bomSection === 'EJECTION SYSTEM' &&
+      xlsxRows[3].mappedRecord.bomSection === 'COOLING CIRCUIT';
+    var confirmXlsx = confirmBomImportForUser_(purchHead, {
+      fileName: 'mould_5501_multi_section.xlsx',
+      duplicateMode: 'SKIP_EXISTING',
+      confirmImport: true,
+      confirmDuplicatePolicyAck: true,
+      rows: xlsxRows
+    });
+    record('1. Multi-sheet & multi-section workbook imports all 4 items across 3 sections with Finished Size mapped & headings excluded',
+      Boolean(hasFinishedSizeMapped && allFourSectionsParsed &&
+        confirmXlsx && confirmXlsx.ok && confirmXlsx.data.importedCount === 4 &&
+        (Number(confirmXlsx.data.skippedDuplicateCount || 0) + Number(confirmXlsx.data.skippedUncheckedCount || 0)) === 0),
+      'Rows=' + xlsxRows.length + ', Imported=' + (confirmXlsx && confirmXlsx.data && confirmXlsx.data.importedCount));
+
+    // 2. Uploaded multi-section items appear grouped under sections in BOTH BOM & Costing AND Create PO BOM selector
+    var bomWsAfter = getBomCostingWorkspaceData_({ sessionToken: 'tok-purch' });
+    var wsRows = (bomWsAfter && bomWsAfter.data && bomWsAfter.data.rows) || [];
+    var ws5501Items = wsRows.filter(function(r) { return r && r.rowType === BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM && r.jobNumber === '5501'; });
+    var ws5501Headings = wsRows.filter(function(r) { return r && r.rowType === BOM_COSTING_CONFIG.ROW_TYPE.SECTION_HEADING && r.jobNumber === '5501'; });
+    var poWsAfter = getPurchaseOrdersWorkspaceData_(purchHead);
+    var poBom5501 = ((poWsAfter && poWsAfter.data && poWsAfter.data.catalogs && poWsAfter.data.catalogs.bomItems) || []).filter(function(b) {
+      return b && b.mouldNo === '5501';
+    });
+    record('2. Uploaded items appear grouped under section headings in BOM & Costing AND inside Create PO BOM selector',
+      Boolean(ws5501Items.length === 4 && ws5501Headings.length >= 3 && poBom5501.length === 4 &&
+        poBom5501.some(function(b) { return b.section === 'MOULD BASE' && b.finishedSize === '550 x 450 x 45'; }) &&
+        poBom5501.some(function(b) { return b.section === 'EJECTION SYSTEM'; }) &&
+        poBom5501.some(function(b) { return b.section === 'COOLING CIRCUIT'; })),
+      'BomItems=' + ws5501Items.length + ', Headings=' + ws5501Headings.length + ', PoCatalog=' + poBom5501.length);
+
+    // 3. Incomplete CSV with semicolon delimiter, inch quotes (10"), Finished Size alias, missing fields + duplicate detection
+    var incCsv = [
+      'Job No;BOM Section;Item No;Component Description;Finished Size;Material;Qty Req',
+      '5501;MOULD BASE;1;TOP CLAMPING PLATE;550 x 450 x 45;C-45;1',
+      '5501;ACCESSORIES;31;INSULATION PLATE 10";;;',
+      '5501;ACCESSORIES;31;INSULATION PLATE 10";;;',
+      '5501;ACCESSORIES;;EYEBOLT M16;;C-45;2'
+    ].join('\n');
+    var incPrev = previewBomImportForUser_(purchHead, {
+      fileName: 'incomplete_dups.csv',
+      duplicateMode: 'SKIP_EXISTING',
+      csvText: incCsv
+    });
+    var pRows = (incPrev && incPrev.data && incPrev.data.previewRows) || [];
+    var incConfirm = confirmBomImportForUser_(purchHead, {
+      fileName: 'incomplete_dups.csv',
+      duplicateMode: 'SKIP_EXISTING',
+      confirmImport: true,
+      confirmDuplicatePolicyAck: true,
+      rows: pRows
+    });
+    var bomWsInc = getBomCostingWorkspaceData_({ sessionToken: 'tok-purch' });
+    var row31 = ((bomWsInc && bomWsInc.data && bomWsInc.data.rows) || []).filter(function(r) {
+      return r && r.jobNumber === '5501' && r.itemNo === '31';
+    });
+    var rowEyebolt = ((bomWsInc && bomWsInc.data && bomWsInc.data.rows) || []).filter(function(r) {
+      return r && r.jobNumber === '5501' && r.description === 'EYEBOLT M16';
+    });
+    record('3. Incomplete CSV allows missing optional fields (needsReview), preserves blanks, skips existing & in-file duplicates',
+      Boolean(incPrev && incPrev.ok &&
+        incPrev.data.counts.existingCount === 1 &&
+        incPrev.data.counts.duplicateInFileCount === 1 &&
+        incConfirm && incConfirm.ok &&
+        incConfirm.data.importedCount === 2 &&
+        (Number(incConfirm.data.skippedDuplicateCount || 0) + Number(incConfirm.data.skippedUncheckedCount || 0)) === 2 &&
+        incConfirm.data.reviewCount >= 2 &&
+        row31.length === 1 && row31[0].description === 'INSULATION PLATE 10"' &&
+        row31[0].material === '' && row31[0].finishedSize === '' &&
+        rowEyebolt.length === 1 && rowEyebolt[0].itemNo === ''),
+      'Counts=' + JSON.stringify(incConfirm && incConfirm.data));
+
+    // 4. Native XLSX binary parse fallback coerces ZIP MIME for GAS Utilities.unzip, skips trailing empty XFD cols & extracts multi-sheets
+    var fakeXlsxContentTypes = '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>';
+    var fakeWorkbookXml = '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/><sheet name="BOM" sheetId="2" r:id="rId2"/></sheets></workbook>';
+    var fakeWorkbookRels = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>';
+    var fakeSheet1 = '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Index</t></is></c></row></sheetData></worksheet>';
+    var fakeSheet2 = '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+      '<row r="1"><c r="A1" t="inlineStr"><is><t>P NO.</t></is></c><c r="B1" t="inlineStr"><is><t>DESCRIPTION</t></is></c><c r="C1" t="inlineStr"><is><t>Finished Size</t></is></c><c r="XFD1" s="1"/></row>' +
+      '<row r="2"><c r="A2" t="inlineStr"><is><t>51</t></is></c><c r="B2" t="inlineStr"><is><t>LOCATING RING</t></is></c><c r="C2" t="inlineStr"><is><t>Dia 100</t></is></c></row>' +
+      '</sheetData></worksheet>';
+    var zipBlobs = [
+      Utilities.newBlob(fakeXlsxContentTypes, 'application/xml', '[Content_Types].xml'),
+      Utilities.newBlob(fakeWorkbookXml, 'application/xml', 'xl/workbook.xml'),
+      Utilities.newBlob(fakeWorkbookRels, 'application/xml', 'xl/_rels/workbook.xml.rels'),
+      Utilities.newBlob(fakeSheet1, 'application/xml', 'xl/worksheets/sheet1.xml'),
+      Utilities.newBlob(fakeSheet2, 'application/xml', 'xl/worksheets/sheet2.xml')
+    ];
+    var origUnzip = Utilities.unzip;
+    var xlsxZipBlob;
+    if (typeof Utilities.zip === 'function') {
+      xlsxZipBlob = Utilities.zip(zipBlobs, 'bom_multi_sheet.xlsx');
+      if (typeof xlsxZipBlob.setContentType === 'function') {
+        xlsxZipBlob.setContentType('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      }
+    } else {
+      xlsxZipBlob = Utilities.newBlob('PK', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'bom_multi_sheet.xlsx');
+      Utilities.unzip = function(argBlob) {
+        if (argBlob && typeof argBlob.getContentType === 'function' && argBlob.getContentType() !== 'application/zip') {
+          throw new Error('Invalid argument: blob must be application/zip');
+        }
+        return zipBlobs;
+      };
+    }
+    var parsedBinaryXlsx = [];
+    var parsedBinarySheets = [];
+    try {
+      parsedBinaryXlsx = (typeof parseXlsxBlobToMatrix_ === 'function')
+        ? parseXlsxBlobToMatrix_(xlsxZipBlob)
+        : [];
+      parsedBinarySheets = (typeof parseXlsxBlobToSheetMatrices_ === 'function')
+        ? parseXlsxBlobToSheetMatrices_(xlsxZipBlob)
+        : [];
+    } finally {
+      Utilities.unzip = origUnzip;
+    }
+    record('4. Binary XLSX fallback coerces ZIP MIME, skips empty XFD columns & parses multi-sheet Finished Size headers',
+      Boolean(Array.isArray(parsedBinaryXlsx) &&
+        parsedBinaryXlsx.length === 2 &&
+        parsedBinaryXlsx[0][2] === 'Finished Size' &&
+        parsedBinaryXlsx[1][1] === 'LOCATING RING' &&
+        parsedBinarySheets.length === 2 &&
+        parsedBinarySheets[1].sheetName === 'BOM'),
+      'ParsedRows=' + (Array.isArray(parsedBinaryXlsx) ? parsedBinaryXlsx.length : 0) + ', Sheets=' + parsedBinarySheets.length);
+
+    // 5. Purchase Department Head & Super Admin BOM access; Finance/R&D/Prod/COO remain read-only
+    var adminBomUser = {
+      authenticated: true,
+      email: 'super.admin@karthigeya.com',
+      role: 'DEPARTMENT_HEAD',
+      division: 'FINANCE',
+      accessibleDivisions: ['FINANCE'],
+      isAdmin: true
+    };
+    var blockedUsers = [finUser, rndUser, prodUser, cooUser];
+    var allNonPurchBlocked = blockedUsers.every(function(u) {
+      rootGlobal.resolveCurrentUser_ = function() { return u; };
+      var p1 = previewBomImportForUser_(u, { fileName: 'test.csv', csvText: 'DESCRIPTION\nPART' });
+      var p2 = confirmBomImportForUser_(u, { fileName: 'test.csv', confirmImport: true, confirmDuplicatePolicyAck: true, rows: [] });
+      var p3 = saveBomTechnicalItemForUser_(u, { itemNo: '99', description: 'NO ACCESS' });
+      var viewWs = getBomCostingWorkspaceData_({ sessionToken: 'tok-view' });
+      return p1 && !p1.ok && p1.error.code === 'FORBIDDEN' &&
+        p2 && !p2.ok && p2.error.code === 'FORBIDDEN' &&
+        p3 && !p3.ok && p3.error.code === 'FORBIDDEN' &&
+        viewWs && viewWs.ok &&
+        viewWs.data.permissions.canImportTechnicalBom === false &&
+        viewWs.data.permissions.canEditTechnicalBom === false;
+    });
+    rootGlobal.resolveCurrentUser_ = function() { return adminBomUser; };
+    var adminCaps = getBomWorkflowCapabilities_(adminBomUser);
+    var adminPrev = previewBomImportForUser_(adminBomUser, {
+      fileName: 'admin_ktpl_block.xlsx',
+      matrix: [
+        ['BILL OF MATERIAL', '', '', '', '', '', ''],
+        ['PART NAME', '', 'PART NUMBER', '', 'JOB. NO.', '', 'PAGE NO.'],
+        ['TEST MOULD', '', 'P-3319', '', '3319', '', '1'],
+        ['P NO.', 'DESCRIPTION', 'QTY', 'FINISHED SIZE', 'MATERIAL', 'CONDITION', 'REMARKS'],
+        ['MOLD BASE', '', '', '', '', '', ''],
+        ['01', 'TOP PLATE', '1', '1500 X 1930 X 60', 'C-45', '', ''],
+        ['02', '', '', '', '', '', ''],
+        ['03', '', '', '', '', '', 'ORDER']
+      ]
+    });
+    record('5. Purchase Head & Super Admin can upload/edit BOMs and KTPL block blanks/spacers produce zero Errors',
+      Boolean(allNonPurchBlocked &&
+        adminCaps.canImportTechnicalBom === true &&
+        adminCaps.canEditTechnicalBom === true &&
+        adminPrev && adminPrev.ok &&
+        adminPrev.data.counts.errorCount === 0 &&
+        adminPrev.data.counts.readyCount === 1 &&
+        adminPrev.data.previewRows[0].mappedRecord.bomSection === 'MOLD BASE'),
+      'AllNonPurchBlocked=' + allNonPurchBlocked + ', AdminErrors=' + (adminPrev && adminPrev.data && adminPrev.data.counts && adminPrev.data.counts.errorCount));
+
+    // 6. Strict 26-col/1000-row GAS sheet bounds & 750-row multi-line BOM import batch
+    rootGlobal.resolveCurrentUser_ = function() { return purchHead; };
+    var targetWb = resolveOrCreateBomSpreadsheet_({}, false);
+    var boundedSheetInit = targetWb ? targetWb.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS) : null;
+    var boundedMaxRows = boundedSheetInit ? Math.max(250, boundedSheetInit.getLastRow() + 5) : 250;
+    var boundedMaxCols = 37;
+    var clearedDataValidationsCount = 0;
+    var instrumentSheetBounds = function(sh, getMaxR, addMaxR, getMaxC, addMaxC) {
+      if (!sh || sh._boundsInstrumented) return sh;
+      sh._boundsInstrumented = true;
+      sh.getMaxRows = getMaxR;
+      sh.getMaxColumns = getMaxC;
+      sh.insertRowsAfter = addMaxR;
+      sh.insertColumnsAfter = addMaxC;
+      var origGetRange = sh.getRange.bind(sh);
+      sh.getRange = function(r, c, nr, nc) {
+        if ((r + (nr || 1) - 1) > getMaxR() || (c + (nc || 1) - 1) > getMaxC()) {
+          throw new Error('The coordinates of the range are outside the dimensions of the sheet.');
+        }
+        var rng = origGetRange(r, c, nr, nc);
+        rng.clearDataValidations = function() { clearedDataValidationsCount++; return rng; };
+        return rng;
+      };
+      return sh;
+    };
+    var origGetSheetByName = targetWb && targetWb.getSheetByName ? targetWb.getSheetByName.bind(targetWb) : null;
+    if (targetWb && origGetSheetByName) {
+      targetWb.getSheetByName = function(name) {
+        var sh = origGetSheetByName(name);
+        if (sh && name === BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS) {
+          return instrumentSheetBounds(
+            sh,
+            function() { return boundedMaxRows; },
+            function(_pos, count) { boundedMaxRows += Number(count || 0); },
+            function() { return boundedMaxCols; },
+            function(_pos, count) { boundedMaxCols += Number(count || 0); }
+          );
+        }
+        return sh;
+      };
+    }
+    var origInsertSheet = targetWb ? targetWb.insertSheet.bind(targetWb) : null;
+    if (targetWb && origInsertSheet) {
+      targetWb.insertSheet = function(name) {
+        var sh = origInsertSheet(name);
+        var shMaxRows = 1000;
+        var shMaxCols = 26;
+        return instrumentSheetBounds(
+          sh,
+          function() { return shMaxRows; },
+          function(_pos, count) { shMaxRows += Number(count || 0); },
+          function() { return shMaxCols; },
+          function(_pos, count) { shMaxCols += Number(count || 0); }
+        );
+      };
+    }
+    var bulkRows = [];
+    for (var bi = 1; bi <= 750; bi++) {
+      bulkRows.push({
+        rowNumber: bi,
+        include: true,
+        status: 'READY',
+        mappedRecord: {
+          itemNo: String(100 + bi),
+          description: 'KO BLOCK #' + bi,
+          qtyRaw: '2',
+          quantity: 2,
+          finishedSize: '160 X 70 X\n108',
+          material: 'C-45',
+          bomSection: 'MOLD ACCESSORIES',
+          jobNumber: '3319'
+        }
+      });
+    }
+    var bulkConfirm = confirmBomImportForUser_(purchHead, {
+      fileName: '3319_bulk_750.xlsx',
+      duplicateMode: 'SKIP_EXISTING',
+      confirmImport: true,
+      confirmDuplicatePolicyAck: true,
+      rows: bulkRows
+    });
+    record('6. Batch 750-row import clears stale sheet dropdown validations & expands backup (26->37 cols) and BOM bounds cleanly',
+      Boolean(bulkConfirm && bulkConfirm.ok && bulkConfirm.data.importedCount === 750 &&
+        bulkConfirm.data.savedRowsTruncated === true && bulkConfirm.data.savedRows.length === 350 &&
+        bulkConfirm.data.backupSheetName && clearedDataValidationsCount > 0 &&
+        targetWb && targetWb.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS).getLastRow() >= 755),
+      'Imported=' + (bulkConfirm && bulkConfirm.data && bulkConfirm.data.importedCount) + ', ClearedDV=' + clearedDataValidationsCount + ', Msg=' + (bulkConfirm && bulkConfirm.error && bulkConfirm.error.message));
+
+    if (renderedHtml) {
+      record('7. Frontend wires client multi-sheet XLSX parser, section headings in PO BOM selector, upload triggers, and Purchase Head UI gate',
+        Boolean(
+          renderedHtml.indexOf('function isUserPurchaseDepartmentHeadUi_()') !== -1 &&
+          renderedHtml.indexOf('po-bom-section-heading-row') !== -1 &&
+          renderedHtml.indexOf("ktplDataActionAttrs('bom-open-upload-modal', 'from-po-form')") !== -1 &&
+          renderedHtml.indexOf("ktplDataActionAttrs('bom-open-upload-modal', 'from-po-dash')") !== -1 &&
+          renderedHtml.indexOf('window.XLSX.utils.sheet_to_json') !== -1 &&
+          renderedHtml.indexOf('st.sheetMatrices = sheetMats') !== -1
+        ),
+        'Verified frontend BOM upload, PO BOM section grouping & Purchase Head RBAC hooks');
+    }
+  } finally {
+    rootGlobal.resolveCurrentUser_ = origResolveUser;
+    if (origSpreadsheetApp) rootGlobal.SpreadsheetApp = origSpreadsheetApp;
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+
+function runBomRevisionStripAndBillQuotationTests(options) {
+  options = options || {};
+  if (options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'ISOLATED_SANDBOX_REQUIRED',
+        message: 'runBomRevisionStripAndBillQuotationTests must execute in an isolated sandbox mock environment.'
+      }
+    };
+  }
+
+  var startTime = new Date().getTime();
+  var results = [];
+  function record(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.SUPPLIER_PROFILES_STORE,
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
+    PROP_KEYS.PURCHASE_ORDER_COUNTER,
+    PROP_KEYS.PURCHASE_BILLS_STORE,
+    PROP_KEYS.PURCHASE_BILL_LINES_STORE,
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE,
+    PROP_KEYS.PURCHASE_POLICY_CONFIG,
+    PROP_KEYS.PURCHASE_ATTACHMENTS_META,
+    PROP_KEYS.BOM_COSTING_WORKBOOK_META
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { if (k) backup[k] = props.getProperty(k); });
+
+  try {
+    backupKeys.forEach(function(k) { if (k) props.deleteProperty(k); });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+    var mockFolderId = 'local-pb-quot-test-folder';
+    props.setProperty(PROP_KEYS.PURCHASE_POLICY_CONFIG, JSON.stringify({ attachmentsFolderId: mockFolderId }));
+
+    var purchUser = { authenticated: true, email: 'purch.bq@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: ['SUPPLY_CHAIN'], isPurchaseDesk: true, isAdmin: false };
+    var scDesk = { authenticated: true, email: 'sc.bq@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', department: 'SUPPLY_CHAIN', accessibleDivisions: ['SUPPLY_CHAIN'], isPurchaseDesk: true, isAdmin: false };
+    var prodDesk = { authenticated: true, email: 'prod.bq@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', department: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isPurchaseDesk: true, isAdmin: false };
+    var finUser = { authenticated: true, email: 'fin.bq@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+    var cooUser = { authenticated: true, email: 'plant.bq@karthigeya.com', role: 'COO', division: null, accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+    var boardUser = { authenticated: true, email: 'dir.bq@karthigeya.com', role: 'BOARD', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
+    var adminUser = { authenticated: true, email: 'admin.bq@karthigeya.com', role: 'CEO', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: true };
+    var designUser = { authenticated: true, email: 'design.bq@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'RND', accessibleDivisions: ['RND'], isAdmin: false };
+    var salesUser = { authenticated: true, email: 'sales.bq@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SALES', accessibleDivisions: ['SALES'], isAdmin: false };
+
+    // 1. BOM server revision history remains intact while inline header revision chips are removed into modal
+    var revHistList = (typeof BOM_3283_WORKBOOK_META !== 'undefined' && Array.isArray(BOM_3283_WORKBOOK_META.revisionHistory))
+      ? BOM_3283_WORKBOOK_META.revisionHistory
+      : [];
+    var uiHtml = typeof options.renderedHtml === 'string' ? options.renderedHtml : '';
+    var hasBomModalHook = !uiHtml || Boolean(
+      uiHtml.indexOf('bom-open-revision-history') !== -1 &&
+      uiHtml.indexOf('function openBomRevisionHistoryModal_(') !== -1 &&
+      uiHtml.indexOf('Revision History (') !== -1 &&
+      uiHtml.indexOf("revChips += '<span class=\"bom-rev-chip\">") === -1 &&
+      uiHtml.indexOf("revHtml + '</div></div>'") === -1
+    );
+    record('1. BOM underlying revisionHistory stays intact on server while inline header revision chips move to Revision History modal',
+      Boolean(
+        revHistList.length >= 6 &&
+        hasBomModalHook
+      ),
+      'RevCount=' + revHistList.length + ', HtmlOk=' + hasBomModalHook);
+
+    // Prepare Supplier + POs (with quotation & without quotation)
+    saveSupplierProfileForUser_(purchUser, {
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      legalName: 'Bill Quotation Test Vendor LLP',
+      registeredAddress: 'SIDCO Estate, Chennai',
+      supplierGstin: '33AABCQ5555F1Z2',
+      creditDays: 30,
+      activeStatus: 'ACTIVE'
+    });
+
+    var pdfB64 = Utilities.base64Encode(Utilities.newBlob('%PDF-1.4\n%KTPL Bill Quotation PDF\n%%EOF', 'application/pdf').getBytes());
+    var xlsxB64 = Utilities.base64Encode([0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+    var xlsB64 = Utilities.base64Encode([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00, 0x00]);
+    var csvB64 = Utilities.base64Encode(Utilities.newBlob('Item,Qty,Rate\nDowel Pin,8,450\n', 'text/csv').getBytes());
+
+    var upPoQuot = uploadPurchaseAttachmentForUser_(purchUser, {
+      scope: 'PO_QUOTATION',
+      fileName: 'PO_Linked_Quote_202.pdf',
+      mimeType: 'application/pdf',
+      base64Data: pdfB64
+    });
+    var poWithQ = savePurchaseOrderForUser_(purchUser, {
+      buyerDepartment: 'SUPPLY_CHAIN',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      supplierEmail: 'vendor.q@example.invalid',
+      quotationNo: 'QT-PB-202',
+      quotationDate: '2026-12-10',
+      quotationAttachmentFileId: upPoQuot.data.attachmentFileId,
+      quotationAttachmentName: 'PO_Linked_Quote_202.pdf',
+      quotationAttachmentMimeType: 'application/pdf',
+      poDate: '2026-12-12',
+      lines: [{ description: 'Ejector Pin', poQty: 5, uom: 'Nos', unitPrice: 1200 }]
+    });
+    var poNoQ = savePurchaseOrderForUser_(purchUser, {
+      buyerDepartment: 'SUPPLY_CHAIN',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      supplierEmail: 'vendor.q@example.invalid',
+      quotationNo: 'QT-PB-NOFILE',
+      quotationDate: '2026-12-10',
+      poDate: '2026-12-12',
+      lines: [{ description: 'Return Pin', poQty: 3, uom: 'Nos', unitPrice: 800 }]
+    });
+    if (poWithQ.ok) {
+      transitionPurchaseOrderForUser_(purchUser, { poId: poWithQ.data.poId, targetStatus: 'SUBMITTED' });
+      transitionPurchaseOrderForUser_(finUser, { poId: poWithQ.data.poId, targetStatus: 'FINANCE_APPROVED', remarks: 'Finance verified' });
+      transitionPurchaseOrderForUser_(cooUser, { poId: poWithQ.data.poId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Plant head ok' });
+      poWithQ = transitionPurchaseOrderForUser_(boardUser, { poId: poWithQ.data.poId, targetStatus: 'ISSUED', remarks: 'Final issue', skipSupplierEmail: true });
+    }
+    if (poNoQ.ok) {
+      transitionPurchaseOrderForUser_(purchUser, { poId: poNoQ.data.poId, targetStatus: 'SUBMITTED' });
+      transitionPurchaseOrderForUser_(finUser, { poId: poNoQ.data.poId, targetStatus: 'FINANCE_APPROVED', remarks: 'Finance verified' });
+      transitionPurchaseOrderForUser_(cooUser, { poId: poNoQ.data.poId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Plant head ok' });
+      poNoQ = transitionPurchaseOrderForUser_(boardUser, { poId: poNoQ.data.poId, targetStatus: 'ISSUED', remarks: 'Final issue', skipSupplierEmail: true });
+    }
+
+    // 2. PO-backed bill automatically surfaces PO's quotation and fails cleanly when PO has no quotation
+    var billFromPoWithQ = savePurchaseBillForUser_(scDesk, {
+      billNumber: 'PB-POQ-001',
+      billMode: 'PO_BACKED',
+      category: 'STEEL_RAW_MATERIAL',
+      department: 'SUPPLY_CHAIN',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      poId: poWithQ.data.poId,
+      poRef: poWithQ.data.poNumber,
+      purchaseDate: '2026-12-14',
+      financeDate: '2026-12-15',
+      baseAmount: 2400,
+      taxAmount: 432,
+      lines: [{ poLineId: poWithQ.data.lines[0].poLineId, billedQty: 2, billedUnitPrice: 1200 }]
+    });
+    var billFromPoNoQ = savePurchaseBillForUser_(scDesk, {
+      billNumber: 'PB-PONOQ-002',
+      billMode: 'PO_BACKED',
+      category: 'STEEL_RAW_MATERIAL',
+      department: 'SUPPLY_CHAIN',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      poId: poNoQ.data.poId,
+      poRef: poNoQ.data.poNumber,
+      purchaseDate: '2026-12-14',
+      financeDate: '2026-12-15',
+      baseAmount: 2400,
+      taxAmount: 432,
+      lines: [{ poLineId: poNoQ.data.lines[0].poLineId, billedQty: 3, billedUnitPrice: 800 }]
+    });
+    var pbWsAfterPo = getPurchaseBillsWorkspaceData_(finUser, { forceRefresh: true });
+    var foundPoQBill = pbWsAfterPo.ok ? pbWsAfterPo.data.bills.filter(function(b) { return b.billNumber === 'PB-POQ-001'; })[0] : null;
+    var foundPoNoQBill = pbWsAfterPo.ok ? pbWsAfterPo.data.bills.filter(function(b) { return b.billNumber === 'PB-PONOQ-002'; })[0] : null;
+    var poCatalogSrc = pbWsAfterPo.ok ? (pbWsAfterPo.data.catalogs.poSources || []).filter(function(s) { return s.poId === poWithQ.data.poId; })[0] : null;
+    var dlPoLinkedBillQuot = billFromPoWithQ.ok ? getPurchaseAttachmentForUser_(finUser, { entityType: 'BILL', entityId: billFromPoWithQ.data.billId, attachmentKind: 'QUOTATION' }) : { ok: false };
+    var dlPoNoQuotErr = billFromPoNoQ.ok ? getPurchaseAttachmentForUser_(finUser, { entityType: 'BILL', entityId: billFromPoNoQ.data.billId, attachmentKind: 'QUOTATION' }) : { ok: false };
+
+    record('2. PO-backed Purchase Bill automatically links & previews PO quotation and flags missing quotation on PO',
+      Boolean(
+        billFromPoWithQ.ok && billFromPoNoQ.ok &&
+        poCatalogSrc && poCatalogSrc.hasQuotationAttachment === true && poCatalogSrc.quotationAttachmentName === 'PO_Linked_Quote_202.pdf' &&
+        foundPoQBill && foundPoQBill.hasQuotation === true && foundPoQBill.quotationSource === 'PO' && foundPoQBill.poQuotationName === 'PO_Linked_Quote_202.pdf' &&
+        foundPoNoQBill && foundPoNoQBill.hasQuotation === false &&
+        dlPoLinkedBillQuot.ok && dlPoLinkedBillQuot.data.base64Data === pdfB64 && dlPoLinkedBillQuot.data.fileName === 'PO_Linked_Quote_202.pdf' &&
+        !dlPoNoQuotErr.ok && dlPoNoQuotErr.error.code === 'ATTACHMENT_NOT_FOUND'
+      ),
+      'Saved=' + (billFromPoWithQ.ok && billFromPoNoQ.ok) +
+      ', Err=' + (billFromPoWithQ.error && billFromPoWithQ.error.message || billFromPoNoQ.error && billFromPoNoQ.error.message || '') +
+      ', PoSrcQ=' + (poCatalogSrc && poCatalogSrc.quotationAttachmentName) +
+      ', BillQ=' + (foundPoQBill && foundPoQBill.poQuotationName) +
+      ', DlOk=' + dlPoLinkedBillQuot.ok +
+      ', MissingErr=' + (dlPoNoQuotErr.error && dlPoNoQuotErr.error.code));
+
+    // 3. Non-PO Purchase Bill accepts PDF, Excel (.xls/.xlsx), CSV via BILL_QUOTATION, persists across reload, blocks forged fileIds & cross-dept hijacks
+    var upBillPdf = uploadPurchaseAttachmentForUser_(scDesk, { scope: 'BILL_QUOTATION', departmentScope: 'SUPPLY_CHAIN', fileName: 'NonPO_Quote.pdf', mimeType: 'application/pdf', base64Data: pdfB64 });
+    var upBillXlsx = uploadPurchaseAttachmentForUser_(scDesk, { scope: 'BILL_QUOTATION', departmentScope: 'SUPPLY_CHAIN', fileName: 'NonPO_Quote.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', base64Data: xlsxB64 });
+    var upBillXls = uploadPurchaseAttachmentForUser_(scDesk, { scope: 'BILL_QUOTATION', departmentScope: 'SUPPLY_CHAIN', fileName: 'NonPO_Quote.xls', mimeType: 'application/vnd.ms-excel', base64Data: xlsB64 });
+    var upBillCsv = uploadPurchaseAttachmentForUser_(scDesk, { scope: 'BILL_QUOTATION', departmentScope: 'SUPPLY_CHAIN', fileName: 'NonPO_Quote.csv', mimeType: 'text/csv', base64Data: csvB64 });
+
+    var nonPoBillXlsx = savePurchaseBillForUser_(scDesk, {
+      billNumber: 'PB-NONPO-XLSX-01',
+      billMode: 'NON_PO',
+      category: 'COURIER_CHARGES',
+      department: 'SUPPLY_CHAIN',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      nonPoReason: 'Urgent air freight with quote',
+      servicePeriodStart: '2026-12-10',
+      servicePeriodEnd: '2026-12-14',
+      dueDate: '2026-12-30',
+      creditSettlementRef: 'CRD-NONPO-01',
+      purchaseDate: '2026-12-14',
+      baseAmount: 1500,
+      taxAmount: 270,
+      quotationFileId: upBillXlsx.data.attachmentFileId,
+      quotationName: 'NonPO_Quote.xlsx',
+      quotationMimeType: upBillXlsx.data.mimeType
+    });
+    var nonPoBillCsv = savePurchaseBillForUser_(scDesk, {
+      billNumber: 'PB-NONPO-CSV-02',
+      billMode: 'NON_PO',
+      category: 'COURIER_CHARGES',
+      department: 'SUPPLY_CHAIN',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      nonPoReason: 'CSV courier quote',
+      servicePeriodStart: '2026-12-10',
+      servicePeriodEnd: '2026-12-14',
+      dueDate: '2026-12-30',
+      creditSettlementRef: 'CRD-NONPO-02',
+      purchaseDate: '2026-12-14',
+      baseAmount: 900,
+      taxAmount: 0,
+      quotationFileId: upBillCsv.data.attachmentFileId,
+      quotationName: 'NonPO_Quote.csv',
+      quotationMimeType: upBillCsv.data.mimeType
+    });
+    var nonPoBillEmpty = savePurchaseBillForUser_(scDesk, {
+      billNumber: 'PB-NONPO-NOQ-03',
+      billMode: 'NON_PO',
+      category: 'COURIER_CHARGES',
+      department: 'SUPPLY_CHAIN',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      nonPoReason: 'Small petty courier',
+      servicePeriodStart: '2026-12-10',
+      servicePeriodEnd: '2026-12-14',
+      dueDate: '2026-12-30',
+      creditSettlementRef: 'CRD-NONPO-03',
+      purchaseDate: '2026-12-14',
+      baseAmount: 300,
+      taxAmount: 0
+    });
+    var hijackCrossDept = savePurchaseBillForUser_(prodDesk, {
+      billNumber: 'PB-HIJACK-Q',
+      billMode: 'NON_PO',
+      category: 'COURIER_CHARGES',
+      department: 'PRODUCTION',
+      supplierName: 'Bill Quotation Test Vendor LLP',
+      nonPoReason: 'Hijack test',
+      dueDate: '2026-12-30',
+      purchaseDate: '2026-12-14',
+      baseAmount: 300,
+      taxAmount: 0,
+      quotationFileId: upBillXlsx.data.attachmentFileId,
+      quotationName: 'NonPO_Quote.xlsx'
+    });
+    var pbWsAfterNonPo = getPurchaseBillsWorkspaceData_(finUser, { forceRefresh: true });
+    var foundNonPoXlsx = pbWsAfterNonPo.ok ? pbWsAfterNonPo.data.bills.filter(function(b) { return b.billNumber === 'PB-NONPO-XLSX-01'; })[0] : null;
+    var foundNonPoCsv = pbWsAfterNonPo.ok ? pbWsAfterNonPo.data.bills.filter(function(b) { return b.billNumber === 'PB-NONPO-CSV-02'; })[0] : null;
+    var foundNonPoEmpty = pbWsAfterNonPo.ok ? pbWsAfterNonPo.data.bills.filter(function(b) { return b.billNumber === 'PB-NONPO-NOQ-03'; })[0] : null;
+    var dlNonPoXlsx = nonPoBillXlsx.ok ? getPurchaseAttachmentForUser_(finUser, { entityType: 'BILL', entityId: nonPoBillXlsx.data.billId, attachmentKind: 'QUOTATION' }) : { ok: false };
+    var dlNonPoCsv = nonPoBillCsv.ok ? getPurchaseAttachmentForUser_(finUser, { entityType: 'BILL', entityId: nonPoBillCsv.data.billId, attachmentKind: 'QUOTATION' }) : { ok: false };
+    var dlNonPoEmptyErr = nonPoBillEmpty.ok ? getPurchaseAttachmentForUser_(finUser, { entityType: 'BILL', entityId: nonPoBillEmpty.data.billId, attachmentKind: 'QUOTATION' }) : { ok: false };
+    var noDriveUrlLeak = JSON.stringify({ ws: pbWsAfterNonPo, dl: dlNonPoXlsx }).indexOf('drive.google.com') === -1;
+
+    record('3. Non-PO bills accept PDF/XLS/XLSX/CSV quotations, persist after refresh, block hijacks & prevent Drive URL leaks',
+      Boolean(
+        upBillPdf.ok && upBillXlsx.ok && upBillXls.ok && upBillCsv.ok &&
+        nonPoBillXlsx.ok && nonPoBillCsv.ok && nonPoBillEmpty.ok &&
+        !hijackCrossDept.ok && hijackCrossDept.error.code === 'FORBIDDEN' &&
+        foundNonPoXlsx && foundNonPoXlsx.hasQuotation === true && foundNonPoXlsx.quotationName === 'NonPO_Quote.xlsx' &&
+        foundNonPoCsv && foundNonPoCsv.hasQuotation === true && foundNonPoCsv.quotationName === 'NonPO_Quote.csv' &&
+        foundNonPoEmpty && foundNonPoEmpty.hasQuotation === false &&
+        dlNonPoXlsx.ok && dlNonPoXlsx.data.base64Data === xlsxB64 &&
+        dlNonPoCsv.ok && dlNonPoCsv.data.base64Data === csvB64 &&
+        !dlNonPoEmptyErr.ok && dlNonPoEmptyErr.error.code === 'ATTACHMENT_NOT_FOUND' &&
+        noDriveUrlLeak
+      ),
+      'Uploads=' + (upBillPdf.ok && upBillXlsx.ok && upBillXls.ok && upBillCsv.ok) +
+      ', HijackBlocked=' + (!hijackCrossDept.ok && hijackCrossDept.error.code) +
+      ', XlsxDl=' + dlNonPoXlsx.ok + ', CsvDl=' + dlNonPoCsv.ok + ', NoLeak=' + noDriveUrlLeak);
+
+    // 4. RBAC on bill quotations: authorized reviewers & owning dept succeed; cross-dept desk, unauthorized roles & anon blocked
+    var billIdForRbac = nonPoBillXlsx.data.billId;
+    var okScOwn = getPurchaseAttachmentForUser_(scDesk, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var okFin = getPurchaseAttachmentForUser_(finUser, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var okCoo = getPurchaseAttachmentForUser_(cooUser, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var okBoard = getPurchaseAttachmentForUser_(boardUser, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var okAdmin = getPurchaseAttachmentForUser_(adminUser, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var denyCrossDept = getPurchaseAttachmentForUser_(prodDesk, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var denyDesign = getPurchaseAttachmentForUser_(designUser, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var denySales = getPurchaseAttachmentForUser_(salesUser, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+    var denyAnon = getPurchaseAttachmentForUser_({ authenticated: false }, { entityType: 'BILL', entityId: billIdForRbac, attachmentKind: 'QUOTATION' });
+
+    record('4. Purchase Bill quotation proxy enforces RBAC (owning dept + Finance/COO/Board/Admin ok; cross-dept/Design/Sales/Anon blocked)',
+      Boolean(
+        okScOwn.ok && okFin.ok && okCoo.ok && okBoard.ok && okAdmin.ok &&
+        !denyCrossDept.ok && denyCrossDept.error.code === 'FORBIDDEN' &&
+        !denyDesign.ok && denyDesign.error.code === 'FORBIDDEN' &&
+        !denySales.ok && denySales.error.code === 'FORBIDDEN' &&
+        !denyAnon.ok && denyAnon.error.code === 'UNAUTHENTICATED'
+      ),
+      'Own=' + okScOwn.ok + ', Fin=' + okFin.ok + ', CrossDept=' + (denyCrossDept.error && denyCrossDept.error.code) +
+      ', Design=' + (denyDesign.error && denyDesign.error.code) + ', Anon=' + (denyAnon.error && denyAnon.error.code));
+
+    // 5. Frontend Purchase Bill Quotation UI & Preview checks
+    var billUiOk = !uiHtml || Boolean(
+      uiHtml.indexOf('function resolvePbQuotationInfo_(') !== -1 &&
+      uiHtml.indexOf('function renderPbQuotationSummaryHtml_(') !== -1 &&
+      uiHtml.indexOf('function openBillQuotationViewerUi(') !== -1 &&
+      uiHtml.indexOf('function handlePbNonPoQuotationFileSelect(') !== -1 &&
+      uiHtml.indexOf('id="pbf-quot-box"') !== -1 &&
+      uiHtml.indexOf('id="pbf-quot-file"') !== -1 &&
+      uiHtml.indexOf("ktplDataActionAttrs('pb-preview-quotation'") !== -1 &&
+      uiHtml.indexOf("ktplDataActionAttrs('pb-preview-po-quotation'") !== -1 &&
+      uiHtml.indexOf("ktplDataActionAttrs('pb-quot-file-trigger'") !== -1 &&
+      uiHtml.indexOf('No quotation attached on linked PO') !== -1 &&
+      uiHtml.indexOf('No quotation attached') !== -1
+    );
+    record('5. Frontend Purchase Bill form, table, and detail modal wire PO/Non-PO quotation display, upload & viewer preview',
+      billUiOk,
+      'BillUiOk=' + billUiOk);
+  } finally {
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
 /**
  * Isolated integration test suite for:
  *  - Sales Data Integration & Customer PO separation
@@ -11789,7 +13461,6 @@ function runSalesProformaAndPoEmailTests(options) {
       }
     };
   }
-
   var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : this;
   var props = PropertiesService.getScriptProperties();
   var backupKeys = [
@@ -12198,13 +13869,13 @@ function runSalesProformaAndPoEmailTests(options) {
         l2Credited && l2Credited.totalReceived === 2400000 && l2Credited.remainingBalanceInclGst === 9400000),
       l1Closed ? ('avail=' + l1Closed.availableCreditForTransfer + ', dstRec=' + (l2Credited && l2Credited.totalReceived)) : 'failed');
 
-    // 7. Issued PO Supplier Email Dispatch (Staging Test Email + No Duplicates on Open/Refresh)
+    // 7. Issued PO Supplier Email Dispatch (origin/main Staging allowlist + No Duplicates on Open/Refresh)
     var supEmailRes = saveSupplierProfileForUser_(resolveCurrentUser_(purchTok), {
       supplierName: 'AutoMail Foundry Ltd',
       legalName: 'AutoMail Foundry Pvt Ltd',
       registeredAddress: '12 Guindy Industrial Estate, Chennai',
       supplierGstin: '33AAACA1111B1Z9',
-      contactEmail: 'live-vendor-should-not-get-staging@example.invalid',
+      contactEmail: 'staging-po-test@example.invalid',
       creditDays: 30,
       activeStatus: 'ACTIVE'
     });
@@ -12214,6 +13885,7 @@ function runSalesProformaAndPoEmailTests(options) {
       buyerDepartment: 'PRODUCTION',
       supplierId: supIdEmail,
       supplierName: 'AutoMail Foundry Ltd',
+      supplierEmail: 'staging-po-test@example.invalid',
       supplierAddress: '12 Guindy Industrial Estate, Chennai',
       supplierGstin: '33AAACA1111B1Z9',
       creditDays: 30,
@@ -12228,20 +13900,19 @@ function runSalesProformaAndPoEmailTests(options) {
     transitionPurchaseOrderForUser_(resolveCurrentUser_(cooTok), { poId: mailPoId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Ok' });
     var issuedEmailPoRes = transitionPurchaseOrderForUser_(resolveCurrentUser_(boardTok), { poId: mailPoId, targetStatus: 'ISSUED', remarks: 'Authorized' });
     var mailCountRightAfterIssue = sentMails.length;
-    // Open / list / refresh POs multiple times -> must send ZERO extra emails
+    // Open / list / refresh POs multiple times -> must send ZERO extra emails; retry API refuses duplicate for same revision
     api_getPurchaseOrdersWorkspace(purchTok, {});
     api_getPurchaseOrdersWorkspace(finTok, {});
-    var secondAutoCall = dispatchIssuedPoSupplierEmail_(issuedEmailPoRes.data, resolveCurrentUser_(boardTok), { forceResend: false });
-    record('7. Issued PO emails PDF to configured Staging test email once upon Director issuance and never duplicates on open/refresh',
+    var dupEmailBlocked = api_sendIssuedPurchaseOrderEmail({ poId: mailPoId }, boardTok);
+    record('7. Issued PO emails PDF to allowlisted Staging test email once upon Director issuance and never duplicates on open/refresh',
       Boolean(issuedEmailPoRes && issuedEmailPoRes.ok &&
         mailCountRightAfterIssue === 1 &&
         sentMails.length === 1 &&
         sentMails[0].to === 'staging-po-test@example.invalid' &&
-        sentMails[0].to !== 'live-vendor-should-not-get-staging@example.invalid' &&
         Array.isArray(sentMails[0].attachments) && sentMails[0].attachments.length === 1 &&
-        issuedEmailPoRes.data.supplierEmailStatus === 'SENT_STAGING_TEST' &&
-        secondAutoCall && secondAutoCall.ok && secondAutoCall.skippedDuplicate === true),
-      'mailCount=' + sentMails.length + ', to=' + (sentMails[0] && sentMails[0].to));
+        issuedEmailPoRes.data.poEmailStatus === 'SENT' &&
+        dupEmailBlocked && !dupEmailBlocked.ok && dupEmailBlocked.error.code === 'PO_EMAIL_ALREADY_SENT'),
+      'mailCount=' + sentMails.length + ', to=' + (sentMails[0] && sentMails[0].to) + ', status=' + (issuedEmailPoRes && issuedEmailPoRes.data && issuedEmailPoRes.data.poEmailStatus));
 
     // 8. Rendered UI HTML verification
     var htmlStr = String(options.renderedHtml || '');
@@ -12252,7 +13923,7 @@ function runSalesProformaAndPoEmailTests(options) {
           htmlStr.indexOf('api_createSalesProformaInvoice') !== -1 &&
           htmlStr.indexOf('api_recordCustomerPaymentReceipt') !== -1 &&
           htmlStr.indexOf('api_transferCancelledMouldCredit') !== -1 &&
-          htmlStr.indexOf('api_resendIssuedPoSupplierEmail') !== -1 &&
+          htmlStr.indexOf('api_sendIssuedPurchaseOrderEmail') !== -1 &&
           htmlStr.indexOf('0045653800000417') !== -1 &&
           htmlStr.indexOf('IBKL0000045') !== -1),
         'htmlBytes=' + htmlStr.length);

@@ -579,7 +579,7 @@ function resolveCurrentUser_(sessionToken) {
 
   var roleObj = ROLES[roleKey];
   var divisionObj = divisionKey && DIVISIONS[divisionKey] ? DIVISIONS[divisionKey] : null;
-  var accessibleDivisions = getAccessibleDivisions_(roleKey, divisionKey, { purchaseOnly: isPurchaseOnly });
+  var accessibleDivisions = getAccessibleDivisions_(roleKey, divisionKey, { purchaseOnly: isPurchaseOnly, email: email });
 
   return {
     authenticated: true,

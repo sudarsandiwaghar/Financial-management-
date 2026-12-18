@@ -13,18 +13,25 @@ function doGet(e) {
   var template = HtmlService.createTemplateFromFile('Index');
   var params = (e && e.parameter) ? e.parameter : {};
   var verifyModeRaw = params.verify ? String(params.verify).trim().toLowerCase() : '';
+  var viewModeRaw = params.view ? String(params.view).trim().toLowerCase() : '';
+  var rawPoQuotId = (viewModeRaw === 'po-quotation' && params.poId) ? String(params.poId).trim() : '';
   var rawGsn = params.gsn ? String(params.gsn).trim() : '';
   var rawVt = params.vt ? String(params.vt).trim() : '';
   var rawRev = (params.rev !== undefined && params.rev !== null) ? String(params.rev).trim() : '';
   var rawLegacy = params.poVerify ? String(params.poVerify).trim() : '';
   var isPublicVerify = Boolean(verifyModeRaw === 'po' || (rawGsn && rawVt));
+  var validPoQuotId = /^[A-Za-z0-9_-]{3,80}$/.test(rawPoQuotId) ? rawPoQuotId : '';
   template.initialPoVerifyMode = isPublicVerify ? 'public' : (rawLegacy ? 'portal' : '');
   template.initialPoVerifyRef = /^[A-Za-z0-9/_:-]{1,80}$/.test(rawGsn || rawLegacy) ? (rawGsn || rawLegacy) : '';
   template.initialPoVerifyToken = /^[A-Za-z0-9_-]{1,80}$/.test(rawVt) ? rawVt : '';
   template.initialPoVerifyRev = /^[0-9]{1,4}$/.test(rawRev) ? rawRev : '';
   template.initialStagingMode = (typeof isStagingSafeMode_ === 'function' && isStagingSafeMode_()) ? 'true' : 'false';
+  template.initialPoQuotationId = validPoQuotId;
+  var pageTitle = isPublicVerify
+    ? 'KTPL Purchase Order Verification'
+    : (validPoQuotId ? 'KTPL Purchase Order Quotation Viewer' : 'KTPL Financial Management Dashboard');
   var output = template.evaluate()
-    .setTitle(isPublicVerify ? 'KTPL Purchase Order Verification' : 'KTPL Financial Management Dashboard')
+    .setTitle(pageTitle)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
   var faviconUrl = (typeof getKtplFaviconUrl_ === 'function') ? getKtplFaviconUrl_() : '';
@@ -1340,6 +1347,16 @@ function api_uploadPurchaseAttachment(payload, sessionToken) {
   }
 }
 
+function api_provisionPrivateAttachmentsFolder(sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return provisionPrivatePurchaseAttachmentsFolderForUser_(user);
+  } catch (e) {
+    Logger.log('API: api_provisionPrivateAttachmentsFolder error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to configure private attachments Drive folder.');
+  }
+}
+
 function api_downloadPurchaseAttachment(payload, sessionToken) {
   try {
     var user = resolveCurrentUser_(sessionToken);
@@ -1590,6 +1607,16 @@ function api_transitionPurchaseOrder(payload, sessionToken) {
   }
 }
 
+function api_sendIssuedPurchaseOrderEmail(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return sendIssuedPurchaseOrderEmailForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_sendIssuedPurchaseOrderEmail error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to email issued Purchase Order.');
+  }
+}
+
 function api_amendPurchaseOrder(payload, sessionToken) {
   try {
     var user = resolveCurrentUser_(sessionToken);
@@ -1834,16 +1861,6 @@ function api_getSalesTallyAttachment(payload, sessionToken) {
   } catch (e) {
     Logger.log('API: api_getSalesTallyAttachment error: ' + e.message);
     return errorResponse_('INTERNAL_ERROR', 'Failed to load Tally invoice document.');
-  }
-}
-
-function api_resendIssuedPoSupplierEmail(payload, sessionToken) {
-  try {
-    var user = resolveCurrentUser_(sessionToken);
-    return resendIssuedPoSupplierEmailForUser_(user, payload || {});
-  } catch (e) {
-    Logger.log('API: api_resendIssuedPoSupplierEmail error: ' + e.message);
-    return errorResponse_('INTERNAL_ERROR', 'Failed to trigger Purchase Order supplier email.');
   }
 }
 
