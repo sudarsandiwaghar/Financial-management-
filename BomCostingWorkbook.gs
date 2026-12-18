@@ -262,7 +262,7 @@ function setupBomCostingWorkbook_(options) {
     };
   } catch (err) {
     Logger.log('BomCostingWorkbook: setupBomCostingWorkbook error: ' + err.message);
-    return bomError_('SETUP_FAILED', err.message);
+    return bomError_('SETUP_FAILED', 'Failed to set up BOM Costing workbook cleanly.');
   } finally {
     try {
       lock.releaseLock();
@@ -295,7 +295,8 @@ function configureBomSourceProperties_(pdfFileId, workbookId, sessionToken) {
       }
     };
   } catch (err) {
-    return bomError_('CONFIGURATION_FAILED', err.message);
+    Logger.log('BomCostingWorkbook: configureBomSourceProperties error: ' + (err && err.message ? err.message : err));
+    return bomError_('CONFIGURATION_FAILED', 'Unable to validate or configure the specified Drive PDF or Workbook ID.');
   }
 }
 
@@ -351,7 +352,7 @@ function failBomOperation_(code, message, errObj, options, contextInfo) {
     } catch (e) {}
   }
   if (options && options.returnErrorObject === true) {
-    return bomError_(code, message);
+    return bomError_(code, 'BOM operation could not be completed cleanly. Please review logs or retry.');
   }
   var thrown = new Error('[' + code + '] ' + message);
   if (stack) {
@@ -809,6 +810,11 @@ function extractScannedPdfViaDriveOcr_(pdfFileId, ocrLanguage) {
       throw new Error('Drive OCR returned no temporary Google Doc ID.');
     }
     tempDocId = createdFile.id;
+    if (typeof DriveApp !== 'undefined' && DriveApp && typeof DriveApp.getFileById === 'function') {
+      try {
+        DriveApp.getFileById(tempDocId).setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+      } catch (eShareBomTmp) {}
+    }
 
     var doc = DocumentApp.openById(tempDocId);
     var body = doc.getBody();
@@ -6268,7 +6274,17 @@ function exportBomCostingWorkbookToExcel_(options) {
   var authResult = enforceBomFinanceAccess_(options.sessionToken);
   if (!authResult.ok) return authResult;
 
+  var expLock = (typeof LockService !== 'undefined' && LockService && typeof LockService.getScriptLock === 'function')
+    ? LockService.getScriptLock()
+    : null;
+  var expLocked = false;
   try {
+    if (expLock && typeof expLock.tryLock === 'function') {
+      expLocked = Boolean(expLock.tryLock(BOM_COSTING_CONFIG.LOCK_TIMEOUT_MS));
+      if (!expLocked) {
+        return bomError_('LOCK_TIMEOUT', 'Another BOM workbook operation is currently in progress. Please retry.');
+      }
+    }
     var ss = resolveOrCreateBomSpreadsheet_(options, false);
     formatBomCostingWorkbook_(ss);
     SpreadsheetApp.flush();
@@ -6287,7 +6303,8 @@ function exportBomCostingWorkbookToExcel_(options) {
     });
 
     if (response.getResponseCode() !== 200) {
-      throw new Error('Drive Excel export failed (HTTP ' + response.getResponseCode() + '): ' + response.getContentText());
+      Logger.log('BomCostingWorkbook: Drive Excel export failed (HTTP ' + response.getResponseCode() + '): ' + response.getContentText());
+      throw new Error('Drive Excel export rejected (HTTP ' + response.getResponseCode() + ').');
     }
 
     var fileName = (options.exportFileName && String(options.exportFileName).trim()) ||
@@ -6304,6 +6321,11 @@ function exportBomCostingWorkbookToExcel_(options) {
     } else {
       createdFile = DriveApp.createFile(blob);
     }
+    if (createdFile && typeof createdFile.setSharing === 'function' && DriveApp.Access && DriveApp.Permission) {
+      try {
+        createdFile.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+      } catch (eShareExp) {}
+    }
 
     return {
       ok: true,
@@ -6316,7 +6338,11 @@ function exportBomCostingWorkbookToExcel_(options) {
     };
   } catch (err) {
     Logger.log('BomCostingWorkbook: exportBomCostingWorkbookToExcel failed: ' + err.message);
-    return bomError_('EXCEL_EXPORT_FAILED', err.message);
+    return bomError_('EXCEL_EXPORT_FAILED', 'Unable to export BOM workbook to Excel. Check Apps Script logs for details.');
+  } finally {
+    if (expLocked && expLock) {
+      try { expLock.releaseLock(); } catch (eRelExp) {}
+    }
   }
 }
 
@@ -6346,7 +6372,7 @@ function verifyBomWorkbookCompletion_(options) {
     };
   } catch (err) {
     Logger.log('BomCostingWorkbook: verifyBomWorkbookCompletion error: ' + err.message);
-    return bomError_('COMPLETION_CHECK_ERROR', err.message);
+    return bomError_('COMPLETION_CHECK_ERROR', 'Unable to verify BOM workbook completion status.');
   }
 }
 
@@ -6629,7 +6655,7 @@ function getBomFinanceAlertHandoffPayload_(options) {
     };
   } catch (err) {
     Logger.log('BomCostingWorkbook: getBomFinanceAlertHandoffPayload error: ' + err.message);
-    return bomError_('ALERT_HANDOFF_FAILED', err.message);
+    return bomError_('ALERT_HANDOFF_FAILED', 'Unable to compute Finance Alert Handoff metrics.');
   }
 }
 
@@ -8076,10 +8102,14 @@ function saveBomActualPriceForUser_(userProfile, payload, options) {
 
   var stableKey = outerTrim_(payload.stableKey);
   if (!stableKey) return bomError_('MISSING_STABLE_KEY', 'Stable Key is required.');
+  if (typeof validateFreeTextFields_ === 'function') {
+    var actTxtErr = validateFreeTextFields_([[stableKey, 'Stable Key', 120, true]]);
+    if (actTxtErr) return actTxtErr;
+  }
   var actualPriceOut = '';
   if (payload.actualPrice !== '' && payload.actualPrice !== null && payload.actualPrice !== undefined) {
     var pAct = Number(payload.actualPrice);
-    if (!isFinite(pAct) || pAct < 0) return bomError_('INVALID_RATE', 'Actual Price must be a non-negative number.');
+    if (!isFinite(pAct) || pAct < 0 || pAct > 1e12) return bomError_('INVALID_RATE', 'Actual Price must be a non-negative number (<= 1e12).');
     actualPriceOut = Math.round(pAct * 100) / 100;
   }
 
@@ -8113,6 +8143,9 @@ function saveBomActualPriceForUser_(userProfile, payload, options) {
       message: 'Recorded Actual Price for ' + stableKey + '.',
       data: { stableKey: stableKey, actualPrice: actualPriceOut === '' ? null : actualPriceOut }
     };
+  } catch (err) {
+    Logger.log('BomCostingWorkbook: saveBomActualPriceForUser error: ' + (err && err.message ? err.message : err));
+    return bomError_('BOM_SAVE_FAILED', 'Unable to save BOM Actual Price cleanly.');
   } finally {
     try { lock.releaseLock(); } catch (eRelA) {}
   }
@@ -8536,8 +8569,17 @@ function saveExplicitBomJobProjectMapping_(jobNumber, projectId, note, options) 
 
   var cleanJob = outerTrim_(jobNumber);
   var cleanProjectId = outerTrim_(projectId);
+  var cleanNote = outerTrim_(note);
   if (!cleanJob) {
     return bomError_('INVALID_JOB_NUMBER', 'BOM Job Number is required for explicit project mapping.');
+  }
+  if (typeof validateFreeTextFields_ === 'function') {
+    var mapTxtErr = validateFreeTextFields_([
+      [cleanJob, 'BOM Job Number', 80, true],
+      [cleanProjectId, 'Project ID', 80, false],
+      [cleanNote, 'Mapping Note', 300, false]
+    ]);
+    if (mapTxtErr) return mapTxtErr;
   }
 
   var lock = (typeof LockService !== 'undefined') ? LockService.getScriptLock() : null;
@@ -8585,7 +8627,7 @@ function saveExplicitBomJobProjectMapping_(jobNumber, projectId, note, options) 
     store[cleanJob] = {
       jobNumber: cleanJob,
       projectId: cleanProjectId,
-      note: outerTrim_(note),
+      note: cleanNote,
       mappedBy: (authResult.user && authResult.user.email) ? authResult.user.email : '',
       mappedAt: new Date().toISOString()
     };
@@ -8610,6 +8652,9 @@ function saveExplicitBomJobProjectMapping_(jobNumber, projectId, note, options) 
       message: 'Linked BOM Job ' + cleanJob + ' to Project ' + cleanProjectId + ' (informational budget comparison only).',
       data: { mapping: store[cleanJob] }
     };
+  } catch (err) {
+    Logger.log('BomCostingWorkbook: saveExplicitBomJobProjectMapping error: ' + (err && err.message ? err.message : err));
+    return bomError_('BOM_MAPPING_FAILED', 'Unable to save BOM project mapping cleanly.');
   } finally {
     if (lock) {
       try { lock.releaseLock(); } catch (eRel) {}
@@ -8891,12 +8936,12 @@ function seed3283BomIntoSheet_(ss, bomSheet, vSheet, fSheet, logSheet, options) 
     }
     var runId = 'BOM-3283-' + nowIso.slice(0, 10).replace(/-/g, '') + '-' + Math.floor(1000 + Math.random() * 9000);
     logSheet.appendRow([
-      runId,
-      meta.sourceFileName || '3283_D5-SHELL_BOM_23MAR26.xlsx',
-      meta.sourceFileName || '3283_D5-SHELL_BOM_23MAR26.xlsx',
-      nowIso,
-      outerTrim_(options.actorEmail) || 'system',
-      'MIGRATED_3283_EXCEL',
+      asLiteralSheetText_(runId),
+      asLiteralSheetText_(meta.sourceFileName || '3283_D5-SHELL_BOM_23MAR26.xlsx'),
+      asLiteralSheetText_(meta.sourceFileName || '3283_D5-SHELL_BOM_23MAR26.xlsx'),
+      asLiteralSheetText_(nowIso),
+      asLiteralSheetText_(outerTrim_(options.actorEmail) || 'system'),
+      asLiteralSheetText_('MIGRATED_3283_EXCEL'),
       meta.totalBlocks || 13,
       refItems.length,
       migratedCostedCount,
@@ -8904,8 +8949,8 @@ function seed3283BomIntoSheet_(ss, bomSheet, vSheet, fSheet, logSheet, options) 
       0,
       0,
       refItems.length,
-      '13 Excel blocks -> ' + refItems.length + ' rows',
-      ss ? ss.getUrl() : '',
+      asLiteralSheetText_('13 Excel blocks -> ' + refItems.length + ' rows'),
+      asLiteralSheetText_(ss ? ss.getUrl() : ''),
       ''
     ]);
   }
@@ -10154,6 +10199,9 @@ function confirmBomImportForUser_(userProfile, payload) {
   if (incoming.length === 0) {
     return bomError_('INVALID_INPUT', 'No preview BOM rows were submitted for import.');
   }
+  if (incoming.length > 1000) {
+    return bomError_('INVALID_INPUT', 'At most 1,000 BOM rows can be imported per batch.');
+  }
   if (!caps.canImportPricingData) {
     for (var piCheck = 0; piCheck < incoming.length; piCheck++) {
       var pEntry = incoming[piCheck] || {};
@@ -10294,11 +10342,17 @@ function confirmBomImportForUser_(userProfile, payload) {
         var txtErr = validateFreeTextFields_([
           [pNo, 'P NO.', 60, false],
           [desc, 'Description', 500, true],
+          [jobNo, 'Job Number', 80, false],
+          [projName, 'Project Name', 200, false],
+          [partNo, 'Part Number', 120, false],
           [finSize, 'Finished Size', 200, false],
           [matVal, 'Material', 120, false],
           [condVal, 'Condition', 120, false],
           [remVal, 'Remarks', 400, true],
-          [secVal, 'BOM Section', 120, false]
+          [secVal, 'BOM Section', 120, false],
+          [pageVal, 'Source Page', 120, false],
+          [revVal, 'Revision Date', 60, false],
+          [cadVal, 'CAD Size Ref', 120, false]
         ]);
         if (txtErr) {
           failedCount++;

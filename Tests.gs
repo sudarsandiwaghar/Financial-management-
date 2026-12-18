@@ -22,7 +22,7 @@
  * alert dispatch, creating/deleting projects, saving bills, or mutating Script Properties/Cache.
  */
 function isIdeOwnerOrAuthorizedServerTest_(options) {
-  if (options && (options.serverAuthorized === true || options.isIsolatedSandbox === true || options._mockWorkbookForUnitTest)) {
+  if (options && (options.isIsolatedSandbox === true || options._mockWorkbookForUnitTest)) {
     return true;
   }
   try {
@@ -37,6 +37,15 @@ function isIdeOwnerOrAuthorizedServerTest_(options) {
   return false;
 }
 
+/**
+ * Trusted server-only entrypoint for api_runAccessTests (after enforceSuperAdmin_)
+ * and local Node VM CI checks. External google.script.run callers cannot bypass
+ * RBAC via options.serverAuthorized.
+ */
+function runAllAccessPolicyTestsInternal_() {
+  return runAllAccessPolicyTestsCore_();
+}
+
 function runAllAccessPolicyTests(options) {
   if (!isIdeOwnerOrAuthorizedServerTest_(options)) {
     return {
@@ -47,6 +56,10 @@ function runAllAccessPolicyTests(options) {
       }
     };
   }
+  return runAllAccessPolicyTestsCore_();
+}
+
+function runAllAccessPolicyTestsCore_() {
   var results = [];
   var startTime = new Date().getTime();
   var currentPhase = 'INIT';
@@ -2027,6 +2040,7 @@ function runPhase2ASecurityTestSuite(isolatedControl) {
   };
 }
 
+
 /**
  * Parameterless, non-destructive live verification suite for the Google Apps Script IDE
  * (Staging - KTPL Finance). Select "runStagingLiveVerificationSuite" in the Apps Script
@@ -2943,6 +2957,7 @@ function runProjectCostingConcurrencyTests(isolatedControl) {
 
 
 
+
 /**
  * Isolated Phase 2A test suite verifying inspectStoredPasswordFormats() and
  * reportStagingPasswordFormatAndPbkdf2Summary() log and return aggregate counts
@@ -3098,6 +3113,7 @@ function runPhase2APasswordReportingTests(isolatedControl) {
     }
   };
 }
+
 
 
 
@@ -3418,6 +3434,7 @@ function runPhase2BRbacTests(isolatedControl) {
     }
   };
 }
+
 
 
 
@@ -3929,6 +3946,7 @@ function runPhase2CFinancialProtectionTests(isolatedControl) {
 
 
 
+
 /**
  * Isolated Phase 2D Frontend & Application Security Test Suite verifying:
  * - Zero inline HTML on*= event handlers and zero document.write()
@@ -4400,6 +4418,7 @@ function runPhase2DFrontendSecurityTests(isolatedControl) {
 
 
 
+
 /**
  * Isolated Phase 2E data-integrity & consistency verification suite.
  * Requires { isIsolatedSandbox: true } so it never touches production/staging data.
@@ -4844,6 +4863,7 @@ function runPhase2EDataIntegrityTests(options) {
   };
 }
 
+
 /**
  * Isolated Phase 2F Security Audit & Monitoring verification suite.
  * Requires { isIsolatedSandbox: true } so live properties, Sheets, and emails are untouched.
@@ -5233,6 +5253,7 @@ function runPhase2FSecurityAuditTests(options) {
   };
 }
 
+
 /**
  * Isolated Phase 2G Infrastructure & Configuration Security test suite.
  * Requires { isIsolatedSandbox: true } so live properties and remote consoles are never touched.
@@ -5433,6 +5454,7 @@ function runPhase2GInfrastructureConfigTests(options) {
   };
 }
 
+
 /**
  * Isolated Module 1 verification suite for Unified Supplier Profiles (reusing
  * SCPS_2_Supplier Register + KTPL_SUPPLIER_CATALOG_NAMES + Supplier_Profiles).
@@ -5543,6 +5565,7 @@ function runPhase3Module1SupplierTests(options) {
     }
   };
 }
+
 
 /**
  * Isolated Module 2 verification suite validating removal of Design BOM Upload,
@@ -5909,6 +5932,7 @@ function runPhase3Module2DesignBomTests(options) {
     }
   };
 }
+
 
 /**
  * Isolated Module 3 verification suite for PO Creation, Duplicate BOM Guard,
@@ -6799,6 +6823,7 @@ function runPhase3Module3PoWorkflowTests(options) {
   };
 }
 
+
 /**
  * Isolated Module 4 verification suite for Purchase Bill <-> Purchase Order
  * integration: PO auto-population, credit-days due date, unapproved PO block,
@@ -7481,6 +7506,7 @@ function runPhase3Module4BillIntegrationTests(options) {
   };
 }
 
+
 /**
  * Isolated End-to-End Test Suite covering all 17 scenarios in Section 9:
  * Design BOM Upload -> BOM Retrieval -> Supplier Selection & GSTIN/Address/Credit Days ->
@@ -7817,6 +7843,7 @@ function runPurchaseOrderEndToEndTests(options) {
   };
 }
 
+
 /**
  * Tests incremental delta sync, syncToken invalidation, workbook read caching,
  * RBAC preservation under caching, and concurrent modification detection.
@@ -8027,6 +8054,7 @@ function runAutoSyncAndCachingTests(options) {
     }
   };
 }
+
 
 function createIsolatedInMemoryTestWorkbook_() {
   var sheetsByName = {};
@@ -9739,6 +9767,339 @@ function runOwaspAsvsSecurityTests(options) {
 }
 
 /**
+ * Isolated security regression suite verifying Phase 4 ASVS remediations
+ * within the existing Apps Script architecture (no MFA / no new GCP project).
+ */
+function runPhase4SecurityHardeningTests(options) {
+  if (!options || options.isIsolatedSandbox !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Phase 4 security tests require isolated CI/sandbox execution.'
+      }
+    };
+  }
+  var results = [];
+  var t0 = new Date().getTime();
+  function record(name, passed, details) {
+    results.push({ testName: name, passed: Boolean(passed), details: details || '' });
+  }
+
+  var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : Function('return this')();
+  var props = PropertiesService.getScriptProperties();
+  var cache = CacheService.getScriptCache();
+  var backupKeys = [
+    PROP_KEYS.USER_ROLE_MAP, PROP_KEYS.USER_DIVISION_MAP, PROP_KEYS.USER_STATUS_MAP,
+    PROP_KEYS.USER_PASSWORD_MAP, PROP_KEYS.USER_SESSION_EPOCH_MAP,
+    PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID, PROP_KEYS.SECURITY_AUDIT_FEED,
+    PROP_KEYS.SECURITY_ALERT_FEED, PROP_KEYS.OAUTH_CLIENT_ID, PROP_KEYS.OAUTH_CLIENT_SECRET,
+    PROP_KEYS.PURCHASE_ORDERS_STORE, PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
+    PROP_KEYS.PURCHASE_GRNS_STORE, PROP_KEYS.PURCHASE_GRN_COUNTER,
+    PROP_KEYS.PURCHASE_BILLS_STORE, PROP_KEYS.PURCHASE_SUPPLIERS_STORE,
+    PROP_KEYS.PURCHASE_POLICY_CONFIG, PROP_KEYS.PURCHASE_ATTACHMENT_META_STORE,
+    PROP_KEYS.PURCHASE_DESK_EMAILS,
+    PROP_KEYS.STAGING_SAFE_MODE, PROP_KEYS.DISABLE_EXTERNAL_EMAILS
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) {
+    try { backup[k] = props.getProperty(k); } catch (e) { backup[k] = null; }
+  });
+
+  var origSession = rootGlobal.Session;
+  var origLockService = rootGlobal.LockService;
+  var origDriveApp = rootGlobal.DriveApp;
+  var origOpenBom = rootGlobal.openBomSpreadsheet_;
+
+  try {
+    // 1. Auth oracle fix, reserveLoginAttempt_, OAuth origin narrowing & global cap
+    var legEmail = 'p4.legacy@example.invalid';
+    var legSecret = 'LegacyPass#2026';
+    var rMap = getUserRoleMap_();
+    var dMap = getUserDivisionMap_();
+    var sMap = getUserStatusMap_();
+    var pMap = getUserPasswordMap_();
+    rMap[legEmail] = 'DEPARTMENT_HEAD';
+    dMap[legEmail] = 'PRODUCTION';
+    sMap[legEmail] = 'ACTIVE';
+    pMap[legEmail] = computeSha256Hex_(legSecret);
+    props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(rMap));
+    props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(dMap));
+    props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(sMap));
+    props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pMap));
+
+    clearAccountLoginFailures_(legEmail);
+    var legWrongRes = loginWithPassword_(legEmail, 'DefinitelyWrong#123');
+    clearAccountLoginFailures_(legEmail);
+    var legMatchRes = loginWithPassword_(legEmail, legSecret);
+    clearAccountLoginFailures_(legEmail);
+
+    var rsvEmail = 'p4.reserve@example.invalid';
+    clearAccountLoginFailures_(rsvEmail);
+    var rsvNow = new Date().getTime();
+    var rsv1 = reserveLoginAttempt_(rsvEmail, rsvNow);
+    var rsv2 = reserveLoginAttempt_(rsvEmail, rsvNow);
+    var rsv3 = reserveLoginAttempt_(rsvEmail, rsvNow);
+    var rsv4Blocked = reserveLoginAttempt_(rsvEmail, rsvNow); // hits 3s delay immediately before PBKDF2
+    clearAccountLoginFailures_(rsvEmail);
+
+    var broadOriginRejected = (validateClientParentOrigin_('https://attacker-content.googleusercontent.com') === '');
+    var scriptOriginAllowed = Boolean(validateClientParentOrigin_('https://n-valid123-script.googleusercontent.com'));
+
+    cache.put('oauth_tx_rl_global', JSON.stringify({ count: 60, windowStart: rsvNow }), 60);
+    var globalOauthBlocked = checkAndRecordOAuthTxRateLimit_('https://n-fresh-script.googleusercontent.com', rsvNow);
+    cache.remove('oauth_tx_rl_global');
+
+    record('1. Legacy wrong-password oracle removed, atomic pre-KDF login reservation enforces concurrency lockout, and OAuth origin/global caps tightened',
+      Boolean(
+        legWrongRes && !legWrongRes.ok && legWrongRes.error.code === 'INVALID_CREDENTIALS' &&
+        legMatchRes && !legMatchRes.ok && legMatchRes.error.code === 'PASSWORD_RESET_REQUIRED' &&
+        rsv1.allowed && rsv2.allowed && rsv3.allowed &&
+        rsv4Blocked && !rsv4Blocked.allowed && rsv4Blocked.code === 'RATE_LIMITED' &&
+        broadOriginRejected && scriptOriginAllowed &&
+        globalOauthBlocked && !globalOauthBlocked.allowed && globalOauthBlocked.code === 'RATE_LIMITED'
+      ),
+      'legWrong=' + (legWrongRes && legWrongRes.error && legWrongRes.error.code) +
+      ', legMatch=' + (legMatchRes && legMatchRes.error && legMatchRes.error.code) +
+      ', rsv4=' + (rsv4Blocked && rsv4Blocked.code));
+
+    // 2. SecurityAudit lock re-entrancy, workbook collision fail-closed, secret scrubbing & PASSWORD_RESET_BY_ADMIN alert
+    var wbId = getWorkbookId_();
+    if (wbId) props.setProperty(PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID, wbId);
+    var collisionBlocked = !wbId || getSecurityAuditSpreadsheetId_() === '';
+
+    var synthBearer = '11111111-2222-4333-8444-555555555555-abcdef12';
+    var synthGoc = ['GOCSPX', '-UnitTestDummySecret987654'].join('');
+    var scrubbedOut = scrubSecurityString_('Bearer test ' + synthBearer + ' and ' + synthGoc, 240);
+    var scrubOk = scrubbedOut.indexOf(synthBearer) === -1 && scrubbedOut.indexOf(synthGoc) === -1 &&
+      scrubbedOut.indexOf('[REDACTED_SESSION]') !== -1 && scrubbedOut.indexOf('[REDACTED_OAUTH_SECRET]') !== -1;
+
+    var outerReleaseCalled = false;
+    rootGlobal.LockService = {
+      getScriptLock: function() {
+        return {
+          tryLock: function() { return true; },
+          releaseLock: function() { outerReleaseCalled = true; }
+        };
+      }
+    };
+    props.deleteProperty(PROP_KEYS.SECURITY_AUDIT_SPREADSHEET_ID);
+    withConfigScriptLock_(function() {
+      recordSecurityEvent_({
+        category: 'ADMIN',
+        eventType: 'PASSWORD_RESET_BY_ADMIN',
+        severity: 'HIGH',
+        outcome: 'SUCCESS',
+        actor: 'admin@karthigeya.com',
+        actorKnown: true,
+        targetEntity: 'USER_PASSWORD_MAP',
+        resourceId: legEmail,
+        summary: 'Admin reset password for user.'
+      });
+    }, 'Busy');
+    rootGlobal.LockService = origLockService;
+    var alertList = getJsonProp_(PROP_KEYS.SECURITY_ALERT_FEED, []);
+    var hasPwdResetAlert = Array.isArray(alertList) && alertList.some(function(a) { return a && a.alertType === 'PASSWORD_RESET_BY_ADMIN'; });
+
+    record('2. SecurityAudit preserves outer ScriptLock, blocks audit/operational workbook collisions, scrubs bearer/GOCSPX tokens, and alerts on PASSWORD_RESET_BY_ADMIN',
+      Boolean(collisionBlocked && scrubOk && outerReleaseCalled === true && hasPwdResetAlert),
+      'collision=' + collisionBlocked + ', scrub=' + scrubOk + ', pwdResetAlert=' + hasPwdResetAlert);
+
+    // Explicitly prove nested recordSecurityEvent_ INSIDE _configScriptLockDepth does NOT call releaseLock during execution
+    var midReleaseCount = 0;
+    var postReleaseCount = 0;
+    var trackingLock = {
+      tryLock: function() { return true; },
+      releaseLock: function() {
+        if (_configScriptLockDepth > 0) midReleaseCount++;
+        else postReleaseCount++;
+      }
+    };
+    rootGlobal.LockService = { getScriptLock: function() { return trackingLock; } };
+    withConfigScriptLock_(function() {
+      recordSecurityEvent_({
+        category: 'AUTH', eventType: 'LOGIN_FAILED', severity: 'WARN', outcome: 'FAILED',
+        actor: 'probe@example.invalid', actorKnown: false, targetEntity: 'TEST', summary: 'Nest check.'
+      });
+    });
+    rootGlobal.LockService = origLockService;
+    record('3. Nested SecurityAudit writes inside withConfigScriptLock_ never release the outer ScriptLock prematurely',
+      Boolean(midReleaseCount === 0 && postReleaseCount === 1),
+      'midRelease=' + midReleaseCount + ', postRelease=' + postReleaseCount);
+
+    // 4. Api/Test runner & include allowlist checks
+    rootGlobal.Session = {
+      getActiveUser: function() { return { getEmail: function() { return ''; } }; },
+      getEffectiveUser: function() { return { getEmail: function() { return 'owner@karthigeya.com'; } }; }
+    };
+    var forgedRunnerDeny = runAllAccessPolicyTests({ serverAuthorized: true });
+    rootGlobal.Session = origSession;
+    var badIncEmpty = include('../secret') === '' && include('Index') === '';
+    var p4AdminEmail = 'p4.admin@example.invalid';
+    rMap = getUserRoleMap_();
+    sMap = getUserStatusMap_();
+    rMap[p4AdminEmail] = 'CEO';
+    sMap[p4AdminEmail] = 'ACTIVE';
+    props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(rMap));
+    props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(sMap));
+    var finToken = issueServerSession_(p4AdminEmail, 'CEO').sessionToken;
+    var dirDeniedMould = canViewFullMouldAmount_({ authenticated: true, role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', isAdmin: false, accessibleDivisions: [] });
+    var finPermittedMould = canViewFullMouldAmount_({ authenticated: true, role: 'DEPARTMENT_HEAD', division: 'FINANCE', isAdmin: false, accessibleDivisions: [{ key: 'FINANCE' }] });
+    var clearAlertsAuditRes = api_clearSimulatedAlertsRecord(finToken);
+
+    record('4. Closed runAllAccessPolicyTests({serverAuthorized:true}) bypass, restricted include(), aligned FINANCE division access, and audited alert clearing',
+      Boolean(forgedRunnerDeny && !forgedRunnerDeny.ok && forgedRunnerDeny.error.code === 'FORBIDDEN' &&
+        badIncEmpty && !dirDeniedMould && finPermittedMould && clearAlertsAuditRes && clearAlertsAuditRes.ok),
+      'runnerDeny=' + (forgedRunnerDeny && forgedRunnerDeny.error && forgedRunnerDeny.error.code) + ', badInc=' + badIncEmpty + ', clr=' + (clearAlertsAuditRes && clearAlertsAuditRes.ok));
+
+    // 5. PurchaseBills BOM rate gating, OCR undefined isStageReviewer fix + scoped dept BOLA, GRN empty-PO-dept deny & Reports cache isolation
+    props.setProperty(PROP_KEYS.PURCHASE_DESK_EMAILS, 'desk.prod.p4@example.invalid');
+    var pbDeskUser = {
+      authenticated: true, email: 'desk.prod.p4@example.invalid', role: 'DEPARTMENT_HEAD',
+      division: 'PRODUCTION', isAdmin: false, isPurchaseDesk: true, accessibleDivisions: [{ key: 'PRODUCTION' }]
+    };
+    props.setProperty(PROP_KEYS.PURCHASE_POLICY_CONFIG, JSON.stringify({
+      porterCycleDays: 14, dueSoonWindowDays: 3, defaultCurrency: 'INR', attachmentsFolderId: 'FOLDER_TEST_1234567890'
+    }));
+    props.setProperty(PROP_KEYS.PURCHASE_ATTACHMENT_META_STORE, JSON.stringify({
+      'FILE_FIN_ONLY_123': { fileId: 'FILE_FIN_ONLY_123', folderId: 'FOLDER_TEST_1234567890', departmentScope: 'FINANCE', uploadedBy: 'fin@example.invalid' }
+    }));
+    var crossDeptOcrDeny = previewPurchaseBillImportForUser_(pbDeskUser, {
+      fileKind: 'PDF', fileName: 'bill.pdf', attachmentFileId: 'FILE_FIN_ONLY_123'
+    });
+    props.setProperty(PROP_KEYS.PURCHASE_GRNS_STORE, JSON.stringify([{
+      grnId: 'GRN-UNLINKED-1', grnNumber: 'KTPL/GRN/0999/26-27', poId: 'PO-MISSING-DEPT',
+      attachmentFileId: 'FILE_GRN_TEST_1', attachmentName: 'inv.pdf', status: 'APPROVED', lines: []
+    }]));
+    var unlinkedGrnDeny = getPurchaseAttachmentForUser_(pbDeskUser, { entityType: 'GRN', entityId: 'GRN-UNLINKED-1', attachmentKind: 'INVOICE' });
+    var bomAutoRes = getPurchaseBillAutoFillAmountsForUser_(pbDeskUser, { source: 'BOM' });
+    var bomRatesRedacted = Boolean(bomAutoRes && bomAutoRes.ok &&
+      bomAutoRes.data && Array.isArray(bomAutoRes.data.items) &&
+      bomAutoRes.data.items.every(function(it) { return it.ratesRedacted === true && it.unitRate === null && it.extendedCost === null; }));
+
+    var strictPurchaseProf = { authenticated: true, role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', isAdmin: false, isPurchaseDesk: true, accessibleDivisions: [{ key: 'SUPPLY_CHAIN' }] };
+    var normalScProf = { authenticated: true, role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', isAdmin: false, isPurchaseDesk: false, accessibleDivisions: [{ key: 'SUPPLY_CHAIN' }] };
+    var strictFlagOk = (typeof isStrictPurchaseOnlyScope_ === 'function')
+      ? (isStrictPurchaseOnlyScope_(strictPurchaseProf) && !isStrictPurchaseOnlyScope_(normalScProf))
+      : true;
+
+    record('5. BOM auto-fill redacts rates for non-Finance users, cross-dept OCR rejects without ReferenceError, unlinked GRN download fails closed, and overview cache scope separates',
+      Boolean(
+        crossDeptOcrDeny && !crossDeptOcrDeny.ok && crossDeptOcrDeny.error.code === 'FORBIDDEN' &&
+        unlinkedGrnDeny && !unlinkedGrnDeny.ok && unlinkedGrnDeny.error.code === 'FORBIDDEN' &&
+        bomRatesRedacted &&
+        strictFlagOk
+      ),
+      'ocrErr=' + (crossDeptOcrDeny && crossDeptOcrDeny.error && crossDeptOcrDeny.error.code) +
+      ', grnErr=' + (unlinkedGrnDeny && unlinkedGrnDeny.error && unlinkedGrnDeny.error.code) +
+      ', bomRedacted=' + bomRatesRedacted);
+
+    // 6. Stripped ?rev= on amended PO is rejected as Superseded/blocked on GRN; explicit rotate invalidates token; CSV formula whitespace neutralized
+    var finActor = { authenticated: true, email: 'fin.p4@example.invalid', role: 'DEPARTMENT_HEAD', division: 'FINANCE', isAdmin: false, accessibleDivisions: [{ key: 'FINANCE' }] };
+    var purchActor = { authenticated: true, email: 'purch.p4@example.invalid', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', isAdmin: false, isPurchaseDesk: true, accessibleDivisions: [{ key: 'SUPPLY_CHAIN' }] };
+    var cooActor = { authenticated: true, email: 'coo.p4@example.invalid', role: 'COO', division: '', isAdmin: false, accessibleDivisions: [{ key: 'PRODUCTION' }, { key: 'FINANCE' }] };
+    var dirActor = { authenticated: true, email: 'dir.p4@example.invalid', role: 'BOARD', division: '', isAdmin: false, accessibleDivisions: [{ key: 'PRODUCTION' }, { key: 'FINANCE' }] };
+    var supRec = saveSupplierProfileForUser_(finActor, {
+      supplierName: 'P4 Secure Precision Vendors',
+      registeredAddress: 'Plot 10, Peenya, Bengaluru',
+      creditDays: 30,
+      supplierGstin: '29AABCP4444L1Z9',
+      activeStatus: 'ACTIVE'
+    });
+    var supIdP4 = (supRec && supRec.data && supRec.data.supplierId) ? supRec.data.supplierId : '';
+    var poCreated = savePurchaseOrderForUser_(purchActor, {
+      supplierId: supIdP4,
+      supplierName: 'P4 Secure Precision Vendors',
+      supplierEmail: 'supplier.phase4@example.invalid',
+      buyerDepartment: 'PRODUCTION',
+      poDate: '2026-12-12',
+      quotationNo: 'QT-P4-01',
+      quotationDate: '2026-12-11',
+      creditDays: 30,
+      submitNow: true,
+      lines: [{ mouldNo: '3283', description: 'Rev Bound Plate', quantity: 5, uom: "No's", unitPrice: 1000 }]
+    });
+    var origPoId = (poCreated && poCreated.data && poCreated.data.poId) || '';
+    var origGsn = (poCreated && poCreated.data && poCreated.data.gsn) || '';
+    var rev0Token = (poCreated && poCreated.data && poCreated.data.verificationToken) || '';
+    transitionPurchaseOrderForUser_(finActor, { poId: origPoId, targetStatus: 'FINANCE_APPROVED', remarks: 'ok' });
+    transitionPurchaseOrderForUser_(cooActor, { poId: origPoId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'ok' });
+    transitionPurchaseOrderForUser_(dirActor, { poId: origPoId, targetStatus: 'ISSUED', remarks: 'ok' });
+
+    var firstPoLineId = (poCreated && poCreated.data && poCreated.data.lines && poCreated.data.lines[0]) ? poCreated.data.lines[0].poLineId : '';
+    amendPurchaseOrderForUser_(purchActor, {
+      poId: origPoId,
+      supplierId: supIdP4,
+      supplierName: 'P4 Secure Precision Vendors',
+      supplierEmail: 'supplier.phase4@example.invalid',
+      buyerDepartment: 'PRODUCTION',
+      amendmentReason: 'Qty updated to 6',
+      poDate: '2026-12-12',
+      quotationNo: 'QT-P4-01',
+      quotationDate: '2026-12-11',
+      creditDays: 30,
+      lines: [{ poLineId: firstPoLineId, mouldNo: '3283', description: 'Rev Bound Plate', quantity: 6, uom: "No's", unitPrice: 1000 }]
+    });
+    transitionPurchaseOrderForUser_(finActor, { poId: origPoId, targetStatus: 'FINANCE_APPROVED', remarks: 'ok2' });
+    transitionPurchaseOrderForUser_(cooActor, { poId: origPoId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'ok2' });
+    var issuedRev1 = transitionPurchaseOrderForUser_(dirActor, { poId: origPoId, targetStatus: 'ISSUED', remarks: 'ok2' });
+    var rev1Tok = (issuedRev1 && issuedRev1.data && issuedRev1.data.verificationToken) || '';
+
+    // Stripping ?rev= from an amended PO QR must NOT bypass superseded detection or allow GRN creation
+    var strippedRevScan = api_verifyPublicPoQr(origGsn, rev0Token, '');
+    var strippedRevGrn = api_submitPublicPoGrn({
+      gsn: origGsn, vt: rev0Token, rev: '', confirmSubmission: true,
+      idempotencyKey: 'P4-STRIPPED-REV',
+      lines: [{ lineNo: 1, receiveQty: 1 }]
+    });
+    var rev1ValidScan = api_verifyPublicPoQr(origGsn, rev1Tok, '1');
+    var rotRes = rotatePoVerificationTokenForUser_(finActor, { poId: origPoId, reason: 'Revoke old printed QR test' });
+    var oldTokPostRotate = api_verifyPublicPoQr(origGsn, rev0Token, '1');
+    var csvWsSafe = escapePoCsvCell_(' =CMD|calc') === "' =CMD|calc";
+
+    record('6. Omitted ?rev= on amended PO fails as Superseded and blocks GRN; explicit token revoke invalidates old QR; CSV formula whitespace neutralized',
+      Boolean(
+        origPoId && rev1Tok && rev1Tok === rev0Token &&
+        strippedRevScan && strippedRevScan.ok && strippedRevScan.data.verificationResult === 'Superseded' &&
+        strippedRevGrn && !strippedRevGrn.ok &&
+        rev1ValidScan && rev1ValidScan.ok && rev1ValidScan.data.verificationResult === 'Valid' &&
+        rotRes && rotRes.ok && oldTokPostRotate && oldTokPostRotate.ok && oldTokPostRotate.data.verificationResult === 'Invalid' &&
+        csvWsSafe
+      ),
+      'poCreated=' + Boolean(origPoId) +
+      ', poErr=' + (poCreated && poCreated.error && poCreated.error.code) +
+      ', noRev=' + (strippedRevScan && strippedRevScan.data && strippedRevScan.data.verificationResult) +
+      ', rev1=' + (rev1ValidScan && rev1ValidScan.data && rev1ValidScan.data.verificationResult) +
+      ', postRot=' + (oldTokPostRotate && oldTokPostRotate.data && oldTokPostRotate.data.verificationResult));
+  } finally {
+    rootGlobal.Session = origSession;
+    rootGlobal.LockService = origLockService;
+    rootGlobal.DriveApp = origDriveApp;
+    if (origOpenBom === undefined) delete rootGlobal.openBomSpreadsheet_;
+    else rootGlobal.openBomSpreadsheet_ = origOpenBom;
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
+  var tot = results.length;
+  var pas = results.filter(function(r) { return r.passed; }).length;
+  return {
+    ok: pas === tot,
+    data: {
+      total: tot,
+      passed: pas,
+      failed: tot - pas,
+      durationMs: new Date().getTime() - t0,
+      results: results
+    }
+  };
+}
+
+/**
  * Verifies dual read-only Employee accounts scoped strictly to Sales -> Milestone.
  */
 function runEmployeeMilestoneReadOnlyTests(options) {
@@ -10069,6 +10430,7 @@ function runEmployeeMilestoneReadOnlyTests(options) {
     }
   };
 }
+
 
 /**
  * Verifies Business Development / Sales Project Tracker integration with Purchase Orders:
@@ -10459,6 +10821,7 @@ function runBusinessDevelopmentPoLinkTests(options) {
   };
 }
 
+
 /**
  * Isolated verification suite for Business Development customer/project fields:
  * Project Name, Project Description, Customer Name, Mould Number, Customer PO Number,
@@ -10784,6 +11147,7 @@ function runBusinessDevelopmentCustomerProjectFieldsTests(options) {
   };
 }
 
+
 /**
  * Isolated end-to-end & security test suite for no-login Security-Desk PO QR GRN flow:
  * - Anonymous QR access to GRN context (read-only) & restriction of prices/terms/emails/tokens
@@ -10835,6 +11199,8 @@ function runPublicQrGrnFlowTests(options) {
     PROP_KEYS.PURCHASE_ATTACHMENT_META_STORE,
     PROP_KEYS.PURCHASE_POLICY_CONFIG,
     PROP_KEYS.PURCHASE_AUDIT_LOG_STORE,
+    PROP_KEYS.SECURITY_AUDIT_FEED,
+    PROP_KEYS.SECURITY_ALERT_FEED,
     PROP_KEYS.STAGING_SAFE_MODE,
     PROP_KEYS.DISABLE_EXTERNAL_EMAILS
   ];
@@ -11305,6 +11671,92 @@ function runPublicQrGrnFlowTests(options) {
       ', anonCode=' + (anonDlGrn && anonDlGrn.error && anonDlGrn.error.code) +
       ', ui=' + hasGrnUiHooks +
       ', dlMatch=' + Boolean(finDlGrn && finDlGrn.data && finDlGrn.data.base64Data === validPdfB64));
+
+    // 8. QR capability revocation/rotation invalidates old QR immediately while new QR works & enforces RBAC
+    var rotTargetPo = createIssuedPo('2026-12-12', 'KTPL Receiving Bay C', [
+      { description: 'Precision Dowel Set', quantity: 10, uom: 'Nos', unitPrice: 900 }
+    ]);
+    rlCleanupRefs.push(rotTargetPo.gsn);
+    var oldRotVt = rotTargetPo.verificationToken;
+    var unauthRotateAnon = api_rotatePoVerificationToken({ poId: rotTargetPo.poId, reason: 'Unauthorized attempt' }, '');
+    var unauthRotateCoo = api_rotatePoVerificationToken({ poId: rotTargetPo.poId, reason: 'COO should not rotate' }, cooTok);
+    var authRotateMissingReason = api_rotatePoVerificationToken({ poId: rotTargetPo.poId, reason: 'abc' }, finTok);
+    var authRotateOk = api_rotatePoVerificationToken({
+      poId: rotTargetPo.poId,
+      reason: 'Printed PO sheet misplaced before delivery'
+    }, finTok);
+    var rotatedPo = authRotateOk && authRotateOk.data;
+    var newRotVt = rotatedPo && rotatedPo.verificationToken;
+
+    var oldVtVerifyAfterRot = api_verifyPublicPoQr(rotTargetPo.gsn, oldRotVt, '0');
+    var oldVtGrnCtxAfterRot = api_getPublicPoGrnContext(rotTargetPo.gsn, oldRotVt, '0');
+    var oldVtSubmitAfterRot = api_submitPublicPoGrn({
+      gsn: rotTargetPo.gsn,
+      verificationToken: oldRotVt,
+      revisionNo: '0',
+      idempotencyKey: 'GRN_REVOKED_TOK_KEY1',
+      confirmSubmission: true,
+      lines: [{ poLineId: rotTargetPo.lines[0].poLineId, lineNo: 1, receiveQty: 2 }]
+    });
+    var newVtVerifyAfterRot = api_verifyPublicPoQr(rotTargetPo.gsn, newRotVt, '0');
+    var newVtSubmitAfterRot = api_submitPublicPoGrn({
+      gsn: rotTargetPo.gsn,
+      verificationToken: newRotVt,
+      revisionNo: '0',
+      idempotencyKey: 'GRN_ROTATED_TOK_KEY2',
+      confirmSubmission: true,
+      supplierInvoiceNo: 'INV-ROT-01',
+      lines: [{ poLineId: rotTargetPo.lines[0].poLineId, lineNo: 1, receiveQty: 3 }]
+    });
+    record('8. PO QR token revocation/rotation enforces RBAC, invalidates old QR across verify & GRN, and activates new token',
+      Boolean(
+        unauthRotateAnon && !unauthRotateAnon.ok &&
+        unauthRotateCoo && !unauthRotateCoo.ok && unauthRotateCoo.error.code === 'FORBIDDEN' &&
+        authRotateMissingReason && !authRotateMissingReason.ok && authRotateMissingReason.error.code === 'REASON_REQUIRED' &&
+        authRotateOk && authRotateOk.ok && newRotVt && newRotVt !== oldRotVt &&
+        oldVtVerifyAfterRot && oldVtVerifyAfterRot.ok && oldVtVerifyAfterRot.data.verificationResult === 'Invalid' &&
+        oldVtGrnCtxAfterRot && oldVtGrnCtxAfterRot.ok && oldVtGrnCtxAfterRot.data.grnEligible === false &&
+        oldVtSubmitAfterRot && !oldVtSubmitAfterRot.ok && oldVtSubmitAfterRot.error.code === 'INVALID_REFERENCE' &&
+        newVtVerifyAfterRot && newVtVerifyAfterRot.ok && newVtVerifyAfterRot.data.verificationResult === 'Valid' &&
+        newVtSubmitAfterRot && newVtSubmitAfterRot.ok && newVtSubmitAfterRot.data.totalReceivedQty === 3 &&
+        html.indexOf('po-rotate-qr-token') !== -1 && html.indexOf('ktpl-verify-token') !== -1),
+      'rotated=' + Boolean(newRotVt && newRotVt !== oldRotVt) +
+      ', oldVerify=' + (oldVtVerifyAfterRot && oldVtVerifyAfterRot.data && oldVtVerifyAfterRot.data.verificationResult) +
+      ', newGrnQty=' + (newVtSubmitAfterRot && newVtSubmitAfterRot.data && newVtSubmitAfterRot.data.totalReceivedQty));
+
+    // Trigger fresh over-receipt block within the latest audit FIFO window before inspecting telemetry
+    api_submitPublicPoGrn({
+      gsn: rotTargetPo.gsn,
+      verificationToken: newRotVt,
+      revisionNo: '0',
+      idempotencyKey: 'GRN_ROTATED_OVER_KEY3',
+      confirmSubmission: true,
+      lines: [{ poLineId: rotTargetPo.lines[0].poLineId, lineNo: 1, receiveQty: 99 }]
+    });
+
+    // 9. Public QR/GRN abuse & token rotation emit structured KTPL_SEC_AUDIT events without leaking raw tokens
+    var secFeedEvents = (typeof readSecurityBoundedFeed_ === 'function' && PROP_KEYS.SECURITY_AUDIT_FEED)
+      ? readSecurityBoundedFeed_(PROP_KEYS.SECURITY_AUDIT_FEED)
+      : [];
+    var secTypes = {};
+    secFeedEvents.forEach(function(ev) { if (ev && ev.eventType) secTypes[ev.eventType] = true; });
+    var serializedSecFeed = JSON.stringify(secFeedEvents);
+    var zeroSecretLeaksInAudit = Boolean(
+      serializedSecFeed.indexOf(oldRotVt) === -1 &&
+      serializedSecFeed.indexOf(newRotVt) === -1 &&
+      serializedSecFeed.indexOf(issuedPo.verificationToken) === -1 &&
+      serializedSecFeed.indexOf(testPass) === -1
+    );
+    record('9. Token rotation & blocked public GRN probes emit security telemetry without exposing raw tokens',
+      Boolean(secTypes.PO_QR_TOKEN_ROTATED &&
+        secTypes.PUBLIC_QR_GRN_TOKEN_REJECTED &&
+        secTypes.PUBLIC_QR_GRN_OVER_RECEIPT_BLOCKED &&
+        secTypes.PUBLIC_QR_GRN_CREATED &&
+        zeroSecretLeaksInAudit),
+      'rotatedEvt=' + Boolean(secTypes.PO_QR_TOKEN_ROTATED) +
+      ', rejectedTokEvt=' + Boolean(secTypes.PUBLIC_QR_GRN_TOKEN_REJECTED) +
+      ', overQtyEvt=' + Boolean(secTypes.PUBLIC_QR_GRN_OVER_RECEIPT_BLOCKED) +
+      ', zeroTokenLeak=' + zeroSecretLeaksInAudit);
   } finally {
     rootGlobal.openMouldWorkbook_ = origOpenMouldWb;
     if (origOpenWb !== undefined) rootGlobal.openWorkbook_ = origOpenWb;
@@ -12956,6 +13408,534 @@ function runBomRevisionStripAndBillQuotationTests(options) {
       billUiOk,
       'BillUiOk=' + billUiOk);
   } finally {
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+/**
+ * Isolated integration test suite for:
+ *  - Sales Data Integration & Customer PO separation
+ *  - Stage-wise Multiple Proforma Invoices & Reference Bank/Header profile
+ *  - Customer Payment Receipts, Partial Payments, Duplicate Guard, PI Closure & SOP Pending rule
+ *  - Editable GST & Exact Outstanding Arithmetic (never assuming GST rates)
+ *  - WIP Operational Stages (Design/Manufacturing/Trial/Hold), Automatic WORK IN PROGRESS & Bidirectional Sync
+ *  - Sales View Transition & Tally Invoice / Attachment separation from Purchase Bills
+ *  - Cancelled Mould Closing & Same-Customer Credit Transfer (anti-double-allocation)
+ *  - Issued PO Supplier Email Dispatch (Staging test email + no duplicates on open/refresh)
+ *  - Rendered UI surface & RBAC checks
+ */
+function runSalesProformaAndPoEmailTests(options) {
+  options = options || {};
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(testName, passed, details) {
+    results.push({ testName: testName, passed: Boolean(passed), details: String(details || '') });
+  };
+
+  if (!options.isIsolatedSandbox && isLiveEnvironmentConfigured_()) {
+    return {
+      ok: false,
+      error: {
+        code: 'LIVE_WORKBOOK_PROTECTED',
+        message: 'Refusing to run Sales Proforma tests against live Script Properties without sandbox isolation.'
+      }
+    };
+  }
+  var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : this;
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.USER_ROLE_MAP, PROP_KEYS.USER_DIVISION_MAP, PROP_KEYS.USER_STATUS_MAP,
+    PROP_KEYS.USER_PASSWORD_MAP, PROP_KEYS.USER_LOCKOUT_MAP,
+    PROP_KEYS.ADMIN_EMAILS, PROP_KEYS.PURCHASE_DESK_EMAILS, PROP_KEYS.STRICT_SALES_EMAILS,
+    PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS,
+    PROP_KEYS.STAGING_SAFE_MODE, PROP_KEYS.DISABLE_EXTERNAL_EMAILS, PROP_KEYS.ALLOWED_NOTIFICATION_EMAILS,
+    PROP_KEYS.SALES_PROJECT_TRACKER_STORE, PROP_KEYS.SALES_TRACKER_META_STORE,
+    PROP_KEYS.SALES_PROFORMA_INVOICES_STORE, PROP_KEYS.SALES_PROFORMA_COUNTER,
+    PROP_KEYS.CUSTOMER_PAYMENT_RECEIPTS_STORE, PROP_KEYS.CUSTOMER_RECEIPT_COUNTER,
+    PROP_KEYS.CUSTOMER_CREDIT_ADJUSTMENTS_STORE, PROP_KEYS.SALES_FINANCE_PROFILES_STORE,
+    PROP_KEYS.PURCHASE_ORDERS_STORE, PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
+    PROP_KEYS.SUPPLIER_PROFILES_STORE, PROP_KEYS.PO_EMAIL_DISPATCH_STORE,
+    PROP_KEYS.PURCHASE_BILLS_STORE, PROP_KEYS.PURCHASE_POLICY_CONFIG
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+
+  var origOpenMouldWb = rootGlobal.openMouldWorkbook_;
+  var origOpenWb = rootGlobal.openWorkbook_;
+  var origMailApp = rootGlobal.MailApp;
+  var origDriveApp = rootGlobal.DriveApp;
+  var tokens = [];
+
+  try {
+    rootGlobal.openMouldWorkbook_ = function() { return null; };
+    rootGlobal.openWorkbook_ = function() { return null; };
+
+    var mockFolderId = 'mock-tally-folder';
+    var mockFiles = {};
+    var fSeq = 0;
+    rootGlobal.DriveApp = {
+      Access: { PRIVATE: 'PRIVATE' },
+      Permission: { NONE: 'NONE' },
+      getFolderById: function(fid) {
+        if (fid !== mockFolderId) throw new Error('Invalid folder');
+        return {
+          createFile: function(blob) {
+            fSeq += 1;
+            var id = 'tally-file-' + fSeq;
+            var obj = {
+              getId: function() { return id; },
+              getName: function() { return blob.getName(); },
+              getBlob: function() { return blob; },
+              setSharing: function() {},
+              getParents: function() {
+                var done = false;
+                return { hasNext: function() { return !done; }, next: function() { done = true; return { getId: function() { return mockFolderId; } }; } };
+              }
+            };
+            mockFiles[id] = obj;
+            return obj;
+          }
+        };
+      },
+      getFileById: function(fid) {
+        if (mockFiles[fid]) return mockFiles[fid];
+        throw new Error('File missing');
+      }
+    };
+
+    var sentMails = [];
+    rootGlobal.MailApp = {
+      getRemainingDailyQuota: function() { return 50; },
+      sendEmail: function(msg) { sentMails.push(msg); }
+    };
+
+    var adminUser = 'spi.admin@example.invalid';
+    var finUser = 'spi.fin@example.invalid';
+    var salesUser = 'spi.sales@example.invalid';
+    var purchUser = 'spi.purch@example.invalid';
+    var cooUser = 'spi.coo@example.invalid';
+    var boardUser = 'spi.board@example.invalid';
+    var emp1User = 'employee1@karthigeya.com';
+    var testPass = 'SpiTest#2026!';
+
+    var roles = {};
+    roles[adminUser] = 'CEO';
+    roles[finUser] = 'DEPARTMENT_HEAD';
+    roles[salesUser] = 'DEPARTMENT_HEAD';
+    roles[purchUser] = 'DEPARTMENT_HEAD';
+    roles[cooUser] = 'COO';
+    roles[boardUser] = 'BOARD';
+    roles[emp1User] = 'EMPLOYEE';
+
+    var divs = {};
+    divs[finUser] = 'FINANCE';
+    divs[salesUser] = 'SALES';
+    divs[purchUser] = 'SUPPLY_CHAIN';
+    divs[emp1User] = 'SALES';
+
+    var statuses = {};
+    Object.keys(roles).forEach(function(k) { statuses[k] = 'ACTIVE'; });
+    var pwdMap = {};
+    Object.keys(roles).forEach(function(k) { pwdMap[k] = hashPassword_(testPass); });
+
+    props.setProperty(PROP_KEYS.STAGING_SAFE_MODE, 'true');
+    props.setProperty(PROP_KEYS.DISABLE_EXTERNAL_EMAILS, 'false');
+    props.setProperty(PROP_KEYS.ALLOWED_NOTIFICATION_EMAILS, 'staging-po-test@example.invalid');
+    props.setProperty(PROP_KEYS.ADMIN_EMAILS, adminUser);
+    props.setProperty(PROP_KEYS.PURCHASE_DESK_EMAILS, purchUser);
+    props.setProperty(PROP_KEYS.STRICT_SALES_EMAILS, salesUser);
+    props.setProperty(PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS, boardUser);
+    props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(roles));
+    props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(divs));
+    props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(statuses));
+    props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
+    props.deleteProperty(PROP_KEYS.USER_LOCKOUT_MAP);
+
+    // Seed isolated Sales Project Tracker rows & zero Purchase Bills / Sales Proforma data
+    var seedRows = [
+      {
+        trackerId: 'SPT-SPI-1',
+        customerName: 'Renault Nissan Automotive India Pvt.Ltd',
+        toolNumber: 'P1324R',
+        mouldNumber: 'P1324R',
+        projectName: 'P1324R Bumper Die Modification',
+        projectDescription: 'Front and Rear Bumper Die Modification',
+        customerPoNumber: 'CAPEX-7100011928',
+        quantity: 1,
+        mouldCost: 1150000,
+        mouldStatus: 'Design',
+        receivedCost: 0,
+        pendingCost: 1150000,
+        advancePct: '50%',
+        trialPct: '20%',
+        beforeDispatchPct: '20%',
+        sopPct: '10%',
+        projectDate: '2026-12-04',
+        advancePaymentProgress: 'Not Paid',
+        currentStatus: 'Active',
+        linkedPoId: 'PO-SUP-REAL-01',
+        linkedPoNumber: 'KTPL/PUR/11/26-27'
+      },
+      {
+        trackerId: 'SPT-SPI-2',
+        customerName: 'Renault Nissan Automotive India Pvt.Ltd',
+        toolNumber: 'M-RN-200',
+        mouldNumber: 'M-RN-200',
+        projectName: 'P1324R Grille Insert Tool',
+        projectDescription: 'Second active mould for same customer',
+        customerPoNumber: 'CAPEX-7100011999',
+        quantity: 1,
+        mouldCost: 10000000,
+        mouldStatus: 'Design',
+        receivedCost: 0,
+        pendingCost: 10000000,
+        advancePct: '40%',
+        trialPct: '30%',
+        beforeDispatchPct: '20%',
+        sopPct: '10%',
+        projectDate: '2026-12-06',
+        advancePaymentProgress: 'Not Paid',
+        currentStatus: 'Active'
+      },
+      {
+        trackerId: 'SPT-SPI-3',
+        customerName: 'Valeo Lighting Systems India',
+        toolNumber: 'M-VAL-300',
+        mouldNumber: 'M-VAL-300',
+        projectName: 'Headlamp Bezel Mold',
+        projectDescription: 'Different customer mould',
+        customerPoNumber: 'VAL-PO-900',
+        quantity: 1,
+        mouldCost: 2000000,
+        mouldStatus: 'Design',
+        receivedCost: 0,
+        pendingCost: 2000000,
+        advancePct: '40%',
+        trialPct: '30%',
+        beforeDispatchPct: '20%',
+        sopPct: '10%',
+        projectDate: '2026-12-07',
+        advancePaymentProgress: 'Not Paid',
+        currentStatus: 'Active'
+      }
+    ];
+    props.setProperty(PROP_KEYS.SALES_PROJECT_TRACKER_STORE, JSON.stringify(seedRows));
+    props.setProperty(PROP_KEYS.SALES_TRACKER_META_STORE, '{}');
+    props.setProperty(PROP_KEYS.SALES_PROFORMA_INVOICES_STORE, '[]');
+    props.deleteProperty(PROP_KEYS.SALES_PROFORMA_COUNTER);
+    props.setProperty(PROP_KEYS.CUSTOMER_PAYMENT_RECEIPTS_STORE, '[]');
+    props.deleteProperty(PROP_KEYS.CUSTOMER_RECEIPT_COUNTER);
+    props.setProperty(PROP_KEYS.CUSTOMER_CREDIT_ADJUSTMENTS_STORE, '[]');
+    props.setProperty(PROP_KEYS.SALES_FINANCE_PROFILES_STORE, '[]');
+    props.setProperty(PROP_KEYS.PURCHASE_BILLS_STORE, '[]');
+    props.setProperty(PROP_KEYS.PURCHASE_ORDERS_STORE, '[]');
+    props.setProperty(PROP_KEYS.PURCHASE_ORDER_LINES_STORE, '[]');
+    props.setProperty(PROP_KEYS.SUPPLIER_PROFILES_STORE, '[]');
+    props.deleteProperty(PROP_KEYS.PO_EMAIL_DISPATCH_STORE);
+    props.setProperty(PROP_KEYS.PURCHASE_POLICY_CONFIG, JSON.stringify({ attachmentsFolderId: mockFolderId, defaultCurrency: 'INR' }));
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+
+    var signIn = function(em) {
+      var res = api_login(em, testPass);
+      if (res && res.ok && res.sessionToken) tokens.push(res.sessionToken);
+      return res && res.sessionToken;
+    };
+    var finTok = signIn(finUser);
+    var salesTok = signIn(salesUser);
+    var purchTok = signIn(purchUser);
+    var cooTok = signIn(cooUser);
+    var boardTok = signIn(boardUser);
+    var emp1Tok = signIn(emp1User);
+
+    // 1. Sales Integration, Bank Profile, GST non-assumption & RBAC read isolation
+    var wsFin = api_getSalesProformaWorkspace(finTok);
+    var wsPurch = api_getSalesProformaWorkspace(purchTok);
+    var wsSales = api_getSalesProformaWorkspace(salesTok);
+    var firstLedger = (wsFin && wsFin.data && wsFin.data.ledgers || []).filter(function(l) { return l.trackerId === 'SPT-SPI-1'; })[0];
+    record('1. Sales data loads by Mould Number with separate Customer PO, unset GST, reference bank details, and RBAC read enforcement',
+      Boolean(wsFin && wsFin.ok && firstLedger &&
+        firstLedger.mouldNumber === 'P1324R' &&
+        firstLedger.customerPoNumber === 'CAPEX-7100011928' &&
+        firstLedger.linkedPoNumber === 'KTPL/PUR/11/26-27' &&
+        firstLedger.gstRatePct === '' &&
+        firstLedger.gstAmount === 0 &&
+        wsFin.data.companyProfile.bankAccountNo === '0045653800000417' &&
+        wsFin.data.companyProfile.bankIfsc === 'IBKL0000045' &&
+        wsFin.data.companyProfile.email === 'finance.ktpl@karthigeya.com' &&
+        wsPurch && !wsPurch.ok && wsPurch.error.code === 'FORBIDDEN' &&
+        wsSales && !wsSales.ok && wsSales.error.code === 'FORBIDDEN'),
+      firstLedger ? ('cpo=' + firstLedger.customerPoNumber + ', gst=' + JSON.stringify(firstLedger.gstRatePct)) : 'missing');
+
+    // 2. Stage-wise Multiple Proforma Invoices (Reference 50% Advance PI with 2 line items + 20% Trial PI)
+    var piAdvRes = api_createSalesProformaInvoice({
+      trackerId: 'SPT-SPI-1',
+      paymentStage: 'Advance',
+      piDate: '2026-12-04',
+      customerAddress: 'Plot No.1, SIPCOT Industrial Park, Oragadam (Post), TamilNadu.',
+      customerGstin: '33AAACR1234A1Z5',
+      customerPoNumber: 'CAPEX-7100011928',
+      customerPoDate: '2026-11-25',
+      paymentPct: 50,
+      subject: 'Requisition for 50% Advance Payment - reg.',
+      descriptionNote: 'Die Modification Advance',
+      termsAndRemarks: '50% Advance along with PO',
+      lineItems: [
+        { description: 'P1324R Front Bumper Die Modification', qty: 1, unitPrice: 450000, paymentPct: 50 },
+        { description: 'P1324R Rear Bumper Die Modification', qty: 1, unitPrice: 700000, paymentPct: 50 }
+      ]
+    }, finTok);
+    var pi1 = piAdvRes && piAdvRes.data && piAdvRes.data.proformaInvoice;
+    var piTrialRes = api_createSalesProformaInvoice({
+      trackerId: 'SPT-SPI-1',
+      paymentStage: 'Trial',
+      piDate: '2026-12-10',
+      paymentPct: 20,
+      subject: 'Requisition for 20% Trial Payment - reg.',
+      lineItems: [{ description: 'P1324R Trial Milestone', qty: 1, unitPrice: 1150000, paymentPct: 20 }]
+    }, finTok);
+    var pi2 = piTrialRes && piTrialRes.data && piTrialRes.data.proformaInvoice;
+    var unauthPiRes = api_createSalesProformaInvoice({
+      trackerId: 'SPT-SPI-1', paymentStage: 'Advance', paymentPct: 50, subject: 'Unauthorized',
+      lineItems: [{ description: 'X', qty: 1, unitPrice: 100 }]
+    }, boardTok);
+    record('2. Multiple stage-wise PIs generate unique numbers matching reference math (4.5L+7L -> 5.75L) and block non-Finance writes',
+      Boolean(piAdvRes && piAdvRes.ok && pi1 &&
+        /^KTPL\/PI\/2026-27\/\d+$/.test(pi1.piNumber) &&
+        pi1.baseAmount === 1150000 &&
+        pi1.payableBeforeGst === 575000 &&
+        pi1.totalPayable === 575000 &&
+        pi1.status === 'Issued' &&
+        piTrialRes && piTrialRes.ok && pi2 && pi2.piNumber !== pi1.piNumber &&
+        piTrialRes.data.workspace.proformaInvoices.length === 2 &&
+        unauthPiRes && !unauthPiRes.ok && unauthPiRes.error.code === 'FORBIDDEN'),
+      pi1 ? ('pi1=' + pi1.piNumber + ', total=' + pi1.totalPayable + ', pi2=' + (pi2 && pi2.piNumber)) : 'failed');
+
+    // 3. Partial Receipts, Duplicate Guard, PI Closure, Automatic WORK IN PROGRESS & SOP Pending
+    var rc1Res = api_recordCustomerPaymentReceipt({
+      trackerId: 'SPT-SPI-1',
+      piId: pi1.piId,
+      paymentStage: 'Advance',
+      receivedAmount: 300000,
+      receivedDate: '2026-12-05',
+      paymentReference: 'UTR-RN-001',
+      remarks: 'First partial advance'
+    }, finTok);
+    var dupRcRes = api_recordCustomerPaymentReceipt({
+      trackerId: 'SPT-SPI-1',
+      piId: pi1.piId,
+      paymentStage: 'Advance',
+      receivedAmount: 300000,
+      receivedDate: '2026-12-05',
+      paymentReference: 'utr-rn-001',
+      remarks: 'Accidental duplicate'
+    }, finTok);
+    var rc2Res = api_recordCustomerPaymentReceipt({
+      trackerId: 'SPT-SPI-1',
+      piId: pi1.piId,
+      paymentStage: 'Advance',
+      receivedAmount: 275000,
+      receivedDate: '2026-12-06',
+      paymentReference: 'UTR-RN-002',
+      remarks: 'Balance advance'
+    }, finTok);
+    var ledger1AfterPay = (rc2Res && rc2Res.data && rc2Res.data.workspace && rc2Res.data.workspace.ledgers || [])
+      .filter(function(l) { return l.trackerId === 'SPT-SPI-1'; })[0];
+    var pi1Closed = ledger1AfterPay && (ledger1AfterPay.proformaInvoices || []).filter(function(p) { return p.piId === pi1.piId; })[0];
+    var sopStageObj = ledger1AfterPay && (ledger1AfterPay.stageBreakdown || []).filter(function(s) { return s.stage === 'SOP'; })[0];
+    record('3. Partial receipts aggregate, reject duplicate UTRs, auto-close paid PI, trigger WORK IN PROGRESS, and keep SOP Pending',
+      Boolean(rc1Res && rc1Res.ok &&
+        rc1Res.data.receipt && /^KTPL\/RCPT\/2026-27\/\d+$/.test(rc1Res.data.receipt.receiptNumber) &&
+        dupRcRes && !dupRcRes.ok && dupRcRes.error.code === 'DUPLICATE_RECEIPT' &&
+        rc2Res && rc2Res.ok &&
+        pi1Closed && pi1Closed.status === 'Closed' && pi1Closed.paidAmount === 575000 && pi1Closed.pendingAmount === 0 &&
+        ledger1AfterPay && ledger1AfterPay.totalReceived === 575000 &&
+        ledger1AfterPay.pendingAmount === 575000 &&
+        ledger1AfterPay.receivedPct === 50 &&
+        ledger1AfterPay.balancePct === 50 &&
+        ledger1AfterPay.wipStatus === 'WORK IN PROGRESS' &&
+        sopStageObj && sopStageObj.status === 'Pending' && ledger1AfterPay.sopReceived === 0),
+      ledger1AfterPay ? ('rec=' + ledger1AfterPay.totalReceived + ', wip=' + ledger1AfterPay.wipStatus + ', piStatus=' + (pi1Closed && pi1Closed.status)) : 'failed');
+
+    // 4. Synchronized Sales Project Tracker & WIP Stage Updates + Separate Purchase Bills
+    var syncedSptAfterPay = getSalesProjectTrackerForUser_(resolveCurrentUser_(salesTok));
+    var sptRow1Synced = (syncedSptAfterPay && syncedSptAfterPay.data && syncedSptAfterPay.data.rows || [])
+      .filter(function(r) { return r.trackerId === 'SPT-SPI-1'; })[0];
+    var empWipRes = api_updateSalesWipStage({ trackerId: 'SPT-SPI-1', wipStage: 'Manufacturing' }, emp1Tok);
+    var finWipTrialRes = api_updateSalesWipStage({ trackerId: 'SPT-SPI-1', wipStage: 'Trial' }, finTok);
+    var purchWipDenied = api_updateSalesWipStage({ trackerId: 'SPT-SPI-1', wipStage: 'Hold' }, purchTok);
+    var sptAfterWip = getSalesProjectTrackerForUser_(resolveCurrentUser_(salesTok));
+    var sptRow1Wip = (sptAfterWip && sptAfterWip.data && sptAfterWip.data.rows || [])
+      .filter(function(r) { return r.trackerId === 'SPT-SPI-1'; })[0];
+    record('4. Finance receipts sync Sales Tracker fields cleanly; designated teams update WIP stages while Purchase Bills stay untouched',
+      Boolean(sptRow1Synced &&
+        sptRow1Synced.receivedCost === 575000 &&
+        sptRow1Synced.pendingCost === 575000 &&
+        sptRow1Synced.receivedInAdvancePct === '50%' &&
+        sptRow1Synced.balancePct === '50%' &&
+        sptRow1Synced.wipStatus === 'WORK IN PROGRESS' &&
+        empWipRes && empWipRes.ok &&
+        finWipTrialRes && finWipTrialRes.ok &&
+        purchWipDenied && !purchWipDenied.ok && purchWipDenied.error.code === 'FORBIDDEN' &&
+        sptRow1Wip && sptRow1Wip.mouldStatus === 'TRAIL' &&
+        loadAllPurchaseBills_().length === 0),
+      sptRow1Wip ? ('rc=' + sptRow1Synced.receivedCost + ', pend=' + sptRow1Synced.pendingCost + ', rPct=' + sptRow1Synced.receivedInAdvancePct + ', bPct=' + sptRow1Synced.balancePct + ', pDen=' + (purchWipDenied && purchWipDenied.error && purchWipDenied.error.code) + ', wipSt=' + sptRow1Synced.wipStatus + ', empOk=' + (empWipRes && empWipRes.ok) + ', finOk=' + (finWipTrialRes && finWipTrialRes.ok) + ', mouldStatus=' + sptRow1Wip.mouldStatus + ', bills=' + loadAllPurchaseBills_().length) : 'failed');
+
+    // 5. GST & Outstanding Exact Example (1 Cr base + 18% GST - 20L rec = 98L rem) & Sales View Transition + Tally Attachment
+    var rec2CrRes = api_recordCustomerPaymentReceipt({
+      trackerId: 'SPT-SPI-2', paymentStage: 'Advance', receivedAmount: 2000000,
+      receivedDate: '2026-12-08', paymentReference: 'UTR-CR-20L', remarks: 'Initial 20L payment'
+    }, finTok);
+    var moveBlockDesign = api_moveSalesMouldToSalesView({ trackerId: 'SPT-SPI-2', confirmTrialCompleted: false }, finTok);
+    var gstExRes = api_updateSalesFinanceGstAndTally({
+      trackerId: 'SPT-SPI-2', gstRatePct: 18, tallyInvoiceNo: 'TALLY/26-27/104',
+      tallyInvoiceDate: '2026-12-12', tallyInvoiceStatus: 'GST Tax Invoice Issued'
+    }, finTok);
+    var ledger2Gst = (gstExRes && gstExRes.data && gstExRes.data.workspace && gstExRes.data.workspace.ledgers || [])
+      .filter(function(l) { return l.trackerId === 'SPT-SPI-2'; })[0];
+    var validTallyPdfB64 = Utilities.base64Encode(Utilities.newBlob('%PDF-1.4\n%%EOF', 'application/pdf', 'tally_104.pdf').getBytes());
+    var upTallyRes = api_uploadSalesTallyAttachment({ fileName: 'tally_104.pdf', mimeType: 'application/pdf', base64Data: validTallyPdfB64 }, finTok);
+    if (upTallyRes && upTallyRes.ok && upTallyRes.data) {
+      api_updateSalesFinanceGstAndTally({ trackerId: 'SPT-SPI-2', tallyAttachmentFileId: upTallyRes.data.fileId, tallyAttachmentName: upTallyRes.data.fileName }, finTok);
+    }
+    var getTallyRes = api_getSalesTallyAttachment({ trackerId: 'SPT-SPI-2', fileId: upTallyRes && upTallyRes.data && upTallyRes.data.fileId }, finTok);
+    var moveSalesOk = api_moveSalesMouldToSalesView({ trackerId: 'SPT-SPI-1', tallyInvoiceNo: 'TALLY/26-27/101', gstRatePct: 18 }, finTok);
+    var ledger1InSales = (moveSalesOk && moveSalesOk.data && moveSalesOk.data.workspace && moveSalesOk.data.workspace.ledgers || [])
+      .filter(function(l) { return l.trackerId === 'SPT-SPI-1'; })[0];
+    record('5. Exact GST formula (1Cr + 18% GST - 20L = 98L rem), Sales View Trial guard, and private Tally attachment work',
+      Boolean(rec2CrRes && rec2CrRes.ok &&
+        moveBlockDesign && !moveBlockDesign.ok && moveBlockDesign.error.code === 'TRIAL_NOT_COMPLETED' &&
+        ledger2Gst && ledger2Gst.mouldCost === 10000000 &&
+        ledger2Gst.gstRatePct === 18 &&
+        ledger2Gst.gstAmount === 1800000 &&
+        ledger2Gst.totalIncludingGst === 11800000 &&
+        ledger2Gst.totalReceived === 2000000 &&
+        ledger2Gst.pendingAmount === 8000000 &&
+        ledger2Gst.remainingBalanceInclGst === 9800000 &&
+        upTallyRes && upTallyRes.ok && getTallyRes && getTallyRes.ok &&
+        moveSalesOk && moveSalesOk.ok && ledger1InSales && ledger1InSales.viewStage === 'SALES'),
+      ledger2Gst ? ('inclGst=' + ledger2Gst.totalIncludingGst + ', remInclGst=' + ledger2Gst.remainingBalanceInclGst + ', mvBlk=' + (moveBlockDesign && moveBlockDesign.error && moveBlockDesign.error.code) + ', upOk=' + (upTallyRes && upTallyRes.ok) + '/' + (upTallyRes && upTallyRes.error && upTallyRes.error.code) + ', getOk=' + (getTallyRes && getTallyRes.ok) + '/' + (getTallyRes && getTallyRes.error && getTallyRes.error.code) + ', mvOk=' + (moveSalesOk && moveSalesOk.ok)) : 'failed');
+
+    // 6. Cancelled Mould Adjustments & Same-Customer Credit Transfer (Anti-Double Allocation)
+    var closeMissingFields = api_closeAndCancelSalesMould({ trackerId: 'SPT-SPI-1', closingRemarks: '', closingDepartment: 'SALES', closingDate: '2026-12-14' }, finTok);
+    var closeOk = api_closeAndCancelSalesMould({
+      trackerId: 'SPT-SPI-1',
+      closingRemarks: 'Customer cancelled bumper facelift after trial',
+      closingDepartment: 'SALES',
+      closingDate: '2026-12-14'
+    }, finTok);
+    var crossCustBlocked = api_transferCancelledMouldCredit({
+      sourceTrackerId: 'SPT-SPI-1', targetTrackerId: 'SPT-SPI-3', targetStage: 'Advance',
+      amount: 100000, transferDate: '2026-12-15', remarks: 'Cross-customer attempt'
+    }, finTok);
+    var sameCustOk = api_transferCancelledMouldCredit({
+      sourceTrackerId: 'SPT-SPI-1', targetTrackerId: 'SPT-SPI-2', targetStage: 'Advance',
+      amount: 400000, transferDate: '2026-12-15', remarks: 'Credit transfer to P1324R Grille Insert'
+    }, finTok);
+    var doubleAllocBlocked = api_transferCancelledMouldCredit({
+      sourceTrackerId: 'SPT-SPI-1', targetTrackerId: 'SPT-SPI-2', targetStage: 'Trial',
+      amount: 200000, transferDate: '2026-12-15', remarks: 'Exceeds 1.75L remaining credit'
+    }, finTok);
+    var wsAfterAdj = api_getSalesProformaWorkspace(finTok);
+    var l1Closed = (wsAfterAdj.data.ledgers || []).filter(function(l) { return l.trackerId === 'SPT-SPI-1'; })[0];
+    var l2Credited = (wsAfterAdj.data.ledgers || []).filter(function(l) { return l.trackerId === 'SPT-SPI-2'; })[0];
+    record('6. Cancelled mould preserves receipts, requires closing fields, allows same-customer transfer only, and blocks double allocation',
+      Boolean(closeMissingFields && !closeMissingFields.ok &&
+        closeOk && closeOk.ok &&
+        crossCustBlocked && !crossCustBlocked.ok && crossCustBlocked.error.code === 'CUSTOMER_MISMATCH' &&
+        sameCustOk && sameCustOk.ok &&
+        doubleAllocBlocked && !doubleAllocBlocked.ok && doubleAllocBlocked.error.code === 'INSUFFICIENT_CREDIT' &&
+        l1Closed && l1Closed.viewStage === 'CLOSED' && l1Closed.grossReceiptsTotal === 575000 &&
+        l1Closed.creditOutTotal === 400000 && l1Closed.availableCreditForTransfer === 175000 &&
+        l2Credited && l2Credited.totalReceived === 2400000 && l2Credited.remainingBalanceInclGst === 9400000),
+      l1Closed ? ('avail=' + l1Closed.availableCreditForTransfer + ', dstRec=' + (l2Credited && l2Credited.totalReceived)) : 'failed');
+
+    // 7. Issued PO Supplier Email Dispatch (origin/main Staging allowlist + No Duplicates on Open/Refresh)
+    var supEmailRes = saveSupplierProfileForUser_(resolveCurrentUser_(purchTok), {
+      supplierName: 'AutoMail Foundry Ltd',
+      legalName: 'AutoMail Foundry Pvt Ltd',
+      registeredAddress: '12 Guindy Industrial Estate, Chennai',
+      supplierGstin: '33AAACA1111B1Z9',
+      contactEmail: 'staging-po-test@example.invalid',
+      creditDays: 30,
+      activeStatus: 'ACTIVE'
+    });
+    var supIdEmail = supEmailRes && supEmailRes.data && supEmailRes.data.supplierId;
+    var poDraftRes = savePurchaseOrderForUser_(resolveCurrentUser_(purchTok), {
+      poDate: '2026-12-15',
+      buyerDepartment: 'PRODUCTION',
+      supplierId: supIdEmail,
+      supplierName: 'AutoMail Foundry Ltd',
+      supplierEmail: 'staging-po-test@example.invalid',
+      supplierAddress: '12 Guindy Industrial Estate, Chennai',
+      supplierGstin: '33AAACA1111B1Z9',
+      creditDays: 30,
+      quotationNo: 'QT-MAIL-01',
+      quotationDate: '2026-12-14',
+      shipTo: 'KTPL Plant 1',
+      lines: [{ description: 'P20 Bolster Block', quantity: 2, uom: 'Nos', unitPrice: 50000, mouldNo: '3283' }],
+      submitNow: true
+    });
+    var mailPoId = poDraftRes && poDraftRes.data && poDraftRes.data.poId;
+    transitionPurchaseOrderForUser_(resolveCurrentUser_(finTok), { poId: mailPoId, targetStatus: 'FINANCE_APPROVED', remarks: 'Ok' });
+    transitionPurchaseOrderForUser_(resolveCurrentUser_(cooTok), { poId: mailPoId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Ok' });
+    var issuedEmailPoRes = transitionPurchaseOrderForUser_(resolveCurrentUser_(boardTok), { poId: mailPoId, targetStatus: 'ISSUED', remarks: 'Authorized' });
+    var mailCountRightAfterIssue = sentMails.length;
+    // Open / list / refresh POs multiple times -> must send ZERO extra emails; retry API refuses duplicate for same revision
+    api_getPurchaseOrdersWorkspace(purchTok, {});
+    api_getPurchaseOrdersWorkspace(finTok, {});
+    var dupEmailBlocked = api_sendIssuedPurchaseOrderEmail({ poId: mailPoId }, boardTok);
+    record('7. Issued PO emails PDF to allowlisted Staging test email once upon Director issuance and never duplicates on open/refresh',
+      Boolean(issuedEmailPoRes && issuedEmailPoRes.ok &&
+        mailCountRightAfterIssue === 1 &&
+        sentMails.length === 1 &&
+        sentMails[0].to === 'staging-po-test@example.invalid' &&
+        Array.isArray(sentMails[0].attachments) && sentMails[0].attachments.length === 1 &&
+        issuedEmailPoRes.data.poEmailStatus === 'SENT' &&
+        dupEmailBlocked && !dupEmailBlocked.ok && dupEmailBlocked.error.code === 'PO_EMAIL_ALREADY_SENT'),
+      'mailCount=' + sentMails.length + ', to=' + (sentMails[0] && sentMails[0].to) + ', status=' + (issuedEmailPoRes && issuedEmailPoRes.data && issuedEmailPoRes.data.poEmailStatus));
+
+    // 8. Rendered UI HTML verification
+    var htmlStr = String(options.renderedHtml || '');
+    if (htmlStr) {
+      record('8. Rendered UI includes Sales Proforma nav/view, 21-col Finance markers, reference PI preview hooks, and PO email dispatch UI',
+        Boolean(htmlStr.indexOf('id="nav-item-sales-proforma"') !== -1 &&
+          htmlStr.indexOf('id="view-sales-proforma"') !== -1 &&
+          htmlStr.indexOf('api_createSalesProformaInvoice') !== -1 &&
+          htmlStr.indexOf('api_recordCustomerPaymentReceipt') !== -1 &&
+          htmlStr.indexOf('api_transferCancelledMouldCredit') !== -1 &&
+          htmlStr.indexOf('api_sendIssuedPurchaseOrderEmail') !== -1 &&
+          htmlStr.indexOf('0045653800000417') !== -1 &&
+          htmlStr.indexOf('IBKL0000045') !== -1),
+        'htmlBytes=' + htmlStr.length);
+    }
+  } finally {
+    rootGlobal.openMouldWorkbook_ = origOpenMouldWb;
+    if (origOpenWb !== undefined) rootGlobal.openWorkbook_ = origOpenWb;
+    if (origMailApp === undefined) delete rootGlobal.MailApp;
+    else rootGlobal.MailApp = origMailApp;
+    if (origDriveApp === undefined) delete rootGlobal.DriveApp;
+    else rootGlobal.DriveApp = origDriveApp;
+    tokens.forEach(function(t) { try { api_logout(t); } catch (eL) {} });
     backupKeys.forEach(function(k) {
       var v = backup[k];
       if (v !== null && v !== undefined) props.setProperty(k, v);

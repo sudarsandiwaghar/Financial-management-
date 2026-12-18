@@ -99,7 +99,7 @@ function getGoogleOAuthRedirectUri_() {
 function validateClientParentOrigin_(origin) {
   if (!origin || typeof origin !== 'string') return '';
   var trimmed = origin.trim();
-  if (/^https:\/\/[A-Za-z0-9-]{4,128}\.googleusercontent\.com$/i.test(trimmed)) {
+  if (/^https:\/\/[A-Za-z0-9-]{4,128}-script\.googleusercontent\.com$/i.test(trimmed)) {
     return trimmed;
   }
   return '';
@@ -176,17 +176,20 @@ function checkLoginRateLimit_(email, nowMs) {
   var lock = null;
   var locked = false;
   try {
-    lock = LockService.getScriptLock();
-    if (lock && typeof lock.tryLock === 'function') {
-      locked = lock.tryLock(3000);
-      if (!locked) {
-        return {
-          allowed: false,
-          code: 'RATE_LIMITED',
-          retryAfterSeconds: 2,
-          message: 'Authentication service is busy. Please retry in a moment.'
-        };
-      }
+    lock = (typeof LockService !== 'undefined' && LockService && typeof LockService.getScriptLock === 'function')
+      ? LockService.getScriptLock()
+      : null;
+    if (!lock || typeof lock.tryLock !== 'function') {
+      return { allowed: false, code: 'AUTH_STORAGE_ERROR', message: 'Authentication lock service is unavailable.' };
+    }
+    locked = lock.tryLock(3000);
+    if (!locked) {
+      return {
+        allowed: false,
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: 2,
+        message: 'Authentication service is busy. Please retry in a moment.'
+      };
     }
 
     var cache = CacheService.getScriptCache();
@@ -229,17 +232,133 @@ function checkLoginRateLimit_(email, nowMs) {
   }
 }
 
+function recordLoginSprayMonitorUnlocked_(cache, now) {
+  try {
+    var rawSpray = cache.get('rl_spray_monitor');
+    var spState = rawSpray ? JSON.parse(rawSpray) : null;
+    if (!spState || !spState.windowStart || (now - spState.windowStart) > (AUTH_SPRAY_WARN_WINDOW_SEC * 1000)) {
+      spState = { count: 0, windowStart: now };
+    }
+    spState.count = (spState.count || 0) + 1;
+    cache.put('rl_spray_monitor', JSON.stringify(spState), AUTH_SPRAY_WARN_WINDOW_SEC);
+    if (spState.count === AUTH_SPRAY_WARN_THRESHOLD) {
+      Logger.log('AuthWarning: Detected elevated failed login burst (' + spState.count + ' failures in window).');
+      if (typeof recordSecurityEvent_ === 'function') {
+        recordSecurityEvent_({
+          category: 'AUTH',
+          eventType: 'PASSWORD_SPRAY_BURST',
+          severity: 'CRITICAL',
+          outcome: 'DETECTED',
+          actor: 'system',
+          actorKnown: true,
+          targetEntity: 'AUTH_RATE_LIMIT',
+          summary: 'Elevated failed login burst (' + spState.count + ' failures in ' + AUTH_SPRAY_WARN_WINDOW_SEC + 's).',
+          meta: { failureBurstCount: spState.count, windowSec: AUTH_SPRAY_WARN_WINDOW_SEC }
+        });
+      }
+    }
+  } catch (eMon) {}
+}
+
+/**
+ * Atomically checks and reserves one login attempt slot under ScriptLock BEFORE
+ * computing expensive PBKDF2 verification, eliminating TOCTOU parallel brute-force races.
+ */
+function reserveLoginAttempt_(email, nowMs) {
+  var now = nowMs || new Date().getTime();
+  var lock = null;
+  var locked = false;
+  try {
+    lock = (typeof LockService !== 'undefined' && LockService && typeof LockService.getScriptLock === 'function')
+      ? LockService.getScriptLock()
+      : null;
+    if (!lock || typeof lock.tryLock !== 'function') {
+      return { allowed: false, code: 'AUTH_STORAGE_ERROR', message: 'Authentication lock service is unavailable.' };
+    }
+    locked = lock.tryLock(3000);
+    if (!locked) {
+      return {
+        allowed: false,
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: 2,
+        message: 'Authentication service is busy. Please retry in a moment.'
+      };
+    }
+
+    var cache = CacheService.getScriptCache();
+    if (!cache) {
+      return { allowed: false, code: 'AUTH_STORAGE_ERROR', message: 'Authentication storage is unavailable. Please try again.' };
+    }
+
+    var acctKey = getRateLimitAccountKey_(email);
+    var aState = null;
+    try {
+      var acctRaw = cache.get(acctKey);
+      if (acctRaw) aState = JSON.parse(acctRaw);
+    } catch (eRead) { aState = null; }
+
+    if (aState && aState.lockedUntil && aState.lockedUntil > now) {
+      var lockWait = Math.max(1, Math.ceil((aState.lockedUntil - now) / 1000));
+      return {
+        allowed: false,
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: lockWait,
+        message: 'Account temporarily locked due to repeated failed attempts. Try again in ' + Math.ceil(lockWait / 60) + ' minute(s).'
+      };
+    }
+    if (aState && aState.nextAllowedAt && aState.nextAllowedAt > now) {
+      var delayWait = Math.max(1, Math.ceil((aState.nextAllowedAt - now) / 1000));
+      return {
+        allowed: false,
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: delayWait,
+        message: 'Too many failed attempts. Please wait ' + delayWait + ' second(s) before trying again.'
+      };
+    }
+
+    if (!aState || !aState.windowStart || (now - aState.windowStart) > (AUTH_RATE_LIMIT_WINDOW_SEC * 1000)) {
+      aState = { count: 0, windowStart: now, nextAllowedAt: 0, lockedUntil: 0 };
+    }
+    aState.count = (aState.count || 0) + 1;
+    if (aState.count >= AUTH_RATE_LIMIT_MAX_ATTEMPTS) {
+      aState.lockedUntil = now + AUTH_RATE_LIMIT_LOCKOUT_MS;
+    } else if (aState.count === 4) {
+      aState.nextAllowedAt = now + 10000;
+    } else if (aState.count === 3) {
+      aState.nextAllowedAt = now + 3000;
+    }
+    cache.put(acctKey, JSON.stringify(aState), AUTH_RATE_LIMIT_WINDOW_SEC);
+
+    return {
+      allowed: true,
+      count: aState.count,
+      lockedAfterAttempt: Boolean(aState.lockedUntil > now),
+      retryAfterSeconds: aState.lockedUntil > now ? Math.ceil((aState.lockedUntil - now) / 1000) : 0
+    };
+  } catch (eRes) {
+    Logger.log('Auth: Rate limit reservation storage failure: ' + eRes.message);
+    return { allowed: false, code: 'AUTH_STORAGE_ERROR', message: 'Authentication storage is unavailable. Please try again.' };
+  } finally {
+    if (locked && lock) {
+      try { lock.releaseLock(); } catch (eRelRes) {}
+    }
+  }
+}
+
 function recordLoginFailure_(email, nowMs) {
   var now = nowMs || new Date().getTime();
   var lock = null;
   var locked = false;
   try {
-    lock = LockService.getScriptLock();
-    if (lock && typeof lock.tryLock === 'function') {
-      locked = lock.tryLock(3000);
-      if (!locked) {
-        return { ok: false, locked: true, code: 'RATE_LIMITED', retryAfterSeconds: 2 };
-      }
+    lock = (typeof LockService !== 'undefined' && LockService && typeof LockService.getScriptLock === 'function')
+      ? LockService.getScriptLock()
+      : null;
+    if (!lock || typeof lock.tryLock !== 'function') {
+      return { ok: false, code: 'AUTH_STORAGE_ERROR' };
+    }
+    locked = lock.tryLock(3000);
+    if (!locked) {
+      return { ok: false, locked: true, code: 'RATE_LIMITED', retryAfterSeconds: 2 };
     }
 
     var cache = CacheService.getScriptCache();
@@ -266,33 +385,7 @@ function recordLoginFailure_(email, nowMs) {
       acctState.nextAllowedAt = now + 3000;
     }
     cache.put(acctKey, JSON.stringify(acctState), AUTH_RATE_LIMIT_WINDOW_SEC);
-
-    // Telemetry-only spray monitor (logs warning without blocking other employees)
-    try {
-      var rawSpray = cache.get('rl_spray_monitor');
-      var spState = rawSpray ? JSON.parse(rawSpray) : null;
-      if (!spState || !spState.windowStart || (now - spState.windowStart) > (AUTH_SPRAY_WARN_WINDOW_SEC * 1000)) {
-        spState = { count: 0, windowStart: now };
-      }
-      spState.count = (spState.count || 0) + 1;
-      cache.put('rl_spray_monitor', JSON.stringify(spState), AUTH_SPRAY_WARN_WINDOW_SEC);
-      if (spState.count === AUTH_SPRAY_WARN_THRESHOLD) {
-        Logger.log('AuthWarning: Detected elevated failed login burst (' + spState.count + ' failures in window).');
-        if (typeof recordSecurityEvent_ === 'function') {
-          recordSecurityEvent_({
-            category: 'AUTH',
-            eventType: 'PASSWORD_SPRAY_BURST',
-            severity: 'CRITICAL',
-            outcome: 'DETECTED',
-            actor: 'system',
-            actorKnown: true,
-            targetEntity: 'AUTH_RATE_LIMIT',
-            summary: 'Elevated failed login burst (' + spState.count + ' failures in ' + AUTH_SPRAY_WARN_WINDOW_SEC + 's).',
-            meta: { failureBurstCount: spState.count, windowSec: AUTH_SPRAY_WARN_WINDOW_SEC }
-          });
-        }
-      }
-    } catch (eMon) {}
+    recordLoginSprayMonitorUnlocked_(cache, now);
 
     return {
       ok: true,
@@ -1061,7 +1154,7 @@ function verifyGoogleIdTokenCore_(idToken, nonce) {
   if (!emailAllowlisted && allowedHds.length > 0) {
     var tokenHd = (typeof payload.hd === 'string') ? payload.hd.toLowerCase().trim() : '';
     if (!tokenHd) {
-      return { ok: false, error: { code: 'HOSTED_DOMAIN_MISSING', message: 'Corporate Google Workspace hosted-domain claim (hd) is required.' } };
+      return { ok: false, actorEmail: verifiedEmail, error: { code: 'HOSTED_DOMAIN_MISSING', message: 'Corporate Google Workspace hosted-domain claim (hd) is required.' } };
     }
     var hdMatched = false;
     for (var hi = 0; hi < allowedHds.length; hi++) {
@@ -1070,14 +1163,14 @@ function verifyGoogleIdTokenCore_(idToken, nonce) {
       }
     }
     if (!hdMatched) {
-      return { ok: false, error: { code: 'HOSTED_DOMAIN_MISMATCH', message: 'Google Workspace hosted domain is not permitted for this portal.' } };
+      return { ok: false, actorEmail: verifiedEmail, error: { code: 'HOSTED_DOMAIN_MISMATCH', message: 'Google Workspace hosted domain is not permitted for this portal.' } };
     }
     var emailParts = verifiedEmail.split('@');
     if (emailParts.length !== 2 || !constantTimeEquals_(emailParts[1], tokenHd)) {
-      return { ok: false, error: { code: 'HOSTED_DOMAIN_MISMATCH', message: 'Verified email domain does not match hosted domain.' } };
+      return { ok: false, actorEmail: verifiedEmail, error: { code: 'HOSTED_DOMAIN_MISMATCH', message: 'Verified email domain does not match hosted domain.' } };
     }
   } else if (!emailAllowlisted && allowedHds.length === 0 && allowedEmails.length > 0) {
-    return { ok: false, error: { code: 'EMAIL_NOT_ALLOWLISTED', message: 'This Google account is not on the authorized Google Sign-In allowlist.' } };
+    return { ok: false, actorEmail: verifiedEmail, error: { code: 'EMAIL_NOT_ALLOWLISTED', message: 'This Google account is not on the authorized Google Sign-In allowlist.' } };
   }
 
   // 5. Validate Account Status and Role Assignment
@@ -1090,11 +1183,11 @@ function verifyGoogleIdTokenCore_(idToken, nonce) {
   var status = statusMap[verifiedEmail] || 'ACTIVE';
 
   if (status === 'INACTIVE') {
-    return { ok: false, error: { code: 'ACCOUNT_DEACTIVATED', message: 'This Google account has been deactivated by the plant administrator.' } };
+    return { ok: false, actorEmail: verifiedEmail, error: { code: 'ACCOUNT_DEACTIVATED', message: 'This Google account has been deactivated by the plant administrator.' } };
   }
 
   if (!roleKey || !ROLES[roleKey]) {
-    return { ok: false, error: { code: 'ROLE_NOT_ASSIGNED', message: 'Your Google Account does not have an assigned manufacturing division or executive role.' } };
+    return { ok: false, actorEmail: verifiedEmail, error: { code: 'ROLE_NOT_ASSIGNED', message: 'Your Google Account does not have an assigned manufacturing division or executive role.' } };
   }
 
   clearAccountLoginFailures_(verifiedEmail);
@@ -1151,6 +1244,8 @@ function isValidOAuthTxId_(txId) {
  * Executes a short atomic transaction read/update under ScriptLock.
  * Fails closed on invalid ID, lock contention, or storage outage.
  */
+var _oauthTxLockDepth = 0;
+
 function withOAuthTxLock_(txId, handler) {
   if (!isValidOAuthTxId_(txId)) {
     return { ok: false, error: { code: 'INVALID_OAUTH_TX', message: 'Invalid authentication transaction.' } };
@@ -1159,19 +1254,27 @@ function withOAuthTxLock_(txId, handler) {
   var lock = null;
   var locked = false;
   try {
-    lock = LockService.getScriptLock();
-    if (lock && typeof lock.tryLock === 'function') {
-      locked = lock.tryLock(3000);
-      if (!locked) {
-        return { ok: false, error: { code: 'AUTH_LOCK_TIMEOUT', message: 'Authentication service is busy. Please retry.' } };
-      }
+    lock = (typeof LockService !== 'undefined' && LockService && typeof LockService.getScriptLock === 'function')
+      ? LockService.getScriptLock()
+      : null;
+    if (!lock || typeof lock.tryLock !== 'function') {
+      return { ok: false, error: { code: 'AUTH_STORAGE_ERROR', message: 'Authentication lock service is unavailable.' } };
+    }
+    locked = lock.tryLock(3000);
+    if (!locked) {
+      return { ok: false, error: { code: 'AUTH_LOCK_TIMEOUT', message: 'Authentication service is busy. Please retry.' } };
     }
     var cache = CacheService.getScriptCache();
     if (!cache) {
       return { ok: false, error: { code: 'AUTH_STORAGE_ERROR', message: 'Authentication storage is unavailable.' } };
     }
     var cacheKey = OAUTH_TX_PREFIX + cleanTxId;
-    return handler(cache, cacheKey, cleanTxId);
+    _oauthTxLockDepth++;
+    try {
+      return handler(cache, cacheKey, cleanTxId);
+    } finally {
+      _oauthTxLockDepth--;
+    }
   } catch (eLock) {
     Logger.log('Auth: OAuth transaction lock error: ' + eLock.message);
     return { ok: false, error: { code: 'AUTH_STORAGE_ERROR', message: 'Authentication storage error. Please try again.' } };
@@ -1322,17 +1425,20 @@ function checkAndRecordOAuthTxRateLimit_(safeParentOrigin, nowMs) {
   var lock = null;
   var locked = false;
   try {
-    lock = LockService.getScriptLock();
-    if (lock && typeof lock.tryLock === 'function') {
-      locked = lock.tryLock(3000);
-      if (!locked) {
-        return {
-          allowed: false,
-          code: 'RATE_LIMITED',
-          retryAfterSeconds: 2,
-          message: 'Authentication service is busy. Please retry in a moment.'
-        };
-      }
+    lock = (typeof LockService !== 'undefined' && LockService && typeof LockService.getScriptLock === 'function')
+      ? LockService.getScriptLock()
+      : null;
+    if (!lock || typeof lock.tryLock !== 'function') {
+      return { allowed: false, code: 'AUTH_STORAGE_ERROR', message: 'Authentication lock service is unavailable.' };
+    }
+    locked = lock.tryLock(3000);
+    if (!locked) {
+      return {
+        allowed: false,
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: 2,
+        message: 'Authentication service is busy. Please retry in a moment.'
+      };
     }
 
     var cache = CacheService.getScriptCache();
@@ -1344,6 +1450,28 @@ function checkAndRecordOAuthTxRateLimit_(safeParentOrigin, nowMs) {
       };
     }
 
+    // Enforce global ceiling alongside per-origin isolation so synthetic origin rotation cannot flood CacheService.
+    var OAUTH_TX_MAX_GLOBAL = 60;
+    var globalKey = 'oauth_tx_rl_global';
+    var globalState = null;
+    try {
+      var rawGlobal = cache.get(globalKey);
+      if (rawGlobal) globalState = JSON.parse(rawGlobal);
+    } catch (eGlob) { globalState = null; }
+    var windowMs = OAUTH_TX_RATE_WINDOW_SEC * 1000;
+    if (!globalState || typeof globalState.windowStart !== 'number' || (now - globalState.windowStart) >= windowMs) {
+      globalState = { count: 0, windowStart: now };
+    }
+    if (Number(globalState.count || 0) >= OAUTH_TX_MAX_GLOBAL) {
+      var globalRetryAfter = Math.max(1, Math.ceil((globalState.windowStart + windowMs - now) / 1000));
+      return {
+        allowed: false,
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: globalRetryAfter,
+        message: 'Too many Google Sign-In requests across sessions. Please wait ' + globalRetryAfter + ' second(s) and try again.'
+      };
+    }
+
     var state = null;
     try {
       var raw = cache.get(bucketKey);
@@ -1352,7 +1480,6 @@ function checkAndRecordOAuthTxRateLimit_(safeParentOrigin, nowMs) {
       state = null;
     }
 
-    var windowMs = OAUTH_TX_RATE_WINDOW_SEC * 1000;
     if (!state || typeof state.windowStart !== 'number' || (now - state.windowStart) >= windowMs) {
       state = { count: 0, windowStart: now };
     }
@@ -1367,6 +1494,8 @@ function checkAndRecordOAuthTxRateLimit_(safeParentOrigin, nowMs) {
       };
     }
 
+    globalState.count = Number(globalState.count || 0) + 1;
+    cache.put(globalKey, JSON.stringify(globalState), OAUTH_TX_RATE_WINDOW_SEC);
     state.count = Number(state.count || 0) + 1;
     cache.put(bucketKey, JSON.stringify(state), OAUTH_TX_RATE_WINDOW_SEC);
     if (!cache.get(bucketKey)) {
@@ -1398,6 +1527,28 @@ function checkAndRecordOAuthTxRateLimit_(safeParentOrigin, nowMs) {
  * only to the initiating browser tab's memory.
  */
 function beginGoogleOAuthTransaction_(clientOrigin) {
+  if (typeof isStagingSafeMode_ === 'function' && isStagingSafeMode_()) {
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'AUTH',
+        eventType: 'OAUTH_DISABLED_IN_STAGING_BLOCKED',
+        severity: 'INFO',
+        outcome: 'DENIED',
+        actor: 'anonymous',
+        actorKnown: false,
+        targetEntity: 'GOOGLE_OAUTH_START',
+        resourceId: 'STAGING',
+        summary: 'Blocked Google OAuth initiation in Staging (username/password sign-in only).'
+      });
+    }
+    return {
+      ok: false,
+      error: {
+        code: 'OAUTH_DISABLED_IN_STAGING',
+        message: 'Google Sign-In is disabled in Staging. Please sign in with your username and password.'
+      }
+    };
+  }
   var clientId = getValidatedOAuthClientId_();
   var clientSecret = getValidatedOAuthClientSecret_();
   if (!clientId || !clientSecret) {
@@ -1518,6 +1669,12 @@ function beginGoogleOAuthTransaction_(clientOrigin) {
  * without ever exposing KTPL session tokens in URLs or popup output.
  */
 function authOAuthCallback(request) {
+  if (typeof isStagingSafeMode_ === 'function' && isStagingSafeMode_()) {
+    return renderOAuthCallbackHtml_({
+      ok: false,
+      message: 'Google Sign-In is disabled in Staging. Please sign in using your username and password.'
+    });
+  }
   var params = (request && request.parameter) ? request.parameter : {};
   var txId = String(params.txId || '').trim();
   var authError = String(params.error || '').trim();
@@ -1658,7 +1815,7 @@ function authOAuthCallback(request) {
         eventType: 'OAUTH_CALLBACK_REJECTED',
         severity: 'WARN',
         outcome: 'DENIED',
-        actor: 'anonymous',
+        actor: (verified && verified.actorEmail) ? verified.actorEmail : 'anonymous',
         actorKnown: false,
         targetEntity: 'OAUTH_CALLBACK',
         resourceId: failCode,
@@ -1728,6 +1885,15 @@ function authOAuthCallback(request) {
  * and atomically deletes the transaction before issuing a session.
  */
 function claimGoogleOAuthSession_(txId, claimSecret, callbackCode) {
+  if (typeof isStagingSafeMode_ === 'function' && isStagingSafeMode_()) {
+    return {
+      ok: false,
+      error: {
+        code: 'OAUTH_DISABLED_IN_STAGING',
+        message: 'Google Sign-In is disabled in Staging. Please sign in with your username and password.'
+      }
+    };
+  }
   if (!isValidOAuthTxId_(txId)) {
     return { ok: false, error: { code: 'INVALID_OAUTH_TX', message: 'Invalid Google sign-in transaction.' } };
   }
@@ -1887,6 +2053,8 @@ function formatUserProfileForClient_(user) {
     salesProjectCapabilities: (typeof getSalesAndProjectRoleCapabilities_ === 'function') ? getSalesAndProjectRoleCapabilities_(user) : null,
     canAccessPurchaseBills: (typeof canAccessPurchaseBills_ === 'function') ? canAccessPurchaseBills_(user) : Boolean(user.isPurchaseDesk),
     canAccessPurchaseApprovalQueues: (typeof canAccessPurchaseApprovalQueues_ === 'function') ? canAccessPurchaseApprovalQueues_(user) : Boolean(user.isAdmin || user.role === 'COO' || user.role === 'BOARD' || user.role === 'CEO' || user.division === 'FINANCE'),
+    canAccessSalesProforma: (typeof canAccessSalesProformaWorkspace_ === 'function') ? canAccessSalesProformaWorkspace_(user) : Boolean(!user.isPurchaseDesk && !user.isStrictSalesOnly && !user.isSalesMilestoneOnly && (user.isAdmin || user.role === 'CEO' || user.role === 'BOARD' || user.role === 'COO' || user.division === 'FINANCE')),
+    canManageSalesProforma: (typeof canManageSalesProformaFinance_ === 'function') ? canManageSalesProformaFinance_(user) : Boolean(!user.isPurchaseDesk && !user.isStrictSalesOnly && !user.isSalesMilestoneOnly && (user.isAdmin || user.role === 'CEO' || (user.division === 'FINANCE' && user.role !== 'BOARD'))),
     canAccessPurchaseRequests: (typeof canAccessPurchaseRequests_ === 'function') ? canAccessPurchaseRequests_(user) : Boolean(user.authenticated && !user.isStrictSalesOnly && !user.isSalesMilestoneOnly),
     canAccessPurchaseOrders: (typeof canAccessPurchaseOrders_ === 'function') ? canAccessPurchaseOrders_(user) : Boolean(user.isAdmin || user.isPurchaseDesk || user.role === 'BOARD' || user.role === 'CEO' || user.role === 'COO' || user.division === 'FINANCE'),
     canAccessBomWorkspace: (typeof canAccessBomWorkspace_ === 'function') ? canAccessBomWorkspace_(user) : Boolean(user.isAdmin || user.role === 'BOARD' || user.role === 'CEO' || user.division === 'FINANCE' || user.division === 'RND'),
@@ -1916,23 +2084,34 @@ function loginWithPassword_(email, password) {
   email = email.toLowerCase().trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     if (typeof recordSecurityEvent_ === 'function') {
-      recordSecurityEvent_({
-        category: 'AUTH',
-        eventType: 'LOGIN_FAILED',
-        severity: 'WARN',
-        outcome: 'FAILED',
-        actor: 'invalid_identifier',
-        actorKnown: false,
-        targetEntity: 'PASSWORD_LOGIN',
-        resourceId: 'MALFORMED_EMAIL',
-        summary: 'Rejected password login with malformed email syntax.'
-      });
+      var shouldAuditMalformed = true;
+      try {
+        var malCache = CacheService.getScriptCache();
+        if (malCache && malCache.get('rl_malformed_login_audit')) {
+          shouldAuditMalformed = false;
+        } else if (malCache) {
+          malCache.put('rl_malformed_login_audit', '1', 30);
+        }
+      } catch (eMalCache) {}
+      if (shouldAuditMalformed) {
+        recordSecurityEvent_({
+          category: 'AUTH',
+          eventType: 'LOGIN_FAILED',
+          severity: 'WARN',
+          outcome: 'FAILED',
+          actor: 'invalid_identifier',
+          actorKnown: false,
+          targetEntity: 'PASSWORD_LOGIN',
+          resourceId: 'MALFORMED_EMAIL',
+          summary: 'Rejected password login with malformed email syntax.'
+        });
+      }
     }
     return { ok: false, error: { code: 'INVALID_CREDENTIALS', message: 'Incorrect username or password. Please verify and try again.' } };
   }
 
   var nowMs = new Date().getTime();
-  var rlCheck = checkLoginRateLimit_(email, nowMs);
+  var rlCheck = reserveLoginAttempt_(email, nowMs);
   if (!rlCheck.allowed) {
     if (typeof recordSecurityEvent_ === 'function') {
       recordSecurityEvent_({
@@ -1957,6 +2136,12 @@ function loginWithPassword_(email, password) {
   var verifyRes = pwdTooLong
     ? { valid: false, format: 'OVERSIZED', isLegacy: false, legacyDisabled: false, needsUpgrade: false }
     : verifyPasswordHash_(password, expectedHash);
+  // Constant-work dummy PBKDF2 timing equalization for unknown or legacy-format accounts
+  if (!pwdTooLong && (!expectedHash || !verifyRes || verifyRes.format !== 'PBKDF2_SHA256') &&
+      typeof derivePbkdf2Sha256Hex_ === 'function') {
+    var dummyIter = (typeof DEFAULT_PBKDF2_ITERATIONS === 'number' && DEFAULT_PBKDF2_ITERATIONS > 0) ? DEFAULT_PBKDF2_ITERATIONS : 100000;
+    try { derivePbkdf2Sha256Hex_(password, '0123456789abcdef0123456789abcdef', dummyIter); } catch (eDummyKdf) {}
+  }
 
   var roleMap = getUserRoleMap_();
   var statusMap = getUserStatusMap_();
@@ -1968,7 +2153,16 @@ function loginWithPassword_(email, password) {
   var isKnownAccount = Boolean(roleKey || expectedHash || isAdmin);
 
   if (!expectedHash || !verifyRes.valid || status === 'INACTIVE' || !roleKey || !ROLES[roleKey]) {
-    var rec = recordLoginFailure_(email, nowMs);
+    try {
+      var sprayCache = CacheService.getScriptCache();
+      if (sprayCache) recordLoginSprayMonitorUnlocked_(sprayCache, nowMs);
+    } catch (eSp) {}
+    var rec = {
+      ok: true,
+      locked: Boolean(rlCheck.lockedAfterAttempt),
+      count: rlCheck.count || 1,
+      retryAfterSeconds: rlCheck.retryAfterSeconds || 0
+    };
     var safeLogActor = isKnownAccount
       ? email
       : ((typeof maskSecurityActorIdentifier_ === 'function') ? maskSecurityActorIdentifier_(email, false) : 'unknown_account');
@@ -2008,7 +2202,14 @@ function loginWithPassword_(email, password) {
         }
       };
     }
-    if (verifyRes && verifyRes.legacyDisabled && status !== 'INACTIVE' && roleKey && ROLES[roleKey]) {
+    var legacyPasswordMatches = Boolean(
+      verifyRes &&
+      verifyRes.legacyDisabled &&
+      expectedHash &&
+      typeof computeSha256Hex_ === 'function' &&
+      constantTimeEquals_(computeSha256Hex_(password), String(expectedHash).trim().toLowerCase())
+    );
+    if (legacyPasswordMatches && status !== 'INACTIVE' && roleKey && ROLES[roleKey]) {
       return {
         ok: false,
         error: {

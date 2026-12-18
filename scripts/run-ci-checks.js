@@ -24,6 +24,7 @@ function checkSyntax() {
   indexHtml = indexHtml
     .replace("<?!= include('Stylesheet'); ?>", () => cssHtml)
     .replace("<?!= include('JavaScript'); ?>", () => jsHtml)
+    .replace('<?= initialStagingMode ?>', () => 'false')
     .replace('<?!= getKtplLogoDataUri(); ?>', () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=')
     .split('<?!= getKtplFaviconDataUri(); ?>').join('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=')
     .replace('<?!= getKtplWatermarkDataUri(); ?>', () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=')
@@ -65,7 +66,8 @@ function verifyGlobalRpcSurfaceAllowlist() {
     'runPhase2GInfrastructureConfigTests', 'runPhase3Module1SupplierTests', 'runPhase3Module2DesignBomTests',
     'runPhase3Module3PoWorkflowTests', 'runPhase3Module4BillIntegrationTests', 'runPurchaseOrderEndToEndTests',
     'runAutoSyncAndCachingTests', 'runQrHardeningAndPasswordMigrationTests', 'runOwaspAsvsSecurityTests',
-    'runEmployeeMilestoneReadOnlyTests', 'runBusinessDevelopmentPoLinkTests', 'runBusinessDevelopmentCustomerProjectFieldsTests', 'runPublicQrGrnFlowTests',
+    'runPhase4SecurityHardeningTests',
+    'runEmployeeMilestoneReadOnlyTests', 'runBusinessDevelopmentPoLinkTests', 'runBusinessDevelopmentCustomerProjectFieldsTests', 'runPublicQrGrnFlowTests', 'runSalesProformaAndPoEmailTests',
     'runPoIssuanceEmailTests', 'runPoQuotationAttachmentTests', 'runFinanceBusinessDevelopmentAccessTests', 'runPoBomPdfAndPrAutofillTests', 'runBomUploadAliasSectionDupAndRbacTests', 'runBomRevisionStripAndBillQuotationTests', 'authorizeMailAppPermissions',
     'inspectOrCleanQrHardeningTestStagingRows', 'cleanExplicitStagingManualTestPo', 'runManualPoCleanupDryRun',
     'inspectLivePresentationCleanup', 'runLivePresentationCleanup', 'verifyLivePresentationState', 'restoreLivePresentationBackup'
@@ -133,10 +135,12 @@ function runSuites() {
       ['runAutoSyncAndCachingTests', () => gas.runAutoSyncAndCachingTests({ isIsolatedSandbox: true })],
       ['runQrHardeningAndPasswordMigrationTests', () => gas.runQrHardeningAndPasswordMigrationTests({ isIsolatedSandbox: true })],
       ['runOwaspAsvsSecurityTests', () => gas.runOwaspAsvsSecurityTests({ isIsolatedSandbox: true })],
+      ['runPhase4SecurityHardeningTests', () => gas.runPhase4SecurityHardeningTests({ isIsolatedSandbox: true })],
       ['runEmployeeMilestoneReadOnlyTests', () => gas.runEmployeeMilestoneReadOnlyTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runBusinessDevelopmentPoLinkTests', () => gas.runBusinessDevelopmentPoLinkTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runBusinessDevelopmentCustomerProjectFieldsTests', () => gas.runBusinessDevelopmentCustomerProjectFieldsTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runPublicQrGrnFlowTests', () => gas.runPublicQrGrnFlowTests({ isIsolatedSandbox: true, renderedHtml })],
+      ['runSalesProformaAndPoEmailTests', () => gas.runSalesProformaAndPoEmailTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runPoIssuanceEmailTests', () => gas.runPoIssuanceEmailTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runPoQuotationAttachmentTests', () => gas.runPoQuotationAttachmentTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runFinanceBusinessDevelopmentAccessTests', () => gas.runFinanceBusinessDevelopmentAccessTests({ isIsolatedSandbox: true, renderedHtml })],
@@ -404,6 +408,11 @@ function verifyPwaAndOfflineSecurity() {
     await runFetch({ method: 'POST', url: 'https://portal.ktpl.test/__api', mode: 'cors' });
     await runFetch({ method: 'GET', url: 'https://portal.ktpl.test/__drive/FILE-1', mode: 'cors' });
     await runFetch({ method: 'GET', url: 'https://portal.ktpl.test/?verify=po&gsn=GSN1&vt=TOK1', mode: 'navigate' });
+    const preCacheShell = activeCache.get('/');
+    await runFetch({ method: 'GET', url: 'https://portal.ktpl.test/?arbitrary=probe', mode: 'same-origin' });
+    if (activeCache.get('/') !== preCacheShell) {
+      throw new Error('Query-string request on static path overwrote root cache entry');
+    }
     for (const k of activeCache.keys()) {
       if (k.includes('__api') || k.includes('__drive') || k.includes('verify=')) {
         throw new Error('Sensitive route entered SW cache: ' + k);
@@ -461,18 +470,168 @@ function verifyPwaAndOfflineSecurity() {
   });
 }
 
+function verifyExternalDependenciesAndSri() {
+  const indexHtml = fs.readFileSync(path.join(repoRoot, 'Index.html'), 'utf8');
+  const styleHtml = fs.readFileSync(path.join(repoRoot, 'Stylesheet.html'), 'utf8');
+  const jsHtml = fs.readFileSync(path.join(repoRoot, 'JavaScript.html'), 'utf8');
+  const swJs = fs.readFileSync(path.join(repoRoot, 'sw.js'), 'utf8');
+
+  if (indexHtml.indexOf('<meta name="referrer" content="no-referrer">') === -1) {
+    throw new Error('Index.html must declare <meta name="referrer" content="no-referrer">');
+  }
+  const hasPkgJson = fs.existsSync(path.join(repoRoot, 'package.json'));
+  if (hasPkgJson) {
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+    const depCount = Object.keys(pkg.dependencies || {}).length + Object.keys(pkg.devDependencies || {}).length;
+    if (depCount > 0 && !fs.existsSync(path.join(repoRoot, 'package-lock.json'))) {
+      throw new Error('package.json defines npm dependencies without a pinned package-lock.json');
+    }
+  }
+
+  const insecureHttpMatches = [];
+  for (const [fname, txt] of [['Index.html', indexHtml], ['Stylesheet.html', styleHtml], ['JavaScript.html', jsHtml], ['sw.js', swJs]]) {
+    const rawHttp = txt.match(/http:\/\/[^\s'"`<>]+/g) || [];
+    for (const u of rawHttp) {
+      if (!/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|schemas\.|purl\.org|www\.w3\.org)/i.test(u)) {
+        insecureHttpMatches.push(`${fname}:${u}`);
+      }
+    }
+  }
+  if (insecureHttpMatches.length > 0) {
+    throw new Error('Insecure non-localhost http:// external URL(s) detected: ' + insecureHttpMatches.join(', '));
+  }
+
+  const innerJs = jsHtml.replace(/^\s*<script>\r?\n?/, '').replace(/\r?\n?<\/script>\s*$/, '');
+  const sandbox = {
+    window: { addEventListener: () => {}, location: { search: '' } },
+    document: { addEventListener: () => {}, getElementById: () => null },
+    google: { script: { run: null } },
+    console, Date, Math, JSON, String, Number, Boolean, Array, Object, RegExp, Error,
+    setTimeout: () => 0, clearTimeout: () => {}
+  };
+  sandbox.self = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(innerJs, sandbox, { filename: 'JavaScript.html' });
+
+  const sriMap = sandbox.KTPL_TRUSTED_CDN_INTEGRITY_MAP || {};
+  const expectedPinned = [
+    'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
+    'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
+    'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js',
+    'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js'
+  ];
+  for (const url of expectedPinned) {
+    if (!sriMap[url] || !/^sha384-[A-Za-z0-9+/=]{20,}$/.test(String(sriMap[url]))) {
+      throw new Error('Missing or weak sha384 SRI hash for pinned CDN dependency: ' + url);
+    }
+  }
+  return { ok: true, sriPinnedCount: expectedPinned.length, npmDependencies: hasPkgJson ? 'checked' : 0, referrerPolicyMeta: true };
+}
+
+function verifyLocalPreviewHttpSecurity() {
+  const http = require('node:http');
+  const tmpHttpDb = path.join(os.tmpdir(), `ktpl-ci-http-${Date.now()}-${process.pid}.json`);
+  process.env.KTPL_LOCAL_DB_PATH = tmpHttpDb;
+  const srv = require(path.join(repoRoot, 'local-preview-server.js'));
+
+  const doReq = ({ method = 'GET', reqPath = '/', headers = {}, body = null }) => new Promise((resolve, reject) => {
+    const addr = srv.server.address();
+    const r = http.request({ hostname: '127.0.0.1', port: addr.port, path: reqPath, method, headers }, (res) => {
+      const ch = [];
+      res.on('data', (d) => ch.push(d));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(ch).toString('utf8') }));
+    });
+    r.on('error', reject);
+    if (body) r.write(body);
+    r.end();
+  });
+
+  return new Promise((resolve, reject) => {
+    srv.server.listen(0, '127.0.0.1', async () => {
+      try {
+        const finUser = { authenticated: true, email: 'fin.http@example.invalid', role: 'DEPARTMENT_HEAD', division: 'FINANCE', isAdmin: false };
+        const empUser = { authenticated: true, email: 'emp.http@example.invalid', role: 'EMPLOYEE', division: 'SALES', isAdmin: false };
+        const prevRoleRaw = srv.gas.PropertiesService.getScriptProperties().getProperty('USER_ROLE_MAP');
+        const prevDivRaw = srv.gas.PropertiesService.getScriptProperties().getProperty('USER_DIVISION_MAP');
+        const prevStatusRaw = srv.gas.PropertiesService.getScriptProperties().getProperty('USER_STATUS_MAP');
+        const rMap = srv.gas.getUserRoleMap_();
+        const dMap = srv.gas.getUserDivisionMap_();
+        const sMap = srv.gas.getUserStatusMap_();
+        rMap[finUser.email] = 'DEPARTMENT_HEAD';
+        dMap[finUser.email] = 'FINANCE';
+        rMap[empUser.email] = 'EMPLOYEE';
+        dMap[empUser.email] = 'SALES';
+        sMap[finUser.email] = 'ACTIVE';
+        sMap[empUser.email] = 'ACTIVE';
+        srv.gas.PropertiesService.getScriptProperties().setProperty('USER_ROLE_MAP', JSON.stringify(rMap));
+        srv.gas.PropertiesService.getScriptProperties().setProperty('USER_DIVISION_MAP', JSON.stringify(dMap));
+        srv.gas.PropertiesService.getScriptProperties().setProperty('USER_STATUS_MAP', JSON.stringify(sMap));
+
+        const finTok = srv.gas.issueServerSession_(finUser.email, 'DEPARTMENT_HEAD').sessionToken;
+        const empTok = srv.gas.issueServerSession_(empUser.email, 'EMPLOYEE').sessionToken;
+
+        const fid = 'TEST_BILL_FILE_HTTP_1';
+        srv.dbState.driveFiles[fid] = { id: fid, name: 'secret-bill.pdf', mimeType: 'application/pdf', base64: 'JVBERi0xLjQK' };
+
+        const unauthDrive = await doReq({ reqPath: '/__drive/' + fid });
+        if (unauthDrive.status !== 401) throw new Error('Expected 401 on unauthenticated /__drive/, got ' + unauthDrive.status);
+
+        const queryTokenReject = await doReq({ reqPath: `/__drive/${fid}?token=${finTok}` });
+        if (queryTokenReject.status !== 401) throw new Error('Expected 401 when token supplied via ?token=, got ' + queryTokenReject.status);
+
+        const empIdor = await doReq({ reqPath: '/__drive/' + fid, headers: { Cookie: 'ktpl_preview_sess=' + encodeURIComponent(empTok) } });
+        if (empIdor.status !== 403) throw new Error('Expected 403 for EMPLOYEE downloading Drive attachment, got ' + empIdor.status);
+
+        const finAllowed = await doReq({ reqPath: '/__drive/' + fid, headers: { Cookie: 'ktpl_preview_sess=' + encodeURIComponent(finTok) } });
+        if (finAllowed.status !== 200) throw new Error('Expected 200 for FINANCE downloading Drive attachment, got ' + finAllowed.status);
+
+        const badCookie = await doReq({ reqPath: '/__drive/' + fid, headers: { Cookie: 'ktpl_preview_sess=%E0%A4%A' } });
+        if (badCookie.status !== 401) throw new Error('Expected clean 401 on malformed percent-encoded cookie, got ' + badCookie.status);
+
+        const badJson = await doReq({
+          method: 'POST', reqPath: '/__api',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{"fn":"api_healthCheck", broken'
+        });
+        if (badJson.status !== 400) throw new Error('Expected 400 on malformed JSON POST /__api, got ' + badJson.status);
+
+        // Restore role/division/status map cleanly
+        if (prevRoleRaw === null) srv.gas.PropertiesService.getScriptProperties().deleteProperty('USER_ROLE_MAP');
+        else srv.gas.PropertiesService.getScriptProperties().setProperty('USER_ROLE_MAP', prevRoleRaw);
+        if (prevDivRaw === null) srv.gas.PropertiesService.getScriptProperties().deleteProperty('USER_DIVISION_MAP');
+        else srv.gas.PropertiesService.getScriptProperties().setProperty('USER_DIVISION_MAP', prevDivRaw);
+        if (prevStatusRaw === null) srv.gas.PropertiesService.getScriptProperties().deleteProperty('USER_STATUS_MAP');
+        else srv.gas.PropertiesService.getScriptProperties().setProperty('USER_STATUS_MAP', prevStatusRaw);
+        srv.gas.revokeSessionToken_(finTok);
+        srv.gas.revokeSessionToken_(empTok);
+        delete srv.dbState.driveFiles[fid];
+
+        resolve({ ok: true, idorBlocked: true, queryTokenBlocked: true, malformedCookieSafe: true, malformedJson400: true });
+      } catch (err) {
+        reject(err);
+      } finally {
+        srv.server.close();
+        try { if (fs.existsSync(tmpHttpDb)) fs.unlinkSync(tmpHttpDb); } catch (e) {}
+      }
+    });
+  });
+}
+
 if (require.main === module) {
   const syn = checkSyntax();
   const rpcSurfaceCheck = verifyGlobalRpcSurfaceAllowlist();
   const scannerSafety = verifySecretScannerSafety();
+  const depSriCheck = verifyExternalDependenciesAndSri();
   const qrRenderCheck = verifyPublicQrClientRendering();
   const suiteSummary = runSuites();
-  verifyPwaAndOfflineSecurity().then((pwaCheck) => {
+  Promise.all([verifyPwaAndOfflineSecurity(), verifyLocalPreviewHttpSecurity()]).then(([pwaCheck, httpSecCheck]) => {
     console.log('SYNTAX_CHECK_PASS', JSON.stringify(syn));
     console.log('RPC_SURFACE_CHECK_PASS', JSON.stringify(rpcSurfaceCheck));
     console.log('SECRET_SCANNER_SAFETY_PASS', JSON.stringify(scannerSafety));
+    console.log('DEPENDENCY_SRI_CHECK_PASS', JSON.stringify(depSriCheck));
     console.log('PUBLIC_QR_CLIENT_RENDER_PASS', JSON.stringify(qrRenderCheck));
     console.log('PWA_OFFLINE_SECURITY_PASS', JSON.stringify(pwaCheck));
+    console.log('LOCAL_HTTP_SECURITY_PASS', JSON.stringify(httpSecCheck));
     console.log('CI_SUITE_RESULTS', JSON.stringify(suiteSummary.results));
     if (!suiteSummary.ok) {
       console.error(`CI_CHECKS_FAILED: ${suiteSummary.failedCount} suite(s) failed.`);
@@ -480,9 +639,9 @@ if (require.main === module) {
     }
     console.log(`CI_CHECKS_PASS: ${suiteSummary.results.length} security & RBAC suites passed.`);
   }).catch((err) => {
-    console.error('PWA_OFFLINE_SECURITY_FAILED:', err && err.stack ? err.stack : err);
+    console.error('CI_ASYNC_SECURITY_FAILED:', err && err.stack ? err.stack : err);
     process.exit(1);
   });
 }
 
-module.exports = { checkSyntax, verifyGlobalRpcSurfaceAllowlist, verifySecretScannerSafety, verifyPublicQrClientRendering, verifyPwaAndOfflineSecurity, runSuites };
+module.exports = { checkSyntax, verifyGlobalRpcSurfaceAllowlist, verifySecretScannerSafety, verifyExternalDependenciesAndSri, verifyPublicQrClientRendering, verifyPwaAndOfflineSecurity, verifyLocalPreviewHttpSecurity, runSuites };

@@ -25,6 +25,7 @@ function doGet(e) {
   template.initialPoVerifyRef = /^[A-Za-z0-9/_:-]{1,80}$/.test(rawGsn || rawLegacy) ? (rawGsn || rawLegacy) : '';
   template.initialPoVerifyToken = /^[A-Za-z0-9_-]{1,80}$/.test(rawVt) ? rawVt : '';
   template.initialPoVerifyRev = /^[0-9]{1,4}$/.test(rawRev) ? rawRev : '';
+  template.initialStagingMode = (typeof isStagingSafeMode_ === 'function' && isStagingSafeMode_()) ? 'true' : 'false';
   template.initialPoQuotationId = validPoQuotId;
   var pageTitle = isPublicVerify
     ? 'KTPL Purchase Order Verification'
@@ -45,7 +46,16 @@ function doGet(e) {
 }
 
 function include(filename) {
-  return HtmlService.createHtmlOutputFromFile(filename).getContent();
+  var allowedIncludes = { Stylesheet: true, JavaScript: true };
+  if (!filename || typeof filename !== 'string' || !Object.prototype.hasOwnProperty.call(allowedIncludes, filename)) {
+    return '';
+  }
+  try {
+    return HtmlService.createHtmlOutputFromFile(filename).getContent();
+  } catch (eInc) {
+    Logger.log('Api: include failed for allowed partial.');
+    return '';
+  }
 }
 
 // ─── API Endpoints (Exposed to google.script.run) ───────────────────────────
@@ -70,17 +80,38 @@ function api_verifyGoogleIdToken(idToken, nonce) {
  * Returns public authentication configuration metadata (never exposes OAuth secrets).
  */
 function api_getAuthConfiguration() {
+  var isStaging = (typeof isStagingSafeMode_ === 'function') && isStagingSafeMode_();
+  var mfaMeta = {
+    mfaActive: false,
+    mfaPolicy: isStaging
+      ? 'NOT_AVAILABLE_IN_STAGING_PASSWORD_ONLY'
+      : 'GOOGLE_WORKSPACE_2SV_IDP_ONLY_CUSTOM_TOTP_NOT_ACTIVE'
+  };
+  if (isStaging) {
+    return Object.assign({
+      ok: true,
+      isStagingMode: true,
+      googleSignInEnabled: false,
+      clientId: '',
+      hasClientSecret: false,
+      isConfigured: false,
+      oauthFlow: 'DISABLED_IN_STAGING',
+      allowedDomains: []
+    }, mfaMeta);
+  }
   var cid = (typeof getValidatedOAuthClientId_ === 'function') ? getValidatedOAuthClientId_() : getOAuthClientId_();
   var hasSecret = (typeof getValidatedOAuthClientSecret_ === 'function') ? Boolean(getValidatedOAuthClientSecret_()) : false;
   var allowHds = (typeof getAllowedGoogleHostedDomains_ === 'function') ? getAllowedGoogleHostedDomains_() : [];
-  return {
+  return Object.assign({
     ok: true,
+    isStagingMode: false,
+    googleSignInEnabled: true,
     clientId: cid,
     hasClientSecret: hasSecret,
     isConfigured: cid.length > 0 && hasSecret,
     oauthFlow: 'AUTH_CODE_PKCE_USERCALLBACK',
     allowedDomains: allowHds
-  };
+  }, mfaMeta);
 }
 
 /**
@@ -349,7 +380,21 @@ function api_runAccessTests(sessionToken) {
 
     phase = 'READ_ONLY_POLICY_AUDIT';
     Logger.log('API: api_runAccessTests started by ' + caller.email + ' in phase [' + phase + ']');
-    var report = runAllAccessPolicyTests({ serverAuthorized: true });
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'ADMIN',
+        eventType: 'ACCESS_POLICY_SUITE_EXECUTED',
+        severity: 'INFO',
+        outcome: 'SUCCESS',
+        actor: caller.email,
+        actorKnown: true,
+        actorRole: caller.role,
+        division: caller.division || '',
+        targetEntity: 'ACCESS_POLICY_TESTS',
+        summary: 'Super Admin executed server-side access policy diagnostic suite.'
+      });
+    }
+    var report = runAllAccessPolicyTestsInternal_();
 
     phase = 'VALIDATE_AUDIT_REPORT';
     if (!report || typeof report !== 'object' || report.ok !== true || !report.data || !Array.isArray(report.data.results)) {
@@ -467,16 +512,25 @@ function api_getFinanceUtilizationAlerts(sessionToken, divisionKey) {
     var authErr = enforceAuth_(user);
     if (authErr) return authErr;
 
-    var isFinanceAuthorized = (user.role === 'CEO' || user.role === 'BOARD' || user.isAdmin === true || user.division === 'FINANCE');
+    var isFinanceAuthorized = (user.role === 'CEO' || user.role === 'BOARD' || user.isAdmin === true ||
+      (user.division === 'FINANCE' && (typeof isStrictPurchaseOnlyScope_ !== 'function' || !isStrictPurchaseOnlyScope_(user))));
 
     // Server-Side Division Access Restriction:
     // Non-Finance Department Heads can ONLY read alerts for their own assigned division!
     var targetDept = null;
     if (!isFinanceAuthorized) {
       if (!canAccessDivision_(user, user.division)) {
+        if (typeof emitRbacDeniedEvent_ === 'function') {
+          emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', user, 'FINANCE_ALERTS', user.division || '',
+            'Division utilization alerts are not enabled for caller account scope.', 'WARN');
+        }
         return errorResponse_('ACCESS_DENIED', 'Access Denied: Division utilization alerts are not enabled for your account scope.');
       }
       if (divisionKey && divisionKey !== user.division) {
+        if (typeof emitRbacDeniedEvent_ === 'function') {
+          emitRbacDeniedEvent_('DIVISION_ACCESS_DENIED', user, 'FINANCE_ALERTS', divisionKey,
+            'Caller attempted to view utilization alerts for unauthorized division ' + divisionKey + '.', 'WARN');
+        }
         return errorResponse_('ACCESS_DENIED', 'Access Denied: You are only authorized to view alerts for your assigned division (' + (DIVISIONS[user.division] ? DIVISIONS[user.division].label : user.division) + ').');
       }
       targetDept = user.division;
@@ -604,14 +658,23 @@ function api_getDivisionAlerts(sessionToken, divisionKey) {
     var authErr = enforceAuth_(user);
     if (authErr) return authErr;
 
-    var isFinanceAuthorized = (user.role === 'CEO' || user.role === 'BOARD' || user.isAdmin === true || user.division === 'FINANCE');
+    var isFinanceAuthorized = (user.role === 'CEO' || user.role === 'BOARD' || user.isAdmin === true ||
+      (user.division === 'FINANCE' && (typeof isStrictPurchaseOnlyScope_ !== 'function' || !isStrictPurchaseOnlyScope_(user))));
     var targetDept = divisionKey;
 
     if (!isFinanceAuthorized) {
       if (!canAccessDivision_(user, user.division)) {
+        if (typeof emitRbacDeniedEvent_ === 'function') {
+          emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', user, 'DIVISION_ALERTS', user.division || '',
+            'Division utilization alerts are not enabled for caller account scope.', 'WARN');
+        }
         return errorResponse_('ACCESS_DENIED', 'Access Denied: Division utilization alerts are not enabled for your account scope.');
       }
       if (divisionKey && divisionKey !== user.division) {
+        if (typeof emitRbacDeniedEvent_ === 'function') {
+          emitRbacDeniedEvent_('DIVISION_ACCESS_DENIED', user, 'DIVISION_ALERTS', divisionKey,
+            'Caller attempted to view division alerts for unauthorized division ' + divisionKey + '.', 'WARN');
+        }
         return errorResponse_('ACCESS_DENIED', 'Access Denied: You are only authorized to view alerts for your assigned division (' + (DIVISIONS[user.division] ? DIVISIONS[user.division].label : user.division) + ').');
       }
       targetDept = user.division;
@@ -688,13 +751,22 @@ function api_previewOrderSmsAlert(orderRef, threshold, sessionToken) {
     if (authErr) return authErr;
 
     // Dept Heads can preview alerts ONLY for orders belonging to their assigned division
-    if (user.role !== 'CEO' && user.role !== 'BOARD' && user.isAdmin !== true && user.division !== 'FINANCE') {
+    if (user.role !== 'CEO' && user.role !== 'BOARD' && user.isAdmin !== true &&
+        !(user.division === 'FINANCE' && (typeof isStrictPurchaseOnlyScope_ !== 'function' || !isStrictPurchaseOnlyScope_(user)))) {
       if (!canAccessDivision_(user, user.division)) {
+        if (typeof emitRbacDeniedEvent_ === 'function') {
+          emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', user, 'ORDER_ALERT_PREVIEW', orderRef || '',
+            'Caller not authorized to preview division budget alerts.', 'WARN');
+        }
         return errorResponse_('ACCESS_DENIED', 'You are not authorized to preview division budget alerts.');
       }
       var allOrders = getFinanceOrderUtilizationRecords_();
       var targetOrder = allOrders.find(function(o) { return o.orderRef === orderRef; });
       if (!targetOrder || targetOrder.department !== user.division) {
+        if (typeof emitRbacDeniedEvent_ === 'function') {
+          emitRbacDeniedEvent_('DIVISION_ACCESS_DENIED', user, 'ORDER_ALERT_PREVIEW', orderRef || '',
+            'Caller attempted alert preview outside assigned division.', 'WARN');
+        }
         return errorResponse_('ACCESS_DENIED', 'You can only preview alerts for your assigned division.');
       }
     }
@@ -723,6 +795,20 @@ function api_clearSimulatedAlertsRecord(sessionToken) {
 
     saveSentUtilizationAlertsRecord_({});
     saveInAppAlertEvents_([]);
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'ADMIN',
+        eventType: 'ALERT_HISTORY_CLEARED',
+        severity: 'HIGH',
+        outcome: 'SUCCESS',
+        actor: user.email,
+        actorKnown: true,
+        actorRole: user.role,
+        division: user.division || '',
+        targetEntity: 'FINANCE_ALERT_SIMULATION',
+        summary: 'Cleared simulated Finance alert history.'
+      });
+    }
     return {
       ok: true,
       message: 'In-app alert simulation history reset successfully. You can run new alert simulations.'
@@ -794,6 +880,10 @@ function api_clearMouldAlertHistory(sessionToken) {
     var authErr = enforceAuth_(user);
     if (authErr) return authErr;
     if (!canViewFullMouldAmount_(user)) {
+      if (typeof emitRbacDeniedEvent_ === 'function') {
+        emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', user, 'MOULD_ALERT_HISTORY', '',
+          'Unauthorized attempt to reset mould alert history.', 'HIGH');
+      }
       return errorResponse_('FORBIDDEN', 'Only Finance or Admin users can reset mould alert history.');
     }
     saveMouldAlertHistory_({});
@@ -824,6 +914,10 @@ function api_getMouldEmailRecipients(sessionToken) {
     var authErr = enforceAuth_(user);
     if (authErr) return authErr;
     if (!canViewFullMouldAmount_(user)) {
+      if (typeof emitRbacDeniedEvent_ === 'function') {
+        emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', user, 'MOULD_EMAIL_RECIPIENTS', '',
+          'Unauthorized attempt to read mould alert recipient settings.', 'WARN');
+      }
       return errorResponse_('FORBIDDEN', 'Only Finance or Admin users can view alert recipient settings.');
     }
     return {
@@ -842,6 +936,10 @@ function api_saveMouldEmailRecipients(payload, sessionToken) {
     var authErr = enforceAuth_(user);
     if (authErr) return authErr;
     if (!canViewFullMouldAmount_(user)) {
+      if (typeof emitRbacDeniedEvent_ === 'function') {
+        emitRbacDeniedEvent_('SCOPE_ACCESS_DENIED', user, 'MOULD_EMAIL_RECIPIENTS', '',
+          'Unauthorized attempt to modify mould alert recipient settings.', 'HIGH');
+      }
       return errorResponse_('FORBIDDEN', 'Only Finance or Admin users can update alert recipient settings.');
     }
     var saved = saveMouldEmailRecipientsConfig_(payload || {}, { actorEmail: user.email });
@@ -1029,7 +1127,8 @@ function api_migrateBomTo3283Reference(payload, sessionToken) {
 function api_previewBomImport(payload, sessionToken) {
   try {
     var user = resolveCurrentUser_(sessionToken);
-    if (!user.authenticated) return errorResponse_('UNAUTHENTICATED', 'Authentication is required to preview a BOM upload.');
+    var authErr = enforceAuth_(user);
+    if (authErr) return authErr;
     return previewBomImportForUser_(user, payload || {});
   } catch (e) {
     Logger.log('API: api_previewBomImport error: ' + e.message);
@@ -1040,7 +1139,8 @@ function api_previewBomImport(payload, sessionToken) {
 function api_confirmBomImport(payload, sessionToken) {
   try {
     var user = resolveCurrentUser_(sessionToken);
-    if (!user.authenticated) return errorResponse_('UNAUTHENTICATED', 'Authentication is required to import BOM rows.');
+    var authErr = enforceAuth_(user);
+    if (authErr) return authErr;
     return confirmBomImportForUser_(user, payload || {});
   } catch (e) {
     Logger.log('API: api_confirmBomImport error: ' + e.message);
@@ -1051,7 +1151,8 @@ function api_confirmBomImport(payload, sessionToken) {
 function api_saveBomTechnicalItem(payload, sessionToken) {
   try {
     var user = resolveCurrentUser_(sessionToken);
-    if (!user.authenticated) return errorResponse_('UNAUTHENTICATED', 'Authentication is required to edit technical BOM items.');
+    var authErr = enforceAuth_(user);
+    if (authErr) return authErr;
     return saveBomTechnicalItemForUser_(user, payload || {}, { sessionToken: sessionToken });
   } catch (e) {
     Logger.log('API: api_saveBomTechnicalItem error: ' + e.message);
@@ -1062,7 +1163,8 @@ function api_saveBomTechnicalItem(payload, sessionToken) {
 function api_saveBomActualPrice(payload, sessionToken) {
   try {
     var user = resolveCurrentUser_(sessionToken);
-    if (!user.authenticated) return errorResponse_('UNAUTHENTICATED', 'Authentication is required to save Actual Price.');
+    var authErr = enforceAuth_(user);
+    if (authErr) return authErr;
     return saveBomActualPriceForUser_(user, payload || {}, { sessionToken: sessionToken });
   } catch (e) {
     Logger.log('API: api_saveBomActualPrice error: ' + e.message);
@@ -1073,7 +1175,8 @@ function api_saveBomActualPrice(payload, sessionToken) {
 function api_exportBomCsv(options, sessionToken) {
   try {
     var user = resolveCurrentUser_(sessionToken);
-    if (!user.authenticated) return errorResponse_('UNAUTHENTICATED', 'Authentication is required to export BOM CSV.');
+    var authErr = enforceAuth_(user);
+    if (authErr) return authErr;
     return buildBomCsvForUser_(user, options || {});
   } catch (e) {
     Logger.log('API: api_exportBomCsv error: ' + e.message);
@@ -1585,6 +1688,20 @@ function api_addCustomPoDescription(payload, sessionToken) {
 }
 
 /**
+ * Authenticated PO QR capability revocation / rotation endpoint.
+ * Immediately invalidates previously printed QR tokens for the PO without altering PO totals or GRNs.
+ */
+function api_rotatePoVerificationToken(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return rotatePoVerificationTokenForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_rotatePoVerificationToken error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to rotate PO QR verification token.');
+  }
+}
+
+/**
  * Single public read-only API for external PO QR verification (no KTPL login required).
  * Requires a valid PO GSN paired with its server-issued tamper-resistant token,
  * enforces input validation + rate limits, and returns only minimal approved fields.
@@ -1642,6 +1759,108 @@ function api_migratePurchaseOrderGsns(sessionToken) {
   } catch (e) {
     Logger.log('API: api_migratePurchaseOrderGsns error: ' + e.message);
     return errorResponse_('INTERNAL_ERROR', 'Failed to migrate Purchase Order GSNs.');
+  }
+}
+
+// ─── Sales Proforma Invoices, Customer Receipts & Credit Adjustments ────────
+
+function api_getSalesProformaWorkspace(sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return getSalesProformaWorkspaceForUser_(user);
+  } catch (e) {
+    Logger.log('API: api_getSalesProformaWorkspace error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to load Sales Proforma & Customer Payment workspace.');
+  }
+}
+
+function api_createSalesProformaInvoice(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return createSalesProformaInvoiceForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_createSalesProformaInvoice error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to generate Sales Proforma Invoice.');
+  }
+}
+
+function api_recordCustomerPaymentReceipt(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return recordCustomerPaymentReceiptForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_recordCustomerPaymentReceipt error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to record customer payment receipt.');
+  }
+}
+
+function api_updateSalesWipStage(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return updateSalesWipStageForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_updateSalesWipStage error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to update WIP stage.');
+  }
+}
+
+function api_updateSalesFinanceGstAndTally(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return updateSalesFinanceGstAndTallyForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_updateSalesFinanceGstAndTally error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to update GST / Tally invoice details.');
+  }
+}
+
+function api_moveSalesMouldToSalesView(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return moveSalesMouldToSalesViewForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_moveSalesMouldToSalesView error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to move mould to Finance Sales view.');
+  }
+}
+
+function api_closeAndCancelSalesMould(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return closeAndCancelSalesMouldForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_closeAndCancelSalesMould error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to close or cancel mould.');
+  }
+}
+
+function api_transferCancelledMouldCredit(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return transferCancelledMouldCreditForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_transferCancelledMouldCredit error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to transfer cancelled mould credit.');
+  }
+}
+
+function api_uploadSalesTallyAttachment(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return uploadSalesTallyAttachmentForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_uploadSalesTallyAttachment error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to upload Tally invoice document.');
+  }
+}
+
+function api_getSalesTallyAttachment(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return getSalesTallyAttachmentForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_getSalesTallyAttachment error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to load Tally invoice document.');
   }
 }
 

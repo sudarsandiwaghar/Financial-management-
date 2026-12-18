@@ -136,6 +136,14 @@ var PROP_KEYS = {
   SALES_PROJECT_TRACKER_STORE: 'SALES_PROJECT_TRACKER_STORE', // Sales Division 15-attribute Project Tracker store
   SALES_TRACKER_META_STORE:    'SALES_TRACKER_META_STORE',    // Compact map of trial/milestone/handover/lock metadata keyed by toolNumber
   SALES_TRACKER_SHEET_PRIMARY: 'SALES_TRACKER_SHEET_PRIMARY', // Set 'true' when row count > 8500B prop and backed by worksheet
+  // Finance Sales Proforma Invoices, Customer Receipts, Credit Adjustments & Issued PO Emails
+  SALES_PROFORMA_INVOICES_STORE: 'SALES_PROFORMA_INVOICES_STORE',
+  SALES_PROFORMA_COUNTER:        'SALES_PROFORMA_COUNTER',
+  CUSTOMER_PAYMENT_RECEIPTS_STORE: 'CUSTOMER_PAYMENT_RECEIPTS_STORE',
+  CUSTOMER_RECEIPT_COUNTER:      'CUSTOMER_RECEIPT_COUNTER',
+  CUSTOMER_CREDIT_ADJUSTMENTS_STORE: 'CUSTOMER_CREDIT_ADJUSTMENTS_STORE',
+  SALES_FINANCE_PROFILES_STORE:  'SALES_FINANCE_PROFILES_STORE',
+  PO_EMAIL_DISPATCH_STORE:       'PO_EMAIL_DISPATCH_STORE',
   // Phase 2F: Application-Level Security Audit & Monitoring (non-WORM fallback + optional external audit sheet)
   SECURITY_AUDIT_SPREADSHEET_ID: 'SECURITY_AUDIT_SPREADSHEET_ID', // Dedicated restricted audit spreadsheet (must be provisioned separately)
   SECURITY_AUDIT_FEED:           'SECURITY_AUDIT_FEED',           // Bounded application-level FIFO buffer of sanitized recent security events
@@ -152,6 +160,23 @@ var KTPL_COMPANY_PROFILE = {
   shipTo: 'Karthigeya Tool Room',
   webAppUrl: 'https://script.google.com/macros/s/AKfycbx-Ce4gxb9OQ8Cp65esVXv335OyJjQyJUTWC9iOKVRKnqgNZtyDl_95pi-IVAgAlImcvA/exec'
 };
+var KTPL_SALES_PROFORMA_PROFILE = {
+  legalName: 'KARTHIGEYA TOOLROOM PVT.LTD.',
+  bankLegalName: 'KARTHIGEYA TOOLROOM PRIVATE LIMITED',
+  shortName: 'KTPL',
+  address: 'Plot No - 45 A & 46 Sidco Industrial Estate,Thirumudivakkam, Chennai - 600 044',
+  email: 'finance.ktpl@karthigeya.com',
+  phone: '7708991133',
+  gstin: '33AAKCK3187F1ZH',
+  bankName: 'IDBI BANK',
+  bankAccountType: 'OD',
+  bankAccountNo: '0045653800000417',
+  bankIfsc: 'IBKL0000045',
+  bankBranch: 'NM ROAD',
+  signatoryTitle: 'Authorized Signatory',
+  signatoryNote: '( E& O.E.)'
+};
+var STAGING_WEB_APP_PUBLIC_URL = 'https://script.google.com/macros/s/AKfycbygkWuFr0fPjStOsItjk1DuH5bzLz3w-VoGgHX2i1nDuc_nnaz896gd4zQ_y9_8RQodbg/exec';
 
 // ─── 6b. Finance Order Utilization & Alert Thresholds ────────────────────────
 
@@ -1350,6 +1375,9 @@ function getProjectTeamEmails_() {
  */
 function canViewFullMouldAmount_(userProfile) {
   if (!userProfile || !userProfile.authenticated) return false;
+  if (typeof isStrictPurchaseOnlyScope_ === 'function' && isStrictPurchaseOnlyScope_(userProfile) && userProfile.isAdmin !== true) {
+    return false;
+  }
   if (userProfile.isAdmin === true) return true;
   if (userProfile.division === 'FINANCE') return true;
   return false;
@@ -1984,6 +2012,13 @@ function deleteUserAssignmentConfig_(email, options) {
     return { ok: false, error: { code: 'INVALID_INPUT', message: 'Email address is required.' } };
   }
   email = email.toLowerCase().trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { ok: false, error: { code: 'INVALID_INPUT', message: 'Valid username/email address is required.' } };
+  }
+  if (typeof validateFreeTextField_ === 'function') {
+    var emailErr = validateFreeTextField_(email, 'Email', 160, { allowNewlines: false });
+    if (emailErr) return emailErr;
+  }
 
   // Super admin protection against configured ADMIN_EMAILS
   var configuredAdmins = getAdminEmails_();
@@ -2000,6 +2035,10 @@ function deleteUserAssignmentConfig_(email, options) {
     var prevRole = roleMap[email] || '';
     var prevDiv = divisionMap[email] || '';
     var prevStatus = statusMap[email] || '';
+    var hadPwd = Object.prototype.hasOwnProperty.call(pwdMap, email);
+    if (!prevRole && !prevDiv && !prevStatus && !hadPwd) {
+      return { ok: false, error: { code: 'NOT_FOUND', message: 'Account "' + email + '" does not exist in user assignments.' } };
+    }
 
     delete roleMap[email];
     delete divisionMap[email];
@@ -2051,6 +2090,10 @@ function resetUserPasswordConfig_(email, newPassword, options) {
     return { ok: false, error: { code: 'INVALID_INPUT', message: 'Valid username/email address is required.' } };
   }
   email = email.toLowerCase().trim();
+  if (typeof validateFreeTextField_ === 'function') {
+    var resetEmailErr = validateFreeTextField_(email, 'Email', 160, { allowNewlines: false });
+    if (resetEmailErr) return resetEmailErr;
+  }
 
   if (!newPassword || typeof newPassword !== 'string' || newPassword.trim().length === 0 || newPassword.length < 8) {
     return { ok: false, error: { code: 'WEAK_PASSWORD', message: 'Password must be at least 8 characters long.' } };
