@@ -6103,6 +6103,38 @@
     font-family: var(--font-mono);
     line-height: 1.2;
   }
+  /* PO Actions column: fixed 4-slot grid (Open | Email | Edit | QR) so rows align even when an action is unavailable */
+  .po-tracking-table .po-col-actions {
+    vertical-align: middle;
+    text-align: left;
+  }
+  .po-tracking-table .po-col-actions .pcc-actions-group {
+    display: grid;
+    grid-template-columns: 76px 140px 56px 48px;
+    gap: 6px;
+    align-items: center;
+    justify-content: start;
+    padding: 2px 4px;
+  }
+  .po-tracking-table .po-col-actions .pcc-actions-group .button,
+  .po-tracking-table .po-col-actions .pcc-actions-group .po-email-action-btn {
+    width: 100%;
+    height: 30px;
+    min-height: 30px;
+    box-sizing: border-box;
+    padding: 0 8px;
+    margin: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .po-tracking-table .po-col-actions .po-action-slot-empty {
+    display: block;
+    height: 30px;
+  }
   .po-email-action-btn:disabled,
   .po-email-action-btn[disabled] {
     opacity: 0.52;

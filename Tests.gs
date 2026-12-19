@@ -12105,6 +12105,38 @@ function runPoIssuanceEmailTests(options) {
       ),
       'ResendOk=' + Boolean(resendOk && resendOk.ok) + ', To3=' + dispatched3.to);
 
+    // 6c. Quotation in emailed PO: private file -> attached + plain name; shared file -> direct Drive link
+    var origDrive = rootGlobal.DriveApp;
+    try {
+      var mkDrive = function(access) {
+        return { getFileById: function(id) {
+          return {
+            getSharingAccess: function() { return access; },
+            getSize: function() { return 1234; },
+            getBlob: function() { var n = 'x'; return { setName: function(v) { n = v; }, getName: function() { return n; } }; }
+          };
+        } };
+      };
+      var quotPo = { poId: 'PO-Q-1', poNumber: 'KTPL/PUR/1/26-27', quotationAttachmentFileId: 'FILE123', quotationAttachmentName: 'Quote 1.pdf', lines: [] };
+      rootGlobal.DriveApp = mkDrive('PRIVATE');
+      var privCtx = resolveServerPoQuotationAccess_(quotPo);
+      var privHtml = buildIssuedPoPdfHtml_(quotPo, privCtx);
+      rootGlobal.DriveApp = mkDrive('ANYONE_WITH_LINK');
+      var pubCtx = resolveServerPoQuotationAccess_(quotPo);
+      var pubHtml = buildIssuedPoPdfHtml_(quotPo, pubCtx);
+      record('6c. Emailed PO quotation: private file is attached (no login-gated link); shared file gets a direct Drive link',
+        Boolean(
+          privCtx.blob && !privCtx.publicUrl &&
+          privHtml.indexOf('(attached to this email)') !== -1 &&
+          privHtml.indexOf('view=po-quotation') === -1 &&
+          pubCtx.publicUrl === 'https://drive.google.com/file/d/FILE123/view' &&
+          pubHtml.indexOf('href="https://drive.google.com/file/d/FILE123/view"') !== -1
+        ),
+        'PrivAttached=' + Boolean(privCtx.blob) + ', PubUrl=' + pubCtx.publicUrl);
+    } finally {
+      if (origDrive === undefined) delete rootGlobal.DriveApp; else rootGlobal.DriveApp = origDrive;
+    }
+
     // 7. Tampering protection & updated UI contract (Supplier Email field in form, no confirmation dialog, zero CC UI)
     var tamperPo = savePurchaseOrderForUser_(purchUser, {
       buyerDepartment: 'PRODUCTION',
@@ -12343,19 +12375,25 @@ function runPoQuotationAttachmentTests(options) {
       ),
       'Purch=' + purchRead.ok + ', Fin=' + finRead.ok + ', DesignDenied=' + (designDeny.error && designDeny.error.code) + ', MissingCode=' + (missingQuotRes.error && missingQuotRes.error.code));
 
-    // 4. Server PO PDF HTML includes clickable authenticated quotation link when present and "No quotation attached" when absent
-    var pdfHtmlWith = buildIssuedPoPdfHtml_(reloadedWith);
-    var pdfHtmlWithout = buildIssuedPoPdfHtml_(reloadedWithout);
-    var expectedHrefPart = 'view=po-quotation&amp;poId=' + encodeURIComponent(reloadedWith.poId);
-    record('4. Server-generated PO PDF renders clickable authenticated quotation link and clean "No quotation attached" fallback',
+    // 4. Server PO PDF HTML: direct Drive link when shared, "attached" note otherwise (never the login-gated web-app link), and "No quotation attached" when absent
+    var shareUrl = 'https://drive.google.com/file/d/FILE_X/view';
+    var pdfHtmlWith = buildIssuedPoPdfHtml_(reloadedWith, { publicUrl: shareUrl, blob: null });
+    var pdfHtmlAttached = buildIssuedPoPdfHtml_(reloadedWith, { publicUrl: '', blob: {} });
+    var pdfHtmlWithout = buildIssuedPoPdfHtml_(reloadedWithout, { publicUrl: '', blob: null });
+    var loginGatedPart = 'view=po-quotation';
+    record('4. Server-generated PO PDF links shared quotations directly, notes attached copies, avoids login-gated links, and keeps clean "No quotation attached" fallback',
       Boolean(
         pdfHtmlWith.indexOf('QUOTATION FILE') !== -1 &&
-        pdfHtmlWith.indexOf(expectedHrefPart) !== -1 &&
+        pdfHtmlWith.indexOf('href="' + shareUrl + '"') !== -1 &&
         pdfHtmlWith.indexOf('>Vendor_Quote_101.pdf</a>') !== -1 &&
+        pdfHtmlWith.indexOf(loginGatedPart) === -1 &&
+        pdfHtmlAttached.indexOf('Vendor_Quote_101.pdf') !== -1 &&
+        pdfHtmlAttached.indexOf('(attached to this email)') !== -1 &&
+        pdfHtmlAttached.indexOf(loginGatedPart) === -1 &&
         pdfHtmlWithout.indexOf('QUOTATION FILE') !== -1 &&
         pdfHtmlWithout.indexOf('No quotation attached') !== -1
       ),
-      'HasLink=' + (pdfHtmlWith.indexOf(expectedHrefPart) !== -1) + ', HasMissingFallback=' + (pdfHtmlWithout.indexOf('No quotation attached') !== -1));
+      'HasLink=' + (pdfHtmlWith.indexOf('href="' + shareUrl + '"') !== -1) + ', Attached=' + (pdfHtmlAttached.indexOf('(attached to this email)') !== -1) + ', HasMissingFallback=' + (pdfHtmlWithout.indexOf('No quotation attached') !== -1));
 
     // 5. Client UI contract verifies upload chooser below Quotation No/Date, viewer, CSV/Excel support, jsPDF link, and CSP frame-src
     var uiHtml = typeof options.renderedHtml === 'string' ? options.renderedHtml : '';

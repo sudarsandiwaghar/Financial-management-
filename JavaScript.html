@@ -31758,7 +31758,8 @@ function renderPurchaseOrdersWorkspace() {
             ? ('<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-amend-in-wizard', po.poId) + '>Edit</button>')
             : ('<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-edit-in-wizard', po.poId) + '>Edit</button>');
         }
-        var rowEmailBtnHtml = renderPoRowEmailActionButtonHtml_(po, caps);
+        if (!rowEditBtnHtml) rowEditBtnHtml = '<span class="po-action-slot-empty" aria-hidden="true"></span>';
+        var rowEmailBtnHtml = renderPoRowEmailActionButtonHtml_(po, caps) || '<span class="po-action-slot-empty" aria-hidden="true"></span>';
         h += '  <td class="po-col-actions"><div class="pcc-actions-group"><button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-open-detail', po.poId) + '>Open →</button>' + rowEmailBtnHtml + rowEditBtnHtml + '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-open-qr-verify', po.gsn || po.poNumber || po.poId) + '>QR</button></div></td>';
         h += '</tr>';
       });

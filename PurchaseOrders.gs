@@ -6220,7 +6220,49 @@ function buildPoLineBomDetailsText_(line) {
   return parts.join(' \u00b7 ');
 }
 
-function buildIssuedPoPdfHtml_(po) {
+/**
+ * Resolves how the quotation stored for a PO can be reached by an EXTERNAL recipient (supplier).
+ * - publicUrl: direct Drive link, only when the file is already shared as anyone / anyone-with-link.
+ *   (Sharing is never changed automatically; the private attachments folder stays private.)
+ * - blob: the real uploaded file, to be attached to the email when no public link exists.
+ * Never throws; returns { hasFile:false } when the PO has no quotation or Drive cannot open it.
+ */
+function resolveServerPoQuotationAccess_(po) {
+  var out = { hasFile: false, name: '', publicUrl: '', blob: null, tooLarge: false, error: '' };
+  if (!po || !po.quotationAttachmentFileId) return out;
+  out.name = purchaseTrim_(po.quotationAttachmentName) || 'Quotation';
+  if (typeof DriveApp === 'undefined' || !DriveApp || typeof DriveApp.getFileById !== 'function') {
+    out.error = 'DriveApp unavailable';
+    return out;
+  }
+  try {
+    var file = DriveApp.getFileById(po.quotationAttachmentFileId);
+    out.hasFile = true;
+    try {
+      var acc = file.getSharingAccess();
+      var accStr = String(acc);
+      if (accStr === 'ANYONE' || accStr === 'ANYONE_WITH_LINK') {
+        out.publicUrl = 'https://drive.google.com/file/d/' + encodeURIComponent(po.quotationAttachmentFileId) + '/view';
+      }
+    } catch (eShare) {}
+    var size = 0;
+    try { size = Number(file.getSize()) || 0; } catch (eSize) {}
+    if (size > 18 * 1024 * 1024) {
+      out.tooLarge = true;
+    } else {
+      var blob = file.getBlob();
+      if (blob && typeof blob.setName === 'function') blob.setName(out.name);
+      out.blob = blob;
+    }
+  } catch (eDrive) {
+    out.error = (eDrive && eDrive.message) ? String(eDrive.message).slice(0, 160) : 'Drive access failed';
+    out.hasFile = false;
+  }
+  return out;
+}
+
+function buildIssuedPoPdfHtml_(po, quotCtx) {
+  quotCtx = quotCtx || resolveServerPoQuotationAccess_(po);
   var co = (typeof KTPL_COMPANY_PROFILE !== 'undefined' && KTPL_COMPANY_PROFILE) ? KTPL_COMPANY_PROFILE : {
     legalName: 'KARTHIGEYA TOOLROOM PVT.LTD.',
     address: 'Plot No - 45 A & 46 Sidco Industrial Estate, Thirumudivakkam, Chennai - 600 044',
@@ -6306,10 +6348,16 @@ function buildIssuedPoPdfHtml_(po) {
   h += '  <div class="info-row"><span class="info-lbl">GSN</span>: ' + escapePoPdfHtml_(po.gsn || '\u2014') + '</div>';
   h += '  <div class="info-row"><span class="info-lbl">PO DATE</span>: ' + escapePoPdfHtml_(po.poDate || '\u2014') + '</div>';
   h += '  <div class="info-row"><span class="info-lbl">BUYER (Dept)</span>: ' + escapePoPdfHtml_(po.buyerDepartment || 'Purchase') + '</div>';
-  var quotationUrl = buildServerPoQuotationUrl_(po);
-  var quotationFileHtml = (po.quotationAttachmentFileId && po.quotationAttachmentName && quotationUrl)
-    ? ('<a href="' + escapePoPdfHtml_(quotationUrl) + '" style="color:#0369a1;text-decoration:underline;font-weight:600;">' + escapePoPdfHtml_(po.quotationAttachmentName) + '</a>')
-    : '<span style="color:#64748b;font-style:italic;">No quotation attached</span>';
+  var quotationFileHtml;
+  if (!po.quotationAttachmentFileId || !po.quotationAttachmentName) {
+    quotationFileHtml = '<span style="color:#64748b;font-style:italic;">No quotation attached</span>';
+  } else if (quotCtx.publicUrl) {
+    quotationFileHtml = '<a href="' + escapePoPdfHtml_(quotCtx.publicUrl) + '" style="color:#0369a1;text-decoration:underline;font-weight:600;">' + escapePoPdfHtml_(po.quotationAttachmentName) + '</a>';
+  } else if (quotCtx.blob) {
+    quotationFileHtml = '<span style="font-weight:600;">' + escapePoPdfHtml_(po.quotationAttachmentName) + '</span> <span style="color:#475569;">(attached to this email)</span>';
+  } else {
+    quotationFileHtml = '<span style="font-weight:600;">' + escapePoPdfHtml_(po.quotationAttachmentName) + '</span> <span style="color:#475569;">(copy available from KTPL Purchase Desk)</span>';
+  }
   h += '  <div class="info-row"><span class="info-lbl">QUOTATION NO</span>: ' + escapePoPdfHtml_(po.quotationNo || '\u2014') + '</div>';
   h += '  <div class="info-row"><span class="info-lbl">QUOTATION DATE</span>: ' + escapePoPdfHtml_(po.quotationDate || '\u2014') + '</div>';
   h += '  <div class="info-row"><span class="info-lbl">QUOTATION FILE</span>: ' + quotationFileHtml + '</div>';
@@ -6392,10 +6440,10 @@ function buildIssuedPoPdfHtml_(po) {
   return h;
 }
 
-function buildIssuedPoPdfBlob_(po) {
+function buildIssuedPoPdfBlob_(po, quotCtx) {
   var safeBase = String(po.poNumber || po.poId || 'KTPL_PO').replace(/[^A-Za-z0-9_-]/g, '_');
   var pdfFileName = safeBase + '.pdf';
-  var html = buildIssuedPoPdfHtml_(po);
+  var html = buildIssuedPoPdfHtml_(po, quotCtx);
   if (typeof Utilities === 'undefined' || !Utilities || typeof Utilities.newBlob !== 'function') {
     throw new Error('Google Apps Script Utilities.newBlob is unavailable.');
   }
@@ -6491,6 +6539,7 @@ function dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOr
   var attachmentFileName = String(target.poNumber || target.poId).replace(/[^A-Za-z0-9_-]/g, '_') + '.pdf';
   var isStaging = (typeof isStagingSafeMode_ === 'function' && isStagingSafeMode_());
 
+  var quotationMeta = { attached: false, name: '', mode: '' };
   var persistEmailAttempt_ = function(isSuccess, errCode, errMsg, usedRecipient, usedAttachmentName) {
     var updated = JSON.parse(JSON.stringify(target));
     var resultLabel = isSuccess ? 'SENT' : 'FAILED';
@@ -6511,6 +6560,9 @@ function dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOr
       isResend: Boolean(opts.isResend),
       previousRecipient: opts.isResend ? previousRecipientForResend : '',
       cc: '',
+      quotationAttached: quotationMeta.attached,
+      quotationAttachmentName: quotationMeta.name,
+      quotationMode: quotationMeta.mode,
       attachmentName: usedAttachmentName || attachmentFileName,
       errorCode: isSuccess ? '' : (errCode || 'EMAIL_SEND_FAILED'),
       errorMessage: isSuccess ? '' : (errMsg || 'Email delivery failed.')
@@ -6542,6 +6594,7 @@ function dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOr
       ' | To: ' + (recEmail || 'MISSING') +
       ' | Timestamp: ' + nowIso +
       ' | Attachment: ' + (usedAttachmentName || attachmentFileName) +
+      (quotationMeta.attached ? (' + quotation: ' + quotationMeta.name) : '') +
       (isSuccess ? '' : (' | Error: ' + (errCode || 'EMAIL_SEND_FAILED') + ' - ' + (errMsg || 'Email send failed.')));
 
     updated.approvalHistory = Array.isArray(updated.approvalHistory) ? updated.approvalHistory.slice() : [];
@@ -6717,10 +6770,16 @@ function dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOr
     };
   }
 
+  var quotCtx = resolveServerPoQuotationAccess_(target);
+  var quotationAttachBlob = (quotCtx.blob && !quotCtx.publicUrl) ? quotCtx.blob : null;
+  quotationMeta.attached = Boolean(quotationAttachBlob);
+  quotationMeta.name = quotationAttachBlob ? quotCtx.name : '';
+  quotationMeta.mode = quotCtx.publicUrl ? 'LINK' : (quotationAttachBlob ? 'ATTACHED' : (target.quotationAttachmentFileId ? 'UNAVAILABLE' : 'NONE'));
+
   // Generate the authoritative final issued PO PDF attachment
   var pdfResult;
   try {
-    pdfResult = buildIssuedPoPdfBlob_(target);
+    pdfResult = buildIssuedPoPdfBlob_(target, quotCtx);
     attachmentFileName = pdfResult.fileName || attachmentFileName;
   } catch (ePdf) {
     var pdfErrMsg = (ePdf && ePdf.message) ? ePdf.message : 'Unable to generate issued PO PDF attachment.';
@@ -6749,7 +6808,7 @@ function dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOr
       subject: subject,
       body: PO_ISSUANCE_EMAIL_BODY_,
       name: companyName,
-      attachments: [pdfResult.blob]
+      attachments: quotationAttachBlob ? [pdfResult.blob, quotationAttachBlob] : [pdfResult.blob]
     });
   } catch (eSend) {
     var sendErrMsg = (eSend && eSend.message) ? eSend.message : String(eSend);
