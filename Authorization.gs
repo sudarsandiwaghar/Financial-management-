@@ -287,7 +287,7 @@ function isEmployeeMilestoneOnlyScope_(userProfile) {
 
 function canAccessOverview_(userProfile) {
   return Boolean(userProfile && userProfile.authenticated &&
-    !isStrictPurchaseOnlyScope_(userProfile) && !isStrictSalesOnlyScope_(userProfile));
+    !isStrictPurchaseOnlyScope_(userProfile));
 }
 
 var MOULD_COSTING_ALLOWED_DIVISIONS = [

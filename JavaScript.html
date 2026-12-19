@@ -14395,7 +14395,7 @@ function canUserAccessOverview() {
   if (!u || !u.authenticated) return false;
   if (isUserSalesMilestoneOnly_()) return Boolean(u.canAccessOverview !== false);
   if (typeof u.canAccessOverview === 'boolean') return u.canAccessOverview;
-  return !((u.isPurchaseDesk && !u.isAdmin && u.role === 'DEPARTMENT_HEAD') || (u.isStrictSalesOnly && !u.isAdmin && u.role === 'DEPARTMENT_HEAD'));
+  return !(u.isPurchaseDesk && !u.isAdmin && u.role === 'DEPARTMENT_HEAD');
 }
 
 function canUserAccessMouldCosting() {

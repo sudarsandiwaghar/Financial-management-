@@ -9044,8 +9044,9 @@ function migrateBomWorkbookTo3283ReferenceForUser_(userProfile, options) {
       }
     };
   } catch (err) {
-    Logger.log('BomCostingWorkbook: migrateBomWorkbookTo3283ReferenceForUser error: ' + err.message);
-    return bomError_('MIGRATION_FAILED', 'Failed to migrate BOM workbook. Check server logs.');
+    var errMsg = String((err && err.message) || err || 'Unknown error');
+    Logger.log('BomCostingWorkbook: migrateBomWorkbookTo3283ReferenceForUser error: ' + errMsg);
+    return bomError_('MIGRATION_FAILED', 'Failed to migrate BOM workbook: ' + errMsg);
   } finally {
     try { lock.releaseLock(); } catch (eRelM) {}
   }
