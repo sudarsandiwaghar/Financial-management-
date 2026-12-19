@@ -6055,6 +6055,8 @@ function rerenderPaginationTarget_(key) {
     if (ProjectCostState && ProjectCostState.data) renderProjectCostDashboard(ProjectCostState.data);
   } else if (k === 'spi-ledgers') {
     if (SalesProformaState && SalesProformaState.data) renderSalesProformaTablesOnly_();
+  } else if (k === 'policy-audit') {
+    renderPolicyAuditResultsList_();
   } else if (k.indexOf('div-orders:') === 0 || k.indexOf('div-alerts:') === 0) {
     var divKey = k.slice(k.indexOf(':') + 1);
     var meta = (AppState.financeAlertsMeta && AppState.financeAlertsMeta[divKey]) || null;
@@ -6227,10 +6229,28 @@ function refreshSalesTrackerPoChoicesUi(selectId, fallbackRow, triggerBtnId) {
     .api_getSalesTrackerPoChoices(AppState.sessionToken);
 }
 
+function formatDisplaySheetTitle_(sheetName) {
+  var name = String(sheetName || '');
+  if (name === 'ME_1_Preventive Mainten') return 'ME_1_Preventive Maintenance';
+  if (name === 'PM_5_Production Downtim') return 'PM_5_Production Downtime';
+  return name;
+}
+
 function renderSalesProjectTrackerTableShell_(data, isEcn) {
   var containerId = isEcn ? 'ecn-view-content' : 'sales-project-tracker-container';
   var container = document.getElementById(containerId);
   if (!container) return;
+  var prevActive = document.activeElement;
+  var restoreFocusId = null;
+  var restoreSelStart = null;
+  var restoreSelEnd = null;
+  if (prevActive && prevActive.id && container.contains(prevActive) && (prevActive.tagName === 'INPUT' || prevActive.tagName === 'TEXTAREA')) {
+    restoreFocusId = prevActive.id;
+    try {
+      restoreSelStart = prevActive.selectionStart;
+      restoreSelEnd = prevActive.selectionEnd;
+    } catch (eSel) {}
+  }
   var stateObj = isEcn ? EcnTrackerState : SalesTrackerState;
   data = data || stateObj.data || {};
   var caps = (data && data.capabilities) || getSalesTrackerClientCaps_();
@@ -6261,7 +6281,6 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
     html += '    <p class="view-header-desc" style="margin-top:6px;">Mirrors all live Sales Project Tracker records with sales supervision payment terms.</p>';
     html += '  </div>';
     html += '  <div class="view-header-actions">';
-    html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('load-ecn-view') + '>Refresh</button>';
     html += '    <button type="button" class="button button-primary button-sm" id="btn-download-ecn" ' + ktplDataActionAttrs(dlAction) + '>Download Excel / CSV / PDF</button>';
     html += '  </div>';
     html += '</div>';
@@ -6355,9 +6374,6 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
     if (caps.canCreateSalesProject !== false && !caps.isReadOnlyDirector) {
       html += '      <button type="button" class="button button-primary button-sm" id="btn-add-sales-tracker-row" ' + ktplDataActionAttrs('open-sales-tracker', '') + '>+ Create Project</button>';
       html += '      <button type="button" class="button button-secondary button-sm" id="btn-upload-sales-tracker" ' + ktplDataActionAttrs('open-sales-tracker-import') + '>Upload Excel / CSV / PDF</button>';
-    }
-    if (caps.canSyncDepartmentMilestones) {
-      html += '      <button type="button" class="button button-secondary button-sm" id="btn-sync-spt-milestones" ' + ktplDataActionAttrs('sync-dept-milestones') + '>↻ Sync Dept Milestones</button>';
     }
     html += '      <button type="button" class="button button-secondary button-sm" id="btn-download-sales-tracker" ' + ktplDataActionAttrs(dlAction) + '>Download Excel / CSV / PDF</button>';
     html += '    </div>';
@@ -6460,6 +6476,17 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
   }
   html += '</div>';
   container.innerHTML = html;
+  if (restoreFocusId) {
+    var restoredEl = document.getElementById(restoreFocusId);
+    if (restoredEl) {
+      restoredEl.focus();
+      try {
+        if (restoreSelStart !== null && restoreSelEnd !== null && typeof restoredEl.setSelectionRange === 'function') {
+          restoredEl.setSelectionRange(restoreSelStart, restoreSelEnd);
+        }
+      } catch (eRestore) {}
+    }
+  }
 }
 
 function renderSalesProjectTracker(data) {
@@ -10059,9 +10086,31 @@ function triggerFinanceAlertCheckDryRun(divisionKey, divisionLabel) {
 }
 
 function triggerResetAlertSimulation(divisionKey, divisionLabel) {
-  if (!confirm('Reset in-app alert simulation history? This clears all recorded in-app alerts across dashboards.')) {
+  var overlay = document.getElementById('mould-cost-modal');
+  var box = document.getElementById('mould-cost-modal-content');
+  if (!overlay || !box) {
+    executeResetAlertSimulation();
     return;
   }
+  var html = '';
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:14px;">';
+  html += '  <h3 style="margin:0;color:var(--navy);font-size:16px;">Reset Alert History?</h3>';
+  html += '  <button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);line-height:1;">&times;</button>';
+  html += '</div>';
+  html += '<div style="font-size:13px;color:var(--ink);line-height:1.55;margin-bottom:16px;">';
+  html += '  <p style="margin:0 0 8px;">Are you sure you want to clear the in-app alert simulation history?</p>';
+  html += '  <p style="margin:0;color:var(--slate);font-size:12.5px;">This will remove all recorded simulated alerts across dashboards. Your actual orders, budgets, and sheet data will <strong>not</strong> be affected.</p>';
+  html += '</div>';
+  html += '<div style="display:flex;justify-content:flex-end;gap:10px;">';
+  html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Cancel</button>';
+  html += '  <button type="button" class="button button-primary button-sm" style="background:var(--crimson);border-color:var(--crimson);" ' + ktplDataActionAttrs('confirm-reset-util-sim') + '>Reset Alerts</button>';
+  html += '</div>';
+  box.innerHTML = html;
+  overlay.style.display = 'flex';
+}
+
+function executeResetAlertSimulation() {
+  if (typeof closeMouldModal === 'function') closeMouldModal();
   var btn = document.getElementById('btn-reset-sim');
   if (btn) {
     btn.disabled = true;
@@ -10186,7 +10235,7 @@ function navigateToSheet(sheetName) {
   document.getElementById('view-sheet').style.display = 'block';
   window.scrollTo({ top: 0, behavior: 'smooth' });
 
-  updateTopbarBreadcrumb(sheetName);
+  updateTopbarBreadcrumb(formatDisplaySheetTitle_(sheetName));
   loadSheetTable(sheetName);
 }
 
@@ -10720,22 +10769,9 @@ function executeAuditTestSuite() {
         'Executed at: ' + (d.timestamp || 'Just now')
       );
 
-      // Render Assertion Results List
-      var html = '';
-      var passSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:16px;height:16px;color:var(--success);flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg>';
-      var failSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:16px;height:16px;color:var(--crimson);flex-shrink:0;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-      for (var i = 0; i < resultRows.length; i++) {
-        var t = resultRows[i];
-        html += '<div class="test-badge-row ' + (t.passed ? 'test-pass' : 'test-fail') + '">';
-        html += '  <span style="display:inline-flex;align-items:center;padding-top:2px;">' + (t.passed ? passSvg : failSvg) + '</span>';
-        html += '  <div style="flex:1;">';
-        html += '    <strong style="color:var(--navy);">' + escapeHtml(t.testName) + '</strong>';
-        html += '    <div style="font-size:11.5px;margin-top:2px;opacity:0.9;">' + escapeHtml(t.details) + '</div>';
-        html += '  </div>';
-        html += '</div>';
-      }
-
-      if (list) list.innerHTML = html;
+      AppState.policyAuditResults = resultRows;
+      resetTablePagination_('policy-audit');
+      renderPolicyAuditResultsList_();
       showToast('Audit complete: ' + passedCount + ' of ' + actualTotal + ' passed', failedCount > 0 ? 'error' : 'info');
     })
     .withFailureHandler(function(err) {
@@ -10744,6 +10780,32 @@ function executeAuditTestSuite() {
       showAuditErrorState('Execution Failure', msg);
     })
     .api_runAccessTests(AppState.sessionToken);
+}
+
+function renderPolicyAuditResultsList_() {
+  var list = document.getElementById('audit-results-list');
+  if (!list) return;
+  var resultRows = Array.isArray(AppState.policyAuditResults) ? AppState.policyAuditResults : [];
+  if (resultRows.length === 0) {
+    list.innerHTML = '';
+    return;
+  }
+  var paged = paginateTableByKey_('policy-audit', resultRows, 10);
+  var html = '';
+  var passSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:16px;height:16px;color:var(--success);flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg>';
+  var failSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:16px;height:16px;color:var(--crimson);flex-shrink:0;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+  for (var i = 0; i < paged.rows.length; i++) {
+    var t = paged.rows[i];
+    html += '<div class="test-badge-row ' + (t.passed ? 'test-pass' : 'test-fail') + '">';
+    html += '  <span style="display:inline-flex;align-items:center;padding-top:2px;">' + (t.passed ? passSvg : failSvg) + '</span>';
+    html += '  <div style="flex:1;">';
+    html += '    <strong style="color:var(--navy);">' + escapeHtml(t.testName) + '</strong>';
+    html += '    <div style="font-size:11.5px;margin-top:2px;opacity:0.9;">' + escapeHtml(t.details) + '</div>';
+    html += '  </div>';
+    html += '</div>';
+  }
+  html += renderKeyedPaginationBarHtml_('policy-audit', paged, 'assertions', 'policy-audit-pagination-bar');
+  list.innerHTML = html;
 }
 
 // ─── View 5: System Health & Diagnostics Landing View ───────────────────────
@@ -32047,6 +32109,7 @@ var AppPwaState = {
       case 'spti-confirm': confirmSalesTrackerImportUi(); break;
       case 'trigger-util-check': triggerFinanceAlertCheckDryRun(a0, a1); break;
       case 'reset-util-sim': triggerResetAlertSimulation(a0, a1); break;
+      case 'confirm-reset-util-sim': executeResetAlertSimulation(); break;
       case 'toggle-fa-util-row': toggleFinanceUtilRowPeriod(el, ev); break;
       case 'load-sheet-table': loadSheetTable(a0); break;
       case 'reset-table-params': resetTableParams(); break;
