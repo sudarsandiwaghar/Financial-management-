@@ -28586,11 +28586,14 @@ function downloadKtplPoPdf(po) {
         var qY = y - 10;
         doc.setFillColor(255, 255, 255);
         doc.rect(qX - 3, qY - 3, qrBox + 6, qrBox + 6, 'F');
-        doc.setFillColor(15, 23, 42);
+        doc.setDrawColor(203, 213, 225);
+        doc.rect(qX - 3, qY - 3, qrBox + 6, qrBox + 6, 'S');
+        doc.setFillColor(0, 0, 0);
+        doc.setDrawColor(0, 0, 0);
         for (var qrR = 0; qrR < pQr.size; qrR++) {
           for (var qrC = 0; qrC < pQr.size; qrC++) {
             if (pQr.modules[qrR][qrC]) {
-              doc.rect(qX + qrC * modSz, qY + qrR * modSz, modSz, modSz, 'F');
+              doc.rect(qX + qrC * modSz, qY + qrR * modSz, modSz + 0.15, modSz + 0.15, 'F');
             }
           }
         }

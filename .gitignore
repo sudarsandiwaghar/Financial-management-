@@ -18,3 +18,7 @@ npm-debug.log*
 *.bak
 .DS_Store
 Thumbs.db
+
+# Local report documents (keep locally, do not commit)
+docs/KTPL_Financial_Management_System_Report.pdf
+docs/KTPL_Financial_Management_System_Report.docx

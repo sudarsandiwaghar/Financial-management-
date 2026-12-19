@@ -6097,6 +6097,70 @@ function generateServerPoQrMatrix_(text) {
   return { version: ver, size: size, modules: bestGrid };
 }
 
+/**
+ * Encodes a QR module matrix as a grayscale PNG (uncompressed/stored deflate) and returns raw bytes.
+ * A real image survives Apps Script's HTML->PDF conversion, unlike thousands of tiny coloured table cells.
+ */
+function encodeServerQrPng_(modules, size) {
+  var scale = 4, quiet = 4;
+  var dim = (size + quiet * 2) * scale;
+  var raw = [];
+  for (var y = 0; y < dim; y++) {
+    raw.push(0);
+    var my = Math.floor(y / scale) - quiet;
+    for (var x = 0; x < dim; x++) {
+      var mx = Math.floor(x / scale) - quiet;
+      var dark = my >= 0 && my < size && mx >= 0 && mx < size && modules[my][mx];
+      raw.push(dark ? 0 : 255);
+    }
+  }
+  var crcTable = [];
+  for (var n = 0; n < 256; n++) {
+    var cc = n;
+    for (var k = 0; k < 8; k++) cc = (cc & 1) ? (0xEDB88320 ^ (cc >>> 1)) : (cc >>> 1);
+    crcTable[n] = cc >>> 0;
+  }
+  function crc32(bytes) {
+    var c = 0xFFFFFFFF;
+    for (var i = 0; i < bytes.length; i++) c = crcTable[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function be32(v) { return [(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255]; }
+  var a = 1, b = 0;
+  for (var ai = 0; ai < raw.length; ai++) { a = (a + raw[ai]) % 65521; b = (b + a) % 65521; }
+  var z = [0x78, 0x01];
+  for (var pos = 0; pos < raw.length; pos += 65535) {
+    var len = Math.min(65535, raw.length - pos);
+    var last = (pos + len >= raw.length) ? 1 : 0;
+    z.push(last, len & 255, (len >>> 8) & 255, (~len) & 255, ((~len) >>> 8) & 255);
+    for (var zi = 0; zi < len; zi++) z.push(raw[pos + zi]);
+  }
+  z = z.concat(be32(((b << 16) | a) >>> 0));
+  function chunk(type, data) {
+    var t = [type.charCodeAt(0), type.charCodeAt(1), type.charCodeAt(2), type.charCodeAt(3)];
+    var body = t.concat(data);
+    return be32(data.length).concat(body, be32(crc32(body)));
+  }
+  var png = [137, 80, 78, 71, 13, 10, 26, 10]
+    .concat(chunk('IHDR', be32(dim).concat(be32(dim), [8, 0, 0, 0, 0])))
+    .concat(chunk('IDAT', z))
+    .concat(chunk('IEND', []));
+  return png.map(function(v) { return v > 127 ? v - 256 : v; });
+}
+
+function renderServerPoQrImageHtml_(url) {
+  if (!url) return '';
+  try {
+    var qr = generateServerPoQrMatrix_(url);
+    var bytes = encodeServerQrPng_(qr.modules, qr.size);
+    var b64 = Utilities.base64Encode(bytes);
+    return '<img src="data:image/png;base64,' + b64 + '" width="84" height="84" alt="PO QR" style="width:84px;height:84px;" />';
+  } catch (eImg) {
+    Logger.log('PurchaseOrders: QR PNG render failed: ' + (eImg && eImg.message ? eImg.message : 'unknown'));
+    return '';
+  }
+}
+
 function renderServerPoQrTableHtml_(url) {
   if (!url) return '';
   try {
@@ -6180,7 +6244,7 @@ function buildIssuedPoPdfHtml_(po) {
     ? 'Credit Days Missing'
     : (po.creditDays + ' Days' + (po.paymentTerms ? (' \u2014 ' + po.paymentTerms) : ''));
   var qrUrl = buildServerPoVerificationUrl_(po);
-  var qrTableHtml = qrUrl ? renderServerPoQrTableHtml_(qrUrl) : '';
+  var qrTableHtml = qrUrl ? (renderServerPoQrImageHtml_(qrUrl) || renderServerPoQrTableHtml_(qrUrl)) : '';
 
   var sigs = [
     resolveServerPoSignatureStageDisplay_(po, 'PREPARED'),
