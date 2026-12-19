@@ -4557,9 +4557,9 @@ function setupBomDropdownValidations_(spreadsheet, validationSheet, bomSheet, pr
           fSheet.getRange(fr + 1, fValCol).setDataValidation(budgetApprovalRule);
         } else if (mk === 'APPROVED_BUDGET') {
           var budgetNumericRule = SpreadsheetApp.newDataValidation()
-            .requireNumberGreaterThan(0)
-            .setAllowInvalid(false)
-            .setHelpText('Finance must enter a positive authoritative approved budget.')
+            .requireNumberGreaterThanOrEqualTo(0)
+            .setAllowInvalid(true)
+            .setHelpText('Finance should enter a positive authoritative approved budget when ready.')
             .build();
           fSheet.getRange(fr + 1, fValCol).setDataValidation(budgetNumericRule);
         }
