@@ -6454,7 +6454,7 @@ function dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOr
     if (cache && cache.get(cacheKey)) alreadySentCache = true;
   } catch (eCacheRead) {}
 
-  if (alreadySentPersisted || alreadySentCache) {
+  if (!opts.isResend && (alreadySentPersisted || alreadySentCache)) {
     if (typeof recordSecurityEvent_ === 'function') {
       recordSecurityEvent_({
         category: 'ADMIN',
@@ -6478,9 +6478,13 @@ function dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOr
   }
 
   var rawTargetEmail = purchaseTrim_(target.supplierEmail);
-  if (!rawTargetEmail && opts.fallbackSupplierEmail) {
+  if (opts.isResend) {
+    // Explicit Edit Email & Resend: always use the corrected address entered by the Director.
+    rawTargetEmail = purchaseTrim_(opts.fallbackSupplierEmail);
+  } else if (!rawTargetEmail && opts.fallbackSupplierEmail) {
     rawTargetEmail = purchaseTrim_(opts.fallbackSupplierEmail);
   }
+  var previousRecipientForResend = purchaseTrim_(target.poEmailRecipient || target.supplierEmail).toLowerCase();
 
   var nowIso = purchaseNowIso_();
   var actorName = getPoActorDisplayName_(userProfile);
@@ -6491,7 +6495,7 @@ function dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOr
     var updated = JSON.parse(JSON.stringify(target));
     var resultLabel = isSuccess ? 'SENT' : 'FAILED';
     var recEmail = purchaseTrim_(usedRecipient).toLowerCase();
-    if (recEmail && !updated.supplierEmail) {
+    if (recEmail && (!updated.supplierEmail || (opts.isResend && isSuccess))) {
       updated.supplierEmail = recEmail;
     }
     var logEntry = {
@@ -6504,16 +6508,22 @@ function dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOr
       actorEmail: userProfile.email,
       actorName: actorName,
       triggerSource: opts.triggerSource || 'MANUAL_RETRY',
+      isResend: Boolean(opts.isResend),
+      previousRecipient: opts.isResend ? previousRecipientForResend : '',
+      cc: '',
       attachmentName: usedAttachmentName || attachmentFileName,
       errorCode: isSuccess ? '' : (errCode || 'EMAIL_SEND_FAILED'),
       errorMessage: isSuccess ? '' : (errMsg || 'Email delivery failed.')
     };
 
-    updated.poEmailStatus = resultLabel;
-    updated.poEmailRecipient = recEmail;
+    var keepPriorSentState = Boolean(opts.isResend && !isSuccess && alreadySentPersisted);
+    if (!keepPriorSentState) {
+      updated.poEmailStatus = resultLabel;
+      updated.poEmailRecipient = recEmail;
+      updated.poEmailSentBy = userProfile.email;
+      updated.poEmailRevisionNo = isSuccess ? currentRev : updated.poEmailRevisionNo;
+    }
     updated.poEmailCc = '';
-    updated.poEmailSentBy = userProfile.email;
-    updated.poEmailRevisionNo = isSuccess ? currentRev : updated.poEmailRevisionNo;
     if (isSuccess) {
       updated.poEmailSentAt = nowIso;
       updated.poEmailLastError = '';
@@ -6791,8 +6801,12 @@ function sendIssuedPurchaseOrderEmailForUser_(userProfile, payload) {
   payload = payload || {};
   var poId = purchaseTrim_(payload.poId);
   var rawOverrideEmail = (typeof payload.supplierEmail === 'string') ? payload.supplierEmail.trim() : '';
+  var isResendRequest = payload.resend === true;
   if (!poId) {
     return errorResponse_('INVALID_INPUT', 'Purchase Order ID (poId) is required.');
+  }
+  if (isResendRequest && !rawOverrideEmail) {
+    return errorResponse_('SUPPLIER_EMAIL_REQUIRED', 'Enter the supplier email address to resend this Purchase Order.');
   }
   if (rawOverrideEmail) {
     var isStrictValid = (typeof isValidStrictEmailAddress_ === 'function')
@@ -6821,7 +6835,8 @@ function sendIssuedPurchaseOrderEmailForUser_(userProfile, payload) {
     }
 
     return dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOrders, {
-      triggerSource: 'MANUAL_RETRY',
+      triggerSource: isResendRequest ? 'MANUAL_RESEND' : 'MANUAL_RETRY',
+      isResend: isResendRequest,
       fallbackSupplierEmail: rawOverrideEmail || ''
     });
   } finally {

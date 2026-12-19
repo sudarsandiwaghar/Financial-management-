@@ -12086,6 +12086,25 @@ function runPoIssuanceEmailTests(options) {
       ),
       'RetryOk=' + Boolean(retryOk && retryOk.ok) + ', To2=' + dispatched2.to + ', DupCode=' + (retryDup.error && retryDup.error.code));
 
+    // 6b. Edit Email & Resend: corrected address, same PDF, zero CC, history recorded, SENT preserved
+    var correctedRecipient = 'corrected.' + manualRecipient2;
+    var resendNoEmail = sendIssuedPurchaseOrderEmailForUser_(boardUser, { poId: poId2, resend: true });
+    var resendOk = sendIssuedPurchaseOrderEmailForUser_(boardUser, { poId: poId2, resend: true, supplierEmail: correctedRecipient });
+    var dispatched3 = sentEmailsLog[2] || {};
+    var resendHist = (resendOk.data && resendOk.data.poEmailHistory) || [];
+    var lastHist = resendHist[resendHist.length - 1] || {};
+    record('6b. Edit Email & Resend sends the same PDF to the corrected address with zero CC and records it in email history',
+      Boolean(
+        !resendNoEmail.ok && resendNoEmail.error.code === 'SUPPLIER_EMAIL_REQUIRED' &&
+        resendOk.ok && resendOk.data.poEmailStatus === 'SENT' &&
+        resendOk.data.poEmailRecipient === correctedRecipient &&
+        sentEmailsLog.length === 3 &&
+        dispatched3.to === correctedRecipient && !dispatched3.cc &&
+        lastHist.isResend === true && lastHist.recipient === correctedRecipient &&
+        lastHist.result === 'SENT' && Boolean(lastHist.timestamp)
+      ),
+      'ResendOk=' + Boolean(resendOk && resendOk.ok) + ', To3=' + dispatched3.to);
+
     // 7. Tampering protection & updated UI contract (Supplier Email field in form, no confirmation dialog, zero CC UI)
     var tamperPo = savePurchaseOrderForUser_(purchUser, {
       buyerDepartment: 'PRODUCTION',
@@ -12134,10 +12153,10 @@ function runPoIssuanceEmailTests(options) {
         reloadedPo1.poEmailRecipient === manualRecipient1 &&
         !reloadedPo1.poEmailCc &&
         reloadedPo2 && reloadedPo2.status === 'ISSUED' &&
-        reloadedPo2.supplierEmail === manualRecipient2 &&
+        reloadedPo2.supplierEmail === correctedRecipient &&
         reloadedPo2.poEmailStatus === 'SENT' &&
         Boolean(reloadedPo2.poEmailSentAt) &&
-        reloadedPo2.poEmailRecipient === manualRecipient2 &&
+        reloadedPo2.poEmailRecipient === correctedRecipient &&
         !reloadedPo2.poEmailCc
       ),
       'Po1=' + (reloadedPo1 && reloadedPo1.poEmailStatus) + '/' + (reloadedPo1 && reloadedPo1.supplierEmail) + ', Po2=' + (reloadedPo2 && reloadedPo2.poEmailStatus) + '/' + (reloadedPo2 && reloadedPo2.supplierEmail));

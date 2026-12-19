@@ -29781,8 +29781,11 @@ function renderPoRowEmailActionButtonHtml_(po, caps) {
     var sentTip = 'Email sent to supplier' +
       ((po.poEmailRecipient || po.supplierEmail) ? (' (' + (po.poEmailRecipient || po.supplierEmail) + ')') : '') +
       (meta.sentDisplay ? (' on ' + meta.sentDisplay) : '') +
-      '. Duplicate sends are prevented.';
-    return '<button type="button" class="button button-secondary button-sm po-email-action-btn" disabled aria-disabled="true" title="' + escapeHtml(sentTip) + '">Email Sent ✓</button>';
+      '. Click to correct the address and resend the same PO PDF.';
+    if (!caps.canApproveDirector) {
+      return '<button type="button" class="button button-secondary button-sm po-email-action-btn" disabled aria-disabled="true" title="Only authorized Directors can edit the email and resend an issued PO.">Edit Email &amp; Resend</button>';
+    }
+    return '<button type="button" class="button button-secondary button-sm po-email-action-btn" ' + (isBusy ? 'disabled aria-disabled="true"' : ktplDataActionAttrs('po-edit-resend-email', po.poId)) + ' title="' + escapeHtml(sentTip) + '">' + (isBusy ? 'Resending…' : 'Edit Email &amp; Resend') + '</button>';
   }
   if (meta.state === 'FAILED') {
     if (caps.canApproveDirector) {
@@ -29880,6 +29883,101 @@ function openLegacyPoEmailFallbackModal_(po) {
     inp.value = '';
     if (typeof inp.focus === 'function') inp.focus();
   }
+}
+
+function openPoResendEmailModalUi(poId) {
+  var po = PurchaseOrdersState.poById[poId];
+  if (!po || po.status !== 'ISSUED') {
+    showToast('Email dispatch is only available for final Director-approved, ISSUED Purchase Orders.', 'error');
+    return;
+  }
+  var prevEmail = String(po.poEmailRecipient || po.supplierEmail || '').trim();
+  var pdfName = String(po.poNumber || po.poId || 'KTPL_PO').replace(/[^A-Za-z0-9_-]/g, '_') + '.pdf';
+  var hist = Array.isArray(po.poEmailHistory) ? po.poEmailHistory.slice(-6).reverse() : [];
+  var h = '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:12px;">';
+  h += '  <h3 style="margin:0;color:var(--navy);font-size:17px;">Edit Email &amp; Resend</h3>';
+  h += '  <button type="button" id="po-email-close-x" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);" aria-label="Close">&times;</button>';
+  h += '</div>';
+  h += '<div style="padding:10px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;margin-bottom:12px;font-size:12px;color:#1e40af;">';
+  h += '  <strong>PO ' + escapeHtml(po.poNumber || po.poId) + '</strong>: the same issued PO PDF (<strong>' + escapeHtml(pdfName) + '</strong>) will be sent only to the address below, with no CC.';
+  h += '</div>';
+  h += '<div id="po-email-feedback" style="display:none;padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;"></div>';
+  h += '<form id="po-issuance-email-form" autocomplete="off" novalidate ' + ktplDataEventAttrs('submit', 'po-resend-issued-email', poId) + '>';
+  h += '  <div class="form-group" style="margin-bottom:12px;">';
+  h += '    <label for="po-email-supplier-input" style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Supplier Email Address *</label>';
+  h += '    <input id="po-email-supplier-input" name="po_manual_supplier_email" type="email" class="form-control" value="' + escapeHtml(prevEmail) + '" autocomplete="off" spellcheck="false" required>';
+  h += '  </div>';
+  if (hist.length) {
+    h += '  <div style="margin-bottom:12px;"><div style="font-size:12px;font-weight:700;margin-bottom:4px;">Email history</div>';
+    h += '  <div style="max-height:130px;overflow:auto;border:1px solid var(--line);border-radius:8px;">';
+    hist.forEach(function(ev) {
+      var ok = ev && ev.result === 'SENT';
+      h += '<div style="font-size:11.5px;padding:5px 8px;border-bottom:1px solid var(--line);">' +
+        '<span style="font-weight:700;color:' + (ok ? '#166534' : '#991b1b') + ';">' + escapeHtml(ev.result || '') + '</span> ' +
+        escapeHtml(ev.recipient || '') + ' &middot; ' + escapeHtml(formatPoEmailTimestampClient_(ev.timestamp)) +
+        (ev.isResend ? ' &middot; resend' : '') +
+        (!ok && ev.errorMessage ? (' &middot; ' + escapeHtml(ev.errorMessage)) : '') + '</div>';
+    });
+    h += '  </div></div>';
+  }
+  h += '  <div style="display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--line);padding-top:12px;">';
+  h += '    <button type="button" id="po-email-cancel-btn" class="button button-secondary" ' + ktplDataActionAttrs('close-mould-modal') + '>Cancel</button>';
+  h += '    <button type="submit" id="po-email-send-btn" class="button button-primary">Resend Email</button>';
+  h += '  </div>';
+  h += '</form>';
+  openMouldModalShell(h, '560px');
+  var inp = document.getElementById('po-email-supplier-input');
+  if (inp && typeof inp.focus === 'function') { inp.focus(); if (inp.select) inp.select(); }
+}
+
+function submitPoResendEmailUi(poId) {
+  if (!poId || PurchaseOrdersState.emailSendingPoId === poId) return;
+  var inp = document.getElementById('po-email-supplier-input');
+  var check = validateManualSupplierEmailClient_(inp ? inp.value : '');
+  if (!check.ok) {
+    showPoEmailDialogFeedback_('error', '<strong>Validation Error:</strong> ' + escapeHtml(check.message));
+    if (inp && typeof inp.focus === 'function') inp.focus();
+    return;
+  }
+  var sendBtn = document.getElementById('po-email-send-btn');
+  var cancelBtn = document.getElementById('po-email-cancel-btn');
+  var closeX = document.getElementById('po-email-close-x');
+  PurchaseOrdersState.emailSendingPoId = poId;
+  if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = 'Resending…'; }
+  if (cancelBtn) cancelBtn.disabled = true;
+  if (closeX) closeX.disabled = true;
+  if (inp) inp.disabled = true;
+  showPoEmailDialogFeedback_('info', 'Sending the issued PO PDF to ' + escapeHtml(check.email) + '…');
+  var reset = function() {
+    PurchaseOrdersState.emailSendingPoId = '';
+    if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = 'Resend Email'; }
+    if (cancelBtn) cancelBtn.disabled = false;
+    if (closeX) closeX.disabled = false;
+    if (inp) inp.disabled = false;
+  };
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (res && res.data) applyInstantPurchaseOrderUpsert_(res.data, false);
+      if (!res || !res.ok) {
+        reset();
+        var errMsg = (res && res.error && res.error.message) ? res.error.message : 'Unable to confirm email delivery.';
+        showPoEmailDialogFeedback_('error', '<strong>Resend Failed:</strong> ' + escapeHtml(errMsg));
+        showToast(errMsg, 'error');
+        renderPurchaseOrdersWorkspace();
+        return;
+      }
+      PurchaseOrdersState.emailSendingPoId = '';
+      closeMouldModal();
+      showToast(res.message || ('Purchase Order resent to ' + check.email + '.'), 'success');
+      loadPurchaseOrdersView({ forceRefresh: true });
+    })
+    .withFailureHandler(function(err) {
+      reset();
+      var msg = 'Resend failed: ' + (err && err.message ? err.message : 'Unexpected server error.');
+      showPoEmailDialogFeedback_('error', '<strong>Resend Failed:</strong> ' + escapeHtml(msg));
+      showToast(msg, 'error');
+    })
+    .api_sendIssuedPurchaseOrderEmail({ poId: poId, supplierEmail: check.email, resend: true }, AppState.sessionToken);
 }
 
 function retryPoIssuanceEmailUi(poId, triggerBtn) {
@@ -31853,6 +31951,7 @@ var AppPwaState = {
       case 'po-transition': executePoTransitionUi(a0, a1); break;
       case 'po-rotate-qr-token': executeRotatePoQrTokenUi(a0); break;
       case 'po-retry-issued-email': retryPoIssuanceEmailUi(a0, el); break;
+    case 'po-edit-resend-email': openPoResendEmailModalUi(a0); break;
       case 'po-quot-file-trigger': triggerPoQuotationFileChooser_(); break;
       case 'po-quot-file-remove': removePoQuotationAttachmentUi_(); break;
       case 'provision-attachments-folder': provisionPrivateAttachmentsFolderUi_(a0, el); break;
@@ -32521,6 +32620,7 @@ var AppPwaState = {
       case 'submit-bill-payment': submitBillPaymentForm(a0); break;
       case 'submit-supplier-profile': submitSupplierProfileFormUi(); break;
       case 'po-send-issued-email': submitPoIssuanceEmailUi(a0); break;
+    case 'po-resend-issued-email': submitPoResendEmailUi(a0); break;
       case 'po-quick-submit-supplier': submitPoQuickCreateSupplier_(); break;
       case 'po-quick-submit-mould': submitPoQuickCreateMould_(); break;
       case 'po-quick-submit-desc': submitPoQuickCreateDescription_(); break;
