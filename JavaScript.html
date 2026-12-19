@@ -14536,9 +14536,35 @@ function applyBomClientFilters(rows, filters) {
 }
 
 function confirmMigrateBom3283Ui() {
-  if (!window.confirm('This will archive your current "BOM Items" (and any legacy "Design_BOM_Items") worksheet into timestamped backup tabs first, preserve matched Finance costing entries, and apply the 195 rows from 3283_D5-SHELL_BOM_23MAR26.xlsx without touching Purchase Orders, Bills, PRs, or other sheets. Proceed?')) {
+  var overlay = document.getElementById('mould-cost-modal');
+  var box = document.getElementById('mould-cost-modal-content');
+  if (!overlay || !box) {
+    executeMigrateBom3283Ui();
     return;
   }
+  var html = '';
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:14px;">';
+  html += '  <h3 style="margin:0;color:var(--navy);font-size:16px;">Sync 3283 BOM to Google Sheet?</h3>';
+  html += '  <button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);line-height:1;">&times;</button>';
+  html += '</div>';
+  html += '<div style="font-size:13px;color:var(--ink);line-height:1.55;margin-bottom:16px;">';
+  html += '  <p style="margin:0 0 10px;">This will safely update your <strong>BOM Items</strong> sheet with the 195 rows from <strong>3283_D5-SHELL_BOM_23MAR26.xlsx</strong>.</p>';
+  html += '  <ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;">';
+  html += '    <li><strong>Backup first:</strong> Your current <em>BOM Items</em> sheet (and any old <em>Design_BOM_Items</em> tab) will be saved to a dated backup tab before any changes.</li>';
+  html += '    <li><strong>Costing preserved:</strong> Existing matched Finance costing entries will be kept intact.</li>';
+  html += '    <li><strong>Other sheets untouched:</strong> Purchase Orders, Bills, PRs, and all other tabs will not be modified.</li>';
+  html += '  </ul>';
+  html += '</div>';
+  html += '<div style="display:flex;justify-content:flex-end;gap:10px;">';
+  html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Cancel</button>';
+  html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('bom-confirm-migrate-3283') + '>Backup &amp; Update Sheet</button>';
+  html += '</div>';
+  box.innerHTML = html;
+  overlay.style.display = 'flex';
+}
+
+function executeMigrateBom3283Ui() {
+  if (typeof closeMouldModal === 'function') closeMouldModal();
   showToast('Backing up existing BOM worksheet and applying 3283 BOM…', 'info');
   google.script.run
     .withSuccessHandler(function(res) {
@@ -14694,8 +14720,8 @@ function renderBomUploadModalContent() {
 
   html += '<div class="bom-section-card" style="padding:12px 14px;margin-bottom:12px;background:#f8fafc;">';
   html += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">';
-  html += '    <div><label for="bom-upload-file-input" style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Select Excel (.xlsx) or CSV (.csv) BOM File</label>';
-  html += '      <input type="file" id="bom-upload-file-input" accept=".xlsx,.csv" ' + ktplDataEventAttrs('change', 'bom-upload-file') + '></div>';
+  html += '    <div><label for="bom-upload-file-input" style="font-size:12px;font-weight:700;display:block;margin-bottom:6px;">Select Excel (.xlsx) or CSV (.csv) BOM File</label>';
+  html += '      ' + renderStyledFileUploadHtml({ id: 'bom-upload-file-input', accept: '.xlsx,.csv', buttonLabel: 'Choose File', emptyLabel: 'No file chosen', ariaLabel: 'Select Excel or CSV BOM File', changeAction: 'bom-upload-file', style: 'min-width:260px;' }) + '</div>';
   html += '    <div style="min-width:250px;">';
   html += '      <label for="bom-upload-dup-mode" style="font-size:11.5px;font-weight:700;display:block;margin-bottom:4px;">Matching / Duplicate Row Policy</label>';
   html += '      <select id="bom-upload-dup-mode" class="form-control" style="font-size:12px;" ' + ktplDataEventAttrs('change', 'bom-upload-dup-mode') + '>';
@@ -15179,15 +15205,6 @@ function renderBomCostingView(data) {
     html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-dismiss-import-report') + '>Dismiss</button>';
     html += '</div>';
   }
-
-  // Source Workbook Document Header (revision history remains in BOM Details / Revision History modal)
-  html += '<div class="bom-section-card" style="padding:12px 16px;margin-bottom:14px;">';
-  html += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">';
-  html += '    <div>';
-  html += '      <div style="font-size:12px;font-weight:750;color:var(--navy);">BILL OF MATERIAL — ' + escapeHtml(hdrMeta.partName || 'D5 - SHELL-PAINTED') + ' <span style="font-weight:500;color:var(--slate);">(' + escapeHtml(hdrMeta.docRef || meta.docRef || 'DIN/STR/F/07') + ')</span></div>';
-  html += '    </div>';
-  html += '  </div>';
-  html += '</div>';
 
   // Explicit Backup-First Sheet Migration Banner (Finance-only)
   if (perms.canMigrate3283 && mig.requiresExplicitMigration) {
@@ -31879,6 +31896,7 @@ var AppPwaState = {
       case 'nav-purchase-bills': navigateToPurchaseBillsView(); break;
       case 'bom-open-revision-history': openBomRevisionHistoryModal_(); break;
       case 'bom-migrate-3283': confirmMigrateBom3283Ui(); break;
+      case 'bom-confirm-migrate-3283': executeMigrateBom3283Ui(); break;
       case 'bom-open-upload-modal':
         if (a0 === 'from-po-form') {
           if (typeof syncPoFormInputsToState_ === 'function') syncPoFormInputsToState_();
@@ -33629,7 +33647,7 @@ function buildSalesEditSectionGstSalesHtml_(l, canManage) {
   h += '    <div class="form-group"><label>Invoice Status</label><select id="spi-tg-inv-status" class="form-control"' + (!canManage || isClosed ? ' disabled' : '') + '>' + invOpts + '</select></div>';
   h += '    <div class="form-group" style="grid-column:span 2;"><label>Optional Tally Invoice Attachment (PDF / PNG / JPEG, Private)</label>';
   if (canManage && !isClosed) {
-    h += '      <input id="spi-tg-file" type="file" accept=".pdf,.png,.jpg,.jpeg" class="form-control" ' + ktplDataEventAttrs('change', 'spi-tally-upload-file') + '>';
+    h += '      ' + renderStyledFileUploadHtml({ id: 'spi-tg-file', accept: '.pdf,.png,.jpg,.jpeg', buttonLabel: 'Choose File', emptyLabel: 'No file chosen', ariaLabel: 'Optional Tally Invoice Attachment', changeAction: 'spi-tally-upload-file' });
   }
   h += '      <div id="spi-tg-file-status" style="font-size:11.5px;color:var(--slate);margin-top:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">';
   h += '        <span>' + (l.tallyAttachmentName ? ('Current attachment: ' + escapeHtml(l.tallyAttachmentName)) : 'No Tally document attached') + '</span>';
