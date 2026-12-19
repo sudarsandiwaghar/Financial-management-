@@ -8879,6 +8879,9 @@ function seed3283BomIntoSheet_(ss, bomSheet, vSheet, fSheet, logSheet, options) 
   }
 
   bomSheet.clear();
+  try {
+    bomSheet.getRange(1, 1, Math.max(bomSheet.getMaxRows(), matrixRows.length), Math.max(bomSheet.getMaxColumns(), BOM_3283_EXTENDED_HEADERS.length)).clearDataValidations();
+  } catch (eClrVal) {}
   bomSheet.getRange(1, 1, matrixRows.length, BOM_3283_EXTENDED_HEADERS.length).setValues(matrixRows);
 
   if (vSheet && dataset.validationLists) {
