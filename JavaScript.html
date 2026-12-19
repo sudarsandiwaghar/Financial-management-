@@ -897,10 +897,29 @@ function syncPrRecordIntoPoCatalogs_(pr) {
   }
 }
 
+function normalizeDropdownOptionKey_(val) {
+  return String(val || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function dedupeOptionStrings_(values) {
+  var seen = {};
+  var out = [];
+  (values || []).forEach(function(raw) {
+    var clean = String(raw || '').trim().replace(/\s+/g, ' ');
+    if (!clean) return;
+    var key = clean.toLowerCase();
+    if (seen[key]) return;
+    seen[key] = true;
+    out.push(clean);
+  });
+  out.sort(function(a, b) { return a.localeCompare(b); });
+  return out;
+}
+
 function refreshOpenPurchaseDropdownDom_() {
   var pbCustDl = document.getElementById('pb-cust-datalist');
   if (pbCustDl && typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.data && PurchaseBillsState.data.catalogs) {
-    var pbCusts = PurchaseBillsState.data.catalogs.customers || [];
+    var pbCusts = dedupeOptionStrings_(PurchaseBillsState.data.catalogs.customers || []);
     pbCustDl.innerHTML = pbCusts.map(function(c) { return '<option value="' + escapeHtml(c) + '">'; }).join('');
   }
   var pbMouldDl = document.getElementById('pb-mould-datalist');
@@ -925,23 +944,28 @@ function refreshOpenPurchaseDropdownDom_() {
   var pbFilterSup = document.getElementById('pb-filter-sup');
   if (pbFilterSup && typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.data) {
     var curSupVal = pbFilterSup.value || 'ALL';
-    var sups = [];
-    var seenSup = {};
+    var curSupKey = normalizeDropdownOptionKey_(curSupVal);
+    var supRaw = [];
     var pbCats = PurchaseBillsState.data.catalogs || {};
     (pbCats.suppliers || []).forEach(function(s) {
-      if (s && s.supplierName && !seenSup[s.supplierName]) { seenSup[s.supplierName] = true; sups.push(s.supplierName); }
+      if (s && s.supplierName) supRaw.push(s.supplierName);
     });
     (PurchaseBillsState.data.bills || []).forEach(function(b) {
-      if (b && b.supplierName && !seenSup[b.supplierName]) { seenSup[b.supplierName] = true; sups.push(b.supplierName); }
+      if (b && b.supplierName) supRaw.push(b.supplierName);
     });
+    var sups = dedupeOptionStrings_(supRaw);
     pbFilterSup.innerHTML = '<option value="ALL">All Suppliers</option>' + sups.map(function(s) {
-      return '<option value="' + escapeHtml(s) + '"' + (curSupVal === s ? ' selected' : '') + '>' + escapeHtml(s) + '</option>';
+      var isSel = curSupVal !== 'ALL' && normalizeDropdownOptionKey_(s) === curSupKey;
+      return '<option value="' + escapeHtml(s) + '"' + (isSel ? ' selected' : '') + '>' + escapeHtml(s) + '</option>';
     }).join('');
   }
   var pbPrSupDl = document.getElementById('pb-pr-sup-datalist');
   if (pbPrSupDl && typeof PurchaseBillsState !== 'undefined' && PurchaseBillsState.data && PurchaseBillsState.data.catalogs) {
-    pbPrSupDl.innerHTML = (PurchaseBillsState.data.catalogs.suppliers || []).map(function(s) {
-      return '<option value="' + escapeHtml(s.supplierName) + '">';
+    var prSupNames = dedupeOptionStrings_((PurchaseBillsState.data.catalogs.suppliers || []).map(function(s) {
+      return s && s.supplierName;
+    }));
+    pbPrSupDl.innerHTML = prSupNames.map(function(s) {
+      return '<option value="' + escapeHtml(s) + '">';
     }).join('');
   }
   var prfMouldDl = document.getElementById('prf-mould-datalist');
@@ -6262,11 +6286,7 @@ function renderSalesProjectTrackerTableShell_(data, isEcn) {
   var resetAction = isEcn ? 'reset-ecn-filters' : 'reset-sales-tracker-filters';
   var dlAction = isEcn ? 'open-ecn-download' : 'open-sales-tracker-download';
 
-  var custMap = {};
-  allRows.forEach(function(r) {
-    if (r && r.customerName) custMap[String(r.customerName)] = true;
-  });
-  var customerList = Object.keys(custMap).sort();
+  var customerList = dedupeOptionStrings_(allRows.map(function(r) { return r && r.customerName; }));
 
   var opts = data.options || {};
   var currentStatuses = Array.isArray(opts.currentStatusOptions) && opts.currentStatusOptions.length ? opts.currentStatusOptions : SALES_TRACKER_CURRENT_STATUSES;
