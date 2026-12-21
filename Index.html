@@ -1071,6 +1071,15 @@
                   <label for="admin-user-password">Set / Update Password</label>
                   <input type="password" id="admin-user-password" class="form-control" placeholder="Leave blank to retain current password">
                 </div>
+
+                <!-- Field 6: Executive PO & Finance Director Allowlist (BOARD/CEO only) -->
+                <div class="form-group" id="admin-director-auth-wrap" style="display:none;grid-column:1 / -1;">
+                  <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;color:var(--navy);">
+                    <input type="checkbox" id="admin-user-director-auth" style="width:16px;height:16px;">
+                    <span>Authorize for Purchase Order &amp; Director Approvals (<code>AUTHORIZED_DIRECTOR_EMAILS</code>)</span>
+                  </label>
+                  <div style="font-size:11.5px;color:var(--slate);margin-top:4px;">Required when an explicit Director allowlist is configured so BOARD / CEO accounts can issue POs and perform Director approvals.</div>
+                </div>
               </div>
 
               <div class="admin-form-actions">
@@ -1083,6 +1092,22 @@
                 </button>
               </div>
             </form>
+          </div>
+
+          <!-- Director Peer Access Mirror Panel -->
+          <div class="admin-panel-card" style="padding:16px 20px;margin-bottom:20px;background:var(--white);border:1px solid var(--line);border-radius:var(--radius-card);box-shadow:var(--shadow-sm);">
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+              <div>
+                <strong style="color:var(--navy);font-size:14px;">Sync Director Permissions From Peer</strong>
+                <div style="font-size:12px;color:var(--slate);margin-top:2px;">Copy executive role, active status, PO Director Authorization, and peer privilege allowlists while keeping existing password intact.</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <input type="email" id="admin-peer-dir-source" class="form-control" style="width:240px;" value="parthasarathy.g@karthigeya.com" placeholder="Reference Director email">
+                <span style="font-size:12px;color:var(--slate);font-weight:700;">&rarr;</span>
+                <input type="email" id="admin-peer-dir-target" class="form-control" style="width:240px;" value="arasu.t@karthigeya.com" placeholder="Target Director email">
+                <button type="button" class="button button-primary button-sm" id="btn-sync-director-peer" data-ktpl-action="sync-director-from-peer">Sync Director Access</button>
+              </div>
+            </div>
           </div>
 
           <!-- Current Assignments Table Panel -->

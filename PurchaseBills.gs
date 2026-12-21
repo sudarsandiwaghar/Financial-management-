@@ -770,12 +770,15 @@ function computeBillCreditDueDate_(bill, policy) {
   policy = policy || PURCHASE_CONSTANTS.DEFAULT_POLICY;
   var explicitCreditDue = parsePurchaseDateIso_(bill.creditDueDate);
   if (explicitCreditDue) {
-    return { dueDate: explicitCreditDue, source: 'EXPLICIT' };
+    return { dueDate: explicitCreditDue, source: 'MANUAL_OVERRIDE' };
   }
   var storedDue = parsePurchaseDateIso_(bill.dueDate);
-  var storedSource = purchaseTrim_(bill.dueDateSource);
-  if (storedDue && storedSource !== 'FINANCE_RECEIPT_CREDIT' && storedSource !== 'PORTER_POLICY') {
-    return { dueDate: storedDue, source: storedSource || 'EXPLICIT' };
+  var storedSource = purchaseTrim_(bill.dueDateSource).toUpperCase();
+  if (storedDue && (storedSource === 'MANUAL_OVERRIDE' || storedSource === 'EXPLICIT' || storedSource === 'MANUAL' ||
+      (storedSource !== 'FINANCE_RECEIPT_CREDIT' && storedSource !== 'PURCHASE_DATE_CREDIT' &&
+       storedSource !== 'IMMEDIATE_ON_RECEIPT' && storedSource !== 'IMMEDIATE_ON_PURCHASE' &&
+       storedSource !== 'PORTER_POLICY' && storedSource !== 'MISSING_BASIS' && storedSource !== 'NONE'))) {
+    return { dueDate: storedDue, source: storedSource || 'MANUAL_OVERRIDE' };
   }
   if (bill.category === 'PORTER_DELIVERY') {
     var svcAnchor = parsePurchaseDateIso_(bill.servicePeriodEnd) || parsePurchaseDateIso_(bill.servicePeriodStart);
@@ -785,19 +788,34 @@ function computeBillCreditDueDate_(bill, policy) {
     }
   }
   var finDate = parsePurchaseDateIso_(bill.invoiceReceivedDate || bill.financeDate);
+  var purchAnchor = parsePurchaseDateIso_(bill.purchaseDate || bill.billDate);
   if (bill.poCreditDaysMissing && !storedDue) {
     return { dueDate: '', source: 'MISSING_BASIS' };
   }
-  var credDays = parsePurchaseCreditPeriodDays_(bill.creditPeriodDays, bill.paymentTermLabel, bill.porterCycleDaysApplied);
+  var rawCdVal = (bill.creditDays !== undefined && bill.creditDays !== null && String(bill.creditDays).trim() !== '')
+    ? bill.creditDays
+    : bill.creditPeriodDays;
+  var credDays = parsePurchaseCreditPeriodDays_(rawCdVal, bill.paymentTermLabel, bill.porterCycleDaysApplied);
+  var hasZeroCreditConfigured = (credDays === 0) && (
+    bill.creditDays === 0 || String(bill.creditDays).trim() === '0' ||
+    bill.poCreditDays === 0 ||
+    (bill.creditPeriodDays === 0 && (bill.poSourceType === 'KTPL_PO' || bill.creditDaysConfigured === true))
+  );
+
   if (finDate && credDays > 0) {
     return { dueDate: addDaysIso_(finDate, credDays), source: 'FINANCE_RECEIPT_CREDIT' };
   }
-  if (finDate && bill.poSourceType === 'KTPL_PO' && !bill.poCreditDaysMissing &&
-      bill.creditPeriodDays !== '' && bill.creditPeriodDays !== null && bill.creditPeriodDays !== undefined && credDays === 0) {
+  if (finDate && hasZeroCreditConfigured) {
     return { dueDate: finDate, source: 'IMMEDIATE_ON_RECEIPT' };
   }
-  if (storedDue && (storedSource !== 'FINANCE_RECEIPT_CREDIT' || !credDays)) {
-    return { dueDate: storedDue, source: storedSource || 'EXPLICIT' };
+  if (purchAnchor && credDays > 0) {
+    return { dueDate: addDaysIso_(purchAnchor, credDays), source: 'PURCHASE_DATE_CREDIT' };
+  }
+  if (purchAnchor && hasZeroCreditConfigured) {
+    return { dueDate: purchAnchor, source: 'IMMEDIATE_ON_PURCHASE' };
+  }
+  if (storedDue) {
+    return { dueDate: storedDue, source: storedSource || 'MANUAL_OVERRIDE' };
   }
   return { dueDate: '', source: 'NONE' };
 }
@@ -1111,11 +1129,12 @@ function billHasUnresolvedReviewBlockers_(bill, poMap) {
     if (!purchaseTrim_(bill.poRef)) {
       return { blocked: true, code: 'PO_REQUIRED', message: 'PO-backed bills require a linked PO reference before approval.' };
     }
-    if (bill.dueDateBasisMissing && !parsePurchaseDateIso_(bill.creditDueDate || bill.dueDate)) {
-      return { blocked: true, code: 'DUE_DATE_BASIS_MISSING', message: 'Bill due date basis is missing (missing PO Credit Days or Finance Received Date). Complete the PO Credit Days / Receipt Date or confirm a manual due date before Finance approval.' };
+    if (!parsePurchaseDateIso_(bill.creditDueDate || bill.dueDate) &&
+        (bill.dueDateBasisMissing || (bill.poCreditDaysMissing && !(Number(bill.poCreditDays) >= 0)))) {
+      return { blocked: true, code: 'DUE_DATE_BASIS_MISSING', message: 'Bill due date basis is missing (missing Purchase Date / PO Credit Days). Enter Purchase Date or Credit Days, or specify a manual due date before submission or Finance approval.' };
     }
     if (bill.poCreditDaysMissing && !(Number(bill.poCreditDays) >= 0) && !parsePurchaseDateIso_(bill.creditDueDate || bill.dueDate)) {
-      return { blocked: true, code: 'PO_CREDIT_DAYS_MISSING', message: 'Linked Purchase Order is missing Credit Days. Complete Credit Days on the PO or review due date before approval.' };
+      return { blocked: true, code: 'PO_CREDIT_DAYS_MISSING', message: 'Linked Purchase Order is missing Credit Days. Complete Credit Days on the PO or enter a manual due date before approval.' };
     }
     var poLiveAmt = Number(bill.poApprovedAmountLive || bill.poApprovedAmount) || 0;
     if (poLiveAmt <= 0) {
@@ -2935,16 +2954,10 @@ function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectB
       clone.poCreditDaysSource = 'KTPL_PO:' + (poMeta.poRef || clone.poRef);
       if (clone.poCreditDaysMissing) {
         clone.creditDays = null;
-        clone.dueDateBasisMissing = !parsePurchaseDateIso_(clone.creditDueDate || clone.dueDate);
       } else {
         clone.creditPeriodDays = Number(poMeta.creditDays);
         clone.creditDays = Number(poMeta.creditDays);
         if (!clone.paymentTermLabel && poMeta.paymentTerms) clone.paymentTermLabel = poMeta.paymentTerms;
-        if (clone.poCreditDays > 0 && !parsePurchaseDateIso_(clone.invoiceReceivedDate || clone.financeDate) && !parsePurchaseDateIso_(clone.creditDueDate || clone.dueDate)) {
-          clone.dueDateBasisMissing = true;
-        } else {
-          clone.dueDateBasisMissing = false;
-        }
       }
       if ((!clone.poLines || !clone.poLines.length) && Array.isArray(poMeta.lines) && poMeta.lines.length) {
         clone.poLines = poMeta.lines;
@@ -3029,6 +3042,26 @@ function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectB
   clone.scheduledPaymentRunDate = parsePurchaseDateIso_(clone.scheduledPaymentRunDate);
   clone.prStatusNote = purchaseTrim_(clone.prStatusNote) || (clone.prId ? ('LINKED:' + clone.prId) : 'PR_NOT_LINKED_CONFIRMATION_NEEDED');
   clone.poStatusNote = purchaseTrim_(clone.poStatusNote);
+  var refreshedDue = computeBillCreditDueDate_(clone, policy);
+  if (refreshedDue.dueDate) {
+    clone.dueDate = refreshedDue.dueDate;
+    clone.dueDateSource = refreshedDue.source;
+  } else if (clone.poCreditDaysMissing && !parsePurchaseDateIso_(clone.creditDueDate || clone.dueDate)) {
+    clone.dueDateSource = refreshedDue.source || 'MISSING_BASIS';
+  }
+  var effRefreshedDue = parsePurchaseDateIso_(clone.creditDueDate || clone.dueDate);
+  clone.dueDateBasisMissing = Boolean(!effRefreshedDue && (clone.poCreditDaysMissing || clone.poCreditDays > 0));
+  if (clone.dueDateBasisMissing && !(clone.creditDueDate || clone.dueDate)) {
+    clone.effectiveDueLabel = 'Missing Basis';
+  } else {
+    var daysUntilRef = effRefreshedDue ? diffDaysIso_(todayIso, effRefreshedDue) : null;
+    clone.daysUntilDue = daysUntilRef;
+    clone.isOverdue = activeUnpaid && daysUntilRef !== null && daysUntilRef < 0;
+    clone.isDueSoon = activeUnpaid && daysUntilRef !== null && daysUntilRef >= 0 && daysUntilRef <= (policy.dueSoonWindowDays || 7);
+    clone.effectiveDueLabel = clone.isOverdue
+      ? ('Overdue by ' + Math.abs(daysUntilRef) + 'd')
+      : (daysUntilRef === 0 && activeUnpaid ? 'Due Today' : (daysUntilRef !== null && activeUnpaid ? ('Due in ' + daysUntilRef + 'd') : '—'));
+  }
   clone.reviewStatus = purchaseTrim_(clone.reviewStatus) || 'VERIFIED';
   clone.uncertainFields = Array.isArray(clone.uncertainFields) ? clone.uncertainFields : [];
   clone.lines = Array.isArray(clone.lines) ? clone.lines : [];
@@ -3038,6 +3071,14 @@ function enrichBillForView_(bill, poMap, policy, todayIso, projectById, projectB
   clone.sourcePageCount = Number(clone.sourcePageCount) || 0;
   clone.sourcePageRefs = purchaseTrim_(clone.sourcePageRefs);
   clone.hasOpenOcrUncertainty = clone.uncertainFields.some(function(u) { return u && !u.reviewed; });
+  // Auto-heal legacy bills previously flagged solely because Finance Received Date was optional
+  if (clone.reviewStatus === 'OCR_REVIEW_REQUIRED' &&
+      clone.poStatusNote === 'DUE_DATE_BASIS_MISSING_REVIEW_REQUIRED' &&
+      !clone.hasOpenOcrUncertainty &&
+      !clone.dueDateBasisMissing) {
+    clone.reviewStatus = clone.varianceApproved ? 'PO_VARIANCE_APPROVED' : 'VERIFIED';
+    clone.poStatusNote = '';
+  }
   clone.approvalBlocker = clone.isDemoRecord
     ? { blocked: true, code: 'DEMO_ISOLATED', message: 'Demo Sample PDF fixture is isolated and cannot be approved.' }
     : billHasUnresolvedReviewBlockers_(clone, poMap);
@@ -4473,12 +4514,30 @@ function savePurchaseBillForUser_(userProfile, payload) {
       }
     }
 
-    // Non-PO validation & payment cycle logic (Porter 15-day / Courier Credit Transfer / Received-date Credit Terms)
+    // Non-PO validation & automatic/editable Due Date calculation (Finance Received Date optional)
     var serviceStart = parsePurchaseDateIso_(payload.servicePeriodStart);
     var serviceEnd = parsePurchaseDateIso_(payload.servicePeriodEnd);
-    var dueDate = parsePurchaseDateIso_(payload.dueDate);
-    var creditDueDate = parsePurchaseDateIso_(payload.creditDueDate);
-    var dueDateSource = dueDate ? (purchaseTrim_(payload.dueDateSource) || 'EXPLICIT') : 'NONE';
+    var rawPayloadDue = parsePurchaseDateIso_(payload.dueDate);
+    var rawPayloadCreditDue = parsePurchaseDateIso_(payload.creditDueDate);
+    var reqDueSource = purchaseTrim_(payload.dueDateSource).toUpperCase();
+    var isAutoDueSource = (
+      reqDueSource === 'PURCHASE_DATE_CREDIT' ||
+      reqDueSource === 'FINANCE_RECEIPT_CREDIT' ||
+      reqDueSource === 'IMMEDIATE_ON_PURCHASE' ||
+      reqDueSource === 'IMMEDIATE_ON_RECEIPT' ||
+      reqDueSource === 'PORTER_POLICY' ||
+      reqDueSource === 'MISSING_BASIS' ||
+      reqDueSource === 'NONE'
+    );
+    var hasExplicitOverrideFlag = (payload.dueDateManualOverride !== undefined && payload.dueDateManualOverride !== null);
+    var isManualDueOverride = Boolean(
+      (payload.dueDateManualOverride === true || payload.dueDateManualOverride === 'true' ||
+       reqDueSource === 'MANUAL_OVERRIDE' || reqDueSource === 'MANUAL' || reqDueSource === 'EXPLICIT') ||
+      (rawPayloadDue && payload.dueDateManualOverride !== false && !isAutoDueSource)
+    );
+    var dueDate = rawPayloadDue;
+    var creditDueDate = '';
+    var dueDateSource = 'NONE';
     var nonPoReason = purchaseTrim_(payload.nonPoReason);
     var creditSettlementRef = purchaseTrim_(payload.creditSettlementRef);
     var settlementMode = 'STANDARD';
@@ -4486,6 +4545,10 @@ function savePurchaseBillForUser_(userProfile, payload) {
 
     var dueDateBasisMissing = false;
     var resolvedPoStatusNote = purchaseTrim_(payload.poStatusNote);
+    if (resolvedPoStatusNote === 'DUE_DATE_BASIS_MISSING_REVIEW_REQUIRED') {
+      resolvedPoStatusNote = '';
+    }
+    var effectiveDateAnchor = invoiceReceivedDate || purchaseDate || billDate;
     if (billMode === 'NON_PO') {
       if (!nonPoReason) {
         return errorResponse_('REASON_REQUIRED', 'Non-PO bills require an explicit business reason / category explanation.');
@@ -4498,7 +4561,11 @@ function savePurchaseBillForUser_(userProfile, payload) {
         porterCycleDaysApplied = policy.porterCycleDays;
         creditPeriodDays = creditPeriodDays || porterCycleDaysApplied;
         settlementMode = porterCycleDaysApplied + '_DAY_CYCLE';
-        if (!dueDate && cycleAnchor) {
+        if (isManualDueOverride && rawPayloadDue) {
+          dueDate = rawPayloadDue;
+          creditDueDate = rawPayloadDue;
+          dueDateSource = 'MANUAL_OVERRIDE';
+        } else if (cycleAnchor) {
           dueDate = addDaysIso_(cycleAnchor, porterCycleDaysApplied);
           dueDateSource = 'PORTER_POLICY';
         }
@@ -4507,40 +4574,68 @@ function savePurchaseBillForUser_(userProfile, payload) {
           return errorResponse_('SERVICE_DATES_REQUIRED', 'Courier bills require the service / billing period start or end date.');
         }
         settlementMode = 'CREDIT_TRANSFER';
-        creditDueDate = creditDueDate || dueDate || ((creditPeriodDays > 0 && financeDate) ? addDaysIso_(financeDate, creditPeriodDays) : '');
+        creditDueDate = rawPayloadCreditDue || rawPayloadDue || ((effectiveDateAnchor && billCreditDaysConfigured)
+          ? (creditPeriodDays === 0 ? effectiveDateAnchor : addDaysIso_(effectiveDateAnchor, creditPeriodDays))
+          : '');
         if (!creditDueDate) {
-          return errorResponse_('DUE_DATE_REQUIRED', 'Courier credit-transfer bills require an explicit Credit / Settlement Due Date (or Finance Date with Credit Terms).');
+          return errorResponse_('DUE_DATE_REQUIRED', 'Courier credit-transfer bills require an explicit Credit / Settlement Due Date (or Purchase/Finance Date with Credit Days).');
         }
         if (!creditSettlementRef) {
           return errorResponse_('SETTLEMENT_REF_REQUIRED', 'Courier bills require a credit-transfer settlement or consignment batch reference.');
         }
         dueDate = creditDueDate;
-        dueDateSource = 'EXPLICIT';
-      } else if (!dueDate && creditPeriodDays > 0 && invoiceReceivedDate) {
-        dueDate = addDaysIso_(invoiceReceivedDate, creditPeriodDays);
-        dueDateSource = 'FINANCE_RECEIPT_CREDIT';
+        dueDateSource = 'MANUAL_OVERRIDE';
+      } else if (isManualDueOverride && (rawPayloadDue || rawPayloadCreditDue)) {
+        dueDate = rawPayloadDue || rawPayloadCreditDue;
+        creditDueDate = dueDate;
+        dueDateSource = 'MANUAL_OVERRIDE';
+      } else if (invoiceReceivedDate && billCreditDaysConfigured) {
+        dueDate = creditPeriodDays === 0 ? invoiceReceivedDate : addDaysIso_(invoiceReceivedDate, creditPeriodDays);
+        dueDateSource = creditPeriodDays === 0 ? 'IMMEDIATE_ON_RECEIPT' : 'FINANCE_RECEIPT_CREDIT';
+      } else if ((purchaseDate || billDate) && billCreditDaysConfigured) {
+        var npBaseDt = purchaseDate || billDate;
+        dueDate = creditPeriodDays === 0 ? npBaseDt : addDaysIso_(npBaseDt, creditPeriodDays);
+        dueDateSource = creditPeriodDays === 0 ? 'IMMEDIATE_ON_PURCHASE' : 'PURCHASE_DATE_CREDIT';
       }
     } else if (linkedKtplPo) {
       if (poCreditDaysMissing) {
-        if (!dueDate) {
+        if (isManualDueOverride && (rawPayloadDue || rawPayloadCreditDue)) {
+          dueDate = rawPayloadDue || rawPayloadCreditDue;
+          creditDueDate = dueDate;
+          dueDateSource = 'MANUAL_OVERRIDE';
+        } else {
+          dueDate = '';
           dueDateSource = 'MISSING_BASIS';
           dueDateBasisMissing = true;
+          if (!resolvedPoStatusNote) resolvedPoStatusNote = 'PO_CREDIT_DAYS_MISSING_REVIEW_REQUIRED';
         }
-        if (!resolvedPoStatusNote) resolvedPoStatusNote = 'PO_CREDIT_DAYS_MISSING_REVIEW_REQUIRED';
-      } else if (!dueDate && creditPeriodDays > 0 && invoiceReceivedDate) {
-        dueDate = addDaysIso_(invoiceReceivedDate, creditPeriodDays);
-        dueDateSource = 'FINANCE_RECEIPT_CREDIT';
-      } else if (!dueDate && creditPeriodDays === 0 && invoiceReceivedDate) {
-        dueDate = invoiceReceivedDate;
-        dueDateSource = 'IMMEDIATE_ON_RECEIPT';
-      } else if (!dueDate && creditPeriodDays > 0 && !invoiceReceivedDate) {
+      } else if (isManualDueOverride && (rawPayloadDue || rawPayloadCreditDue)) {
+        dueDate = rawPayloadDue || rawPayloadCreditDue;
+        creditDueDate = dueDate;
+        dueDateSource = 'MANUAL_OVERRIDE';
+      } else if (invoiceReceivedDate) {
+        dueDate = creditPeriodDays === 0 ? invoiceReceivedDate : addDaysIso_(invoiceReceivedDate, creditPeriodDays);
+        dueDateSource = creditPeriodDays === 0 ? 'IMMEDIATE_ON_RECEIPT' : 'FINANCE_RECEIPT_CREDIT';
+      } else if (purchaseDate || billDate) {
+        var poBaseDt = purchaseDate || billDate;
+        dueDate = creditPeriodDays === 0 ? poBaseDt : addDaysIso_(poBaseDt, creditPeriodDays);
+        dueDateSource = creditPeriodDays === 0 ? 'IMMEDIATE_ON_PURCHASE' : 'PURCHASE_DATE_CREDIT';
+      } else {
+        dueDate = '';
         dueDateSource = 'MISSING_BASIS';
         dueDateBasisMissing = true;
-        if (!resolvedPoStatusNote) resolvedPoStatusNote = 'DUE_DATE_BASIS_MISSING_REVIEW_REQUIRED';
       }
-    } else if (!dueDate && creditPeriodDays > 0 && invoiceReceivedDate) {
-      dueDate = addDaysIso_(invoiceReceivedDate, creditPeriodDays);
-      dueDateSource = 'FINANCE_RECEIPT_CREDIT';
+    } else if (isManualDueOverride && (rawPayloadDue || rawPayloadCreditDue)) {
+      dueDate = rawPayloadDue || rawPayloadCreditDue;
+      creditDueDate = dueDate;
+      dueDateSource = 'MANUAL_OVERRIDE';
+    } else if (invoiceReceivedDate && billCreditDaysConfigured) {
+      dueDate = creditPeriodDays === 0 ? invoiceReceivedDate : addDaysIso_(invoiceReceivedDate, creditPeriodDays);
+      dueDateSource = creditPeriodDays === 0 ? 'IMMEDIATE_ON_RECEIPT' : 'FINANCE_RECEIPT_CREDIT';
+    } else if ((purchaseDate || billDate) && billCreditDaysConfigured) {
+      var legBaseDt = purchaseDate || billDate;
+      dueDate = creditPeriodDays === 0 ? legBaseDt : addDaysIso_(legBaseDt, creditPeriodDays);
+      dueDateSource = creditPeriodDays === 0 ? 'IMMEDIATE_ON_PURCHASE' : 'PURCHASE_DATE_CREDIT';
     }
 
     var uncertainList = Array.isArray(payload.uncertainFields)
@@ -4548,14 +4643,19 @@ function savePurchaseBillForUser_(userProfile, payload) {
       : (existingBill && Array.isArray(existingBill.uncertainFields) ? existingBill.uncertainFields : []);
     var hasOpenOcr = uncertainList.some(function(u) { return u && !u.reviewed; });
     var reqReviewStatus = purchaseTrim_(payload.reviewStatus);
+    if (reqReviewStatus === 'OCR_REVIEW_REQUIRED' && !hasOpenOcr &&
+        existingBill && existingBill.poStatusNote === 'DUE_DATE_BASIS_MISSING_REVIEW_REQUIRED' && !dueDateBasisMissing) {
+      reqReviewStatus = '';
+    }
     if (!reqReviewStatus || reqReviewStatus === 'VERIFIED') {
       if (hasUnapprovedOverPo) reqReviewStatus = 'PO_VARIANCE_REVIEW';
-      else if (poCreditDaysMissing) reqReviewStatus = 'PR_LINK_CONFIRMATION_NEEDED';
+      else if (poCreditDaysMissing && !dueDate) reqReviewStatus = 'PR_LINK_CONFIRMATION_NEEDED';
       else if (dueDateBasisMissing) reqReviewStatus = 'OCR_REVIEW_REQUIRED';
       else if (hasOpenOcr) reqReviewStatus = 'OCR_REVIEW_REQUIRED';
       else if (varianceApproved) reqReviewStatus = 'PO_VARIANCE_APPROVED';
       else if (!reqReviewStatus) {
-        reqReviewStatus = (existingBill && existingBill.reviewStatus && existingBill.reviewStatus !== 'VERIFIED')
+        reqReviewStatus = (existingBill && existingBill.reviewStatus && existingBill.reviewStatus !== 'VERIFIED' &&
+          !(existingBill.reviewStatus === 'OCR_REVIEW_REQUIRED' && existingBill.poStatusNote === 'DUE_DATE_BASIS_MISSING_REVIEW_REQUIRED'))
           ? existingBill.reviewStatus
           : 'VERIFIED';
       }
@@ -4663,6 +4763,7 @@ function savePurchaseBillForUser_(userProfile, payload) {
       dueDateSource: dueDateSource,
       creditPeriodDays: poCreditDaysMissing ? 0 : creditPeriodDays,
       creditDays: poCreditDaysMissing ? null : ((billCreditDaysConfigured || porterCycleDaysApplied > 0) ? creditPeriodDays : null),
+      creditDaysConfigured: billCreditDaysConfigured,
       porterCycleDaysApplied: porterCycleDaysApplied,
       settlementMode: settlementMode,
       creditSettlementRef: creditSettlementRef,
@@ -4818,9 +4919,10 @@ function savePurchaseBillForUser_(userProfile, payload) {
         (varianceApproved ? (' (PO variance approved: ' + varianceReason + ')') : '') +
         (hasReviewBlocker ? (' [Review Required: ' + reqReviewStatus + ']') : '')));
 
+    var enrichedOut = enrichBillForView_(record, catalogs.poMap, policy, purchaseTodayIso_(), catalogs.projectById, catalogs.projectByMouldNorm, catalogs);
     return {
       ok: true,
-      data: isFinanceApprover ? sanitizePurchaseAttachmentFieldsForClient_(record) : sanitizePurchaseBillForDeskUser_(record),
+      data: isFinanceApprover ? sanitizePurchaseAttachmentFieldsForClient_(enrichedOut) : sanitizePurchaseBillForDeskUser_(enrichedOut),
       updatedSupplier: autoBillSupplier || null,
       syncWarnings: syncWarnings,
       message: (existingBill ? 'Updated ' : 'Recorded ') + 'Purchase Bill ' + record.billId + ' (' + record.billNumber + ' — ' + record.approvalStatus + ').'
@@ -5111,7 +5213,7 @@ function approveOrRejectPurchaseBillForUser_(userProfile, billId, decision, note
       if (!isPurchaseReviewer) {
         return errorResponse_('FORBIDDEN', 'Only Purchase Department can perform Purchase Review and submit bills to Plant Head.');
       }
-      var isReturnedForPurchase = (fromStatus === 'RETURNED_FOR_CORRECTION' && target.returnedToStage === 'PURCHASE_REVIEW');
+      var isReturnedForPurchase = (fromStatus === 'RETURNED_FOR_CORRECTION' && (!target.returnedToStage || target.returnedToStage === 'PURCHASE_REVIEW'));
       if (fromStatus !== 'PURCHASE_REVIEW' && fromStatus !== 'Draft' && !isReturnedForPurchase) {
         return errorResponse_('INVALID_TRANSITION', 'Only bills in "PURCHASE_REVIEW", "Draft", or returned to Purchase can be submitted to Plant Head (current: ' + fromStatus + ').');
       }
@@ -5119,6 +5221,9 @@ function approveOrRejectPurchaseBillForUser_(userProfile, billId, decision, note
       if (purGateErr) return purGateErr;
       if (!updated.reviewStatus || updated.reviewStatus === 'OCR_REVIEW_REQUIRED') {
         updated.reviewStatus = updated.varianceApproved ? 'PO_VARIANCE_APPROVED' : 'REVIEWED_CORRECTED';
+      }
+      if (updated.poStatusNote === 'DUE_DATE_BASIS_MISSING_REVIEW_REQUIRED') {
+        updated.poStatusNote = '';
       }
       updated.purchaseReviewedBy = userProfile.email;
       updated.purchaseReviewedAt = nowIso;

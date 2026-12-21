@@ -463,11 +463,35 @@ function api_saveUserAssignment(assignmentPayload, sessionToken) {
       assignmentPayload.roleKey,
       assignmentPayload.status,
       assignmentPayload.password,
-      { actorEmail: user.email }
+      {
+        actorEmail: user.email,
+        authorizedDirector: assignmentPayload.authorizedDirector
+      }
     );
   } catch (e) {
     Logger.log('API: api_saveUserAssignment error: ' + e.message);
     return errorResponse_('INTERNAL_ERROR', 'Failed to save user assignment.');
+  }
+}
+
+function api_syncDirectorFromPeer(peerPayload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    var adminErr = enforceSuperAdmin_(user);
+    if (adminErr) return adminErr;
+
+    if (!peerPayload || typeof peerPayload !== 'object') {
+      return errorResponse_('INVALID_INPUT', 'Peer Director sync payload is required.');
+    }
+
+    return configureDirectorAccessFromPeer_(
+      peerPayload.sourceEmail,
+      peerPayload.targetEmail,
+      { actorEmail: user.email }
+    );
+  } catch (e) {
+    Logger.log('API: api_syncDirectorFromPeer error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to sync Director access from peer.');
   }
 }
 

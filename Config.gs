@@ -1293,6 +1293,12 @@ function getAdminEmails_() {
   return normalizeEmailListDedup_(stored, []);
 }
 
+function getAuthorizedDirectorEmailsConfig_() {
+  var raw = getScriptProp_(PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS);
+  var stored = raw ? raw.split(',') : [];
+  return normalizeEmailListDedup_(stored, []);
+}
+
 function getPurchaseDeskEmails_() {
   var raw = getScriptProp_(PROP_KEYS.PURCHASE_DESK_EMAILS);
   var stored = raw ? raw.split(',') : [];
@@ -1799,6 +1805,8 @@ function getAllUserAssignments_() {
   var statusMap = getUserStatusMap_();
   var adminEmails = getAdminEmails_();
   var purchaseDeskEmails = getPurchaseDeskEmails_();
+  var authorizedDirectorEmails = getAuthorizedDirectorEmailsConfig_();
+  var directorAllowlistConfigured = authorizedDirectorEmails.length > 0;
 
   var divisionKeys = Object.keys(DIVISIONS);
   var assignments = [];
@@ -1832,6 +1840,8 @@ function getAllUserAssignments_() {
           roleLabel: ROLES[roleKey] ? ROLES[roleKey].label : roleKey,
           status: status,
           isAdmin: adminEmails.indexOf(matchedEmail) !== -1,
+          isAuthorizedDirector: (roleKey === 'BOARD' || roleKey === 'CEO') && (!directorAllowlistConfigured || authorizedDirectorEmails.indexOf(matchedEmail) !== -1),
+          directorAllowlistConfigured: directorAllowlistConfigured,
           isPurchaseDesk: isEmpRole ? false : (purchaseDeskEmails.indexOf(matchedEmail) !== -1),
           isEmployee: isEmpRole,
           isSalesMilestoneOnly: isEmpRole,
@@ -1873,6 +1883,8 @@ function getAllUserAssignments_() {
         roleLabel: ROLES[rKey] ? ROLES[rKey].label : rKey,
         status: statusMap[em] || 'ACTIVE',
         isAdmin: adminEmails.indexOf(em) !== -1,
+        isAuthorizedDirector: (rKey === 'BOARD' || rKey === 'CEO') && (!directorAllowlistConfigured || authorizedDirectorEmails.indexOf(em) !== -1),
+        directorAllowlistConfigured: directorAllowlistConfigured,
         isPurchaseDesk: isEmpUnmapped ? false : (purchaseDeskEmails.indexOf(em) !== -1),
         isEmployee: isEmpUnmapped,
         isSalesMilestoneOnly: isEmpUnmapped,
@@ -1941,6 +1953,35 @@ function saveUserAssignmentConfig_(email, divisionKey, roleKey, status, password
     var props = PropertiesService.getScriptProperties();
     var passwordUpdated = false;
 
+    // Handle explicit PO Director allowlist updates without weakening non-empty allowlists
+    var authorizedDirectors = getAuthorizedDirectorEmailsConfig_();
+    var directorAllowlistUpdated = false;
+    var isExecDirectorRole = (roleKey === 'BOARD' || roleKey === 'CEO');
+    if (options.authorizedDirector !== undefined) {
+      if (isExecDirectorRole && options.authorizedDirector === true) {
+        if (authorizedDirectors.length > 0 && authorizedDirectors.indexOf(email) === -1) {
+          authorizedDirectors.push(email);
+          directorAllowlistUpdated = true;
+        }
+      } else if (options.authorizedDirector === false && authorizedDirectors.indexOf(email) !== -1) {
+        var filteredDirs = authorizedDirectors.filter(function(item) { return item !== email; });
+        if (isExecDirectorRole && filteredDirs.length === 0) {
+          return {
+            ok: false,
+            error: {
+              code: 'INVALID_INPUT',
+              message: 'Cannot remove the last Authorized Director while this user holds a Director/CEO role. Change role or add another Authorized Director first.'
+            }
+          };
+        }
+        authorizedDirectors = filteredDirs;
+        directorAllowlistUpdated = true;
+      }
+    } else if (!isExecDirectorRole && authorizedDirectors.indexOf(email) !== -1) {
+      authorizedDirectors = authorizedDirectors.filter(function(item) { return item !== email; });
+      directorAllowlistUpdated = true;
+    }
+
     // If a password was provided, validate exact length bounds (8..128) without mutating spaces
     if (password && typeof password === 'string' && password.trim().length > 0) {
       if (password.length < 8) {
@@ -1954,7 +1995,7 @@ function saveUserAssignmentConfig_(email, divisionKey, roleKey, status, password
       passwordUpdated = true;
     }
 
-    if (passwordUpdated || status === 'INACTIVE' || prevRole !== roleKey || prevDiv !== (divisionKey || '')) {
+    if (passwordUpdated || status === 'INACTIVE' || prevRole !== roleKey || prevDiv !== (divisionKey || '') || directorAllowlistUpdated) {
       bumpUserSessionEpochUnlocked_(email, props);
     }
 
@@ -1962,6 +2003,12 @@ function saveUserAssignmentConfig_(email, divisionKey, roleKey, status, password
     props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(roleMap));
     props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(divisionMap));
     props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(statusMap));
+    if (directorAllowlistUpdated) {
+      props.setProperty(PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS, authorizedDirectors.join(','));
+    }
+
+    var finalDirectorAllowlist = getAuthorizedDirectorEmailsConfig_();
+    var finalIsAuthorizedDirector = isExecDirectorRole && (finalDirectorAllowlist.length === 0 || finalDirectorAllowlist.indexOf(email) !== -1);
 
     Logger.log('Config: Successfully saved user assignment for ' + email + ' (' + roleKey + ' / ' + divisionKey + ' / ' + status + ')');
     if (typeof recordSecurityEvent_ === 'function') {
@@ -1982,12 +2029,13 @@ function saveUserAssignmentConfig_(email, divisionKey, roleKey, status, password
           afterDivision: divisionKey || '',
           beforeStatus: prevStatus,
           afterStatus: status,
-          credentialsRotated: passwordUpdated
+          credentialsRotated: passwordUpdated,
+          directorAllowlistUpdated: directorAllowlistUpdated
         }
       });
     }
     if (typeof bumpPortalSyncToken_ === 'function') {
-      bumpPortalSyncToken_(['ADMIN', 'OVERVIEW', 'SPT']);
+      bumpPortalSyncToken_(['ADMIN', 'OVERVIEW', 'SPT', 'PO', 'PB']);
     }
     return {
       ok: true,
@@ -1995,9 +2043,147 @@ function saveUserAssignmentConfig_(email, divisionKey, roleKey, status, password
         email: email,
         divisionKey: divisionKey,
         role: roleKey,
-        status: status
+        status: status,
+        isAuthorizedDirector: finalIsAuthorizedDirector
       },
       message: 'User assignment saved successfully.'
+    };
+  }, 'Another user assignment update is in progress. Please retry.');
+}
+
+/**
+ * Mirrors Director-level role, executive scope, active status, Purchase Order Director
+ * allowlist, and peer privilege allowlists from an existing configured Director account
+ * onto another Director email without disturbing any existing password hash.
+ */
+function configureDirectorAccessFromPeer_(sourceEmail, targetEmail, options) {
+  options = options || {};
+  if (!sourceEmail || typeof sourceEmail !== 'string' || !targetEmail || typeof targetEmail !== 'string') {
+    return { ok: false, error: { code: 'INVALID_INPUT', message: 'Both source and target email addresses are required.' } };
+  }
+  var cleanSource = sourceEmail.toLowerCase().trim();
+  var cleanTarget = targetEmail.toLowerCase().trim();
+  if (!isValidStrictEmailAddress_(cleanSource) || !isValidStrictEmailAddress_(cleanTarget)) {
+    return { ok: false, error: { code: 'INVALID_INPUT', message: 'Valid email addresses are required for both source and target accounts.' } };
+  }
+  if (cleanSource === cleanTarget) {
+    return { ok: false, error: { code: 'INVALID_INPUT', message: 'Source and target Director emails must be different.' } };
+  }
+
+  return withConfigScriptLock_(function() {
+    var props = PropertiesService.getScriptProperties();
+    var roleMap = getUserRoleMap_();
+    var divisionMap = getUserDivisionMap_();
+    var statusMap = getUserStatusMap_();
+    var pwdMap = getUserPasswordMap_();
+    var adminEmails = getAdminEmails_();
+
+    var sourceRole = roleMap[cleanSource] || (adminEmails.indexOf(cleanSource) !== -1 ? 'CEO' : '');
+    if (!sourceRole || (sourceRole !== 'BOARD' && sourceRole !== 'CEO')) {
+      return {
+        ok: false,
+        error: {
+          code: 'INVALID_PEER_DIRECTOR',
+          message: 'Source account "' + cleanSource + '" must be an existing BOARD or CEO Director account (found: ' + (sourceRole || 'UNASSIGNED') + ').'
+        }
+      };
+    }
+
+    var sourceDiv = divisionMap[cleanSource] || '';
+    var prevTargetRole = roleMap[cleanTarget] || '';
+    var prevTargetDiv = divisionMap[cleanTarget] || '';
+    var prevTargetStatus = statusMap[cleanTarget] || '';
+
+    roleMap[cleanTarget] = sourceRole;
+    if (sourceDiv && DIVISIONS[sourceDiv]) {
+      divisionMap[cleanTarget] = sourceDiv;
+    } else {
+      delete divisionMap[cleanTarget];
+    }
+    statusMap[cleanTarget] = 'ACTIVE';
+
+    props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(roleMap));
+    props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(divisionMap));
+    props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(statusMap));
+
+    var syncedProps = [PROP_KEYS.USER_ROLE_MAP, PROP_KEYS.USER_STATUS_MAP];
+    if (prevTargetDiv !== (divisionMap[cleanTarget] || '')) {
+      syncedProps.push(PROP_KEYS.USER_DIVISION_MAP);
+    }
+
+    var mirrorCsvProp = function(propKey) {
+      if (!propKey) return false;
+      var raw = getScriptProp_(propKey);
+      var list = normalizeEmailListDedup_(raw ? raw.split(',') : [], []);
+      if (list.length > 0 && list.indexOf(cleanSource) !== -1 && list.indexOf(cleanTarget) === -1) {
+        list.push(cleanTarget);
+        props.setProperty(propKey, list.join(','));
+        syncedProps.push(propKey);
+        return true;
+      }
+      return false;
+    };
+
+    var allowlistPropKeys = [
+      PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS,
+      PROP_KEYS.ADMIN_EMAILS,
+      PROP_KEYS.AUTHORIZED_RATE_EDITORS,
+      PROP_KEYS.AUTHORIZED_COSTING_EDITORS,
+      PROP_KEYS.PROJECT_TEAM_EMAILS,
+      PROP_KEYS.PURCHASE_DESK_EMAILS,
+      PROP_KEYS.STRICT_SALES_EMAILS,
+      PROP_KEYS.ALLOWED_GOOGLE_EMAILS,
+      PROP_KEYS.ALLOWED_NOTIFICATION_EMAILS
+    ];
+    for (var i = 0; i < allowlistPropKeys.length; i++) {
+      mirrorCsvProp(allowlistPropKeys[i]);
+    }
+
+    bumpUserSessionEpochUnlocked_(cleanTarget, props);
+
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'ADMIN',
+        eventType: 'DIRECTOR_PEER_SYNCED',
+        severity: 'HIGH',
+        outcome: 'SUCCESS',
+        actor: options.actorEmail || 'admin',
+        actorKnown: Boolean(options.actorEmail),
+        targetEntity: 'USER_ASSIGNMENT',
+        resourceId: cleanTarget,
+        summary: 'Mirrored Director role & allowlist configuration from ' + cleanSource + ' to ' + cleanTarget + '.',
+        meta: {
+          sourceEmail: cleanSource,
+          beforeRole: prevTargetRole,
+          afterRole: sourceRole,
+          beforeDivision: prevTargetDiv,
+          afterDivision: divisionMap[cleanTarget] || '',
+          beforeStatus: prevTargetStatus,
+          afterStatus: 'ACTIVE',
+          syncedPropsCount: syncedProps.length
+        }
+      });
+    }
+    if (typeof bumpPortalSyncToken_ === 'function') {
+      bumpPortalSyncToken_(['ADMIN', 'OVERVIEW', 'PO', 'PB', 'SPT', 'PROJ']);
+    }
+
+    var finalDirs = getAuthorizedDirectorEmailsConfig_();
+    var targetHasPassword = Boolean(pwdMap[cleanTarget] && String(pwdMap[cleanTarget]).trim().length > 0);
+    return {
+      ok: true,
+      data: {
+        sourceEmail: cleanSource,
+        targetEmail: cleanTarget,
+        role: sourceRole,
+        divisionKey: divisionMap[cleanTarget] || null,
+        status: 'ACTIVE',
+        isAuthorizedDirector: finalDirs.length === 0 || finalDirs.indexOf(cleanTarget) !== -1,
+        directorAllowlistConfigured: finalDirs.length > 0,
+        targetHasPassword: targetHasPassword,
+        syncedProperties: syncedProps
+      },
+      message: 'Synced Director access from ' + cleanSource + ' to ' + cleanTarget + '.'
     };
   }, 'Another user assignment update is in progress. Please retry.');
 }

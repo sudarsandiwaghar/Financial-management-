@@ -7176,18 +7176,34 @@ function runPhase3Module4BillIntegrationTests(options) {
       creditPeriodDays: 15,
       baseAmount: 50000
     });
-    // Missing due date basis: Purchase Date only without Finance Receipt Date or explicit dueDate -> flagged for review (not guessed!)
-    var missingBasisRes = savePurchaseBillForUser_(finUser, {
+    // Optional Finance Received Date: Purchase Date (2026-12-12) + PO 120d Credit Days -> automatic Due Date (2027-04-11) & Plant Head submission succeeds!
+    var autoFromPurchaseDateRes = savePurchaseBillForUser_(finUser, {
       billMode: 'PO_BACKED',
       poId: po.poId,
       poRef: po.poNumber,
-      billNumber: 'INV-NOBASIS-1',
+      billNumber: 'INV-AUTO-PDATE-1',
       purchaseDate: '2026-12-12',
       baseAmount: 25000
     });
-    var missingBasisFinBlock = missingBasisRes.ok
-      ? approveOrRejectPurchaseBillForUser_(purchUser, missingBasisRes.data.billId, 'PURCHASE_SUBMIT', 'Should block missing due-date basis')
-      : { ok: true };
+    var autoPurchaseSubmitOk = autoFromPurchaseDateRes.ok
+      ? approveOrRejectPurchaseBillForUser_(purchUser, autoFromPurchaseDateRes.data.billId, 'PURCHASE_SUBMIT', 'Valid Purchase Date + Credit Days due date')
+      : { ok: false };
+    var trueMissingBasisCheck = billHasUnresolvedReviewBlockers_({
+      billId: 'BILL-MISSING-BASIS-CHK',
+      billMode: 'PO_BACKED',
+      poRef: po.poNumber,
+      poApprovedAmountLive: po.totalPoValue,
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      billNumber: 'INV-MISS-CD',
+      purchaseDate: '2026-12-12',
+      department: 'PRODUCTION',
+      totalAmount: 10000,
+      poCreditDaysMissing: true,
+      dueDateBasisMissing: true,
+      dueDate: '',
+      creditDueDate: '',
+      reviewStatus: 'PR_LINK_CONFIRMATION_NEEDED'
+    }, null);
     var nonPoNegCdErr = savePurchaseBillForUser_(finUser, {
       billMode: 'NON_PO',
       category: 'COMPONENT_SERVICE',
@@ -7213,7 +7229,7 @@ function runPhase3Module4BillIntegrationTests(options) {
     var prodDeskUser = { authenticated: true, email: 'prod.m4cd@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isPurchaseDesk: true, isAdmin: false };
     var deskCsvRes = buildPurchaseBillsCsvForUser_(prodDeskUser);
     var deskCsvHdr = (deskCsvRes.ok && deskCsvRes.data && deskCsvRes.data.csvContent) ? deskCsvRes.data.csvContent.split('\n')[0] : '';
-    record('7. Real PO selector excludes SCPS_3/PRJ-* samples, enforces Credit Days attribute & traceability, rejects invalid Non-PO Credit Days & flags missing due-date basis',
+    record('7. Real PO selector excludes SCPS_3/PRJ-* samples, enforces Credit Days traceability, computes Due Date without Finance Date & rejects true missing Credit Days',
       Boolean(allRealKtplPos &&
         fakePoErr && !fakePoErr.ok && fakePoErr.error.code === 'PO_NOT_FOUND' &&
         prjAsPoErr && !prjAsPoErr.ok && prjAsPoErr.error.code === 'INVALID_PO_LINK' &&
@@ -7222,11 +7238,12 @@ function runPhase3Module4BillIntegrationTests(options) {
         overrideCreditRes.data.creditPeriodDays === 120 &&
         overrideCreditRes.data.creditDays === 120 &&
         overrideCreditRes.data.poCreditDaysSource === ('KTPL_PO:' + po.poNumber) &&
-        missingBasisRes && missingBasisRes.ok &&
-        missingBasisRes.data.dueDate === '' &&
-        missingBasisRes.data.dueDateBasisMissing === true &&
-        missingBasisRes.data.approvalStatus === 'PURCHASE_REVIEW' &&
-        missingBasisFinBlock && !missingBasisFinBlock.ok &&
+        autoFromPurchaseDateRes && autoFromPurchaseDateRes.ok &&
+        autoFromPurchaseDateRes.data.dueDate === '2027-04-11' &&
+        autoFromPurchaseDateRes.data.dueDateBasisMissing === false &&
+        autoPurchaseSubmitOk && autoPurchaseSubmitOk.ok &&
+        autoPurchaseSubmitOk.data.approvalStatus === 'PLANT_HEAD_REVIEW' &&
+        trueMissingBasisCheck && trueMissingBasisCheck.blocked === true && trueMissingBasisCheck.code === 'DUE_DATE_BASIS_MISSING' &&
         nonPoNegCdErr && !nonPoNegCdErr.ok && nonPoNegCdErr.error.code === 'INVALID_INPUT' &&
         nonPoExplicitCdRes && nonPoExplicitCdRes.ok &&
         nonPoExplicitCdRes.data.creditDays === 45 &&
@@ -7237,8 +7254,8 @@ function runPhase3Module4BillIntegrationTests(options) {
         ', Prj=' + (prjAsPoErr && prjAsPoErr.error && prjAsPoErr.error.code) +
         ', TraceDays=' + (overrideCreditRes && overrideCreditRes.data && overrideCreditRes.data.creditDays) +
         ', NonPoCd=' + (nonPoExplicitCdRes && nonPoExplicitCdRes.data && nonPoExplicitCdRes.data.creditDays) +
-        ', NoBasisStatus=' + (missingBasisRes && missingBasisRes.data && missingBasisRes.data.approvalStatus) +
-        ', FinBlock=' + (missingBasisFinBlock && missingBasisFinBlock.error && missingBasisFinBlock.error.code));
+        ', AutoDue=' + (autoFromPurchaseDateRes && autoFromPurchaseDateRes.data && autoFromPurchaseDateRes.data.dueDate) +
+        ', PhStatus=' + (autoPurchaseSubmitOk && autoPurchaseSubmitOk.data && autoPurchaseSubmitOk.data.approvalStatus));
 
     // 8. Purchase Bill strict 3-stage workflow: PURCHASE_REVIEW -> PLANT_HEAD_REVIEW -> FINANCE_FINAL_REVIEW -> CLEARED (returns, rejections, RBAC, audit, payment separation)
     var cooAllDivUser = { authenticated: true, email: 'coo.all.m4@karthigeya.com', role: 'COO', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
@@ -7482,6 +7499,176 @@ function runPhase3Module4BillIntegrationTests(options) {
         ', LegacySupDt="' + (legacyNoSupDateBill.data && legacyNoSupDateBill.data.supplierDate) + '"' +
         ', SheetLenMatch=' + (supDateSheetRow.length === PURCHASE_BILL_HEADERS.length) +
         ', ImpSupDt=' + (supDateImpRow && supDateImpRow.mappedRecord.supplierDate));
+
+    // 10. Automatic Due Date (Purchase Date + Credit Days when Finance Date blank), Finance Date recalculation, Manual Override, 0 Credit Days & Purchase -> Plant Head -> Finance flow
+    var zeroPoCreateRes = savePurchaseOrderForUser_(purchUser, {
+      supplierEmail: 'v@t.test',
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Imosys Engineering Company Pvt Ltd',
+      quotationNo: 'Q-ZEROCD-1',
+      quotationDate: '2026-12-19',
+      creditDays: 0,
+      paymentTerms: 'Immediate on Delivery',
+      lines: [{ mouldNo: '3283', description: 'Immediate Payment Grinding', poQty: 1, uom: "No's", unitPrice: 15000 }],
+      submitNow: true
+    });
+    var zeroPoId = zeroPoCreateRes && zeroPoCreateRes.ok ? zeroPoCreateRes.data.poId : '';
+    var zeroFinApp = zeroPoId ? transitionPurchaseOrderForUser_(finUser, { poId: zeroPoId, targetStatus: 'FINANCE_APPROVED', remarks: 'Ok' }) : { ok: false };
+    var zeroPhApp = zeroFinApp.ok ? transitionPurchaseOrderForUser_(cooUser, { poId: zeroPoId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Ok' }) : { ok: false };
+    var zeroPoIssued = zeroPhApp.ok ? transitionPurchaseOrderForUser_(ceoUser, { poId: zeroPoId, targetStatus: 'ISSUED', remarks: 'Ok' }) : { ok: false };
+    var zeroPoNum = zeroPoIssued && zeroPoIssued.ok ? zeroPoIssued.data.poNumber : '';
+
+    // 10a. Purchase Date 2026-12-21 + 120 Credit Days + blank Finance Received Date -> Due Date 2027-04-20
+    var dueExRes = savePurchaseBillForUser_(purchUser, {
+      billMode: 'PO_BACKED',
+      department: 'SUPPLY_CHAIN',
+      poId: po.poId,
+      poRef: po.poNumber,
+      billNumber: 'INV-DUE-EX120',
+      purchaseDate: '2026-12-21',
+      financeDate: '',
+      baseAmount: 20000
+    });
+    var dueExId = dueExRes && dueExRes.ok ? dueExRes.data.billId : '';
+
+    // 10b. Entering Finance Received Date later recalculates Due Date (2026-12-26 + 120d = 2027-04-25) when no manual override exists
+    var dueFinEnteredRes = dueExId ? savePurchaseBillForUser_(purchUser, {
+      billId: dueExId,
+      billMode: 'PO_BACKED',
+      department: 'SUPPLY_CHAIN',
+      poId: po.poId,
+      poRef: po.poNumber,
+      billNumber: 'INV-DUE-EX120',
+      purchaseDate: '2026-12-21',
+      financeDate: '2026-12-26',
+      dueDate: dueExRes.data.dueDate,
+      dueDateManualOverride: false,
+      baseAmount: 20000
+    }) : { ok: false };
+
+    // 10c. Manual override (2027-02-15 earlier than auto) is preserved across reopen/enrich AND sync/re-edit with changed Finance Date
+    var dueManualRes = dueExId ? savePurchaseBillForUser_(purchUser, {
+      billId: dueExId,
+      billMode: 'PO_BACKED',
+      department: 'SUPPLY_CHAIN',
+      poId: po.poId,
+      poRef: po.poNumber,
+      billNumber: 'INV-DUE-EX120',
+      purchaseDate: '2026-12-21',
+      financeDate: '2026-12-26',
+      dueDate: '2027-02-15',
+      dueDateManualOverride: true,
+      dueDateSource: 'MANUAL_OVERRIDE',
+      baseAmount: 20000
+    }) : { ok: false };
+    var dueManualResavedRes = dueExId ? savePurchaseBillForUser_(purchUser, {
+      billId: dueExId,
+      billMode: 'PO_BACKED',
+      department: 'SUPPLY_CHAIN',
+      poId: po.poId,
+      poRef: po.poNumber,
+      billNumber: 'INV-DUE-EX120',
+      purchaseDate: '2026-12-21',
+      financeDate: '2026-12-28',
+      dueDate: '2027-02-15',
+      dueDateManualOverride: true,
+      dueDateSource: 'MANUAL_OVERRIDE',
+      notes: 'Preserved after edit',
+      baseAmount: 20000
+    }) : { ok: false };
+    var wsManualCheck = getPurchaseBillsWorkspaceData_(finUser);
+    var syncedManualBill = (wsManualCheck && wsManualCheck.ok ? wsManualCheck.data.bills : []).filter(function(b) { return b.billId === dueExId; })[0];
+
+    // 10d. Restore automatic date with Recalculate (dueDateManualOverride: false) and blank Finance Date -> restores 2027-04-20
+    var dueRecalcRestoredRes = dueExId ? savePurchaseBillForUser_(purchUser, {
+      billId: dueExId,
+      billMode: 'PO_BACKED',
+      department: 'SUPPLY_CHAIN',
+      poId: po.poId,
+      poRef: po.poNumber,
+      billNumber: 'INV-DUE-EX120',
+      purchaseDate: '2026-12-21',
+      financeDate: '',
+      dueDate: '',
+      dueDateManualOverride: false,
+      baseAmount: 20000
+    }) : { ok: false };
+
+    // 10e. Zero credit days PO support (Purchase Date when Finance Date empty, Finance Date when entered)
+    var zeroBillPurchRes = savePurchaseBillForUser_(purchUser, {
+      billMode: 'PO_BACKED',
+      department: 'SUPPLY_CHAIN',
+      poId: zeroPoId,
+      poRef: zeroPoNum,
+      billNumber: 'INV-ZEROCD-1',
+      purchaseDate: '2026-12-21',
+      financeDate: '',
+      baseAmount: 5000
+    });
+    var zeroBillFinRes = zeroBillPurchRes.ok ? savePurchaseBillForUser_(purchUser, {
+      billId: zeroBillPurchRes.data.billId,
+      billMode: 'PO_BACKED',
+      department: 'SUPPLY_CHAIN',
+      poId: zeroPoId,
+      poRef: zeroPoNum,
+      billNumber: 'INV-ZEROCD-1',
+      purchaseDate: '2026-12-21',
+      financeDate: '2026-12-24',
+      dueDateManualOverride: false,
+      baseAmount: 5000
+    }) : { ok: false };
+
+    // 10f. Full Purchase -> Plant Head -> Return -> Resubmit -> Plant Head Approve -> Final Finance Clear with blank Finance Received Date
+    var subPh1 = dueExId ? approveOrRejectPurchaseBillForUser_(purchUser, dueExId, 'PURCHASE_SUBMIT', 'PO linked, 120d credit & due date verified without Finance date') : { ok: false };
+    var phReturn1 = (subPh1.ok) ? approveOrRejectPurchaseBillForUser_(cooAllDivUser, dueExId, 'RETURN', 'Verify packing slip before final finance') : { ok: false };
+    var subPh2 = (phReturn1.ok) ? approveOrRejectPurchaseBillForUser_(purchUser, dueExId, 'PURCHASE_SUBMIT', 'Packing slip verified and re-submitted') : { ok: false };
+    var phApprove2 = (subPh2.ok) ? approveOrRejectPurchaseBillForUser_(cooAllDivUser, dueExId, 'PLANT_HEAD_APPROVE', 'Plant Head approved') : { ok: false };
+    var finClear2 = (phApprove2.ok) ? approveOrRejectPurchaseBillForUser_(secondFinUser, dueExId, 'FINANCE_APPROVE', 'Final Finance cleared') : { ok: false };
+
+    var htmlStrPb = String(options.renderedHtml || '');
+    var hasUiControls = !htmlStrPb || (
+      htmlStrPb.indexOf('id="btn-pbf-recalc-due"') !== -1 &&
+      htmlStrPb.indexOf('Recalculate Due Date') !== -1 &&
+      htmlStrPb.indexOf('recalcPurchaseBillDueDate_') !== -1 &&
+      htmlStrPb.indexOf('id="btn-save-submit-pb-ph"') !== -1 &&
+      htmlStrPb.indexOf('Finance Received Date (Optional)') !== -1
+    );
+
+    record('10. Auto Due Date (2026-12-21 + 120d = 2027-04-20 without Finance Date), Finance Date recalc, manual override, 0 credit days & Purchase->Plant Head->Finance flow',
+      Boolean(
+        dueExRes && dueExRes.ok &&
+        dueExRes.data.creditDays === 120 &&
+        dueExRes.data.financeDate === '' &&
+        dueExRes.data.dueDate === '2027-04-20' &&
+        dueExRes.data.dueDateSource === 'PURCHASE_DATE_CREDIT' &&
+        dueExRes.data.dueDateBasisMissing === false &&
+        dueFinEnteredRes && dueFinEnteredRes.ok &&
+        dueFinEnteredRes.data.dueDate === '2027-04-25' &&
+        dueFinEnteredRes.data.dueDateSource === 'FINANCE_RECEIPT_CREDIT' &&
+        dueManualRes && dueManualRes.ok &&
+        dueManualRes.data.dueDate === '2027-02-15' &&
+        dueManualResavedRes && dueManualResavedRes.ok &&
+        dueManualResavedRes.data.dueDate === '2027-02-15' &&
+        syncedManualBill && syncedManualBill.dueDate === '2027-02-15' &&
+        dueRecalcRestoredRes && dueRecalcRestoredRes.ok &&
+        dueRecalcRestoredRes.data.dueDate === '2027-04-20' &&
+        zeroBillPurchRes && zeroBillPurchRes.ok &&
+        zeroBillPurchRes.data.creditDays === 0 &&
+        zeroBillPurchRes.data.dueDate === '2026-12-21' &&
+        zeroBillFinRes && zeroBillFinRes.ok &&
+        zeroBillFinRes.data.dueDate === '2026-12-24' &&
+        subPh1 && subPh1.ok && subPh1.data.approvalStatus === 'PLANT_HEAD_REVIEW' &&
+        phReturn1 && phReturn1.ok && phReturn1.data.approvalStatus === 'RETURNED_FOR_CORRECTION' && phReturn1.data.returnedToStage === 'PURCHASE_REVIEW' &&
+        subPh2 && subPh2.ok && subPh2.data.approvalStatus === 'PLANT_HEAD_REVIEW' &&
+        phApprove2 && phApprove2.ok && phApprove2.data.approvalStatus === 'FINANCE_FINAL_REVIEW' &&
+        finClear2 && finClear2.ok && finClear2.data.approvalStatus === 'CLEARED' && finClear2.data.paymentStatus === 'Unpaid' &&
+        hasUiControls
+      ),
+      'AutoBlankFin=' + (dueExRes.data && dueExRes.data.dueDate) +
+        ', WithFin=' + (dueFinEnteredRes.data && dueFinEnteredRes.data.dueDate) +
+        ', ManualKeep=' + (syncedManualBill && syncedManualBill.dueDate) +
+        ', ZeroCd=' + (zeroBillPurchRes.data && zeroBillPurchRes.data.dueDate) +
+        ', FinalSt=' + (finClear2.data && finClear2.data.approvalStatus));
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];
@@ -14038,6 +14225,228 @@ function runSalesProformaAndPoEmailTests(options) {
     else rootGlobal.MailApp = origMailApp;
     if (origDriveApp === undefined) delete rootGlobal.DriveApp;
     else rootGlobal.DriveApp = origDriveApp;
+    tokens.forEach(function(t) { try { api_logout(t); } catch (eL) {} });
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}
+
+/**
+ * Isolated unit & integration test suite for Peer Director Permission Sync
+ * (`configureDirectorAccessFromPeer_` / `api_syncDirectorFromPeer`) and explicit
+ * `AUTHORIZED_DIRECTOR_EMAILS` management in `saveUserAssignmentConfig_`.
+ */
+function runDirectorPeerSyncTests(options) {
+  options = options || {};
+  var results = [];
+  var startTime = new Date().getTime();
+  var record = function(name, passed, details) {
+    results.push({ testName: name, passed: Boolean(passed), details: details || '' });
+  };
+
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.USER_ROLE_MAP,
+    PROP_KEYS.USER_DIVISION_MAP,
+    PROP_KEYS.USER_STATUS_MAP,
+    PROP_KEYS.USER_PASSWORD_MAP,
+    PROP_KEYS.USER_SESSION_EPOCH_MAP,
+    PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS,
+    PROP_KEYS.ADMIN_EMAILS,
+    PROP_KEYS.AUTHORIZED_RATE_EDITORS,
+    PROP_KEYS.AUTHORIZED_COSTING_EDITORS,
+    PROP_KEYS.PROJECT_TEAM_EMAILS,
+    PROP_KEYS.PURCHASE_DESK_EMAILS,
+    PROP_KEYS.STRICT_SALES_EMAILS,
+    PROP_KEYS.ALLOWED_GOOGLE_EMAILS,
+    PROP_KEYS.ALLOWED_NOTIFICATION_EMAILS,
+    PROP_KEYS.SESSION_HMAC_SECRET
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+  var tokens = [];
+
+  try {
+    var adminEmail = 'dirsync.admin@karthigeya.com';
+    var peerEmail = 'dirsync.peer@karthigeya.com';
+    var targetEmail = 'dirsync.target@karthigeya.com';
+    var unlistedCeoEmail = 'dirsync.unlisted@karthigeya.com';
+    var secondBoardEmail = 'dirsync.extra@karthigeya.com';
+    var deptEmail = 'dirsync.dept@karthigeya.com';
+
+    var roleMap = {};
+    roleMap[adminEmail] = 'CEO';
+    roleMap[peerEmail] = 'BOARD';
+    roleMap[targetEmail] = 'DEPARTMENT_HEAD';
+    roleMap[unlistedCeoEmail] = 'CEO';
+    roleMap[secondBoardEmail] = 'BOARD';
+    roleMap[deptEmail] = 'DEPARTMENT_HEAD';
+
+    var divMap = {};
+    divMap[targetEmail] = 'SALES';
+    divMap[deptEmail] = 'PRODUCTION';
+
+    var statusMap = {};
+    statusMap[adminEmail] = 'ACTIVE';
+    statusMap[peerEmail] = 'ACTIVE';
+    statusMap[targetEmail] = 'ACTIVE';
+    statusMap[unlistedCeoEmail] = 'ACTIVE';
+    statusMap[secondBoardEmail] = 'ACTIVE';
+    statusMap[deptEmail] = 'ACTIVE';
+
+    var synthPass = 'DirSync$Test#2026!';
+    var targetPassHash = hashPassword_(synthPass);
+    var pwdMap = {};
+    pwdMap[adminEmail] = hashPassword_(synthPass);
+    pwdMap[peerEmail] = hashPassword_(synthPass);
+    pwdMap[targetEmail] = targetPassHash;
+    pwdMap[unlistedCeoEmail] = hashPassword_(synthPass);
+    pwdMap[deptEmail] = hashPassword_(synthPass);
+
+    props.setProperty(PROP_KEYS.USER_ROLE_MAP, JSON.stringify(roleMap));
+    props.setProperty(PROP_KEYS.USER_DIVISION_MAP, JSON.stringify(divMap));
+    props.setProperty(PROP_KEYS.USER_STATUS_MAP, JSON.stringify(statusMap));
+    props.setProperty(PROP_KEYS.USER_PASSWORD_MAP, JSON.stringify(pwdMap));
+    props.setProperty(PROP_KEYS.ADMIN_EMAILS, adminEmail + ',' + peerEmail);
+    props.setProperty(PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS, peerEmail);
+    props.setProperty(PROP_KEYS.AUTHORIZED_RATE_EDITORS, peerEmail);
+    props.setProperty(PROP_KEYS.ALLOWED_GOOGLE_EMAILS, peerEmail);
+    props.setProperty(PROP_KEYS.ALLOWED_NOTIFICATION_EMAILS, peerEmail);
+    if (!props.getProperty(PROP_KEYS.SESSION_HMAC_SECRET)) {
+      props.setProperty(PROP_KEYS.SESSION_HMAC_SECRET, 'synth-test-hmac-secret-dirsync-2026');
+    }
+
+    var adminLogin = api_login(adminEmail, synthPass);
+    var deptLogin = api_login(deptEmail, synthPass);
+    var adminTok = adminLogin && adminLogin.ok ? adminLogin.sessionToken : '';
+    var deptTok = deptLogin && deptLogin.ok ? deptLogin.sessionToken : '';
+    if (adminTok) tokens.push(adminTok);
+    if (deptTok) tokens.push(deptTok);
+
+    // 1. Pre-sync checks: target is blocked from PO Director and non-admin cannot call api_syncDirectorFromPeer
+    var targetBeforeLogin = api_login(targetEmail, synthPass);
+    var targetBeforeTok = targetBeforeLogin && targetBeforeLogin.ok ? targetBeforeLogin.sessionToken : '';
+    if (targetBeforeTok) tokens.push(targetBeforeTok);
+    var capsBefore = getPoRoleCapabilities_(resolveCurrentUser_(targetBeforeTok));
+    var nonAdminSyncErr = api_syncDirectorFromPeer({ sourceEmail: peerEmail, targetEmail: targetEmail }, deptTok);
+    record('1. Non-admin caller blocked from api_syncDirectorFromPeer and target lacks Director cap pre-sync',
+      Boolean(!capsBefore.canApproveDirector && nonAdminSyncErr && !nonAdminSyncErr.ok && nonAdminSyncErr.error.code === 'FORBIDDEN'),
+      'beforeCanDir=' + capsBefore.canApproveDirector + ', nonAdminErr=' + (nonAdminSyncErr && nonAdminSyncErr.error && nonAdminSyncErr.error.code));
+
+    // 2. Peer sync mirrors BOARD role, executive scope, AUTHORIZED_DIRECTOR_EMAILS & allowlists while preserving target password
+    var syncRes = api_syncDirectorFromPeer({ sourceEmail: peerEmail, targetEmail: targetEmail }, adminTok);
+    var pwdMapAfter = getUserPasswordMap_();
+    var targetAfterLogin = api_login(targetEmail, synthPass);
+    var targetAfterTok = targetAfterLogin && targetAfterLogin.ok ? targetAfterLogin.sessionToken : '';
+    if (targetAfterTok) tokens.push(targetAfterTok);
+    var targetUserAfter = resolveCurrentUser_(targetAfterTok);
+    var capsAfter = getPoRoleCapabilities_(targetUserAfter);
+    var pbDirAllowed = (typeof canApprovePurchaseBillDirector_ === 'function') ? canApprovePurchaseBillDirector_(targetUserAfter) : false;
+    var unlistedLogin = api_login(unlistedCeoEmail, synthPass);
+    var unlistedTok = unlistedLogin && unlistedLogin.ok ? unlistedLogin.sessionToken : '';
+    if (unlistedTok) tokens.push(unlistedTok);
+    var unlistedUser = resolveCurrentUser_(unlistedTok);
+    var unlistedCaps = getPoRoleCapabilities_(unlistedUser);
+
+    var step2Checks = {
+      syncOk: Boolean(syncRes && syncRes.ok),
+      syncRole: syncRes && syncRes.data && syncRes.data.role,
+      syncDir: Boolean(syncRes && syncRes.data && syncRes.data.isAuthorizedDirector),
+      pwdMatch: Boolean(pwdMapAfter[targetEmail] === targetPassHash),
+      reLoginOk: Boolean(targetAfterLogin && targetAfterLogin.ok),
+      userRole: targetUserAfter && targetUserAfter.role,
+      userDiv: targetUserAfter ? targetUserAfter.division : 'NONE',
+      poDir: Boolean(capsAfter.canApproveDirector),
+      canCancelIssued: Boolean(capsAfter.canCancelIssuedPo),
+      pbDir: Boolean(pbDirAllowed),
+      adm: Boolean(getAdminEmails_().indexOf(targetEmail) !== -1),
+      rate: Boolean(getAuthorizedRateEditors_().indexOf(targetEmail) !== -1),
+      goog: Boolean(getAllowedGoogleEmails_().indexOf(targetEmail) !== -1),
+      unlistedDir: Boolean(unlistedCaps.canApproveDirector)
+    };
+    record('2. api_syncDirectorFromPeer mirrors Director PO Authorization, executive scope, allowlists & preserves password hash',
+      Boolean(step2Checks.syncOk &&
+        step2Checks.syncRole === 'BOARD' &&
+        step2Checks.syncDir &&
+        step2Checks.pwdMatch &&
+        step2Checks.reLoginOk &&
+        step2Checks.userRole === 'BOARD' && !step2Checks.userDiv &&
+        step2Checks.poDir && step2Checks.canCancelIssued &&
+        step2Checks.pbDir &&
+        step2Checks.adm &&
+        step2Checks.rate &&
+        step2Checks.goog &&
+        !step2Checks.unlistedDir),
+      JSON.stringify(step2Checks));
+
+    // 3. Explicit authorizedDirector toggle in api_saveUserAssignment & getAllUserAssignments_ metadata
+    var addBoardAuthRes = api_saveUserAssignment({
+      email: secondBoardEmail,
+      divisionKey: '',
+      roleKey: 'BOARD',
+      status: 'ACTIVE',
+      authorizedDirector: true
+    }, adminTok);
+    var listAfterAdd = getAllUserAssignments_();
+    var foundTarget = listAfterAdd.find(function(u) { return u && u.email === targetEmail; });
+    var foundSecond = listAfterAdd.find(function(u) { return u && u.email === secondBoardEmail; });
+    var foundUnlisted = listAfterAdd.find(function(u) { return u && u.email === unlistedCeoEmail; });
+    var removeSecondAuthRes = api_saveUserAssignment({
+      email: secondBoardEmail,
+      divisionKey: '',
+      roleKey: 'BOARD',
+      status: 'ACTIVE',
+      authorizedDirector: false
+    }, adminTok);
+
+    record('3. Explicit authorizedDirector toggle in api_saveUserAssignment and getAllUserAssignments_ reflect allowlist state accurately',
+      Boolean(addBoardAuthRes && addBoardAuthRes.ok && addBoardAuthRes.data.isAuthorizedDirector === true &&
+        foundTarget && foundTarget.isAuthorizedDirector === true &&
+        foundSecond && foundSecond.isAuthorizedDirector === true &&
+        foundUnlisted && foundUnlisted.isAuthorizedDirector === false &&
+        removeSecondAuthRes && removeSecondAuthRes.ok && removeSecondAuthRes.data.isAuthorizedDirector === false &&
+        getAuthorizedDirectorEmailsConfig_().indexOf(secondBoardEmail) === -1 &&
+        getAuthorizedDirectorEmailsConfig_().indexOf(unlistedCeoEmail) === -1),
+      'targetAuth=' + (foundTarget && foundTarget.isAuthorizedDirector) + ', unlistedAuth=' + (foundUnlisted && foundUnlisted.isAuthorizedDirector));
+
+    // 4. Reject non-director peer & reject same-email sync
+    var badPeerRes = api_syncDirectorFromPeer({ sourceEmail: deptEmail, targetEmail: targetEmail }, adminTok);
+    var samePeerRes = api_syncDirectorFromPeer({ sourceEmail: peerEmail, targetEmail: peerEmail }, adminTok);
+    record('4. Rejects non-BOARD/CEO peer source and identical source/target sync requests',
+      Boolean(badPeerRes && !badPeerRes.ok && badPeerRes.error.code === 'INVALID_PEER_DIRECTOR' &&
+        samePeerRes && !samePeerRes.ok && samePeerRes.error.code === 'INVALID_INPUT'),
+      'badPeer=' + (badPeerRes && badPeerRes.error && badPeerRes.error.code));
+
+    // 5. Rendered UI contains Director peer sync controls and Director PO Auth checkbox
+    var htmlStr = String(options.renderedHtml || '');
+    if (htmlStr) {
+      record('5. Rendered UI exposes Admin Director allowlist checkbox and Peer Director sync button',
+        Boolean(htmlStr.indexOf('id="admin-user-director-auth"') !== -1 &&
+          htmlStr.indexOf('id="btn-sync-director-peer"') !== -1 &&
+          htmlStr.indexOf('syncDirectorPermissionsFromPeer') !== -1 &&
+          htmlStr.indexOf('api_syncDirectorFromPeer') !== -1),
+        'htmlBytes=' + htmlStr.length);
+    }
+  } finally {
     tokens.forEach(function(t) { try { api_logout(t); } catch (eL) {} });
     backupKeys.forEach(function(k) {
       var v = backup[k];

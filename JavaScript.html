@@ -1316,14 +1316,18 @@ function applyInstantAdminAssignmentUpsert_(payload) {
       break;
     }
   }
-  var isEmpUpsert = Boolean(payload.roleKey === 'EMPLOYEE');
+  var effectiveRoleKey = payload.roleKey || 'DEPARTMENT_HEAD';
+  var isExecDir = (effectiveRoleKey === 'BOARD' || effectiveRoleKey === 'CEO');
+  var hasAuthDirOpt = (payload.authorizedDirector !== undefined);
+  var isEmpUpsert = Boolean(effectiveRoleKey === 'EMPLOYEE');
   var nextItem = shallowMergeRecord_(idx !== -1 ? list[idx] : {}, {
     email: cleanEmail,
     divisionKey: isEmpUpsert ? 'SALES' : (payload.divisionKey || ''),
     divisionLabel: isEmpUpsert ? 'Sales — Milestone (Read-Only)' : (payload.divisionKey || 'All Authorized Divisions'),
-    role: payload.roleKey || 'DEPARTMENT_HEAD',
-    roleLabel: isEmpUpsert ? 'Employee' : (payload.roleKey || 'DEPARTMENT_HEAD'),
+    role: effectiveRoleKey,
+    roleLabel: isEmpUpsert ? 'Employee' : effectiveRoleKey,
     status: payload.status || 'ACTIVE',
+    isAuthorizedDirector: isExecDir ? (hasAuthDirOpt ? Boolean(payload.authorizedDirector) : (idx !== -1 ? Boolean(list[idx].isAuthorizedDirector) : true)) : false,
     isEmployee: isEmpUpsert,
     isSalesMilestoneOnly: isEmpUpsert,
     salesMilestoneView: isEmpUpsert,
@@ -11104,6 +11108,12 @@ function renderAdminUserAssignments(response) {
     if (!isPlaceholder && u.role === 'EMPLOYEE') {
       roleDisplayText = 'Employee';
     }
+    var dirBadgeHtml = '';
+    if (!isPlaceholder && (u.role === 'BOARD' || u.role === 'CEO')) {
+      dirBadgeHtml = u.isAuthorizedDirector
+        ? '<div style="margin-top:3px;"><span class="status-pill status-pill-active" style="font-size:10.5px;padding:1px 7px;">PO Director: Authorized</span></div>'
+        : '<div style="margin-top:3px;"><span class="status-pill status-pill-inactive" style="font-size:10.5px;padding:1px 7px;color:#92400e;background:#fef3c7;border-color:#fde68a;">PO Director: Not Allowlisted</span></div>';
+    }
 
     var statusDisplay = isPlaceholder
       ? '<span class="status-pill status-pill-inactive">Inactive</span>'
@@ -11114,12 +11124,13 @@ function renderAdminUserAssignments(response) {
     html += '<tr>';
     html += '  <td><div style="display:flex;align-items:center;gap:8px;"><span class="sidebar-link-icon" style="display:inline-flex;width:18px;height:18px;color:var(--accent-blue);">' + iconSvg + '</span><span style="font-weight:600;color:var(--navy);">' + escapeHtml(divLabel) + '</span></div></td>';
     html += '  <td>' + emailDisplay + '</td>';
-    html += '  <td><span style="font-weight:600;font-size:12.5px;color:var(--neutral);">' + escapeHtml(roleDisplayText) + '</span></td>';
+    html += '  <td><span style="font-weight:600;font-size:12.5px;color:var(--neutral);">' + escapeHtml(roleDisplayText) + '</span>' + dirBadgeHtml + '</td>';
     html += '  <td>' + statusDisplay + '</td>';
     html += '  <td style="text-align:right;white-space:nowrap;">';
     if (!isPlaceholder) {
-      html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;margin-right:6px;" ' + ktplDataActionAttrs('edit-admin-user', u.email, u.divisionKey || '', u.role || 'DEPARTMENT_HEAD', u.status || 'ACTIVE') + '>Edit</button>';
-      html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;margin-right:6px;" ' + ktplDataActionAttrs('reset-admin-password', u.email, u.divisionKey || '', u.role || 'DEPARTMENT_HEAD', u.status || 'ACTIVE') + '>Reset Password</button>';
+      var authDirFlag = u.isAuthorizedDirector ? '1' : '0';
+      html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;margin-right:6px;" ' + ktplDataActionAttrs('edit-admin-user', u.email, u.divisionKey || '', u.role || 'DEPARTMENT_HEAD', u.status || 'ACTIVE', authDirFlag) + '>Edit</button>';
+      html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;margin-right:6px;" ' + ktplDataActionAttrs('reset-admin-password', u.email, u.divisionKey || '', u.role || 'DEPARTMENT_HEAD', u.status || 'ACTIVE', authDirFlag) + '>Reset Password</button>';
       if (!isSuperAdmin) {
         html += '    <button type="button" class="button button-secondary button-sm" style="padding:4px 10px;font-size:11.5px;color:var(--crimson);border-color:var(--red-border);" ' + ktplDataActionAttrs('delete-admin-user', u.email) + '>✕ Remove</button>';
       }
@@ -11137,25 +11148,34 @@ function onAdminUserRoleChange_() {
   var roleSel = document.getElementById('admin-user-role');
   var divSel = document.getElementById('admin-user-division');
   var noteEl = document.getElementById('admin-role-scope-note');
+  var dirWrap = document.getElementById('admin-director-auth-wrap');
+  var dirCb = document.getElementById('admin-user-director-auth');
   if (!roleSel || !divSel) return;
   var roleVal = String(roleSel.value || '').trim().toUpperCase();
   if (roleVal === 'EMPLOYEE') {
     divSel.value = 'SALES';
     divSel.disabled = true;
     if (noteEl) noteEl.style.display = 'block';
+    if (dirWrap) dirWrap.style.display = 'none';
+    if (dirCb) dirCb.checked = false;
   } else if (roleVal === 'CEO' || roleVal === 'COO' || roleVal === 'BOARD') {
     divSel.value = '';
     divSel.disabled = false;
     if (noteEl) noteEl.style.display = 'none';
+    var isDirRole = (roleVal === 'BOARD' || roleVal === 'CEO');
+    if (dirWrap) dirWrap.style.display = isDirRole ? 'block' : 'none';
+    if (!isDirRole && dirCb) dirCb.checked = false;
   } else {
     if (!divSel.value) divSel.value = 'PRODUCTION';
     divSel.disabled = false;
     if (noteEl) noteEl.style.display = 'none';
+    if (dirWrap) dirWrap.style.display = 'none';
+    if (dirCb) dirCb.checked = false;
   }
 }
 
-function resetAdminUserPassword(email, divisionKey, roleKey, status) {
-  editAdminUser(email, divisionKey, roleKey, status);
+function resetAdminUserPassword(email, divisionKey, roleKey, status, isAuthDir) {
+  editAdminUser(email, divisionKey, roleKey, status, isAuthDir);
   var pwdInput = document.getElementById('admin-user-password');
   var heading = document.getElementById('admin-form-heading');
   if (heading) heading.textContent = 'Set / Reset Password: ' + email;
@@ -11269,11 +11289,12 @@ function assignPlaceholderDivision(divisionKey) {
   if (panel) panel.scrollIntoView({ behavior: 'smooth' });
 }
 
-function editAdminUser(email, divisionKey, roleKey, status) {
+function editAdminUser(email, divisionKey, roleKey, status, isAuthDir) {
   var emailInput = document.getElementById('admin-user-email');
   var divSel = document.getElementById('admin-user-division');
   var roleSel = document.getElementById('admin-user-role');
   var statusSel = document.getElementById('admin-user-status');
+  var dirCb = document.getElementById('admin-user-director-auth');
   var heading = document.getElementById('admin-form-heading');
 
   if (emailInput) emailInput.value = email;
@@ -11281,6 +11302,26 @@ function editAdminUser(email, divisionKey, roleKey, status) {
   if (divSel) divSel.value = divisionKey || '';
   if (statusSel) statusSel.value = status || 'ACTIVE';
   onAdminUserRoleChange_();
+  if (dirCb) {
+    var resolvedAuthDir = false;
+    if (roleKey === 'BOARD' || roleKey === 'CEO') {
+      if (isAuthDir === '1' || isAuthDir === true) {
+        resolvedAuthDir = true;
+      } else if (isAuthDir === '0' || isAuthDir === false) {
+        resolvedAuthDir = false;
+      } else if (Array.isArray(AppState.adminAssignmentsData)) {
+        var normEm = String(email || '').toLowerCase().trim();
+        for (var i = 0; i < AppState.adminAssignmentsData.length; i++) {
+          var rowU = AppState.adminAssignmentsData[i];
+          if (rowU && !rowU.isPlaceholder && String(rowU.email || '').toLowerCase().trim() === normEm) {
+            resolvedAuthDir = Boolean(rowU.isAuthorizedDirector);
+            break;
+          }
+        }
+      }
+    }
+    dirCb.checked = resolvedAuthDir;
+  }
   if (heading) heading.textContent = 'Update Assignment: ' + email;
 
   var panel = document.getElementById('admin-form-panel');
@@ -11292,6 +11333,8 @@ function resetAdminUserForm() {
   if (form) form.reset();
   var pwdInput = document.getElementById('admin-user-password');
   if (pwdInput) pwdInput.value = '';
+  var dirCb = document.getElementById('admin-user-director-auth');
+  if (dirCb) dirCb.checked = false;
   onAdminUserRoleChange_();
   var heading = document.getElementById('admin-form-heading');
   if (heading) heading.textContent = 'Assign Real Google Account to Plant Division';
@@ -11303,6 +11346,7 @@ function submitAdminUserAssignment() {
   var roleKey = document.getElementById('admin-user-role') ? document.getElementById('admin-user-role').value : 'DEPARTMENT_HEAD';
   var status = document.getElementById('admin-user-status') ? document.getElementById('admin-user-status').value : 'ACTIVE';
   var password = document.getElementById('admin-user-password') ? document.getElementById('admin-user-password').value : '';
+  var dirCb = document.getElementById('admin-user-director-auth');
 
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     showToast('Please enter a valid username/email address.', 'error');
@@ -11329,6 +11373,9 @@ function submitAdminUserAssignment() {
     status: status,
     password: password
   };
+  if (dirCb && (roleKey === 'BOARD' || roleKey === 'CEO')) {
+    payload.authorizedDirector = Boolean(dirCb.checked);
+  }
 
   google.script.run
     .withSuccessHandler(function(response) {
@@ -11353,6 +11400,46 @@ function submitAdminUserAssignment() {
       showToast('Server error: ' + err.message, 'error');
     })
     .api_saveUserAssignment(payload, AppState.sessionToken);
+}
+
+function syncDirectorPermissionsFromPeer() {
+  var srcEl = document.getElementById('admin-peer-dir-source');
+  var tgtEl = document.getElementById('admin-peer-dir-target');
+  var sourceEmail = srcEl ? String(srcEl.value || '').toLowerCase().trim() : '';
+  var targetEmail = tgtEl ? String(tgtEl.value || '').toLowerCase().trim() : '';
+  if (!sourceEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(sourceEmail)) {
+    showToast('Enter a valid reference Director email.', 'error');
+    return;
+  }
+  if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+    showToast('Enter a valid target Director email.', 'error');
+    return;
+  }
+  if (sourceEmail === targetEmail) {
+    showToast('Reference and target emails must be different.', 'error');
+    return;
+  }
+
+  var btn = document.getElementById('btn-sync-director-peer');
+  if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
+
+  google.script.run
+    .withSuccessHandler(function(response) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Sync Director Access'; }
+      if (!response || !response.ok) {
+        showToast('Sync failed: ' + ((response && response.error && response.error.message) || 'Unknown error'), 'error');
+        return;
+      }
+      var d = response.data || {};
+      var extraNote = d.targetHasPassword ? '' : ' Note: target has no local password hash yet; use Reset Password if needed.';
+      showToast((response.message || 'Director permissions synced.') + extraNote, 'info');
+      loadAdminUserAssignments({ forceRefresh: true });
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Sync Director Access'; }
+      showToast('Server error: ' + (err && err.message ? err.message : 'Unknown error'), 'error');
+    })
+    .api_syncDirectorFromPeer({ sourceEmail: sourceEmail, targetEmail: targetEmail }, AppState.sessionToken);
 }
 
 function deleteAdminUser(email) {
@@ -17753,9 +17840,10 @@ function openPurchaseBillFormModal(billId, prefill) {
   var defSupplierDate = existing ? (existing.supplierDate || '') : (pre.supplierDate || '');
   var defPurchaseDate = existing ? (existing.purchaseDate || '') : (pre.purchaseDate || '');
   var defFinanceDate = existing ? (existing.financeDate || '') : (pre.financeDate || '');
-  var defExplicitDue = (existing && existing.dueDateSource !== 'FINANCE_RECEIPT_CREDIT' && existing.dueDateSource !== 'PORTER_POLICY')
-    ? (existing.creditDueDate || existing.dueDate || '')
-    : (pre.dueDate || '');
+  var exDueSrcInit = existing ? String(existing.dueDateSource || '').toUpperCase() : '';
+  var isExistingManualDue = Boolean(existing && (existing.creditDueDate || (existing.dueDate && (exDueSrcInit === 'MANUAL_OVERRIDE' || exDueSrcInit === 'MANUAL' || exDueSrcInit === 'EXPLICIT'))));
+  var defExplicitDue = existing ? (existing.creditDueDate || existing.dueDate || '') : (pre.dueDate || '');
+  var defDueSourceInit = existing ? (existing.dueDateSource || '') : (pre.dueDateSource || '');
 
   var defBase = existing ? existing.baseAmount : (pre.baseAmount || '');
   var defAutoBaseSource = '';
@@ -17961,9 +18049,9 @@ function openPurchaseBillFormModal(billId, prefill) {
   html += '      <div class="pb-attr-title"><span>10. Bill Dates</span></div>';
   html += '      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(185px, 1fr));gap:8px;align-items:start;">';
   html += '        <div><label for="pbf-supplierdate" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:4px;white-space:nowrap;">Supplier Date</label><input id="pbf-supplierdate" type="date" class="form-control" value="' + escapeHtml(defSupplierDate) + '"><span style="display:block;font-size:10px;color:var(--slate);margin-top:2px;">Date shown on the supplier\'s bill or invoice</span></div>';
-  html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:4px;white-space:nowrap;">Purchase Date *</label><input id="pbf-purchasedate" type="date" class="form-control" value="' + escapeHtml(defPurchaseDate) + '" ' + ktplDataEventAttrs('input', 'pbf-purchasedate-manual') + ' ' + ktplDataEventAttrs('change', 'pbf-preview') + '><span style="display:block;font-size:10px;color:var(--slate);margin-top:2px;">Auto-filled from PO date or goods receipt</span></div>';
-  html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:4px;white-space:nowrap;">Finance Received Date (Optional)</label><input id="pbf-financedate" type="date" class="form-control" value="' + escapeHtml(defFinanceDate) + '" ' + ktplDataEventAttrs('change', 'pbf-preview') + '><span style="display:block;font-size:10px;color:var(--slate);margin-top:2px;">Optional — date invoice reached Finance (drives credit due date if entered)</span></div>';
-  html += '        <div><label style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:4px;white-space:nowrap;">Due Date (Optional)</label><input id="pbf-due" type="date" class="form-control" value="' + escapeHtml(defExplicitDue) + '" ' + ktplDataEventAttrs('change', 'pbf-preview') + '><div id="pbf-due-preview" style="font-size:10.5px;color:var(--navy);font-weight:600;margin-top:2px;">Due: —</div></div>';
+  html += '        <div><label for="pbf-purchasedate" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:4px;white-space:nowrap;">Purchase Date *</label><input id="pbf-purchasedate" type="date" class="form-control" value="' + escapeHtml(defPurchaseDate) + '" ' + ktplDataEventAttrs('input', 'pbf-purchasedate-change') + ' ' + ktplDataEventAttrs('change', 'pbf-purchasedate-change') + '><span style="display:block;font-size:10px;color:var(--slate);margin-top:2px;">Auto-filled from PO date or goods receipt</span></div>';
+  html += '        <div><label for="pbf-financedate" style="display:block;font-size:11px;font-weight:700;color:var(--slate);margin-bottom:4px;white-space:nowrap;">Finance Received Date (Optional)</label><input id="pbf-financedate" type="date" class="form-control" value="' + escapeHtml(defFinanceDate) + '" ' + ktplDataEventAttrs('input', 'pbf-financedate-change') + ' ' + ktplDataEventAttrs('change', 'pbf-financedate-change') + '><span style="display:block;font-size:10px;color:var(--slate);margin-top:2px;">Optional — uses Purchase Date + Credit Days when blank, or Finance Date + Credit Days if entered</span></div>';
+  html += '        <div><div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;"><label for="pbf-due" style="display:block;font-size:11px;font-weight:700;color:var(--slate);white-space:nowrap;margin:0;">Due Date (Auto / Editable)</label><button type="button" id="btn-pbf-recalc-due" class="button button-secondary button-sm" style="padding:2px 7px;font-size:10.5px;line-height:1.2;white-space:nowrap;" ' + ktplDataActionAttrs('pbf-recalc-due') + '>Recalculate Due Date</button></div><input id="pbf-due" type="date" class="form-control" value="' + escapeHtml(defExplicitDue) + '" data-auto-source="' + escapeHtml(defDueSourceInit) + '" ' + ktplDataEventAttrs('input', 'pbf-due-manual') + ' ' + ktplDataEventAttrs('change', 'pbf-due-manual') + '><div id="pbf-due-preview" style="font-size:10.5px;color:var(--navy);font-weight:600;margin-top:2px;">Due: —</div></div>';
   html += '      </div>';
   html += '    </div>';
 
@@ -18015,14 +18103,22 @@ function openPurchaseBillFormModal(billId, prefill) {
   ].map(function(o) { return '<option value="' + o.v + '"' + (defReviewStatus === o.v ? ' selected' : '') + '>' + o.l + '</option>'; }).join('') + '</select>';
   html += '    </div>';
 
+  var canSubmitDirectToPhUi = Boolean(pbPerms && pbPerms.canPurchaseReviewBills && (!existing || ['Draft', 'PURCHASE_REVIEW', 'RETURNED_FOR_CORRECTION'].indexOf(existingApp) !== -1));
   html += '  </div>';
-  html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">';
+  html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;flex-wrap:wrap;">';
   html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Cancel</button>';
-  html += '    <button type="submit" id="btn-save-pb" class="button button-primary button-sm">Save Purchase Bill</button>';
+  html += '    <button type="submit" id="btn-save-pb" class="button button-secondary button-sm">Save Purchase Bill</button>';
+  if (canSubmitDirectToPhUi) {
+    html += '    <button type="button" id="btn-save-submit-pb-ph" class="button button-primary button-sm" ' + ktplDataActionAttrs('save-and-submit-pb-ph', billId || '') + '>Save &amp; Submit to Plant Head →</button>';
+  }
   html += '  </div>';
   html += '</form>';
 
   openMouldModalShell(html, '940px');
+  var dueInitEl = document.getElementById('pbf-due');
+  if (dueInitEl) {
+    dueInitEl._manualDueOverride = Boolean(isExistingManualDue || (pre.dueDate && pre.dueDateManualOverride));
+  }
   var taxInitEl = document.getElementById('pbf-tax');
   if (taxInitEl) {
     taxInitEl._preservedTaxSplitMode = defTaxSplitMode || 'MANUAL';
@@ -18077,6 +18173,7 @@ function openPurchaseBillFormModal(billId, prefill) {
   if (defMouldNo || defBomKey) {
     requestPbBomItemsFromServer_(defMouldNo, defBomKey);
   }
+  recalcPurchaseBillDueDate_(false);
   var taxFocused = document.activeElement && document.activeElement.id === 'pbf-tax';
   updatePurchaseBillFormPreviews(!taxFocused);
 }
@@ -19059,8 +19156,53 @@ function onPurchaseBillCreditDaysInput() {
   if (credEl && termEl && !termEl._manualCreditTerm) {
     termEl.value = formatDefaultPbCreditTerms_(credEl.value);
   }
+  recalcPurchaseBillDueDate_(false);
+}
+
+function recalcPurchaseBillDueDate_(forceRestoreManual) {
+  var dueEl = document.getElementById('pbf-due');
+  var g = function(id) { var el = document.getElementById(id); return el ? el.value : ''; };
+  if (dueEl && forceRestoreManual === true) {
+    dueEl._manualDueOverride = false;
+  }
+  if (dueEl && !dueEl._manualDueOverride) {
+    var cat = g('pbf-cat');
+    var finDate = g('pbf-financedate');
+    var purchDate = g('pbf-purchasedate');
+    var svcStart = g('pbf-svc-start');
+    var svcEnd = g('pbf-svc-end');
+    var modeVal = g('pbf-mode') || 'PO_BACKED';
+    var poItem = (modeVal === 'PO_BACKED') ? findExactPbPoEntry_(g('pbf-poid') || g('pbf-poref')) : null;
+    var rawCredStr = String(g('pbf-creditdays') || '').trim();
+    var credDays = (rawCredStr !== '' && /^\d+$/.test(rawCredStr))
+      ? parseInt(rawCredStr, 10)
+      : (poItem && !poItem.creditDaysMissing && poItem.creditDays !== null && poItem.creditDays !== undefined && String(poItem.creditDays).trim() !== ''
+          ? parseInt(poItem.creditDays, 10) : null);
+    var policy = (PurchaseBillsState.data && PurchaseBillsState.data.policy) || { porterCycleDays: 15 };
+
+    var autoDue = '';
+    var autoSrc = 'NONE';
+    if (cat === 'PORTER_DELIVERY' && (svcEnd || svcStart)) {
+      autoDue = addDaysClientIso(svcEnd || svcStart, policy.porterCycleDays || 15);
+      autoSrc = 'PORTER_POLICY';
+    } else if (poItem && poItem.creditDaysMissing) {
+      autoDue = '';
+      autoSrc = 'MISSING_BASIS';
+    } else if (finDate && credDays !== null && isFinite(credDays) && credDays >= 0) {
+      autoDue = credDays === 0 ? finDate : addDaysClientIso(finDate, credDays);
+      autoSrc = credDays === 0 ? 'IMMEDIATE_ON_RECEIPT' : 'FINANCE_RECEIPT_CREDIT';
+    } else if (purchDate && credDays !== null && isFinite(credDays) && credDays >= 0) {
+      autoDue = credDays === 0 ? purchDate : addDaysClientIso(purchDate, credDays);
+      autoSrc = credDays === 0 ? 'IMMEDIATE_ON_PURCHASE' : 'PURCHASE_DATE_CREDIT';
+    }
+    dueEl.value = autoDue;
+    if (dueEl.dataset) dueEl.dataset.autoSource = autoSrc;
+  }
   var taxFocused = document.activeElement && document.activeElement.id === 'pbf-tax';
   updatePurchaseBillFormPreviews(!taxFocused);
+  if (forceRestoreManual === true && dueEl && dueEl.value) {
+    showToast('Automatic Due Date restored: ' + dueEl.value, 'info');
+  }
 }
 
 function onPurchaseBillCreditTermInput() {
@@ -19126,13 +19268,17 @@ function applyPbPoSelection_(item, shouldClose) {
   if (gstEl && item.supplierGstin) gstEl.value = item.supplierGstin;
   if (deptEl && item.department) {
     var deptTarget = String(item.department).trim();
-    deptEl.value = deptTarget;
-    if (deptEl.value !== deptTarget) {
-      var deptLow = deptTarget.toLowerCase();
-      for (var di = 0; di < deptEl.options.length; di++) {
-        if (String(deptEl.options[di].value || '').toLowerCase() === deptLow) {
-          deptEl.value = deptEl.options[di].value;
-          break;
+    var pbPermsDept = (PurchaseBillsState.data && PurchaseBillsState.data.permissions) || {};
+    var canPickAnyDept = Boolean(pbPermsDept.isFinanceView || !pbPermsDept.departmentScope || pbPermsDept.departmentScope === 'ALL' || pbPermsDept.departmentScope === deptTarget);
+    if (canPickAnyDept) {
+      deptEl.value = deptTarget;
+      if (deptEl.value !== deptTarget) {
+        var deptLow = deptTarget.toLowerCase();
+        for (var di = 0; di < deptEl.options.length; di++) {
+          if (String(deptEl.options[di].value || '').toLowerCase() === deptLow) {
+            deptEl.value = deptEl.options[di].value;
+            break;
+          }
         }
       }
     }
@@ -19174,12 +19320,6 @@ function applyPbPoSelection_(item, shouldClose) {
   if (poAmtEl && item.poAmount !== undefined) poAmtEl.value = String(item.poAmount);
   if (taxEl) taxEl._manualTax = false;
   if (credTermEl) credTermEl._manualCreditTerm = false;
-  if (credDaysEl) {
-    credDaysEl.value = (item.creditDays !== undefined && item.creditDays !== '' && Number(item.creditDays) > 0) ? String(item.creditDays) : '';
-  }
-  if (credTermEl) {
-    credTermEl.value = item.paymentTerms || '';
-  }
   if (purchDateEl && item.poDate && (!purchDateEl._manualPurchaseDateEdited || !purchDateEl.value.trim() || purchDateEl.value === purchDateEl._autoFromPo)) {
     purchDateEl.value = item.poDate;
     purchDateEl._autoFromPo = item.poDate;
@@ -19235,7 +19375,7 @@ function applyPbPoSelection_(item, shouldClose) {
   if (mouldEl && String(mouldEl.value || '').trim()) {
     requestPbBomItemsFromServer_(mouldEl.value, '');
   }
-  updatePurchaseBillFormPreviews();
+  recalcPurchaseBillDueDate_(false);
   if (shouldClose !== false) closePbPoDropdown();
 }
 
@@ -20367,7 +20507,10 @@ function updatePurchaseBillFormPreviews() {
   var g = function(id) { var el = document.getElementById(id); return el ? el.value : ''; };
   var cat = g('pbf-cat');
   var finDate = g('pbf-financedate');
+  var purchDate = g('pbf-purchasedate');
+  var dueEl = document.getElementById('pbf-due');
   var explicitDue = g('pbf-due');
+  var isManualDue = Boolean(dueEl && dueEl._manualDueOverride && String(explicitDue || '').trim());
   var svcStart = g('pbf-svc-start');
   var svcEnd = g('pbf-svc-end');
   var modeVal = g('pbf-mode') || 'PO_BACKED';
@@ -20378,29 +20521,35 @@ function updatePurchaseBillFormPreviews() {
   var credDays = rawCredStr !== '' && /^\d+$/.test(rawCredStr) ? parseInt(rawCredStr, 10) : null;
   var policy = (PurchaseBillsState.data && PurchaseBillsState.data.policy) || { porterCycleDays: 15 };
 
-  var dueOut = '';
-  var dueNote = 'Pending Finance receipt date or explicit Due Date';
-  if (explicitDue) {
+  var dueOut = explicitDue || '';
+  var dueNote = 'Enter Purchase Date & Credit Days (or pick Due Date)';
+  if (isManualDue) {
     dueOut = explicitDue;
-    dueNote = 'Explicit Due Date: ' + explicitDue;
+    dueNote = 'Manual Override: ' + explicitDue + ' (click Recalculate Due Date to restore automatic date)';
   } else if (cat === 'PORTER_DELIVERY' && (svcEnd || svcStart)) {
     dueOut = addDaysClientIso(svcEnd || svcStart, policy.porterCycleDays || 15);
-    dueNote = 'Porter ' + (policy.porterCycleDays || 15) + 'd Due: ' + dueOut;
-  } else if (linkedPoEntry && linkedPoEntry.creditDaysMissing) {
-    dueNote = 'PO Credit Days missing — Finance review required (not guessed)';
+    dueNote = 'Auto Porter ' + (policy.porterCycleDays || 15) + 'd Due: ' + dueOut;
+  } else if (linkedPoEntry && linkedPoEntry.creditDaysMissing && !explicitDue) {
+    dueNote = 'PO Credit Days missing — enter manual Due Date or complete Credit Days on PO';
   } else if (finDate && credDays !== null && credDays > 0) {
     dueOut = addDaysClientIso(finDate, credDays);
-    dueNote = 'Calculated (' + credDays + 'd from Finance Date): ' + dueOut;
+    dueNote = 'Auto (' + credDays + 'd from Finance Received Date): ' + dueOut;
   } else if (finDate && credDays === 0) {
     dueOut = finDate;
-    dueNote = 'Immediate on Finance Receipt Date: ' + finDate;
-  } else if (credDays !== null && credDays > 0 && !finDate) {
-    dueNote = 'Finance Received Date optional (' + credDays + 'd terms) — add Finance Date or explicit Due Date before approval';
+    dueNote = 'Immediate (0d on Finance Received Date): ' + finDate;
+  } else if (purchDate && credDays !== null && credDays > 0) {
+    dueOut = addDaysClientIso(purchDate, credDays);
+    dueNote = 'Auto (' + credDays + 'd from Purchase Date · Finance Date optional): ' + dueOut;
+  } else if (purchDate && credDays === 0) {
+    dueOut = purchDate;
+    dueNote = 'Immediate (0d on Purchase Date · Finance Date optional): ' + purchDate;
+  } else if (explicitDue) {
+    dueNote = 'Calculated Due Date: ' + explicitDue;
   }
   var duePrevEl = document.getElementById('pbf-due-preview');
   if (duePrevEl) {
     duePrevEl.textContent = dueNote;
-    duePrevEl.style.color = (dueNote.indexOf('missing') !== -1 || dueNote.indexOf('before approval') !== -1) ? '#b45309' : 'var(--navy)';
+    duePrevEl.style.color = (dueNote.indexOf('missing') !== -1) ? '#b45309' : (isManualDue ? '#1d4ed8' : 'var(--navy)');
   }
 
   var base = Number(g('pbf-base') || 0);
@@ -20495,10 +20644,12 @@ function togglePurchaseBillModeFields() {
   renderPbPoLineItemsBox_(matchedPo);
 }
 
-function submitPurchaseBillForm(billId) {
+function submitPurchaseBillForm(billId, andSubmitToPlantHead) {
+  var resolvedBillId = String(billId || ((document.getElementById('pbf-edit-billid') || {}).value) || '').trim();
   var g = function(id) { var el = document.getElementById(id); return el ? el.value : ''; };
   var errBox = document.getElementById('pb-form-err');
   var btn = document.getElementById('btn-save-pb');
+  var phBtn = document.getElementById('btn-save-submit-pb-ph');
   if (errBox) errBox.style.display = 'none';
 
   var modeCheck = g('pbf-mode') || 'PO_BACKED';
@@ -20506,14 +20657,14 @@ function submitPurchaseBillForm(billId) {
     var matchedSubPo = findExactPbPoEntry_(g('pbf-poid') || g('pbf-poref'));
     var legSubType = String(g('pbf-legacy-potype') || '').trim();
     var legSubRef = String(g('pbf-legacy-poref') || '').trim();
-    var preservingLegacySub = Boolean(billId && legSubType && legSubType !== 'KTPL_PO' && legSubRef && String(g('pbf-poref') || '').trim().toLowerCase() === legSubRef.toLowerCase());
+    var preservingLegacySub = Boolean(resolvedBillId && legSubType && legSubType !== 'KTPL_PO' && legSubRef && String(g('pbf-poref') || '').trim().toLowerCase() === legSubRef.toLowerCase());
     if (!matchedSubPo && !preservingLegacySub) {
       var poErrMsg = 'Select a valid Approved or Issued Purchase Order from the PO Reference dropdown (Project IDs and arbitrary text are not allowed).';
       if (errBox) { errBox.textContent = poErrMsg; errBox.style.display = 'block'; }
       showToast(poErrMsg, 'error');
       return;
     }
-    if (matchedSubPo && String(matchedSubPo.status || '').toUpperCase() === 'CLOSED' && !billId) {
+    if (matchedSubPo && String(matchedSubPo.status || '').toUpperCase() === 'CLOSED' && !resolvedBillId) {
       var closedMsg = 'Purchase Order "' + matchedSubPo.poRef + '" is already Closed (fully billed) and cannot accept new bills.';
       if (errBox) { errBox.textContent = closedMsg; errBox.style.display = 'block'; }
       showToast(closedMsg, 'error');
@@ -20559,6 +20710,7 @@ function submitPurchaseBillForm(billId) {
   }
 
   if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  if (phBtn) { phBtn.disabled = true; if (andSubmitToPlantHead) phBtn.textContent = 'Saving & Submitting…'; }
 
   var dest = g('pbf-initstatus') || 'PURCHASE_REVIEW';
   var revStatus = g('pbf-reviewstatus') || '';
@@ -20579,8 +20731,12 @@ function submitPurchaseBillForm(billId) {
   var taxSplitSub = subTaxResolved.splitMode;
   var taxSplitsOut = computePbTaxSplitAmounts_(rawTaxSub, taxSplitSub);
 
+  var dueInputEl = document.getElementById('pbf-due');
+  var isManualDueOut = Boolean(dueInputEl && dueInputEl._manualDueOverride && String(dueInputEl.value || '').trim());
+  var autoDueSourceOut = (dueInputEl && dueInputEl.dataset && dueInputEl.dataset.autoSource) ? dueInputEl.dataset.autoSource : '';
+
   var payload = {
-    billId: billId || '',
+    billId: resolvedBillId || '',
     expectedUpdatedAt: g('pbf-updated-at'),
     billNumber: g('pbf-billno'),
     customerName: g('pbf-customer'),
@@ -20628,6 +20784,8 @@ function submitPurchaseBillForm(billId) {
     financeDate: financeDt,
     billDate: purchaseDt || financeDt,
     dueDate: g('pbf-due'),
+    dueDateManualOverride: isManualDueOut,
+    dueDateSource: isManualDueOut ? 'MANUAL_OVERRIDE' : autoDueSourceOut,
     baseAmount: g('pbf-base'),
     taxAmount: String(rawTaxSub),
     taxRate: taxRateSub,
@@ -20647,10 +20805,11 @@ function submitPurchaseBillForm(billId) {
 
   google.script.run
     .withSuccessHandler(function(res) {
-      if (btn) { btn.disabled = false; btn.textContent = 'Save Purchase Bill'; }
       if (!res || !res.ok) {
+        if (btn) { btn.disabled = false; btn.textContent = 'Save Purchase Bill'; }
+        if (phBtn) { phBtn.disabled = false; phBtn.textContent = 'Save & Submit to Plant Head →'; }
         if (res && res.error && res.error.code === 'CONCURRENT_MODIFICATION') {
-          handleConcurrentModificationUi_('pb-form-err', res, 'BILL', billId || '');
+          handleConcurrentModificationUi_('pb-form-err', res, 'BILL', resolvedBillId || '');
           return;
         }
         var msg = (res && res.error) ? res.error.message : 'Unable to save Purchase Bill.';
@@ -20658,16 +20817,60 @@ function submitPurchaseBillForm(billId) {
         showToast(msg, 'error');
         return;
       }
-      closeMouldModal();
       if (res.updatedSupplier && typeof applyInstantSupplierProfileUpsert_ === 'function') {
         applyInstantSupplierProfileUpsert_(res.updatedSupplier);
       }
-      if (res.data) applyInstantPurchaseBillUpsert_(res.data, true);
+      if (res.data) {
+        var savedIdEl = document.getElementById('pbf-edit-billid');
+        var savedUpdEl = document.getElementById('pbf-updated-at');
+        if (savedIdEl) savedIdEl.value = res.data.billId || '';
+        if (savedUpdEl) savedUpdEl.value = res.data.updatedAt || '';
+        applyInstantPurchaseBillUpsert_(res.data, true);
+      }
+      if (andSubmitToPlantHead && res.data && res.data.billId) {
+        google.script.run
+          .withSuccessHandler(function(subRes) {
+            if (btn) { btn.disabled = false; btn.textContent = 'Save Purchase Bill'; }
+            if (phBtn) { phBtn.disabled = false; phBtn.textContent = 'Save & Submit to Plant Head →'; }
+            if (!subRes || !subRes.ok) {
+              var subErr = (subRes && subRes.error && subRes.error.message)
+                ? ('Bill saved (' + (res.data.billNumber || res.data.billId) + '), but Plant Head submission failed: ' + subRes.error.message)
+                : ('Bill saved (' + (res.data.billNumber || res.data.billId) + '), but Plant Head submission failed.');
+              if (errBox) { errBox.textContent = subErr; errBox.style.display = 'block'; }
+              showToast(subErr, 'error');
+              reloadActivePurchaseUi(subErr, 'error');
+              return;
+            }
+            closeMouldModal();
+            if (subRes.data) applyInstantPurchaseBillUpsert_(subRes.data, false);
+            var okPhMsg = subRes.message || ('Submitted ' + (res.data.billNumber || res.data.billId) + ' to Plant Head Approval.');
+            showToast(okPhMsg, 'success');
+            reloadActivePurchaseUi(okPhMsg, 'success');
+          })
+          .withFailureHandler(function(subFailErr) {
+            if (btn) { btn.disabled = false; btn.textContent = 'Save Purchase Bill'; }
+            if (phBtn) { phBtn.disabled = false; phBtn.textContent = 'Save & Submit to Plant Head →'; }
+            var fMsg = 'Bill saved, but Plant Head submission failed: ' + (subFailErr && subFailErr.message ? subFailErr.message : 'Server error');
+            if (errBox) { errBox.textContent = fMsg; errBox.style.display = 'block'; }
+            showToast(fMsg, 'error');
+          })
+          .api_decidePurchaseBill({
+            billId: res.data.billId,
+            decision: 'PURCHASE_SUBMIT',
+            note: 'Purchase checked bill details and submitted to Plant Head Approval',
+            expectedUpdatedAt: res.data.updatedAt || ''
+          }, AppState.sessionToken);
+        return;
+      }
+      if (btn) { btn.disabled = false; btn.textContent = 'Save Purchase Bill'; }
+      if (phBtn) { phBtn.disabled = false; phBtn.textContent = 'Save & Submit to Plant Head →'; }
+      closeMouldModal();
       showToast(res.message || 'Purchase Bill saved.', 'success');
       reloadActivePurchaseUi(res.message || 'Purchase Bill saved.', 'success');
     })
     .withFailureHandler(function(err) {
       if (btn) { btn.disabled = false; btn.textContent = 'Save Purchase Bill'; }
+      if (phBtn) { phBtn.disabled = false; phBtn.textContent = 'Save & Submit to Plant Head →'; }
       if (errBox) { errBox.textContent = 'Error: ' + err.message; errBox.style.display = 'block'; }
     })
     .api_savePurchaseBill(payload, AppState.sessionToken);
@@ -20759,7 +20962,15 @@ function openPurchaseBillDetailModal(billId, isDemo) {
   html += '  <div><div class="bom-readonly-label">8. PO / PR Link &amp; Quotation</div>' + (b.poRef ? ('PO: <code>' + escapeHtml(b.poRef) + '</code> (' + formatInr(b.poBilledToDate) + ' / ' + formatInr(b.poApprovedAmountLive) + ')') : escapeHtml(b.nonPoReason || 'Non-PO')) + (linkedPr ? ('<br>PR: <code>' + escapeHtml(linkedPr.prId) + '</code> (' + escapeHtml(linkedPr.status) + ')') : (b.prId ? ('<br>PR: <code>' + escapeHtml(b.prId) + '</code>') : '')) + renderPbQuotationSummaryHtml_(b, demoFlag) + '</div>';
   html += '  <div><div class="bom-readonly-label">9. Mould Number</div>' + (b.mouldNo ? ('<code>' + escapeHtml(b.mouldNo) + '</code>' + (b.projectName ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.projectName) + '</span>') : '')) : ('<span style="color:var(--slate);">—</span>' + (b.projectName ? ('<br><span style="font-size:10.5px;color:var(--slate);">' + escapeHtml(b.projectName) + '</span>') : ''))) + '</div>';
   var entryDateDisp = b.createdAt ? String(b.createdAt).slice(0, 10) : '';
-  html += '  <div><div class="bom-readonly-label">10. Bill Dates</div>Supplier Date: <strong>' + escapeHtml(b.supplierDate || '—') + '</strong><br>Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: ' + ((b.dueDateBasisMissing && !(b.creditDueDate || b.dueDate)) ? '<span class="bom-status-pill bom-pill-review">Review Required (Basis Missing)</span>' : ('<strong>' + escapeHtml(b.creditDueDate || b.dueDate || '—') + '</strong>')) + (entryDateDisp ? ('<br><span style="font-size:10.5px;color:var(--slate);">Entered: ' + escapeHtml(entryDateDisp) + '</span>') : '') + '</div>';
+  var dueSourceTag = '';
+  if (b.creditDueDate || b.dueDateSource === 'MANUAL_OVERRIDE' || b.dueDateSource === 'MANUAL' || b.dueDateSource === 'EXPLICIT') {
+    dueSourceTag = '<br><span style="font-size:10px;color:#1d4ed8;">(Manual Override)</span>';
+  } else if (b.dueDateSource === 'PURCHASE_DATE_CREDIT' || b.dueDateSource === 'IMMEDIATE_ON_PURCHASE') {
+    dueSourceTag = '<br><span style="font-size:10px;color:var(--slate);">(Purchase Date + Credit Days)</span>';
+  } else if (b.dueDateSource === 'FINANCE_RECEIPT_CREDIT' || b.dueDateSource === 'IMMEDIATE_ON_RECEIPT') {
+    dueSourceTag = '<br><span style="font-size:10px;color:var(--slate);">(Finance Date + Credit Days)</span>';
+  }
+  html += '  <div><div class="bom-readonly-label">10. Bill Dates</div>Supplier Date: <strong>' + escapeHtml(b.supplierDate || '—') + '</strong><br>Purchase: <strong>' + escapeHtml(b.purchaseDate || '—') + '</strong><br>Finance: <strong>' + escapeHtml(b.financeDate || '—') + '</strong><br>Due: ' + ((b.dueDateBasisMissing && !(b.creditDueDate || b.dueDate)) ? '<span class="bom-status-pill bom-pill-review">Review Required (Basis Missing)</span>' : ('<strong>' + escapeHtml(b.creditDueDate || b.dueDate || '—') + '</strong>' + dueSourceTag)) + (entryDateDisp ? ('<br><span style="font-size:10.5px;color:var(--slate);">Entered: ' + escapeHtml(entryDateDisp) + '</span>') : '') + '</div>';
   var taxSplitDetail = '';
   if (b.taxSplitMode === 'CGST_SGST' && (Number(b.cgstAmount) > 0 || Number(b.sgstAmount) > 0)) {
     taxSplitDetail = ' (CGST ' + formatInr(b.cgstAmount) + ' + SGST ' + formatInr(b.sgstAmount) + ')';
@@ -32177,6 +32388,8 @@ var AppPwaState = {
       case 'toggle-pb-po-dropdown': togglePbPoDropdown(ev); break;
       case 'pbf-polines-all': setPbPoLinesAll_(true); break;
       case 'pbf-polines-clear': setPbPoLinesAll_(false); break;
+      case 'pbf-recalc-due': recalcPurchaseBillDueDate_(true); break;
+      case 'save-and-submit-pb-ph': submitPurchaseBillForm(a0 || '', true); break;
       case 'toggle-pb-bom-picker': togglePbBomPicker_(); break;
       case 'clear-pb-bom-selection': clearPbBomSelection_(); break;
       case 'apply-pb-bom-selection': applyPbBomSelectionToBase_(); break;
@@ -32243,10 +32456,11 @@ var AppPwaState = {
       case 'open-sms-preview': openSmsPreviewModal(a0, Number(a1)); break;
       case 'remove-category-filter': removeCategoryFilter(a0); break;
       case 'sort-col': handleSort(a0); break;
-      case 'edit-admin-user': editAdminUser(a0, a1, a2, a3); break;
-      case 'reset-admin-password': resetAdminUserPassword(a0, a1, a2, a3); break;
+      case 'edit-admin-user': editAdminUser(a0, a1, a2, a3, a4); break;
+      case 'reset-admin-password': resetAdminUserPassword(a0, a1, a2, a3, a4); break;
       case 'delete-admin-user': deleteAdminUser(a0); break;
       case 'assign-placeholder-div': assignPlaceholderDivision(a0); break;
+      case 'sync-director-from-peer': syncDirectorPermissionsFromPeer(); break;
       case 'set-project-status': setProjectStatusFilter(a0); break;
       case 'toggle-pcc-menu': togglePccActionMenu(ev, a0, el); break;
       case 'nav-project-detail': navigateToProjectDetail(a0); break;
@@ -32392,9 +32606,16 @@ var AppPwaState = {
       case 'bom-upload-ack': BomCostState.uploadState.confirmDuplicateAck = Boolean(el.checked); break;
       case 'pb-filter': onPurchaseBillFilterChange(); break;
       case 'pb-pr-filter': onFinancePrFilterChange(); break;
-      case 'pbf-mode-cat': togglePurchaseBillModeFields(); updatePurchaseBillFormPreviews(); break;
+      case 'pbf-mode-cat': togglePurchaseBillModeFields(); recalcPurchaseBillDueDate_(false); break;
       case 'pbf-po-exact': tryApplyPbPoExactMatch_(true); break;
       case 'pbf-mould-change': onPbMouldInput(); break;
+      case 'pbf-purchasedate-change': el._manualPurchaseDateEdited = Boolean(String(el.value || '').trim()); recalcPurchaseBillDueDate_(false); break;
+      case 'pbf-financedate-change': recalcPurchaseBillDueDate_(false); break;
+      case 'pbf-due-manual': {
+        el._manualDueOverride = Boolean(String(el.value || '').trim());
+        updatePurchaseBillFormPreviews();
+        break;
+      }
       case 'pbf-preview': updatePurchaseBillFormPreviews(); break;
       case 'sync-pr-link': syncPrLinkSelect(el.value); break;
       case 'prf-cat': togglePrMouldField(); break;
@@ -32485,7 +32706,14 @@ var AppPwaState = {
       case 'sup-combo-input': onSupplierComboInput_(a0 || 'pb', el); break;
       case 'pbf-gst-badge': onPurchaseBillGstInput_(el); break;
       case 'pbf-notes-manual': el._manualNotesEdited = Boolean(String(el.value || '').trim()); break;
-      case 'pbf-purchasedate-manual': el._manualPurchaseDateEdited = Boolean(String(el.value || '').trim()); break;
+      case 'pbf-purchasedate-manual': el._manualPurchaseDateEdited = Boolean(String(el.value || '').trim()); recalcPurchaseBillDueDate_(false); break;
+      case 'pbf-purchasedate-change': el._manualPurchaseDateEdited = Boolean(String(el.value || '').trim()); recalcPurchaseBillDueDate_(false); break;
+      case 'pbf-financedate-change': recalcPurchaseBillDueDate_(false); break;
+      case 'pbf-due-manual': {
+        el._manualDueOverride = Boolean(String(el.value || '').trim());
+        updatePurchaseBillFormPreviews();
+        break;
+      }
       case 'pbf-cert-preview': refreshPurchaseCertPreview(a0, a1); break;
       case 'pbf-po-search': onPbPoSearchInput(); break;
       case 'pub-grn-qty': if (a0) PublicPoVerifyState.draft.lineQtys[a0] = String(el.value || ''); break;
