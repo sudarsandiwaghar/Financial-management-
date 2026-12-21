@@ -32086,6 +32086,7 @@ var AppPwaState = {
       case 'spi-sort-col': toggleSalesProformaSort_(a0 || ''); break;
       case 'spi-reset-filters': resetSalesProformaFilters_(); break;
       case 'spi-open-edit': openSalesPaymentEditModal_(a0 || '', a1 || ''); break;
+      case 'spi-open-create-pi': openCreateProformaInvoiceModal_(a0 || ''); break;
       case 'spi-edit-section': switchSalesEditModalSection_(a0 || 'PROJECT'); break;
       case 'spi-edit-pi-preset': selectEditPiStagePreset_(a0 || 'Advance'); break;
       case 'spi-save-edit-changes': submitUnifiedSalesEditSave_(); break;
@@ -32402,6 +32403,8 @@ var AppPwaState = {
       case 'fa-filter': onFinanceApprovalFilterChange(); break;
       case 'spi-filter': onSalesProformaFilterChanged_(); break;
       case 'spi-pi-stage-change': onProformaModalStageChanged_(el.value); break;
+      case 'spi-create-pi-mould-search': filterCreatePiMouldOptions_(el.value); break;
+      case 'spi-create-pi-mould-select': onCreatePiMouldSelected_(el.value); break;
       case 'spi-pay-pi-select': onPaymentModalPiSelected_(el.value); break;
       case 'spi-tally-upload-file': handleSalesTallyAttachmentSelect_(el); break;
       case 'spi-adj-target-change': onCreditTransferTargetChanged_(el.value); break;
@@ -32569,6 +32572,8 @@ var AppPwaState = {
       case 'fa-filter': onFinanceApprovalFilterChange(); break;
       case 'spi-filter': onSalesProformaFilterChanged_(); break;
       case 'spi-pi-stage-change': onProformaModalStageChanged_(el.value); break;
+      case 'spi-create-pi-mould-search': filterCreatePiMouldOptions_(el.value); break;
+      case 'spi-create-pi-mould-select': onCreatePiMouldSelected_(el.value); break;
       case 'spi-pay-pi-select': onPaymentModalPiSelected_(el.value); break;
       case 'spi-tally-upload-file': handleSalesTallyAttachmentSelect_(el); break;
       case 'spi-adj-target-change': onCreditTransferTargetChanged_(el.value); break;
@@ -33403,6 +33408,11 @@ function renderSalesProformaWorkspace_() {
   h += '      <option value="SALES"' + (activeView === 'SALES' ? ' selected' : '') + '>Sales (' + salesAll.length + ')</option>';
   h += '      <option value="CLOSED"' + (activeView === 'CLOSED' ? ' selected' : '') + '>Closed / Cancelled (' + closedAll.length + ')</option>';
   h += '    </select>';
+  if (canUserManageSalesProforma()) {
+    h += '    <button type="button" id="btn-spi-create-pi" class="button button-primary button-sm" ' + ktplDataActionAttrs('spi-open-create-pi') + ' style="display:inline-flex;align-items:center;gap:5px;white-space:nowrap;">';
+    h += '      <span>+ Create PI</span>';
+    h += '    </button>';
+  }
   if (canUserAccessFinanceAlertsPage_()) {
     h += '    <button type="button" id="btn-view-finance-alerts" class="button button-secondary button-sm" ' + ktplDataActionAttrs('nav-finance-alerts') + ' style="display:inline-flex;align-items:center;gap:5px;white-space:nowrap;">';
     h += '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
@@ -34114,20 +34124,193 @@ function onProformaModalStageChanged_(stage) {
   recalcProformaModalTotals_();
 }
 
+function getCreatePiEligibleLedgers_() {
+  return (SalesProformaState.ledgers || []).filter(function(l) {
+    return l && l.viewStage !== 'CLOSED';
+  });
+}
+
+function renderCreatePiMouldSelectOptions_(query, selectedTrackerId) {
+  var q = String(query || '').trim().toLowerCase();
+  var list = getCreatePiEligibleLedgers_().filter(function(l) {
+    if (!q) return true;
+    var hay = [l.mouldNumber, l.customerName, l.projectName, l.customerPoNumber].join(' ').toLowerCase();
+    return hay.indexOf(q) !== -1;
+  });
+  var html = '<option value="">— Select Mould Number (' + list.length + ' available) —</option>';
+  list.forEach(function(l) {
+    var label = (l.mouldNumber || 'No Mould #') + ' — ' + (l.customerName || 'Unknown Customer') + (l.projectName ? (' · ' + l.projectName) : '');
+    html += '<option value="' + escapeHtml(l.trackerId) + '"' + (String(l.trackerId) === String(selectedTrackerId || '') ? ' selected' : '') + '>' + escapeHtml(label) + '</option>';
+  });
+  return html;
+}
+
+function filterCreatePiMouldOptions_(query) {
+  var sel = document.getElementById('spi-create-pi-mould-select');
+  if (!sel) return;
+  var currentTid = (document.getElementById('spi-pi-tracker-id') || {}).value || '';
+  sel.innerHTML = renderCreatePiMouldSelectOptions_(query, currentTid);
+}
+
+function onCreatePiMouldSelected_(trackerId) {
+  var tid = String(trackerId || '').trim();
+  var tidEl = document.getElementById('spi-pi-tracker-id');
+  if (tidEl) tidEl.value = tid;
+  var l = tid ? (SalesProformaState.ledgerById[tid] || null) : null;
+  var custEl = document.getElementById('spi-create-pi-cust-name');
+  var projEl = document.getElementById('spi-create-pi-proj-name');
+  var cpoEl = document.getElementById('spi-create-pi-cpo');
+  var cpoDateEl = document.getElementById('spi-create-pi-cpo-date');
+  var gstinEl = document.getElementById('spi-create-pi-cust-gstin');
+  var addrEl = document.getElementById('spi-create-pi-cust-addr');
+  var stageEl = document.getElementById('spi-pi-stage');
+  var pctEl = document.getElementById('spi-pi-pct');
+  var gstEl = document.getElementById('spi-pi-gst');
+  var subEl = document.getElementById('spi-pi-subject');
+  var descEl = document.getElementById('spi-pi-desc-note');
+  var termsEl = document.getElementById('spi-pi-terms');
+  var histEl = document.getElementById('spi-create-pi-history-note');
+
+  if (!l) {
+    if (custEl) custEl.value = '';
+    if (projEl) projEl.value = '';
+    if (cpoEl) cpoEl.value = '';
+    if (cpoDateEl) cpoDateEl.value = '';
+    if (gstinEl) gstinEl.value = '';
+    if (addrEl) addrEl.value = '';
+    if (gstEl) gstEl.value = '';
+    if (descEl) descEl.value = '';
+    if (termsEl) termsEl.value = '';
+    if (histEl) histEl.innerHTML = '';
+    SalesProformaState.modalDraftLines = [{ description: '', qty: 1, unitPrice: '', paymentPct: Number((pctEl && pctEl.value) || 50) }];
+    renderProformaModalLines_();
+    recalcProformaModalTotals_();
+    return;
+  }
+
+  var stage = (stageEl && stageEl.value) || 'Advance';
+  var pct = getDefaultPctForSalesStage_(l, stage);
+  var mouldCost = (l.mouldCost !== '' && l.mouldCost !== null && l.mouldCost !== undefined && isFinite(Number(l.mouldCost)) && Number(l.mouldCost) > 0)
+    ? Number(l.mouldCost)
+    : ((l.exWorksCost !== '' && l.exWorksCost !== null && l.exWorksCost !== undefined && isFinite(Number(l.exWorksCost)) && Number(l.exWorksCost) > 0) ? Number(l.exWorksCost) : '');
+  var desc = l.projectDescription || l.projectName || (l.mouldNumber ? ('Mould ' + l.mouldNumber) : '');
+
+  if (custEl) custEl.value = l.customerName || '';
+  if (projEl) projEl.value = l.projectName || '';
+  if (cpoEl) cpoEl.value = l.customerPoNumber || '';
+  if (cpoDateEl) cpoDateEl.value = l.customerPoDate || '';
+  if (gstinEl) gstinEl.value = l.customerGstin || '';
+  if (addrEl) addrEl.value = l.customerAddress || '';
+  if (pctEl) pctEl.value = String(pct);
+  if (gstEl) gstEl.value = (l.gstRatePct === '' || l.gstRatePct === null || l.gstRatePct === undefined) ? '' : String(l.gstRatePct);
+  if (subEl) subEl.value = 'Requisition for ' + pct + '% ' + stage + ' Payment - reg.';
+  if (descEl) descEl.value = desc;
+  if (termsEl) termsEl.value = l.termsSummary || '';
+
+  if (histEl) {
+    var existingPis = l.proformaInvoices || [];
+    if (existingPis.length === 0) {
+      histEl.innerHTML = '<span style="color:var(--slate);">No previous Proforma Invoices issued for mould <strong>' + escapeHtml(l.mouldNumber || '') + '</strong>.</span>';
+    } else {
+      histEl.innerHTML = '<span style="color:#166534;"><strong>' + existingPis.length + ' existing PI(s)</strong> for mould <strong>' + escapeHtml(l.mouldNumber || '') + '</strong>: ' +
+        existingPis.map(function(p) { return escapeHtml(p.piNumber + ' (' + p.paymentStage + ', ' + p.paymentPct + '%)'); }).join(', ') + '</span>';
+    }
+  }
+
+  SalesProformaState.modalDraftLines = [{
+    description: desc,
+    qty: 1,
+    unitPrice: mouldCost,
+    paymentPct: pct
+  }];
+  renderProformaModalLines_();
+  recalcProformaModalTotals_();
+}
+
+function openCreateProformaInvoiceModal_(preselectTrackerId) {
+  if (!canUserManageSalesProforma()) {
+    showToast('Finance or Executive write access is required to create a Proforma Invoice.', 'error');
+    return;
+  }
+  var tid = String(preselectTrackerId || '').trim();
+  var defaultStage = 'Advance';
+  var stageOpts = ['Advance', 'Trial', 'Before Dispatch', 'SOP'].map(function(st) {
+    return '<option value="' + escapeHtml(st) + '"' + (st === defaultStage ? ' selected' : '') + '>' + escapeHtml(st) + '</option>';
+  }).join('');
+
+  var h = '<div class="spi-edit-section-card" style="margin-bottom:12px;">';
+  h += '  <h4 style="margin:0 0 8px 0;">1. Select Sales / BD Mould Record</h4>';
+  h += '  <div class="spi-edit-grid">';
+  h += '    <div class="form-group"><label for="spi-create-pi-mould-search">Search Mould Number / Customer / Project</label><input id="spi-create-pi-mould-search" type="search" class="form-control" placeholder="Type mould no., customer, or project..." ' + ktplDataEventAttrs('input', 'spi-create-pi-mould-search') + '></div>';
+  h += '    <div class="form-group" style="grid-column:span 2;"><label for="spi-create-pi-mould-select">Mould Number *</label><select id="spi-create-pi-mould-select" class="form-control" ' + ktplDataEventAttrs('change', 'spi-create-pi-mould-select') + '>' + renderCreatePiMouldSelectOptions_('', tid) + '</select></div>';
+  h += '  </div>';
+  h += '  <div id="spi-create-pi-history-note" style="font-size:12px;margin-top:6px;"></div>';
+  h += '  <div class="spi-edit-grid" style="margin-top:8px;">';
+  h += '    <div class="form-group"><label>Customer Name</label><input id="spi-create-pi-cust-name" type="text" class="form-control" readonly placeholder="Auto-filled from Sales"></div>';
+  h += '    <div class="form-group"><label>Project Name</label><input id="spi-create-pi-proj-name" type="text" class="form-control" readonly placeholder="Auto-filled from Sales"></div>';
+  h += '    <div class="form-group"><label>Customer PO Number</label><input id="spi-create-pi-cpo" type="text" class="form-control" placeholder="Auto-filled or enter manually"></div>';
+  h += '    <div class="form-group"><label>Customer PO Date</label><input id="spi-create-pi-cpo-date" type="date" class="form-control"></div>';
+  h += '    <div class="form-group"><label>Customer GSTIN</label><input id="spi-create-pi-cust-gstin" type="text" class="form-control" placeholder="e.g. 33AAACR..."></div>';
+  h += '    <div class="form-group"><label>Customer Billing Address</label><input id="spi-create-pi-cust-addr" type="text" class="form-control" placeholder="Plot / Industrial Estate / City / State"></div>';
+  h += '  </div>';
+  h += '</div>';
+
+  h += '<div class="spi-edit-section-card">';
+  h += '  <h4 style="margin:0 0 8px 0;">2. Proforma Invoice Details</h4>';
+  h += '  <div id="spi-pi-err" style="display:none;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;margin-bottom:10px;color:#991b1b;font-size:12.5px;"></div>';
+  h += '  <form id="spi-create-pi-form" data-standalone="1" ' + ktplDataEventAttrs('submit', 'submit-spi-create-pi') + '>';
+  h += '    <input type="hidden" id="spi-pi-tracker-id" value="' + escapeHtml(tid) + '">';
+  h += '    <div class="spi-edit-grid">';
+  h += '      <div class="form-group"><label>Payment Stage *</label><select id="spi-pi-stage" class="form-control" ' + ktplDataEventAttrs('change', 'spi-pi-stage-change') + '>' + stageOpts + '</select></div>';
+  h += '      <div class="form-group"><label>Invoice Date *</label><input id="spi-pi-date" type="date" class="form-control" required value="' + escapeHtml(getSalesTrackerTodayIsoClient()) + '"></div>';
+  h += '      <div class="form-group"><label>Payment % *</label><div class="spi-pct-input-wrap"><input id="spi-pi-pct" type="number" min="1" max="100" step="0.5" class="form-control spi-pi-line-input spi-num-input" required value="50" ' + ktplDataEventAttrs('input', 'spi-pi-recalc') + '><span class="spi-pct-suffix">%</span></div></div>';
+  h += '      <div class="form-group"><label>GST % (Optional)</label><input id="spi-pi-gst" type="number" min="0" max="50" step="0.5" class="form-control" placeholder="Blank / 18" value="" ' + ktplDataEventAttrs('input', 'spi-pi-recalc') + '></div>';
+  h += '      <div class="form-group" style="grid-column:span 2;"><label>Editable Subject *</label><input id="spi-pi-subject" type="text" class="form-control" required value="Requisition for 50% Advance Payment - reg."></div>';
+  h += '      <div class="form-group" style="grid-column:span 3;"><label>Editable Description / Note</label><input id="spi-pi-desc-note" type="text" class="form-control" placeholder="Auto-filled from Sales project description"></div>';
+  h += '    </div>';
+  h += '    <div style="margin-top:8px;">';
+  h += '      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong style="font-size:12px;">Proforma Line Items</strong><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('spi-add-pi-line') + '>+ Add Line Item</button></div>';
+  h += '      <div id="spi-pi-lines-wrap"></div>';
+  h += '    </div>';
+  h += '    <div id="spi-pi-totals-box" style="margin-top:8px;padding:10px 12px;background:rgba(255,255,255,0.72);border:1px solid var(--line);border-radius:8px;font-size:12px;"></div>';
+  h += '    <div class="form-group" style="margin-top:8px;"><label>Terms &amp; Conditions / Remarks</label><textarea id="spi-pi-terms" rows="2" class="form-control" placeholder="Payment terms auto-filled from Sales"></textarea></div>';
+  h += '    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">';
+  h += '      <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Cancel</button>';
+  h += '      <button type="submit" id="spi-pi-submit-btn" class="button button-primary button-sm">Generate &amp; Save Proforma Invoice</button>';
+  h += '    </div>';
+  h += '  </form>';
+  h += '</div>';
+
+  SalesProformaState.modalDraftLines = [{ description: '', qty: 1, unitPrice: '', paymentPct: 50 }];
+  openMouldModal('Create Proforma Invoice (PI)', h, 'modal-wide');
+  renderProformaModalLines_();
+  recalcProformaModalTotals_();
+  if (tid) {
+    onCreatePiMouldSelected_(tid);
+  }
+}
+
 function submitCreateProformaInvoiceForm_() {
   var errEl = document.getElementById('spi-pi-err');
   var btn = document.getElementById('spi-pi-submit-btn');
+  var formEl = document.getElementById('spi-create-pi-form');
+  var isStandalone = Boolean(formEl && formEl.getAttribute('data-standalone') === '1');
   if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
-  var tid = (document.getElementById('spi-pi-tracker-id') || {}).value || (SalesProformaState.editState && SalesProformaState.editState.trackerId) || '';
+  var tid = (document.getElementById('spi-pi-tracker-id') || {}).value || (!isStandalone && SalesProformaState.editState && SalesProformaState.editState.trackerId) || '';
+  if (!tid) {
+    if (errEl) { errEl.textContent = 'Please select a Mould Number from the dropdown before generating a Proforma Invoice.'; errEl.style.display = 'block'; }
+    return;
+  }
   var l = SalesProformaState.ledgerById[tid] || {};
   var payload = {
     trackerId: tid,
+    mouldNumber: l.mouldNumber || '',
     paymentStage: (document.getElementById('spi-pi-stage') || {}).value || 'Advance',
     piDate: (document.getElementById('spi-pi-date') || {}).value || '',
-    customerPoNumber: l.customerPoNumber || '',
-    customerPoDate: (document.getElementById('spi-edit-cpo-date') || {}).value || l.customerPoDate || '',
-    customerAddress: (document.getElementById('spi-edit-cust-addr') || {}).value || l.customerAddress || '',
-    customerGstin: (document.getElementById('spi-edit-cust-gstin') || {}).value || l.customerGstin || '',
+    customerPoNumber: (document.getElementById('spi-create-pi-cpo') || {}).value || l.customerPoNumber || '',
+    customerPoDate: (document.getElementById('spi-create-pi-cpo-date') || document.getElementById('spi-edit-cpo-date') || {}).value || l.customerPoDate || '',
+    customerAddress: (document.getElementById('spi-create-pi-cust-addr') || document.getElementById('spi-edit-cust-addr') || {}).value || l.customerAddress || '',
+    customerGstin: (document.getElementById('spi-create-pi-cust-gstin') || document.getElementById('spi-edit-cust-gstin') || {}).value || l.customerGstin || '',
     paymentPct: (document.getElementById('spi-pi-pct') || {}).value || '',
     gstRatePct: (document.getElementById('spi-pi-gst') || {}).value || '',
     subject: (document.getElementById('spi-pi-subject') || {}).value || '',
@@ -34143,7 +34326,16 @@ function submitCreateProformaInvoiceForm_() {
         if (errEl) { errEl.textContent = (res && res.error && res.error.message) || 'Failed to generate Proforma Invoice.'; errEl.style.display = 'block'; }
         return;
       }
-      syncAfterSalesProformaMutation_(res, { keepEditOpen: true, section: 'PROFORMA' });
+      if (isStandalone) {
+        syncAfterSalesProformaMutation_(res, { keepEditOpen: false });
+        if (res.data.proformaInvoice && res.data.proformaInvoice.piId) {
+          openProformaInvoicePreviewModal_(res.data.proformaInvoice.piId);
+        } else {
+          closeMouldModal();
+        }
+      } else {
+        syncAfterSalesProformaMutation_(res, { keepEditOpen: true, section: 'PROFORMA' });
+      }
       showToast(res.message || 'Proforma Invoice created.', 'success');
     })
     .withFailureHandler(function(err) {
