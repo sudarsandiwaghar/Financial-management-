@@ -2511,18 +2511,26 @@ function upsertCustomerMasterForUser_(userProfile, payload) {
 function getSalesPiApprovalCapabilities_(userProfile) {
   var authenticated = Boolean(userProfile && userProfile.authenticated);
   var emailLower = spiTrim_(userProfile && userProfile.email).toLowerCase();
+  var division = spiTrim_(userProfile && userProfile.division).toUpperCase();
   var role = spiTrim_(userProfile && userProfile.role).toUpperCase();
-  var isAdmin = Boolean(userProfile && userProfile.isAdmin === true);
   var canManageFinance = canManageSalesProformaFinance_(userProfile);
+  var isAssignedFinance = Boolean(
+    authenticated &&
+    division === 'FINANCE' &&
+    role !== 'BOARD' &&
+    (typeof isStrictPurchaseOnlyScope_ !== 'function' || !isStrictPurchaseOnlyScope_(userProfile)) &&
+    (typeof isStrictSalesOnlyScope_ !== 'function' || !isStrictSalesOnlyScope_(userProfile)) &&
+    (typeof isEmployeeMilestoneOnlyScope_ !== 'function' || !isEmployeeMilestoneOnlyScope_(userProfile))
+  );
   var canApprovePlantHead = Boolean(
-    authenticated && (SALES_PI_PLANT_HEAD_EMAILS.indexOf(emailLower) !== -1 || role === 'COO' || isAdmin)
+    authenticated && SALES_PI_PLANT_HEAD_EMAILS.indexOf(emailLower) !== -1
   );
   var canApproveDirector = Boolean(
-    authenticated && (SALES_PI_DIRECTOR_EMAILS.indexOf(emailLower) !== -1 || role === 'BOARD' || role === 'CEO' || isAdmin)
+    authenticated && SALES_PI_DIRECTOR_EMAILS.indexOf(emailLower) !== -1
   );
   return {
     canSubmit: canManageFinance,
-    canApproveFinance: canManageFinance,
+    canApproveFinance: isAssignedFinance,
     canApprovePlantHead: canApprovePlantHead,
     canApproveDirector: canApproveDirector
   };

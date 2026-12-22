@@ -14589,8 +14589,15 @@ function runSalesPiApprovalAndCustomerMasterTests(options) {
 
     var phApp = transitionSalesProformaApprovalForUser_(phUser, { piId: pi.piId, action: 'APPROVE' });
     record('Plant Head (sivashankareg@karthigeya.com) transitions -> DIRECTOR_REVIEW',
-      Boolean(phApp && phApp.ok && phApp.data.proformaInvoice.approvalStatus === 'DIRECTOR_REVIEW'),
+      Boolean(phApp && phApp.ok && subRes.ok && phApp.data.proformaInvoice.approvalStatus === 'DIRECTOR_REVIEW'),
       phApp && phApp.data ? phApp.data.proformaInvoice.approvalStatus : 'err');
+
+    var superAdminUser = { authenticated: true, email: 'super.admin@karthigeya.com', name: 'Super Admin', role: 'CEO', division: '', isAdmin: true };
+    var saCaps = getSalesPiApprovalCapabilities_(superAdminUser);
+    var saDirBlock = transitionSalesProformaApprovalForUser_(superAdminUser, { piId: pi.piId, action: 'APPROVE' });
+    record('Super Admin sees progress without auto-approving any stage',
+      Boolean(!saCaps.canApproveFinance && !saCaps.canApprovePlantHead && !saCaps.canApproveDirector && saDirBlock && !saDirBlock.ok && saDirBlock.error && saDirBlock.error.code === 'FORBIDDEN'),
+      saDirBlock && saDirBlock.error ? saDirBlock.error.code : 'unexpected');
 
     var badDir = transitionSalesProformaApprovalForUser_(phUser, { piId: pi.piId, action: 'APPROVE' });
     record('Non-Director blocked from Director approval',

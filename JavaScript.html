@@ -33449,6 +33449,27 @@ function spiClientNormKey_(val) {
   return String(val || '').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+function stripCustomerSalutationPrefix_(name) {
+  var s = String(name || '').trim();
+  while (/^(?:m\s*\/\s*s\.?|mrs\.?|ms\.?|mr\.?)\s+/i.test(s)) {
+    s = s.replace(/^(?:m\s*\/\s*s\.?|mrs\.?|ms\.?|mr\.?)\s+/i, '').trim();
+  }
+  return s;
+}
+
+function resolveSalesPiCustomerFields_(pi) {
+  pi = pi || {};
+  var rawName = String(pi.customerName || '').trim();
+  var cleanName = stripCustomerSalutationPrefix_(rawName) || rawName;
+  var cm = findSalesCustomerMasterClient_(cleanName) || findSalesCustomerMasterClient_(rawName);
+  return {
+    name: cleanName,
+    address: String(pi.customerAddress || (cm && cm.address) || '').trim(),
+    gstin: String(pi.customerGstin || (cm && cm.gstin) || '').trim().toUpperCase(),
+    pan: String(pi.customerPan || (cm && cm.pan) || '').trim().toUpperCase()
+  };
+}
+
 function findSalesCustomerMasterClient_(name) {
   var k = spiClientNormKey_(name);
   if (!k) return null;
@@ -33511,21 +33532,22 @@ function getSalesPiApprovalActionButtonsHtml_(pi) {
   if (!pi || pi.status === 'Cancelled') return '';
   var caps = (SalesProformaState.data && SalesProformaState.data.capabilities) || {};
   var st = String(pi.approvalStatus || 'DRAFT').toUpperCase();
+  var btnStyle = 'height:28px;padding:0 10px;font-size:11.5px;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;';
   var btns = [];
   if ((st === 'DRAFT' || st === 'RETURNED') && caps.canSubmitPi) {
-    btns.push('<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('spi-pi-submit-approval', pi.piId) + '>' + (st === 'RETURNED' ? 'Resubmit' : 'Submit for Approval') + '</button>');
+    btns.push('<button type="button" class="button button-primary button-sm" style="' + btnStyle + '" ' + ktplDataActionAttrs('spi-pi-submit-approval', pi.piId) + '>' + (st === 'RETURNED' ? 'Resubmit' : 'Submit for Approval') + '</button>');
   } else if (st === 'FINANCE_REVIEW' && caps.canApprovePiFinance) {
-    btns.push('<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('spi-pi-approve', pi.piId) + '>Approve (Finance)</button>');
-    btns.push('<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('spi-pi-return', pi.piId) + '>Return</button>');
-    btns.push('<button type="button" class="button button-danger button-sm" ' + ktplDataActionAttrs('spi-pi-reject', pi.piId) + '>Reject</button>');
+    btns.push('<button type="button" class="button button-primary button-sm" style="' + btnStyle + '" ' + ktplDataActionAttrs('spi-pi-approve', pi.piId) + '>Approve</button>');
+    btns.push('<button type="button" class="button button-secondary button-sm" style="' + btnStyle + '" ' + ktplDataActionAttrs('spi-pi-return', pi.piId) + '>Return</button>');
+    btns.push('<button type="button" class="button button-danger button-sm" style="' + btnStyle + '" ' + ktplDataActionAttrs('spi-pi-reject', pi.piId) + '>Reject</button>');
   } else if (st === 'PLANT_HEAD_REVIEW' && caps.canApprovePiPlantHead) {
-    btns.push('<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('spi-pi-approve', pi.piId) + '>Approve (Plant Head)</button>');
-    btns.push('<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('spi-pi-return', pi.piId) + '>Return</button>');
-    btns.push('<button type="button" class="button button-danger button-sm" ' + ktplDataActionAttrs('spi-pi-reject', pi.piId) + '>Reject</button>');
+    btns.push('<button type="button" class="button button-primary button-sm" style="' + btnStyle + '" ' + ktplDataActionAttrs('spi-pi-approve', pi.piId) + '>Approve</button>');
+    btns.push('<button type="button" class="button button-secondary button-sm" style="' + btnStyle + '" ' + ktplDataActionAttrs('spi-pi-return', pi.piId) + '>Return</button>');
+    btns.push('<button type="button" class="button button-danger button-sm" style="' + btnStyle + '" ' + ktplDataActionAttrs('spi-pi-reject', pi.piId) + '>Reject</button>');
   } else if (st === 'DIRECTOR_REVIEW' && caps.canApprovePiDirector) {
-    btns.push('<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('spi-pi-approve', pi.piId) + '>Approve (Director)</button>');
-    btns.push('<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('spi-pi-return', pi.piId) + '>Return</button>');
-    btns.push('<button type="button" class="button button-danger button-sm" ' + ktplDataActionAttrs('spi-pi-reject', pi.piId) + '>Reject</button>');
+    btns.push('<button type="button" class="button button-primary button-sm" style="' + btnStyle + '" ' + ktplDataActionAttrs('spi-pi-approve', pi.piId) + '>Approve</button>');
+    btns.push('<button type="button" class="button button-secondary button-sm" style="' + btnStyle + '" ' + ktplDataActionAttrs('spi-pi-return', pi.piId) + '>Return</button>');
+    btns.push('<button type="button" class="button button-danger button-sm" style="' + btnStyle + '" ' + ktplDataActionAttrs('spi-pi-reject', pi.piId) + '>Reject</button>');
   }
   return btns.join('');
 }
@@ -34094,6 +34116,7 @@ function buildSalesEditSectionProformaHtml_(l, canManage) {
   } else {
     l.proformaInvoices.forEach(function(p) {
       var appActions = getSalesPiApprovalActionButtonsHtml_(p);
+      var actBtnStyle = 'height:28px;padding:0 10px;font-size:11.5px;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;';
       h += '<tr><td><strong>' + escapeHtml(p.piNumber) + '</strong></td><td>' + escapeHtml(spiClientDisplayDate_(p.piDate)) + '</td><td>' + escapeHtml(p.paymentStage) + '</td>' +
         '<td class="spi-num">' + escapeHtml(String(p.paymentPct)) + '%</td>' +
         '<td class="spi-num"><strong>' + escapeHtml(spiClientInr_(p.totalPayable)) + '</strong></td>' +
@@ -34101,7 +34124,10 @@ function buildSalesEditSectionProformaHtml_(l, canManage) {
         '<td class="spi-num" style="color:#9a3412;">' + escapeHtml(spiClientInr_(p.pendingAmount)) + '</td>' +
         '<td><strong>' + escapeHtml(p.status) + '</strong></td>' +
         '<td>' + getSalesPiApprovalBadgeHtml_(p) + getSalesPiApprovalTrailHtml_(p) + '</td>' +
-        '<td><div style="display:flex;gap:5px;flex-wrap:wrap;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('spi-preview-pi', p.piId) + '>Preview</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('spi-download-pi-pdf', p.piId) + '>PDF</button>' + appActions + '</div></td></tr>';
+        '<td style="white-space:nowrap;"><div style="display:inline-flex;gap:6px;align-items:center;flex-wrap:nowrap;">' +
+        '<button type="button" class="button button-secondary button-sm" style="' + actBtnStyle + '" ' + ktplDataActionAttrs('spi-preview-pi', p.piId) + '>Preview</button>' +
+        '<button type="button" class="button button-secondary button-sm" style="' + actBtnStyle + '" ' + ktplDataActionAttrs('spi-download-pi-pdf', p.piId) + '>PDF</button>' +
+        appActions + '</div></td></tr>';
     });
   }
   h += '  </tbody></table></div>';
@@ -34832,6 +34858,7 @@ function openProformaInvoicePreviewModal_(piId) {
     return;
   }
   var co = getSalesProformaCompany_();
+  var cust = resolveSalesPiCustomerFields_(pi);
   var logoImg = document.querySelector('img.ktpl-brand-logo');
   var logoSrc = logoImg ? logoImg.src : '';
   var rowsHtml = (pi.lineItems || []).map(function(l, idx) {
@@ -34861,7 +34888,6 @@ function openProformaInvoicePreviewModal_(piId) {
     h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('spi-back-to-edit', pi.trackerId, 'PROFORMA') + '>← Back to Edit</button>';
   }
   h += '    <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('spi-download-pi-pdf', pi.piId) + '>Download PDF</button>';
-  h += '    <button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
   h += '  </div>';
   h += '</div>';
 
@@ -34885,13 +34911,13 @@ function openProformaInvoicePreviewModal_(piId) {
 
   h += '  <div style="margin-bottom:12px;">';
   h += '    <div>To</div>';
-  h += '    <div style="font-weight:700;margin-top:3px;">M/s. ' + escapeHtml(pi.customerName) + '</div>';
-  if (pi.customerAddress) h += '    <div style="white-space:pre-line;">' + escapeHtml(pi.customerAddress) + '</div>';
-  if (pi.customerGstin) h += '    <div><strong>GSTIN :</strong> ' + escapeHtml(pi.customerGstin) + '</div>';
-  if (pi.customerPan) h += '    <div><strong>PAN :</strong> ' + escapeHtml(pi.customerPan) + '</div>';
+  h += '    <div style="font-weight:700;margin-top:3px;">' + escapeHtml(cust.name) + '</div>';
+  if (cust.address) h += '    <div style="white-space:pre-line;">' + escapeHtml(cust.address) + '</div>';
+  if (cust.gstin) h += '    <div><strong>GSTIN :</strong> ' + escapeHtml(cust.gstin) + '</div>';
+  if (cust.pan) h += '    <div><strong>PAN :</strong> ' + escapeHtml(cust.pan) + '</div>';
   h += '  </div>';
 
-  h += '  <div style="margin-bottom:8px;">Dear Sir,<br>Sub: ' + escapeHtml(pi.subject) + '<br>Ref: Your PO No. ' + escapeHtml(pi.customerPoNumber || '—') + (pi.customerPoDate ? (' dt. ' + escapeHtml(spiClientDisplayDate_(pi.customerPoDate))) : '') + '</div>';
+  h += '  <div style="margin-bottom:8px;">Respected Sir/Madam,<br>Sub: ' + escapeHtml(pi.subject) + '<br>Ref: Your PO No. ' + escapeHtml(pi.customerPoNumber || '—') + (pi.customerPoDate ? (' dt. ' + escapeHtml(spiClientDisplayDate_(pi.customerPoDate))) : '') + '</div>';
   if (pi.descriptionNote) h += '  <div style="font-size:11.5px;color:#334155;margin-bottom:8px;">' + escapeHtml(pi.descriptionNote) + '</div>';
   h += '  <div style="text-align:center;font-weight:700;letter-spacing:0.6px;margin:10px 0 6px 0;">PROFORMA INVOICE</div>';
 
@@ -34945,6 +34971,7 @@ function downloadProformaInvoicePdf_(piId) {
     return;
   }
   var co = getSalesProformaCompany_();
+  var cust = resolveSalesPiCustomerFields_(pi);
   var logoImg = document.querySelector('img.ktpl-brand-logo');
   var logoSrc = logoImg ? logoImg.src : '';
   loadExternalScriptOnce(
@@ -34989,24 +35016,24 @@ function downloadProformaInvoicePdf_(piId) {
     doc.text('To', m, y);
     y += 14;
     doc.setFont('helvetica', 'bold');
-    doc.text('M/s. ' + pi.customerName, m, y);
+    doc.text(cust.name, m, y);
     y += 13;
     doc.setFont('helvetica', 'normal');
-    if (pi.customerAddress) {
-      var addrLines = doc.splitTextToSize(pi.customerAddress, usableW - 40);
+    if (cust.address) {
+      var addrLines = doc.splitTextToSize(cust.address, usableW - 40);
       doc.text(addrLines, m, y);
       y += addrLines.length * 12;
     }
-    if (pi.customerGstin) {
-      doc.text('GSTIN : ' + pi.customerGstin, m, y);
+    if (cust.gstin) {
+      doc.text('GSTIN : ' + cust.gstin, m, y);
       y += 13;
     }
-    if (pi.customerPan) {
-      doc.text('PAN : ' + pi.customerPan, m, y);
+    if (cust.pan) {
+      doc.text('PAN : ' + cust.pan, m, y);
       y += 13;
     }
     y += 8;
-    doc.text('Dear Sir,', m, y); y += 14;
+    doc.text('Respected Sir/Madam,', m, y); y += 14;
     doc.text('Sub: ' + pi.subject, m, y); y += 14;
     doc.text('Ref: Your PO No. ' + (pi.customerPoNumber || '—') + (pi.customerPoDate ? (' dt. ' + spiClientDisplayDate_(pi.customerPoDate)) : ''), m, y);
     y += 22;
@@ -35123,10 +35150,18 @@ function downloadProformaInvoicePdf_(piId) {
     doc.setFont('helvetica', 'normal');
     doc.text(co.signatoryNote, m, y + 13);
     var pdfSealSrc = SalesProformaState.sealDataUri || (co && co.sealDataUri) || '';
-    if (pi.approvalStatus === 'APPROVED' && pdfSealSrc && pdfSealSrc.indexOf('data:image/') === 0) {
-      try {
-        doc.addImage(pdfSealSrc, pdfSealSrc.indexOf('data:image/png') === 0 ? 'PNG' : 'JPEG', m + 235, sigStartY - 8, 72, 72);
-      } catch (eSeal) {}
+    if (pi.approvalStatus === 'APPROVED') {
+      if (pi.directorApprovedName || pi.directorApprovedBy) {
+        doc.setFontSize(8);
+        doc.setTextColor(22, 101, 52);
+        doc.text('Approved by ' + (pi.directorApprovedName || pi.directorApprovedBy) + ' (' + spiClientDisplayDate_(pi.directorApprovedAt) + ')', m, y + 26);
+        doc.setTextColor(17, 24, 39);
+      }
+      if (pdfSealSrc && pdfSealSrc.indexOf('data:image/') === 0) {
+        try {
+          doc.addImage(pdfSealSrc, pdfSealSrc.indexOf('data:image/png') === 0 ? 'PNG' : 'JPEG', m + 235, sigStartY - 8, 72, 72);
+        } catch (eSeal) {}
+      }
     }
 
     var safeFile = String(pi.piNumber || pi.piId).replace(/[^A-Za-z0-9_.-]/g, '_') + '.pdf';
@@ -35144,6 +35179,7 @@ function downloadCustomerReceiptPdf_(receiptId) {
     return;
   }
   var co = getSalesProformaCompany_();
+  var cust = resolveSalesPiCustomerFields_(pi);
   var logoImg = document.querySelector('img.ktpl-brand-logo');
   var logoSrc = logoImg ? logoImg.src : '';
   loadExternalScriptOnce(
