@@ -128,6 +128,10 @@ var PROP_KEYS = {
   PO_CUSTOM_UOMS_STORE:     'PO_CUSTOM_UOMS_STORE',     // Custom PO Units of Measurement added via PO screen
   PO_CUSTOM_MOULDS_STORE:   'PO_CUSTOM_MOULDS_STORE',   // Quick-created PO Mould Numbers
   PO_CUSTOM_DESCRIPTIONS_STORE: 'PO_CUSTOM_DESCRIPTIONS_STORE', // Quick-created PO Line Descriptions
+  BOM_REVISIONS_STORE:      'BOM_REVISIONS_STORE',      // BOM Revision Approval (Plant Head -> Director) & History store
+  PO_QUOTATIONS_STORE:      'PO_QUOTATIONS_STORE',      // Quotations Received & Finalized Quotation metadata store
+  BUDGET_THRESHOLD_POLICY:  'BUDGET_THRESHOLD_POLICY',  // Optional Script Property override for configurable budget alert/stop limits
+  PO_BUDGET_ALERTS_LOG:     'PO_BUDGET_ALERTS_LOG',     // Deduplicated PO/BOM budget alert event history
   PURCHASE_PAYMENTS_STORE:  'PURCHASE_PAYMENTS_STORE',  // Bill settlement / credit-transfer payment records
   PURCHASE_AUDIT_LOG_STORE: 'PURCHASE_AUDIT_LOG_STORE', // Immutable lifecycle audit trail
   PURCHASE_ATTACHMENT_META_STORE: 'PURCHASE_ATTACHMENT_META_STORE', // Private attachment provenance & folder scope
@@ -189,6 +193,56 @@ var FINANCIAL_STOP_THRESHOLD = 95;
 var MOULD_OPERATIONAL_BUDGET_RATIO = 0.40; // Operational budget = 40% of Finance/Admin full amount
 var MOULD_ALERT_THRESHOLDS = [20, 40, 60, 80, 90, 92, 94];
 var MOULD_HARD_STOP_THRESHOLD = 95;
+
+// ─── 6d. Configurable ERP Budget Validation & PO Issuance Thresholds ────────
+// Company can override these via Script Property `BUDGET_THRESHOLD_POLICY` (JSON)
+// without code edits. Preserves the 95% Finance Stop indicator & existing blocking
+// behavior while enforcing a strict 100% hard block above Approved BOM/Group Budget.
+var BUDGET_THRESHOLD_CONFIG = {
+  alertThresholds: [20, 40, 50, 60, 80, 90, 95, 100],
+  financeStopThresholdPct: 95,
+  approvedBudgetBlockPct: 100,
+  forceFinanceStopAction: true
+};
+
+function getBudgetThresholdPolicy_() {
+  var cfg = {
+    alertThresholds: BUDGET_THRESHOLD_CONFIG.alertThresholds.slice(),
+    alertThresholdsPct: BUDGET_THRESHOLD_CONFIG.alertThresholds.slice(),
+    financeStopThresholdPct: BUDGET_THRESHOLD_CONFIG.financeStopThresholdPct,
+    approvedBudgetBlockPct: BUDGET_THRESHOLD_CONFIG.approvedBudgetBlockPct,
+    forceFinanceStopAction: BUDGET_THRESHOLD_CONFIG.forceFinanceStopAction
+  };
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.BUDGET_THRESHOLD_POLICY);
+    if (raw) {
+      var parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        var rawAlerts = Array.isArray(parsed.alertThresholds) ? parsed.alertThresholds : (Array.isArray(parsed.alertThresholdsPct) ? parsed.alertThresholdsPct : null);
+        if (rawAlerts && rawAlerts.length > 0) {
+          var cleanT = rawAlerts
+            .map(function(n) { return Number(n); })
+            .filter(function(n) { return isFinite(n) && n > 0 && n <= 200; })
+            .sort(function(a, b) { return a - b; });
+          if (cleanT.length > 0) {
+            cfg.alertThresholds = cleanT;
+            cfg.alertThresholdsPct = cleanT.slice();
+          }
+        }
+        if (parsed.financeStopThresholdPct !== undefined && isFinite(Number(parsed.financeStopThresholdPct)) && Number(parsed.financeStopThresholdPct) > 0) {
+          cfg.financeStopThresholdPct = Number(parsed.financeStopThresholdPct);
+        }
+        if (parsed.approvedBudgetBlockPct !== undefined && isFinite(Number(parsed.approvedBudgetBlockPct)) && Number(parsed.approvedBudgetBlockPct) > 0) {
+          cfg.approvedBudgetBlockPct = Number(parsed.approvedBudgetBlockPct);
+        }
+        if (parsed.forceFinanceStopAction !== undefined) {
+          cfg.forceFinanceStopAction = Boolean(parsed.forceFinanceStopAction);
+        }
+      }
+    }
+  } catch (e) {}
+  return cfg;
+}
 
 /**
  * The 10 manufacturing departments receiving utilization alerts (excluding Finance).

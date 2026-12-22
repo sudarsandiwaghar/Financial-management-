@@ -1172,6 +1172,45 @@ function api_confirmBomImport(payload, sessionToken) {
   }
 }
 
+function api_submitBomRevisionRequest(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    var authErr = enforceAuth_(user);
+    if (authErr) return authErr;
+    return submitBomRevisionRequestForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_submitBomRevisionRequest error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to submit BOM revision request.');
+  }
+}
+
+function api_transitionBomRevision(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    var authErr = enforceAuth_(user);
+    if (authErr) return authErr;
+    return transitionBomRevisionForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_transitionBomRevision error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to update BOM revision approval status.');
+  }
+}
+
+function api_listBomRevisions(filterOrMouldNo, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    var authErr = enforceAuth_(user);
+    if (authErr) return authErr;
+    var filters = (filterOrMouldNo && typeof filterOrMouldNo === 'object')
+      ? filterOrMouldNo
+      : { mouldNo: filterOrMouldNo || '' };
+    return listBomRevisionsForUser_(user, filters);
+  } catch (e) {
+    Logger.log('API: api_listBomRevisions error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to load BOM revisions.');
+  }
+}
+
 function api_saveBomTechnicalItem(payload, sessionToken) {
   try {
     var user = resolveCurrentUser_(sessionToken);
@@ -1783,6 +1822,56 @@ function api_migratePurchaseOrderGsns(sessionToken) {
   } catch (e) {
     Logger.log('API: api_migratePurchaseOrderGsns error: ' + e.message);
     return errorResponse_('INTERNAL_ERROR', 'Failed to migrate Purchase Order GSNs.');
+  }
+}
+
+function api_backfillLegacyPoGsnAndQr(options, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return backfillLegacyApprovedPoGsnAndQrForUser_(user, options || {});
+  } catch (e) {
+    Logger.log('API: api_backfillLegacyPoGsnAndQr error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to backfill GSN and QR records for legacy POs.');
+  }
+}
+
+function api_saveReceivedQuotation(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return saveReceivedQuotationForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_saveReceivedQuotation error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to save received supplier quotation.');
+  }
+}
+
+function api_finalizeSupplierQuotation(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return finalizeSupplierQuotationForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_finalizeSupplierQuotation error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to finalize supplier quotation.');
+  }
+}
+
+function api_listQuotationsReceived(filter, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return listQuotationsReceivedForUser_(user, filter || {});
+  } catch (e) {
+    Logger.log('API: api_listQuotationsReceived error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to list received quotations.');
+  }
+}
+
+function api_evaluatePoBudgetPreview(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return evaluatePoBudgetPreviewForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_evaluatePoBudgetPreview error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to evaluate PO budget utilization.');
   }
 }
 

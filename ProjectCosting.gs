@@ -598,7 +598,8 @@ function computeInternalProjectRecord_(rawProj, allEntries) {
 
   for (var i = 0; i < (allEntries || []).length; i++) {
     var e = allEntries[i];
-    if (String(e.projectId) !== String(rawProj.projectId)) continue;
+    if (!e || String(e.projectId) !== String(rawProj.projectId)) continue;
+    if (String(e.status || '').trim().toUpperCase() === 'CANCELLED' || e.isCancelled === true) continue;
 
     var cloned = JSON.parse(JSON.stringify(e));
     var poVal = parseMouldNum_(cloned.poCost);

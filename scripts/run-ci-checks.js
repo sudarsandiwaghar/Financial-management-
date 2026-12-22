@@ -67,7 +67,7 @@ function verifyGlobalRpcSurfaceAllowlist() {
     'runAutoSyncAndCachingTests', 'runQrHardeningAndPasswordMigrationTests', 'runOwaspAsvsSecurityTests',
     'runPhase4SecurityHardeningTests',
     'runEmployeeMilestoneReadOnlyTests', 'runBusinessDevelopmentPoLinkTests', 'runBusinessDevelopmentCustomerProjectFieldsTests', 'runPublicQrGrnFlowTests', 'runSalesProformaAndPoEmailTests', 'runSalesPiApprovalAndCustomerMasterTests', 'getKtplSealDataUri',
-    'runPoIssuanceEmailTests', 'runPoQuotationAttachmentTests', 'runFinanceBusinessDevelopmentAccessTests', 'runPoBomPdfAndPrAutofillTests', 'runBomUploadAliasSectionDupAndRbacTests', 'runBomRevisionStripAndBillQuotationTests', 'runDirectorPeerSyncTests', 'authorizeMailAppPermissions',
+    'runPoIssuanceEmailTests', 'runPoQuotationAttachmentTests', 'runFinanceBusinessDevelopmentAccessTests', 'runPoBomPdfAndPrAutofillTests', 'runBomUploadAliasSectionDupAndRbacTests', 'runBomRevisionStripAndBillQuotationTests', 'runDirectorPeerSyncTests', 'runErpAnnexureWorkflowIntegrationTests', 'authorizeMailAppPermissions',
     'inspectOrCleanQrHardeningTestStagingRows', 'cleanExplicitStagingManualTestPo', 'runManualPoCleanupDryRun',
     'inspectLivePresentationCleanup', 'runLivePresentationCleanup', 'verifyLivePresentationState', 'restoreLivePresentationBackup'
   ]);
@@ -146,7 +146,8 @@ function runSuites() {
       ['runPoBomPdfAndPrAutofillTests', () => gas.runPoBomPdfAndPrAutofillTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runBomUploadAliasSectionDupAndRbacTests', () => gas.runBomUploadAliasSectionDupAndRbacTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runBomRevisionStripAndBillQuotationTests', () => gas.runBomRevisionStripAndBillQuotationTests({ isIsolatedSandbox: true, renderedHtml })],
-      ['runDirectorPeerSyncTests', () => gas.runDirectorPeerSyncTests({ isIsolatedSandbox: true, renderedHtml })]
+      ['runDirectorPeerSyncTests', () => gas.runDirectorPeerSyncTests({ isIsolatedSandbox: true, renderedHtml })],
+      ['runErpAnnexureWorkflowIntegrationTests', () => gas.runErpAnnexureWorkflowIntegrationTests({ isIsolatedSandbox: true, renderedHtml })]
     ];
 
     const results = [];
@@ -461,7 +462,63 @@ function verifyPwaAndOfflineSecurity() {
       throw new Error('iPhone userAgent detection failed');
     }
 
-    return { ok: true, cacheName: 'ktpl-shell-v1', cachedAssets: activeCache.size, offlineFailClosed: true, insecureHttpRejected: true };
+    // Verify dynamic Excess Quantity column rendering & Excel export behavior on Purchase Bills
+    const normalRow = {
+      billId: 'BILL-NORM-1',
+      billNumber: 'INV-N-1',
+      supplierName: 'Steel Co',
+      billMode: 'PO_BACKED',
+      category: 'STEEL_RAW_MATERIAL',
+      department: 'SUPPLY_CHAIN',
+      poRef: 'PO-1',
+      totalAmount: 50000,
+      balanceDue: 50000,
+      approvalStatus: 'PURCHASE_REVIEW',
+      paymentStatus: 'Unpaid',
+      creditDays: 30,
+      billedQty: 1000,
+      billedUom: 'kg',
+      excessQty: 0
+    };
+    const excessRow = {
+      billId: 'BILL-EX-1',
+      billNumber: 'INV-E-1',
+      supplierName: 'Steel Co',
+      billMode: 'PO_BACKED',
+      category: 'STEEL_RAW_MATERIAL',
+      department: 'SUPPLY_CHAIN',
+      poRef: 'PO-1',
+      totalAmount: 64900,
+      balanceDue: 64900,
+      approvalStatus: 'PURCHASE_REVIEW',
+      paymentStatus: 'Unpaid',
+      creditDays: 30,
+      billedQty: 1100,
+      billedUom: 'kg',
+      excessQty: 100,
+      excessUom: 'kg',
+      excessQtySummary: '100 kg',
+      excessAmount: 5000,
+      excessQtyRemarks: 'Mill weight tolerance overrun'
+    };
+    const tableNoExcessHtml = jsSandbox.renderPurchaseBillsTableHtml_([normalRow], {});
+    const tableWithExcessHtml = jsSandbox.renderPurchaseBillsTableHtml_([normalRow, excessRow], {});
+    const matrixNoExcess = jsSandbox.buildPurchaseBillsExportMatrix_([normalRow], {});
+    const matrixWithExcess = jsSandbox.buildPurchaseBillsExportMatrix_([normalRow, excessRow], {});
+    if (tableNoExcessHtml.indexOf('<th>Excess Quantity</th>') !== -1 || tableNoExcessHtml.indexOf('Excess Quantity</th>') !== -1) {
+      throw new Error('Excess Quantity column must remain hidden when 0 displayed rows have excess quantity');
+    }
+    if (tableWithExcessHtml.indexOf('Excess Quantity</th>') === -1 || tableWithExcessHtml.indexOf('100 kg') === -1) {
+      throw new Error('Excess Quantity column (and 100 kg value) must render when a displayed row has excess quantity');
+    }
+    if (matrixNoExcess[0].indexOf('Excess Quantity') !== -1) {
+      throw new Error('Excel export must hide Excess Quantity column when no exported rows have excess quantity');
+    }
+    if (matrixWithExcess[0].indexOf('Excess Quantity') !== matrixWithExcess[0].indexOf('Quantity') + 1) {
+      throw new Error('Excel export must insert Excess Quantity right after Quantity when excess rows exist');
+    }
+
+    return { ok: true, cacheName: 'ktpl-shell-v1', cachedAssets: activeCache.size, offlineFailClosed: true, insecureHttpRejected: true, excessQtyDynamicColumn: true };
   });
 }
 

@@ -7170,6 +7170,7 @@ function readLegacyOrSavedBomSheetIndexSafe_(bomSheet) {
 
     var overlay = {
       sheetRowNumber: r + 2,
+      rowType: rowType,
       stableKey: stableKey,
       projectName: outerTrim_(cellVal(raw, colMap.projectName)),
       partNumber: outerTrim_(cellVal(raw, colMap.partNumber)),
@@ -7213,7 +7214,7 @@ function readLegacyOrSavedBomSheetIndexSafe_(bomSheet) {
       : shortSig;
     if (desc && !bySig[fullSig]) bySig[fullSig] = overlay;
     if (itemNo && desc && !bySig[shortSig]) bySig[shortSig] = overlay;
-    if (isUploaded) {
+    if (isUploaded && rowType.toUpperCase() !== 'REVISION_REMOVED') {
       customUploadedItems.push(overlay);
     }
   }
@@ -7393,6 +7394,7 @@ function getBomCostingWorkspaceData_(options) {
     });
 
     function appendWorkspaceBomRow(srcItem, savedOverlay, isUploaded) {
+      if (savedOverlay && outerTrim_(savedOverlay.rowType).toUpperCase() === 'REVISION_REMOVED') return;
       var blkInfo = srcItem.blockIndex ? (blockByIndex[srcItem.blockIndex] || {}) : {};
       var sec = outerTrim_(srcItem.section || srcItem.bomSection) || 'UNSECTIONED';
       var pageVal = outerTrim_(srcItem.pageLabel || srcItem.sourcePage) || (srcItem.blockIndex ? ('Block ' + srcItem.blockIndex) : 'Uploaded');
@@ -7714,6 +7716,7 @@ function getBomCostingWorkspaceData_(options) {
       };
     }
 
+    var revSummaryMap = getBomRevisionsSummaryByMould_();
     return {
       ok: true,
       syncToken: bomSyncTok,
@@ -7721,6 +7724,11 @@ function getBomCostingWorkspaceData_(options) {
       data: {
         userRoleScope: caps.isDesign ? 'DESIGN' : (caps.isFinance ? 'FINANCE' : (caps.isCosting ? 'COSTING' : 'RESTRICTED')),
         permissions: caps,
+        bomRevisions: revSummaryMap.allRevisions,
+        activeBomRevisionByMould: revSummaryMap.activeByMould,
+        pendingBomRevisionsByMould: revSummaryMap.pendingByMould,
+        userCanApproveBomRevPlantHead: Boolean(canApproveBomRevPlantHead_(authResult.user)),
+        userCanApproveBomRevDirector: Boolean(canApproveBomRevDirector_(authResult.user)),
         workbook: {
           spreadsheetId: canSeePricingSummary ? ss.getId() : '',
           spreadsheetName: canSeePricingSummary ? ss.getName() : 'Technical BOM Structure',
@@ -9862,9 +9870,10 @@ function previewBomImportForUser_(userProfile, payload) {
     return bomError_('EMPTY_IMPORT', 'Uploaded file must contain headers and at least one BOM row.');
   }
 
-  var duplicateMode = outerTrim_(payload.duplicateMode) === 'UPDATE_SOURCE_KEEP_COSTING'
-    ? 'UPDATE_SOURCE_KEEP_COSTING'
-    : 'SKIP_EXISTING';
+  var duplicateMode = outerTrim_(payload.duplicateMode);
+  if (duplicateMode !== 'UPDATE_SOURCE_KEEP_COSTING' && duplicateMode !== 'SUBMIT_REVISION') {
+    duplicateMode = 'SKIP_EXISTING';
+  }
 
   var matricesToParse = (sheetMatrices && sheetMatrices.length > 1)
     ? sheetMatrices
@@ -10155,6 +10164,7 @@ function previewBomImportForUser_(userProfile, payload) {
     });
   }
 
+  var existingMouldAnalysis = buildPreviewBomRevisionAnalysis_(previewRows, existingLookup, duplicateMode);
   return {
     ok: true,
     data: {
@@ -10171,6 +10181,7 @@ function previewBomImportForUser_(userProfile, payload) {
       metadataDetected: detectedMeta,
       duplicateMode: duplicateMode,
       duplicatePolicyExplanation: 'Duplicates are checked by Stable Key, by (Job/Mould + Part No + Section + P No.), and by normalized item details both against existing BOM rows and within the uploaded file.',
+      mouldRevisionAnalysis: existingMouldAnalysis,
       counts: counts,
       previewRows: previewRows
     }
@@ -10219,9 +10230,13 @@ function confirmBomImportForUser_(userProfile, payload) {
     }
   }
 
-  var duplicateMode = outerTrim_(payload.duplicateMode) === 'UPDATE_SOURCE_KEEP_COSTING'
-    ? 'UPDATE_SOURCE_KEEP_COSTING'
-    : 'SKIP_EXISTING';
+  var duplicateMode = outerTrim_(payload.duplicateMode);
+  if (duplicateMode === 'SUBMIT_REVISION') {
+    return submitBomRevisionRequestForUser_(userProfile, payload);
+  }
+  if (duplicateMode !== 'UPDATE_SOURCE_KEEP_COSTING') {
+    duplicateMode = 'SKIP_EXISTING';
+  }
 
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(BOM_COSTING_CONFIG.LOCK_TIMEOUT_MS)) {
@@ -10574,11 +10589,16 @@ function confirmBomImportForUser_(userProfile, payload) {
       });
     }
 
+    var registeredInitialRevs = [];
+    if (importedCount > 0) {
+      registeredInitialRevs = registerInitialBomRevisionsForAddedRows_(savedRowsOut, userProfile, outerTrim_(payload.fileName), nowIso);
+    }
+
     if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
     if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'PR', 'PROJ', 'OVERVIEW']);
     return {
       ok: true,
-      message: 'BOM import applied (backup: ' + (backupSheetName || 'initial') + '): ' + importedCount + ' added, ' + updatedCount + ' updated, ' + skippedDuplicateCount + ' duplicate(s) skipped' + (reviewCount > 0 ? (', ' + reviewCount + ' needing review') : '') + '.',
+      message: 'BOM import applied (backup: ' + (backupSheetName || 'initial') + '): ' + importedCount + ' added, ' + updatedCount + ' updated, ' + skippedDuplicateCount + ' duplicate(s) skipped' + (reviewCount > 0 ? (', ' + reviewCount + ' needing review') : '') + (registeredInitialRevs.length > 0 ? (' · Initial BOM Revision R00 active for Mould ' + registeredInitialRevs.map(function(r) { return r.mouldNo; }).join(', ')) : '') + '.',
       data: {
         backupSheetName: backupSheetName,
         importedCount: importedCount,
@@ -10587,6 +10607,7 @@ function confirmBomImportForUser_(userProfile, payload) {
         skippedUncheckedCount: skippedUncheckedCount,
         reviewCount: reviewCount,
         failedCount: failedCount,
+        registeredInitialRevisions: registeredInitialRevs,
         savedRows: savedRowsOut.slice(0, 350),
         savedRowsTruncated: savedRowsOut.length > 350
       }
@@ -10712,6 +10733,734 @@ function buildBomCsvForUser_(userProfile, options) {
       filename: 'ktpl_bom_' + (includePricingCols ? 'costing_' : 'technical_') + stamp + '.csv',
       rowCount: items.length,
       csvText: '\uFEFF' + lines.join('\r\n')
+    }
+  };
+}
+
+// ─── 13. Initial BOM Registry, Duplicate Prevention & Two-Stage Revision Workflow ──
+
+var BOM_REVISION_HEADERS = [
+  'Revision_ID', 'Mould_No', 'Project_Name', 'Revision_No', 'Revision_Code',
+  'Status', 'Is_Initial_Upload', 'Revision_Reason', 'Source_File_Name',
+  'Added_Count', 'Removed_Count', 'Qty_Changed_Count', 'Spec_Changed_Count',
+  'Diff_JSON', 'Items_Snapshot_JSON', 'Submitted_By', 'Submitted_At',
+  'Plant_Head_Approved_By', 'Plant_Head_Approved_At', 'Plant_Head_Remarks',
+  'Director_Approved_By', 'Director_Approved_At', 'Director_Remarks',
+  'Returned_By', 'Returned_At', 'Return_Remarks', 'Updated_At'
+];
+
+function formatBomRevisionCode_(revNo) {
+  var n = Math.max(0, parseInt(revNo, 10) || 0);
+  return 'R' + (n < 10 ? ('0' + n) : String(n));
+}
+
+function canApproveBomRevPlantHead_(userProfile) {
+  if (!userProfile || !userProfile.authenticated) return false;
+  if (userProfile.isAdmin === true) return true;
+  if (userProfile.role === 'COO') return true;
+  if (typeof canApprovePurchaseOrderPlantHead_ === 'function') {
+    return canApprovePurchaseOrderPlantHead_(userProfile);
+  }
+  return false;
+}
+
+function canApproveBomRevDirector_(userProfile) {
+  if (!userProfile || !userProfile.authenticated) return false;
+  if (userProfile.isAdmin === true) return true;
+  if (userProfile.role !== 'BOARD' && userProfile.role !== 'CEO') return false;
+  if (typeof getAuthorizedDirectorEmails_ === 'function') {
+    var explicit = getAuthorizedDirectorEmails_();
+    if (explicit && explicit.length > 0) {
+      var em = outerTrim_(userProfile.email).toLowerCase();
+      return Boolean(em && explicit.indexOf(em) !== -1);
+    }
+  }
+  return true;
+}
+
+function loadAllBomRevisions_() {
+  var list = [];
+  var propKey = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.BOM_REVISIONS_STORE) ? PROP_KEYS.BOM_REVISIONS_STORE : 'BOM_REVISIONS_STORE';
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(propKey);
+    if (raw) {
+      var parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    }
+  } catch (e) {}
+  return list.map(function(r) {
+    r = r || {};
+    var revNum = Math.max(0, parseInt(r.revisionNo, 10) || 0);
+    return {
+      revisionId: outerTrim_(r.revisionId),
+      mouldNo: outerTrim_(r.mouldNo),
+      projectName: outerTrim_(r.projectName),
+      revisionNo: revNum,
+      revisionCode: outerTrim_(r.revisionCode) || formatBomRevisionCode_(revNum),
+      status: outerTrim_(r.status || 'ACTIVE').toUpperCase(),
+      isInitialUpload: Boolean(r.isInitialUpload),
+      revisionReason: outerTrim_(r.revisionReason),
+      sourceFileName: outerTrim_(r.sourceFileName),
+      diffSummary: (r.diffSummary && typeof r.diffSummary === 'object')
+        ? r.diffSummary
+        : { added: [], removed: [], qtyChanged: [], specChanged: [] },
+      itemsSnapshot: Array.isArray(r.itemsSnapshot) ? r.itemsSnapshot : [],
+      submittedBy: outerTrim_(r.submittedBy),
+      submittedAt: outerTrim_(r.submittedAt),
+      plantHeadApprovedBy: outerTrim_(r.plantHeadApprovedBy),
+      plantHeadApprovedAt: outerTrim_(r.plantHeadApprovedAt),
+      plantHeadRemarks: outerTrim_(r.plantHeadRemarks),
+      directorApprovedBy: outerTrim_(r.directorApprovedBy),
+      directorApprovedAt: outerTrim_(r.directorApprovedAt),
+      directorRemarks: outerTrim_(r.directorRemarks),
+      returnedBy: outerTrim_(r.returnedBy),
+      returnedAt: outerTrim_(r.returnedAt),
+      returnRemarks: outerTrim_(r.returnRemarks),
+      createdAt: outerTrim_(r.createdAt),
+      updatedAt: outerTrim_(r.updatedAt)
+    };
+  });
+}
+
+function saveBomRevisionsStore_(revisions) {
+  var list = Array.isArray(revisions) ? revisions : [];
+  var propKey = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.BOM_REVISIONS_STORE) ? PROP_KEYS.BOM_REVISIONS_STORE : 'BOM_REVISIONS_STORE';
+  try {
+    PropertiesService.getScriptProperties().setProperty(propKey, JSON.stringify(list));
+  } catch (e) {}
+  try {
+    var ss = resolveOrCreateBomSpreadsheet_({}, false);
+    if (ss) {
+      var sh = ensureSheetWithHeaders_(ss, 'BOM_Revisions', BOM_REVISION_HEADERS, true);
+      if (sh) {
+        var rows = [BOM_REVISION_HEADERS].concat(list.map(function(r) {
+          var d = r.diffSummary || {};
+          return [
+            r.revisionId || '', r.mouldNo || '', r.projectName || '', r.revisionNo || 0,
+            r.revisionCode || 'R00', r.status || 'ACTIVE', r.isInitialUpload ? 'YES' : 'NO',
+            r.revisionReason || '', r.sourceFileName || '',
+            (d.added || []).length, (d.removed || []).length, (d.qtyChanged || []).length, (d.specChanged || []).length,
+            JSON.stringify(d || {}), JSON.stringify(r.itemsSnapshot || []),
+            r.submittedBy || '', r.submittedAt || '',
+            r.plantHeadApprovedBy || '', r.plantHeadApprovedAt || '', r.plantHeadRemarks || '',
+            r.directorApprovedBy || '', r.directorApprovedAt || '', r.directorRemarks || '',
+            r.returnedBy || '', r.returnedAt || '', r.returnRemarks || '', r.updatedAt || ''
+          ];
+        }));
+        sh.clearContents();
+        ensureSheetMinDimensions_(sh, rows.length, BOM_REVISION_HEADERS.length);
+        sh.getRange(1, 1, rows.length, BOM_REVISION_HEADERS.length).setValues(rows);
+      }
+    }
+  } catch (eSh) {}
+  return true;
+}
+
+function getBomRevisionsSummaryByMould_() {
+  var all = loadAllBomRevisions_();
+  var activeByMould = {};
+  var pendingByMould = {};
+  all.forEach(function(r) {
+    var mKey = outerTrim_(r.mouldNo).toUpperCase();
+    if (!mKey) return;
+    if (r.status === 'ACTIVE') {
+      if (!activeByMould[mKey] || r.revisionNo >= activeByMould[mKey].revisionNo) {
+        activeByMould[mKey] = {
+          revisionId: r.revisionId,
+          mouldNo: r.mouldNo,
+          revisionNo: r.revisionNo,
+          revisionCode: r.revisionCode,
+          status: r.status,
+          approvedAt: r.directorApprovedAt || r.submittedAt
+        };
+      }
+    } else if (r.status === 'PENDING_PLANT_HEAD' || r.status === 'PENDING_DIRECTOR' || r.status === 'RETURNED') {
+      if (!pendingByMould[mKey]) pendingByMould[mKey] = [];
+      pendingByMould[mKey].push({
+        revisionId: r.revisionId,
+        mouldNo: r.mouldNo,
+        revisionNo: r.revisionNo,
+        revisionCode: r.revisionCode,
+        status: r.status,
+        revisionReason: r.revisionReason
+      });
+    }
+  });
+  return {
+    allRevisions: all,
+    activeByMould: activeByMould,
+    pendingByMould: pendingByMould
+  };
+}
+
+function normalizeBomDiffEntry_(raw) {
+  raw = raw || {};
+  var qtyNum = (raw.quantity !== null && raw.quantity !== undefined && raw.quantity !== '' && isFinite(Number(raw.quantity)))
+    ? Number(raw.quantity)
+    : null;
+  if (qtyNum === null && raw.qtyRaw !== undefined) {
+    var parsed = parseBomSourceQtyLenient_(raw.qtyRaw);
+    if (parsed.valid) qtyNum = parsed.qtyNum;
+  }
+  return {
+    stableKey: outerTrim_(raw.stableKey),
+    itemNo: outerTrim_(raw.itemNo),
+    partNumber: outerTrim_(raw.partNumber),
+    jobNumber: outerTrim_(raw.jobNumber || raw.mouldNo) || 'CUSTOM',
+    projectName: outerTrim_(raw.projectName),
+    bomSection: outerTrim_(raw.bomSection || raw.section) || 'GENERAL',
+    description: outerTrim_(raw.description),
+    qtyRaw: outerTrim_(raw.qtyRaw !== undefined ? raw.qtyRaw : (qtyNum !== null ? String(qtyNum) : '')),
+    quantity: qtyNum,
+    uom: outerTrim_(raw.uom) || "No's",
+    finishedSize: outerTrim_(raw.finishedSize),
+    material: outerTrim_(raw.material),
+    condition: outerTrim_(raw.condition),
+    remarks: outerTrim_(raw.remarks),
+    sourcePage: outerTrim_(raw.sourcePage),
+    revisionDate: outerTrim_(raw.revisionDate)
+  };
+}
+
+function computeBomRevisionDiff_(existingItems, proposedItems, partialRevision) {
+  var exList = (existingItems || []).map(normalizeBomDiffEntry_);
+  var prList = (proposedItems || []).map(normalizeBomDiffEntry_);
+  var exByKey = {};
+  var exByNat = {};
+  exList.forEach(function(it) {
+    if (it.stableKey) exByKey[it.stableKey] = it;
+    var nk = buildBomNaturalSectionItemKey_(it.jobNumber, it.partNumber, it.bomSection, it.itemNo);
+    if (nk) exByNat[nk] = it;
+  });
+
+  var added = [];
+  var qtyChanged = [];
+  var specChanged = [];
+  var matchedExistingKeys = {};
+
+  prList.forEach(function(prop) {
+    var match = (prop.stableKey && exByKey[prop.stableKey]) || null;
+    if (!match) {
+      var pnk = buildBomNaturalSectionItemKey_(prop.jobNumber, prop.partNumber, prop.bomSection, prop.itemNo);
+      if (pnk && exByNat[pnk]) match = exByNat[pnk];
+    }
+    if (!match) {
+      for (var ei = 0; ei < exList.length; ei++) {
+        var cand = exList[ei];
+        if (cand.description.toLowerCase() === prop.description.toLowerCase() &&
+            (!prop.itemNo || !cand.itemNo || cand.itemNo.toLowerCase() === prop.itemNo.toLowerCase())) {
+          match = cand;
+          break;
+        }
+      }
+    }
+    if (!match) {
+      added.push(prop);
+      return;
+    }
+    matchedExistingKeys[match.stableKey || match.itemNo + '|' + match.description] = true;
+    var qOld = match.quantity !== null ? Number(match.quantity) : 0;
+    var qNew = prop.quantity !== null ? Number(prop.quantity) : 0;
+    if (Math.abs(qOld - qNew) > 0.0001 || (outerTrim_(match.qtyRaw) !== outerTrim_(prop.qtyRaw) && qOld !== qNew)) {
+      qtyChanged.push({
+        stableKey: match.stableKey,
+        itemNo: prop.itemNo || match.itemNo,
+        description: prop.description || match.description,
+        oldQty: match.quantity,
+        newQty: prop.quantity,
+        uom: prop.uom || match.uom
+      });
+    }
+    var specFields = ['description', 'finishedSize', 'material', 'condition', 'remarks', 'uom', 'bomSection'];
+    var changedCols = [];
+    specFields.forEach(function(f) {
+      if (outerTrim_(match[f]).toLowerCase() !== outerTrim_(prop[f]).toLowerCase()) {
+        changedCols.push({ field: f, oldValue: match[f], newValue: prop[f] });
+      }
+    });
+    if (changedCols.length > 0) {
+      specChanged.push({
+        stableKey: match.stableKey,
+        itemNo: prop.itemNo || match.itemNo,
+        description: prop.description || match.description,
+        changes: changedCols
+      });
+    }
+  });
+
+  var removed = [];
+  if (!partialRevision) {
+    exList.forEach(function(exIt) {
+      var idTk = exIt.stableKey || exIt.itemNo + '|' + exIt.description;
+      if (!matchedExistingKeys[idTk]) removed.push(exIt);
+    });
+  }
+
+  return {
+    added: added,
+    removed: removed,
+    qtyChanged: qtyChanged,
+    specChanged: specChanged,
+    totalChanges: added.length + removed.length + qtyChanged.length + specChanged.length
+  };
+}
+
+function registerInitialBomRevisionsForAddedRows_(savedRows, userProfile, sourceFileName, nowIso) {
+  var list = loadAllBomRevisions_();
+  var activeByMould = {};
+  list.forEach(function(r) {
+    if (r.mouldNo && r.status === 'ACTIVE') activeByMould[r.mouldNo.toUpperCase()] = true;
+  });
+  var byMould = {};
+  (savedRows || []).forEach(function(row) {
+    var m = outerTrim_(row && row.jobNumber);
+    if (!m || m === 'CUSTOM') return;
+    var k = m.toUpperCase();
+    if (activeByMould[k]) return;
+    if (!byMould[k]) byMould[k] = { mouldNo: m, projectName: outerTrim_(row.projectName), rows: [] };
+    byMould[k].rows.push(normalizeBomDiffEntry_(row));
+  });
+  var registered = [];
+  var actorEmail = (userProfile && userProfile.email) || 'system';
+  Object.keys(byMould).forEach(function(k) {
+    var grp = byMould[k];
+    var revId = 'BREV-' + nowIso.slice(0, 10).replace(/-/g, '') + '-' + Math.floor(1000 + Math.random() * 9000);
+    var rec = {
+      revisionId: revId,
+      mouldNo: grp.mouldNo,
+      projectName: grp.projectName,
+      revisionNo: 0,
+      revisionCode: 'R00',
+      status: 'ACTIVE',
+      isInitialUpload: true,
+      revisionReason: 'Initial BOM upload for Mould ' + grp.mouldNo,
+      sourceFileName: sourceFileName || '',
+      diffSummary: { added: grp.rows, removed: [], qtyChanged: [], specChanged: [], totalChanges: grp.rows.length },
+      itemsSnapshot: grp.rows,
+      submittedBy: actorEmail,
+      submittedAt: nowIso,
+      plantHeadApprovedBy: '',
+      plantHeadApprovedAt: '',
+      plantHeadRemarks: 'Auto-accepted (Initial BOM for new mould)',
+      directorApprovedBy: '',
+      directorApprovedAt: '',
+      directorRemarks: 'Auto-accepted (Initial BOM for new mould)',
+      returnedBy: '',
+      returnedAt: '',
+      returnRemarks: '',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    list.push(rec);
+    registered.push(rec);
+  });
+  if (registered.length > 0) saveBomRevisionsStore_(list);
+  return registered;
+}
+
+function buildPreviewBomRevisionAnalysis_(previewRows, existingLookup, duplicateMode) {
+  var existingMoulds = {};
+  var newMoulds = {};
+  var readyCnt = 0;
+  var existCnt = 0;
+  (previewRows || []).forEach(function(pr) {
+    if (!pr || !pr.mappedRecord) return;
+    var m = outerTrim_(pr.mappedRecord.jobNumber);
+    if (!m || m === 'CUSTOM') return;
+    if (pr.status === 'EXISTING_MATCH') {
+      existCnt++;
+      existingMoulds[m] = true;
+    } else if (pr.status === 'READY') {
+      readyCnt++;
+      if (!existingMoulds[m]) newMoulds[m] = true;
+    }
+  });
+  var revSummary = getBomRevisionsSummaryByMould_();
+  var exList = Object.keys(existingMoulds);
+  var firstEx = exList[0] || '';
+  var activeRevInfo = firstEx ? revSummary.activeByMould[firstEx.toUpperCase()] : null;
+  var isExactDup = Boolean(existCnt > 0 && readyCnt === 0 && duplicateMode === 'SKIP_EXISTING');
+  return {
+    existingMoulds: exList,
+    newMoulds: Object.keys(newMoulds).filter(function(m) { return !existingMoulds[m]; }),
+    isExactDuplicateBom: isExactDup,
+    existingRevisionCode: activeRevInfo ? activeRevInfo.revisionCode : 'R00',
+    duplicateMessage: isExactDup
+      ? ('Duplicate BOM detected for Mould ' + exList.join(', ') + ' (' + existCnt + ' matching component(s), 0 new additions). Duplicate import prevented; view the existing BOM instead.')
+      : ''
+  };
+}
+
+function readBomRowsForMouldSafe_(mouldNo) {
+  var mTarget = outerTrim_(mouldNo).toUpperCase();
+  if (!mTarget) return [];
+  var items = [];
+  try {
+    var ss = resolveOrCreateBomSpreadsheet_({}, false);
+    var bomSheet = ss ? ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS) : null;
+    if (bomSheet && bomSheet.getLastRow() > 1) {
+      var sheetIdx = readLegacyOrSavedBomSheetIndexSafe_(bomSheet);
+      Object.keys(sheetIdx.byKey || {}).forEach(function(k) {
+        var r = sheetIdx.byKey[k];
+        if (r && outerTrim_(r.jobNumber).toUpperCase() === mTarget &&
+            outerTrim_(r.rowType).toUpperCase() !== 'REVISION_REMOVED') {
+          items.push(normalizeBomDiffEntry_(r));
+        }
+      });
+    }
+    if (items.length === 0 && mTarget === '3283' && typeof getBom3283ReferenceDataset_ === 'function') {
+      var refDs = getBom3283ReferenceDataset_();
+      ((refDs && refDs.items) || []).forEach(function(it) {
+        items.push(normalizeBomDiffEntry_({
+          stableKey: it.stableKey,
+          itemNo: it.itemNo,
+          partNumber: it.partNumber || 'SPM01040043',
+          jobNumber: '3283',
+          bomSection: it.section,
+          description: it.description,
+          qtyRaw: it.qtyRaw,
+          quantity: it.quantity,
+          uom: it.uom,
+          finishedSize: it.finishedSize,
+          material: it.material,
+          condition: it.condition,
+          remarks: it.remarks
+        }));
+      });
+    }
+  } catch (e) {}
+  return items;
+}
+
+function submitBomRevisionRequestForUser_(userProfile, payload) {
+  var authErr = (typeof enforceAuth_ === 'function') ? enforceAuth_(userProfile) : null;
+  if (authErr) return authErr;
+  var caps = (typeof getBomWorkflowCapabilities_ === 'function') ? getBomWorkflowCapabilities_(userProfile) : null;
+  if (!caps || (!caps.canImportTechnicalBom && !caps.canEditTechnicalBom)) {
+    return bomError_('FORBIDDEN', 'Only Purchase Desk, Design, Finance, or Admins can submit BOM revision requests.');
+  }
+
+  payload = payload || {};
+  var revisionReason = outerTrim_(payload.revisionReason || payload.reason);
+  if (!revisionReason || revisionReason.length < 3) {
+    return bomError_('REVISION_REASON_REQUIRED', 'Mandatory revision reason is required when submitting a BOM revision.');
+  }
+
+  var rawRows = Array.isArray(payload.proposedItems)
+    ? payload.proposedItems
+    : (Array.isArray(payload.proposedRows)
+      ? payload.proposedRows
+      : (Array.isArray(payload.rows) ? payload.rows.map(function(r) { return r && (r.mappedRecord || r); }) : []));
+  if (rawRows.length === 0) {
+    return bomError_('INVALID_INPUT', 'Proposed BOM items are required for a BOM revision request.');
+  }
+
+  var firstRow = normalizeBomDiffEntry_(rawRows[0] || {});
+  var mouldNo = outerTrim_(payload.mouldNo || payload.jobNumber || firstRow.jobNumber);
+  if (!mouldNo || mouldNo === 'CUSTOM') {
+    return bomError_('INVALID_INPUT', 'Valid Mould Number is required for BOM revision requests.');
+  }
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(BOM_COSTING_CONFIG.LOCK_TIMEOUT_MS)) {
+    return bomError_('LOCK_TIMEOUT', 'BOM Revision lock busy. Please retry.');
+  }
+  try {
+    var existingItems = readBomRowsForMouldSafe_(mouldNo);
+    var proposedItems = rawRows.filter(function(r) {
+      return !r || outerTrim_(r.jobNumber || mouldNo).toUpperCase() === mouldNo.toUpperCase();
+    }).map(function(r) {
+      var n = normalizeBomDiffEntry_(r);
+      n.jobNumber = mouldNo;
+      if (!n.stableKey) {
+        n.stableKey = buildProposedUploadedBomKey_(mouldNo, n.itemNo, n.description, n.bomSection);
+      }
+      return n;
+    });
+
+    var diffSummary = computeBomRevisionDiff_(existingItems, proposedItems, payload.partialRevision !== false && existingItems.length > 0 && proposedItems.length < existingItems.length ? Boolean(payload.partialRevision !== false) : false);
+    if (diffSummary.totalChanges === 0) {
+      return bomError_('DUPLICATE_BOM_NO_CHANGES',
+        'Duplicate BOM detected for Mould "' + mouldNo + '" — uploaded components match the active BOM with zero changes. No revision needed.');
+    }
+
+    var allRevs = loadAllBomRevisions_();
+    var highestRevNo = -1;
+    var projectName = outerTrim_(payload.projectName || firstRow.projectName);
+    allRevs.forEach(function(rv) {
+      if (rv.mouldNo.toUpperCase() === mouldNo.toUpperCase()) {
+        if (rv.revisionNo > highestRevNo) highestRevNo = rv.revisionNo;
+        if (!projectName && rv.projectName) projectName = rv.projectName;
+      }
+    });
+    if (highestRevNo < 0 && existingItems.length > 0) {
+      var baseNow = new Date().toISOString();
+      allRevs.push({
+        revisionId: 'BREV-' + baseNow.slice(0, 10).replace(/-/g, '') + '-' + Math.floor(1000 + Math.random() * 9000),
+        mouldNo: mouldNo,
+        projectName: projectName || (existingItems[0] && existingItems[0].projectName) || '',
+        revisionNo: 0,
+        revisionCode: 'R00',
+        status: 'ACTIVE',
+        isInitialUpload: true,
+        revisionReason: 'Baseline active BOM before revision request',
+        sourceFileName: '',
+        diffSummary: { added: [], removed: [], qtyChanged: [], specChanged: [], totalChanges: 0 },
+        itemsSnapshot: existingItems,
+        submittedBy: (userProfile && userProfile.email) || '',
+        submittedAt: baseNow,
+        plantHeadApprovedBy: '',
+        plantHeadApprovedAt: '',
+        plantHeadRemarks: '',
+        directorApprovedBy: '',
+        directorApprovedAt: '',
+        directorRemarks: '',
+        returnedBy: '',
+        returnedAt: '',
+        returnRemarks: '',
+        createdAt: baseNow,
+        updatedAt: baseNow
+      });
+      highestRevNo = 0;
+    }
+
+    var nextRevNo = Math.max(1, highestRevNo + 1);
+    var nowIso = new Date().toISOString();
+    var revRec = {
+      revisionId: 'BREV-' + nowIso.slice(0, 10).replace(/-/g, '') + '-' + Math.floor(1000 + Math.random() * 9000),
+      mouldNo: mouldNo,
+      projectName: projectName,
+      revisionNo: nextRevNo,
+      revisionCode: formatBomRevisionCode_(nextRevNo),
+      status: 'PENDING_PLANT_HEAD',
+      isInitialUpload: false,
+      revisionReason: revisionReason,
+      sourceFileName: outerTrim_(payload.fileName),
+      diffSummary: diffSummary,
+      itemsSnapshot: proposedItems,
+      submittedBy: (userProfile && userProfile.email) || '',
+      submittedAt: nowIso,
+      plantHeadApprovedBy: '',
+      plantHeadApprovedAt: '',
+      plantHeadRemarks: '',
+      directorApprovedBy: '',
+      directorApprovedAt: '',
+      directorRemarks: '',
+      returnedBy: '',
+      returnedAt: '',
+      returnRemarks: '',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    allRevs.push(revRec);
+    saveBomRevisionsStore_(allRevs);
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM']);
+    return {
+      ok: true,
+      data: revRec,
+      message: 'BOM Revision ' + revRec.revisionCode + ' for Mould ' + mouldNo + ' submitted for Plant Head Approval (+' + diffSummary.added.length + ' added, -' + diffSummary.removed.length + ' removed, ' + diffSummary.qtyChanged.length + ' qty changed, ' + diffSummary.specChanged.length + ' spec changed). Previous BOM stays active until Director approval.'
+    };
+  } finally {
+    try { lock.releaseLock(); } catch (eRel) {}
+  }
+}
+
+function applyApprovedBomRevisionToSheet_(revRec, actorEmail, nowIso) {
+  var ss = resolveOrCreateBomSpreadsheet_({}, false);
+  var bomSheet = ss ? ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS) : null;
+  if (!bomSheet) return;
+  if (bomSheet.getLastRow() === 0 || bomSheet.getLastColumn() === 0) {
+    ensureSheetMinDimensions_(bomSheet, 1, BOM_3283_EXTENDED_HEADERS.length);
+    bomSheet.getRange(1, 1, 1, BOM_3283_EXTENDED_HEADERS.length).setValues([BOM_3283_EXTENDED_HEADERS]);
+  }
+  var lastCol = bomSheet.getLastColumn();
+  var headers = bomSheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  var colMap = getBomItemsColumnIndexMapFromRow_(headers);
+  var liveIdx = readLegacyOrSavedBomSheetIndexSafe_(bomSheet);
+  var updatedRowsCount = 0;
+
+  (revRec.itemsSnapshot || []).forEach(function(item) {
+    var existingMatch = (item.stableKey && liveIdx.byKey[item.stableKey]) || null;
+    if (!existingMatch) {
+      var nk = buildBomNaturalSectionItemKey_(revRec.mouldNo, item.partNumber, item.bomSection, item.itemNo);
+      if (nk && liveIdx.byNaturalKey[nk]) existingMatch = liveIdx.byNaturalKey[nk];
+    }
+    if (existingMatch && existingMatch.rowIndex > 1) {
+      var rNum = existingMatch.rowIndex;
+      if (colMap.description) bomSheet.getRange(rNum, colMap.description).setValue(sanitizeSpreadsheetCell_(item.description));
+      if (colMap.qty) bomSheet.getRange(rNum, colMap.qty).setValue(item.quantity !== null ? item.quantity : sanitizeSpreadsheetCell_(item.qtyRaw));
+      if (colMap.finishedSize) bomSheet.getRange(rNum, colMap.finishedSize).setValue(sanitizeSpreadsheetCell_(item.finishedSize));
+      if (colMap.material) bomSheet.getRange(rNum, colMap.material).setValue(sanitizeSpreadsheetCell_(item.material));
+      if (colMap.condition) bomSheet.getRange(rNum, colMap.condition).setValue(sanitizeSpreadsheetCell_(item.condition));
+      if (colMap.remarks) bomSheet.getRange(rNum, colMap.remarks).setValue(sanitizeSpreadsheetCell_(item.remarks));
+      if (colMap.revisionDate) bomSheet.getRange(rNum, colMap.revisionDate).setValue(revRec.revisionCode + ' (' + nowIso.slice(0, 10) + ')');
+      updatedRowsCount++;
+    } else {
+      var newKey = item.stableKey || buildProposedUploadedBomKey_(revRec.mouldNo, item.itemNo, item.description, item.bomSection);
+      var newMap = {
+        'Stable Key': newKey,
+        'Row Type': BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM,
+        'Project Name': revRec.projectName || item.projectName || '',
+        'Part Number': item.partNumber || '',
+        'Job Number': revRec.mouldNo,
+        'Revision / Date': revRec.revisionCode + ' (' + nowIso.slice(0, 10) + ')',
+        'BOM Section': item.bomSection || 'GENERAL',
+        'Source Page': item.sourcePage || 'Revision',
+        'Source Item Number': item.itemNo || '',
+        'Description': item.description || '',
+        'Quantity': item.quantity !== null ? item.quantity : (item.qtyRaw || ''),
+        'Finished Size (As Printed)': item.finishedSize || '',
+        'Material': item.material || '',
+        'Condition': item.condition || '',
+        'Remarks': item.remarks || '',
+        'OCR Review Status': BOM_COSTING_CONFIG.OCR_STATUS.VERIFIED,
+        'Import Timestamp': nowIso,
+        'Currency': 'INR',
+        'Pricing Basis / UOM': item.uom || "No's",
+        'Costing Status': item.quantity !== null ? 'UNCOSTED' : 'MISSING_QTY',
+        'Approval Status': 'Pending',
+        'Doc Type': 'REVISION BOM'
+      };
+      var rowOut = new Array(headers.length);
+      for (var hc = 0; hc < headers.length; hc++) {
+        var hName = outerTrim_(headers[hc]);
+        var valOut = newMap.hasOwnProperty(hName) ? newMap[hName] : '';
+        rowOut[hc] = (typeof sanitizeSpreadsheetCell_ === 'function') ? sanitizeSpreadsheetCell_(valOut) : valOut;
+      }
+      var appendRowIdx = bomSheet.getLastRow() + 1;
+      ensureSheetMinDimensions_(bomSheet, appendRowIdx, headers.length);
+      bomSheet.getRange(appendRowIdx, 1, 1, headers.length).setValues([rowOut]);
+    }
+  });
+
+  ((revRec.diffSummary && revRec.diffSummary.removed) || []).forEach(function(remItem) {
+    var ex = remItem && remItem.stableKey ? liveIdx.byKey[remItem.stableKey] : null;
+    if (ex && ex.rowIndex > 1 && colMap.rowType) {
+      bomSheet.getRange(ex.rowIndex, colMap.rowType).setValue('REVISION_REMOVED');
+      if (colMap.revisionDate) bomSheet.getRange(ex.rowIndex, colMap.revisionDate).setValue('Removed in ' + revRec.revisionCode);
+    }
+  });
+  return updatedRowsCount;
+}
+
+function transitionBomRevisionForUser_(userProfile, payload) {
+  var authErr = (typeof enforceAuth_ === 'function') ? enforceAuth_(userProfile) : null;
+  if (authErr) return authErr;
+
+  payload = payload || {};
+  var revisionId = outerTrim_(payload.revisionId);
+  var action = outerTrim_(payload.action || payload.decision).toUpperCase();
+  var remarks = outerTrim_(payload.remarks || payload.note || payload.reason);
+  if (!revisionId || ['PLANT_HEAD_APPROVE', 'PLANT_HEAD_RETURN', 'DIRECTOR_APPROVE', 'DIRECTOR_RETURN'].indexOf(action) === -1) {
+    return bomError_('INVALID_INPUT', 'Valid revisionId and BOM revision decision action are required.');
+  }
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(BOM_COSTING_CONFIG.LOCK_TIMEOUT_MS)) {
+    return bomError_('LOCK_TIMEOUT', 'BOM Revision lock busy. Please retry.');
+  }
+  try {
+    var list = loadAllBomRevisions_();
+    var target = null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].revisionId === revisionId) { target = list[i]; break; }
+    }
+    if (!target) {
+      return bomError_('NOT_FOUND', 'BOM Revision "' + revisionId + '" was not found.');
+    }
+    var actorEmail = outerTrim_(userProfile && userProfile.email);
+    var nowIso = new Date().toISOString();
+
+    if (action === 'PLANT_HEAD_APPROVE' || action === 'PLANT_HEAD_RETURN') {
+      if (!canApproveBomRevPlantHead_(userProfile)) {
+        return bomError_('FORBIDDEN', 'Only the Plant Head (COO) or Admin can perform first-stage BOM revision approval.');
+      }
+      if (target.status !== 'PENDING_PLANT_HEAD') {
+        return bomError_('INVALID_STATE', 'BOM revision must be in PENDING_PLANT_HEAD stage (current: ' + target.status + ').');
+      }
+      if (typeof enforcePurchaseSelfApprovalCheck_ === 'function') {
+        var selfErr1 = enforcePurchaseSelfApprovalCheck_(userProfile, [target.submittedBy], 'BOM Revision Plant Head Approval');
+        if (selfErr1) return selfErr1;
+      }
+      if (action === 'PLANT_HEAD_RETURN') {
+        if (!remarks) return bomError_('REMARKS_REQUIRED', 'Return remarks are required when returning a BOM revision.');
+        target.status = 'RETURNED';
+        target.returnedBy = actorEmail;
+        target.returnedAt = nowIso;
+        target.returnRemarks = remarks;
+      } else {
+        target.status = 'PENDING_DIRECTOR';
+        target.plantHeadApprovedBy = actorEmail;
+        target.plantHeadApprovedAt = nowIso;
+        target.plantHeadRemarks = remarks || 'Approved by Plant Head';
+      }
+      target.updatedAt = nowIso;
+    } else if (action === 'DIRECTOR_APPROVE' || action === 'DIRECTOR_RETURN') {
+      if (!canApproveBomRevDirector_(userProfile)) {
+        return bomError_('FORBIDDEN', 'Final BOM revision approval is restricted to Directors (BOARD / CEO) or Admin.');
+      }
+      if (target.status !== 'PENDING_DIRECTOR') {
+        return bomError_('INVALID_STATE', 'Plant Head approval is required before Director approval (current: ' + target.status + ').');
+      }
+      if (typeof enforcePurchaseSelfApprovalCheck_ === 'function') {
+        var selfErr2 = enforcePurchaseSelfApprovalCheck_(userProfile, [target.submittedBy, target.plantHeadApprovedBy], 'BOM Revision Director Approval');
+        if (selfErr2) return selfErr2;
+      }
+      if (action === 'DIRECTOR_RETURN') {
+        if (!remarks) return bomError_('REMARKS_REQUIRED', 'Return remarks are required when returning a BOM revision.');
+        target.status = 'RETURNED';
+        target.returnedBy = actorEmail;
+        target.returnedAt = nowIso;
+        target.returnRemarks = remarks;
+        target.updatedAt = nowIso;
+      } else {
+        list.forEach(function(other) {
+          if (other && other.revisionId !== target.revisionId &&
+              other.mouldNo.toUpperCase() === target.mouldNo.toUpperCase() &&
+              other.status === 'ACTIVE') {
+            other.status = 'SUPERSEDED';
+            other.updatedAt = nowIso;
+          }
+        });
+        target.status = 'ACTIVE';
+        target.directorApprovedBy = actorEmail;
+        target.directorApprovedAt = nowIso;
+        target.directorRemarks = remarks || 'Final Director approval — revision activated';
+        target.updatedAt = nowIso;
+        applyApprovedBomRevisionToSheet_(target, actorEmail, nowIso);
+      }
+    }
+
+    saveBomRevisionsStore_(list);
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PR', 'PROJ']);
+    return {
+      ok: true,
+      data: target,
+      message: 'BOM Revision ' + target.revisionCode + ' (Mould ' + target.mouldNo + ') updated to ' + target.status + '.'
+    };
+  } finally {
+    try { lock.releaseLock(); } catch (eRel2) {}
+  }
+}
+
+function listBomRevisionsForUser_(userProfile, filters) {
+  var authErr = (typeof enforceAuth_ === 'function') ? enforceAuth_(userProfile) : null;
+  if (authErr) return authErr;
+  filters = filters || {};
+  var mFilter = outerTrim_(filters.mouldNo).toUpperCase();
+  var stFilter = outerTrim_(filters.status).toUpperCase();
+  var all = loadAllBomRevisions_().filter(function(r) {
+    if (mFilter && r.mouldNo.toUpperCase() !== mFilter) return false;
+    if (stFilter && r.status !== stFilter) return false;
+    return true;
+  });
+  return {
+    ok: true,
+    data: {
+      revisions: all,
+      canApprovePlantHead: canApproveBomRevPlantHead_(userProfile),
+      canApproveDirector: canApproveBomRevDirector_(userProfile)
     }
   };
 }

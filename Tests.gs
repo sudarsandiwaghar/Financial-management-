@@ -429,21 +429,21 @@ function runAllAccessPolicyTestsCore_() {
   record('Finance Alerts: calculateUtilizationMetrics computes accurate 25% utilization and detects 20% threshold',
     m1Passed, 'Pct: ' + m1.utilizationPct + '%, Thresholds: ' + m1.crossedThresholds.join(','));
 
-  // 21. Multi-Threshold Jump Processed in Ascending Order
+  // 21. Multi-Threshold Jump Processed in Ascending Order (incl. 50%)
   var mJump = calculateUtilizationMetrics_(1000000, 850000);
-  var expectedAscending = [20, 40, 60, 80];
+  var expectedAscending = [20, 40, 50, 60, 80];
   var mJumpPassed = (mJump.utilizationPct === 85) &&
-    (mJump.crossedThresholds.length === 4) &&
+    (mJump.crossedThresholds.length === 5) &&
     mJump.crossedThresholds.every(function(val, idx) { return val === expectedAscending[idx]; }) &&
     (mJump.financialStop === false);
-  record('Finance Alerts: Multi-threshold jump (15% -> 85%) produces strictly ascending thresholds [20, 40, 60, 80]',
+  record('Finance Alerts: Multi-threshold jump (15% -> 85%) produces strictly ascending thresholds [20, 40, 50, 60, 80]',
     mJumpPassed, 'Thresholds: ' + mJump.crossedThresholds.join(','));
 
   // 22. 95% Utilization Triggers Financial Stop
   var mStop = calculateUtilizationMetrics_(1000000, 965000);
-  var expectedAll = [20, 40, 60, 80, 90, 95];
+  var expectedAll = [20, 40, 50, 60, 80, 90, 95];
   var mStopPassed = (mStop.utilizationPct === 96.5) &&
-    (mStop.crossedThresholds.length === 6) &&
+    (mStop.crossedThresholds.length === 7) &&
     mStop.crossedThresholds.every(function(val, idx) { return val === expectedAll[idx]; }) &&
     (mStop.financialStop === true);
   record('Finance Alerts: Utilization >= 95% correctly triggers 95% Financial Stop',
@@ -2040,6 +2040,17 @@ function runPhase2ASecurityTestSuite(isolatedControl) {
   };
 }
 
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
 
 /**
  * Parameterless, non-destructive live verification suite for the Google Apps Script IDE
@@ -2955,6 +2966,17 @@ function runProjectCostingConcurrencyTests(isolatedControl) {
   };
 }
 
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
 
 
 
@@ -3113,6 +3135,17 @@ function runPhase2APasswordReportingTests(isolatedControl) {
     }
   };
 }
+
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
 
 
 
@@ -3434,6 +3467,17 @@ function runPhase2BRbacTests(isolatedControl) {
     }
   };
 }
+
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
 
 
 
@@ -3944,6 +3988,17 @@ function runPhase2CFinancialProtectionTests(isolatedControl) {
   };
 }
 
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
 
 
 
@@ -4416,6 +4471,17 @@ function runPhase2DFrontendSecurityTests(isolatedControl) {
   };
 }
 
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
 
 
 
@@ -4863,6 +4929,17 @@ function runPhase2EDataIntegrityTests(options) {
   };
 }
 
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
 
 /**
  * Isolated Phase 2F Security Audit & Monitoring verification suite.
@@ -5253,6 +5330,17 @@ function runPhase2FSecurityAuditTests(options) {
   };
 }
 
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
 
 /**
  * Isolated Phase 2G Infrastructure & Configuration Security test suite.
@@ -5454,6 +5542,17 @@ function runPhase2GInfrastructureConfigTests(options) {
   };
 }
 
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
 
 /**
  * Isolated Module 1 verification suite for Unified Supplier Profiles (reusing
@@ -5565,6 +5664,17 @@ function runPhase3Module1SupplierTests(options) {
     }
   };
 }
+
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
 
 
 /**
@@ -5932,6 +6042,17 @@ function runPhase3Module2DesignBomTests(options) {
     }
   };
 }
+
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
 
 
 /**
@@ -6823,6 +6944,17 @@ function runPhase3Module3PoWorkflowTests(options) {
   };
 }
 
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
 
 /**
  * Isolated Module 4 verification suite for Purchase Bill <-> Purchase Order
@@ -7669,6 +7801,174 @@ function runPhase3Module4BillIntegrationTests(options) {
         ', ManualKeep=' + (syncedManualBill && syncedManualBill.dueDate) +
         ', ZeroCd=' + (zeroBillPurchRes.data && zeroBillPurchRes.data.dueDate) +
         ', FinalSt=' + (finClear2.data && finClear2.data.approvalStatus));
+
+    // 11. Dynamic Excess Quantity: single & cumulative multi-bill calculation, unchanged PO qty/rate/value, remarks, workflow & table visibility
+    var exPoSingleCreate = savePurchaseOrderForUser_(purchUser, {
+      poDate: '2026-12-21',
+      buyerDepartment: 'PRODUCTION',
+      supplierName: po.supplierName,
+      supplierId: po.supplierId,
+      supplierEmail: 'v@t.test',
+      quotationNo: 'QT-EX-1',
+      quotationDate: '2026-12-19',
+      mouldNumbersSummary: '3283',
+      creditDays: 30,
+      paymentTerms: '30 Days',
+      lines: [
+        { mouldNo: '3283', description: 'P20 Alloy Steel Plate', poQty: 1000, uom: 'kg', unitPrice: 50 }
+      ],
+      submitNow: true
+    });
+    var exSinglePoId = exPoSingleCreate.ok ? exPoSingleCreate.data.poId : '';
+    var exSingleFinApp = exSinglePoId ? transitionPurchaseOrderForUser_(finUser, { poId: exSinglePoId, targetStatus: 'FINANCE_APPROVED', remarks: 'Approved' }) : { ok: false };
+    var exSinglePhApp = exSingleFinApp.ok ? transitionPurchaseOrderForUser_(cooUser, { poId: exSinglePoId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Approved' }) : { ok: false };
+    var exSingleIssued = exSinglePhApp.ok ? transitionPurchaseOrderForUser_(ceoUser, { poId: exSinglePoId, targetStatus: 'ISSUED', remarks: 'Issued' }) : { ok: false };
+    var exSinglePo = exSingleIssued.ok ? exSingleIssued.data : loadAllPurchaseOrders_().filter(function(o) { return o.poId === exSinglePoId; })[0];
+    var exSingleLineId = exSinglePo && exSinglePo.lines[0].poLineId;
+
+    // 11a. Over-PO qty without excessQtyRemarks still blocked
+    var exMissingRemarksErr = savePurchaseBillForUser_(purchUser, {
+      billMode: 'PO_BACKED',
+      department: 'SUPPLY_CHAIN',
+      poId: exSinglePoId,
+      poRef: exSinglePo && exSinglePo.poNumber,
+      billNumber: 'INV-EX-NOREQ',
+      purchaseDate: '2026-12-21',
+      baseAmount: 55000,
+      taxAmount: 9900,
+      lines: [{ poLineId: exSingleLineId, billedQty: 1100, billedUnitPrice: 50 }]
+    });
+
+    // 11b. Single bill 1100 kg against 1000 kg PO @ 50 with remarks -> 100 kg excess (+5000), base 55000, total 64900, PO unchanged
+    var exSingleBillRes = savePurchaseBillForUser_(purchUser, {
+      billMode: 'PO_BACKED',
+      department: 'SUPPLY_CHAIN',
+      poId: exSinglePoId,
+      poRef: exSinglePo && exSinglePo.poNumber,
+      billNumber: 'INV-EX-SINGLE',
+      purchaseDate: '2026-12-21',
+      baseAmount: 55000,
+      taxAmount: 9900,
+      excessQtyRemarks: 'Steel mill coil weight overrun (+100 kg accepted by stores)',
+      lines: [{ poLineId: exSingleLineId, billedQty: 1100, receivedQty: 1100, billedUnitPrice: 50 }]
+    });
+    var exSinglePoAfter = loadAllPurchaseOrders_().filter(function(o) { return o.poId === exSinglePoId; })[0];
+
+    // Follow Purchase -> Plant Head -> Final Finance -> Cleared workflow on excess bill
+    var exWfSub = exSingleBillRes.ok ? approveOrRejectPurchaseBillForUser_(purchUser, exSingleBillRes.data.billId, 'PURCHASE_SUBMIT', 'Excess +100 kg verified with weighbridge slip') : { ok: false };
+    var exWfPh = exWfSub.ok ? approveOrRejectPurchaseBillForUser_(cooAllDivUser, exSingleBillRes.data.billId, 'PLANT_HEAD_APPROVE', 'Plant Head approved excess delivery') : { ok: false };
+    var exWfFin = exWfPh.ok ? approveOrRejectPurchaseBillForUser_(secondFinUser, exSingleBillRes.data.billId, 'FINANCE_APPROVE', 'Finance cleared bill including accepted excess') : { ok: false };
+
+    // 11c. Cumulative multi-bill partial deliveries: 1000 kg PO -> Bill 1 (600 kg = 0 excess), Bill 2 (500 kg = 100 kg excess), Bill 3 (50 kg = 50 kg excess)
+    var exPoMultiCreate = savePurchaseOrderForUser_(purchUser, {
+      poDate: '2026-12-21',
+      buyerDepartment: 'PRODUCTION',
+      supplierName: po.supplierName,
+      supplierId: po.supplierId,
+      supplierEmail: 'v@t.test',
+      quotationNo: 'QT-EX-2',
+      quotationDate: '2026-12-19',
+      mouldNumbersSummary: '3283',
+      creditDays: 30,
+      paymentTerms: '30 Days',
+      lines: [
+        { mouldNo: '3283', description: 'NAK80 Die Steel Bar', poQty: 1000, uom: 'kg', unitPrice: 50 }
+      ],
+      submitNow: true
+    });
+    var exMultiPoId = exPoMultiCreate.ok ? exPoMultiCreate.data.poId : '';
+    var exMultiFinApp = exMultiPoId ? transitionPurchaseOrderForUser_(finUser, { poId: exMultiPoId, targetStatus: 'FINANCE_APPROVED', remarks: 'Approved' }) : { ok: false };
+    var exMultiPhApp = exMultiFinApp.ok ? transitionPurchaseOrderForUser_(cooUser, { poId: exMultiPoId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Approved' }) : { ok: false };
+    var exMultiIssued = exMultiPhApp.ok ? transitionPurchaseOrderForUser_(ceoUser, { poId: exMultiPoId, targetStatus: 'ISSUED', remarks: 'Issued' }) : { ok: false };
+    var exMultiPo = exMultiIssued.ok ? exMultiIssued.data : loadAllPurchaseOrders_().filter(function(o) { return o.poId === exMultiPoId; })[0];
+    var exMultiLineId = exMultiPo && exMultiPo.lines[0].poLineId;
+
+    var exPart1 = savePurchaseBillForUser_(purchUser, {
+      billMode: 'PO_BACKED',
+      department: 'SUPPLY_CHAIN',
+      poId: exMultiPoId,
+      poRef: exMultiPo && exMultiPo.poNumber,
+      billNumber: 'INV-EX-M1',
+      purchaseDate: '2026-12-21',
+      baseAmount: 30000,
+      lines: [{ poLineId: exMultiLineId, billedQty: 600, billedUnitPrice: 50 }]
+    });
+    var exPart2 = savePurchaseBillForUser_(purchUser, {
+      billMode: 'PO_BACKED',
+      department: 'SUPPLY_CHAIN',
+      poId: exMultiPoId,
+      poRef: exMultiPo && exMultiPo.poNumber,
+      billNumber: 'INV-EX-M2',
+      purchaseDate: '2026-12-22',
+      baseAmount: 25000,
+      excessQtyRemarks: 'Lot 2 weighbridge tolerance +100 kg',
+      lines: [{ poLineId: exMultiLineId, billedQty: 500, receivedQty: 500, billedUnitPrice: 50 }]
+    });
+    var exPart3 = savePurchaseBillForUser_(purchUser, {
+      billMode: 'PO_BACKED',
+      department: 'SUPPLY_CHAIN',
+      poId: exMultiPoId,
+      poRef: exMultiPo && exMultiPo.poNumber,
+      billNumber: 'INV-EX-M3',
+      purchaseDate: '2026-12-23',
+      baseAmount: 2500,
+      excessQtyRemarks: 'Final supplementary batch +50 kg (no double counting)',
+      lines: [{ poLineId: exMultiLineId, billedQty: 50, receivedQty: 50, billedUnitPrice: 50 }]
+    });
+
+    // Editing Bill 2 from 500 -> 450 recalculates its own excess (600 + 450 = 1050 -> 50 kg = 2500)
+    var exPart2Edit = exPart2.ok ? savePurchaseBillForUser_(purchUser, {
+      billId: exPart2.data.billId,
+      billMode: 'PO_BACKED',
+      department: 'SUPPLY_CHAIN',
+      poId: exMultiPoId,
+      poRef: exMultiPo && exMultiPo.poNumber,
+      billNumber: 'INV-EX-M2',
+      purchaseDate: '2026-12-22',
+      baseAmount: 22500,
+      excessQtyRemarks: 'Adjusted Lot 2 net weight +50 kg',
+      lines: [{ poLineId: exMultiLineId, billedQty: 450, receivedQty: 450, billedUnitPrice: 50 }]
+    }) : { ok: false };
+
+    var exMultiPoAfter = loadAllPurchaseOrders_().filter(function(o) { return o.poId === exMultiPoId; })[0];
+    var exDeskSan = exSingleBillRes.ok ? sanitizePurchaseBillForDeskUser_(exSingleBillRes.data) : null;
+    var exSheetRow = exSingleBillRes.ok ? billToSheetRow_(exSingleBillRes.data) : [];
+    var exUiMarkersOk = !htmlStrPb || (
+      htmlStrPb.indexOf('id="pbf-excess-section"') !== -1 &&
+      htmlStrPb.indexOf('id="pbf-excess-remarks"') !== -1 &&
+      htmlStrPb.indexOf('getBillExcessDisplayInfo_') !== -1 &&
+      htmlStrPb.indexOf('Excess Quantity') !== -1
+    );
+
+    record('11. Dynamic Excess Quantity: cumulative calculation without double counting, unchanged PO values, remarks & Purchase->Plant Head->Finance flow',
+      Boolean(
+        exMissingRemarksErr && !exMissingRemarksErr.ok && exMissingRemarksErr.error.code === 'PO_VARIANCE_APPROVAL_REQUIRED' &&
+        exSingleBillRes && exSingleBillRes.ok &&
+        exSingleBillRes.data.excessQty === 100 &&
+        exSingleBillRes.data.excessUom === 'kg' &&
+        exSingleBillRes.data.excessQtySummary === '100 kg' &&
+        exSingleBillRes.data.excessAmount === 5000 &&
+        exSingleBillRes.data.baseAmount === 55000 &&
+        exSingleBillRes.data.totalAmount === 64900 &&
+        exSinglePoAfter && exSinglePoAfter.totalPoValue === 50000 &&
+        exSinglePoAfter.lines[0].poQty === 1000 && exSinglePoAfter.lines[0].unitPrice === 50 && exSinglePoAfter.lines[0].lineAmount === 50000 &&
+        exWfSub.ok && exWfPh.ok && exWfFin.ok &&
+        exWfFin.data.approvalStatus === 'CLEARED' && exWfFin.data.paymentStatus === 'Unpaid' &&
+        exPart1.ok && exPart1.data.excessQty === 0 && exPart1.data.excessAmount === 0 &&
+        exPart2.ok && exPart2.data.excessQty === 100 && exPart2.data.excessQtySummary === '100 kg' && exPart2.data.excessAmount === 5000 &&
+        exPart3.ok && exPart3.data.excessQty === 50 && exPart3.data.excessQtySummary === '50 kg' && exPart3.data.excessAmount === 2500 &&
+        exPart2Edit.ok && exPart2Edit.data.excessQty === 50 && exPart2Edit.data.excessAmount === 2500 && exPart2Edit.data.baseAmount === 22500 &&
+        exMultiPoAfter && exMultiPoAfter.totalPoValue === 50000 && exMultiPoAfter.lines[0].poQty === 1000 && exMultiPoAfter.lines[0].unitPrice === 50 &&
+        exDeskSan && exDeskSan.excessQty === 100 && exDeskSan.excessQtySummary === '100 kg' &&
+        exSheetRow[PURCHASE_BILL_HEADERS.indexOf('Excess_Qty')] === 100 &&
+        exSheetRow[PURCHASE_BILL_HEADERS.indexOf('Excess_Qty_Summary')] === '100 kg' &&
+        exUiMarkersOk
+      ),
+      'SingleEx=' + (exSingleBillRes.data && exSingleBillRes.data.excessQtySummary) +
+        ' (₹' + (exSingleBillRes.data && exSingleBillRes.data.excessAmount) + '), Wf=' + (exWfFin.data && exWfFin.data.approvalStatus) +
+        ', Part1/2/3=' + [exPart1.data && exPart1.data.excessQty, exPart2.data && exPart2.data.excessQty, exPart3.data && exPart3.data.excessQty].join('/') +
+        ', Edit2=' + (exPart2Edit.data && exPart2Edit.data.excessQty) +
+        ', PoOrigVal=' + (exMultiPoAfter && exMultiPoAfter.totalPoValue));
   } finally {
     backupKeys.forEach(function(k) {
       var v = backup[k];
@@ -7692,6 +7992,17 @@ function runPhase3Module4BillIntegrationTests(options) {
     }
   };
 }
+
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
 
 
 /**
@@ -8030,6 +8341,17 @@ function runPurchaseOrderEndToEndTests(options) {
   };
 }
 
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
 
 /**
  * Tests incremental delta sync, syncToken invalidation, workbook read caching,
@@ -8241,6 +8563,17 @@ function runAutoSyncAndCachingTests(options) {
     }
   };
 }
+
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
 
 
 function createIsolatedInMemoryTestWorkbook_() {
@@ -10618,6 +10951,17 @@ function runEmployeeMilestoneReadOnlyTests(options) {
   };
 }
 
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
 
 /**
  * Verifies Business Development / Sales Project Tracker integration with Purchase Orders:
@@ -11008,6 +11352,17 @@ function runBusinessDevelopmentPoLinkTests(options) {
   };
 }
 
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
 
 /**
  * Isolated verification suite for Business Development customer/project fields:
@@ -11333,6 +11688,17 @@ function runBusinessDevelopmentCustomerProjectFieldsTests(options) {
     }
   };
 }
+
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
 
 
 /**
@@ -11990,6 +12356,17 @@ function runPublicQrGrnFlowTests(options) {
   };
 }
 
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
 
 function runPoIssuanceEmailTests(options) {
   options = options || {};
@@ -12406,6 +12783,17 @@ function runPoIssuanceEmailTests(options) {
   };
 }
 
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
 
 function runPoQuotationAttachmentTests(options) {
   options = options || {};
@@ -12625,6 +13013,17 @@ function runPoQuotationAttachmentTests(options) {
   };
 }
 
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
 
 function runFinanceBusinessDevelopmentAccessTests(options) {
   options = options || {};
@@ -12823,6 +13222,17 @@ function runFinanceBusinessDevelopmentAccessTests(options) {
 }
 
 /**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
+/**
  * Isolated verification suite for:
  *  1) Blue BOM details line in PO Preview, Downloaded PDF, and Server Issued PO PDF (omitted for manual lines).
  *  2) Purchase Request PDF & Excel auto-fill upload, strict no-guessing behavior, and "Not found in uploaded file." notes.
@@ -12960,6 +13370,17 @@ function runPoBomPdfAndPrAutofillTests(options) {
     }
   };
 }
+
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
 
 function runBomUploadAliasSectionDupAndRbacTests(options) {
   var opts = options || {};
@@ -13337,6 +13758,17 @@ function runBomUploadAliasSectionDupAndRbacTests(options) {
   };
 }
 
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
 
 function runBomRevisionStripAndBillQuotationTests(options) {
   options = options || {};
@@ -13675,6 +14107,17 @@ function runBomRevisionStripAndBillQuotationTests(options) {
     }
   };
 }
+
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
 
 /**
  * Isolated integration test suite for:
@@ -14251,6 +14694,17 @@ function runSalesProformaAndPoEmailTests(options) {
 }
 
 /**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
+/**
  * Isolated unit & integration test suite for Peer Director Permission Sync
  * (`configureDirectorAccessFromPeer_` / `api_syncDirectorFromPeer`) and explicit
  * `AUTHORIZED_DIRECTOR_EMAILS` management in `saveUserAssignmentConfig_`.
@@ -14472,7 +14926,6 @@ function runDirectorPeerSyncTests(options) {
   };
 }
 
-
 /**
  * Verifies Sales PI Customer Master autofill & deduplication,
  * 3-stage PI approval workflow (Finance -> Plant Head -> Director -> Approved),
@@ -14667,4 +15120,479 @@ function runSalesPiApprovalAndCustomerMasterTests(options) {
       else props.setProperty(k, backup[k]);
     });
   }
+}
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+
+
+/**
+ * Isolated integration verification suite covering:
+ * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
+ * - PR Annexure fields + multiple PRs per PO
+ * - Quotations Received & Finalized Quotation isolation on PO PDF
+ * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
+ * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
+ * - Public QR grouped component breakdown without cost leakage
+ * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
+ */
+function runErpAnnexureWorkflowIntegrationTests(options) {
+  options = options || {};
+  var startTime = new Date().getTime();
+  var results = [];
+  function record(name, passed, detail) {
+    results.push({ name: name, passed: Boolean(passed), detail: detail || '' });
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.SUPPLIER_PROFILES_STORE,
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
+    PROP_KEYS.PURCHASE_ORDER_COUNTER,
+    PROP_KEYS.PO_GSN_COUNTER,
+    PROP_KEYS.PO_VERIFICATION_HMAC_SECRET,
+    PROP_KEYS.PURCHASE_REQUESTS_STORE,
+    PROP_KEYS.PURCHASE_BILLS_STORE,
+    PROP_KEYS.PURCHASE_AUDIT_LOG_STORE,
+    PROP_KEYS.PROJECTS_MASTER_STORE,
+    PROP_KEYS.PROJECT_COST_ENTRIES_STORE,
+    PROP_KEYS.BOM_COSTING_DATA_STORE,
+    PROP_KEYS.BOM_REVISIONS_STORE,
+    PROP_KEYS.PO_QUOTATIONS_STORE,
+    PROP_KEYS.BUDGET_THRESHOLD_POLICY,
+    PROP_KEYS.PO_BUDGET_ALERTS_LOG
+  ].filter(Boolean);
+  var backup = {};
+  backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+
+  try {
+    backupKeys.forEach(function(k) { props.deleteProperty(k); });
+
+    var purchUser = { authenticated: true, email: 'purch.erp@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: ['SUPPLY_CHAIN'], isPurchaseDesk: true, isAdmin: false };
+    var designUser = { authenticated: true, email: 'design.erp@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'RND', accessibleDivisions: ['RND'], isAdmin: false };
+    var finUser = { authenticated: true, email: 'fin.erp@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+    var cooUser = { authenticated: true, email: 'plant.erp@karthigeya.com', role: 'COO', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
+    var boardUser = { authenticated: true, email: 'director.erp@karthigeya.com', role: 'BOARD', division: null, accessibleDivisions: Object.keys(DIVISIONS), isAdmin: false };
+
+    // 1. BOM Initial Registration & Two-Stage Revision Approval (Plant Head -> Director)
+    var initRows = [
+      { mouldNo: '3991', jobNumber: '3991', itemNo: 'P01', description: 'Top Clamping Plate', quantity: 2, uom: "No's", finishedSize: '500x400x45', material: 'P20', bomSection: 'MOLD BASE', stableKey: '3991-P01-1' },
+      { mouldNo: '3991', jobNumber: '3991', itemNo: 'P02', description: 'Cavity Insert', quantity: 1, uom: "No's", finishedSize: '250x200x80', material: 'H13', bomSection: 'CORE CAVITY', stableKey: '3991-P02-2' }
+    ];
+    var r00Reg = (typeof registerInitialBomRevisionsForAddedRows_ === 'function')
+      ? registerInitialBomRevisionsForAddedRows_(initRows, purchUser, '3991_BOM_R00.xlsx', '2026-12-15T00:00:00.000Z')
+      : null;
+    var dupAnalysis = (typeof buildPreviewBomRevisionAnalysis_ === 'function')
+      ? buildPreviewBomRevisionAnalysis_([
+          { status: 'EXISTING_MATCH', mappedRecord: Object.assign({}, initRows[0]) }
+        ], {
+          byKey: {
+            '3991-P01-1': Object.assign({}, initRows[0], { rowType: 'BOM_ITEM' }),
+            '3991-P02-2': Object.assign({}, initRows[1], { rowType: 'BOM_ITEM' })
+          }
+        }, 'SKIP_EXISTING')
+      : null;
+    var revSubmit = submitBomRevisionRequestForUser_(purchUser, {
+      mouldNo: '3991',
+      fileName: '3991_BOM_R01.xlsx',
+      reason: 'Updated clamping plate qty and added electrode block',
+      proposedRows: [
+        Object.assign({}, initRows[0], { quantity: 4 }),
+        { mouldNo: '3991', jobNumber: '3991', itemNo: 'P03', description: 'Graphite Electrode', quantity: 10, uom: "No's", finishedSize: '100x80x50', material: 'Graphite', bomSection: 'ELECTRODE' }
+      ]
+    });
+    var revId = revSubmit && revSubmit.ok && revSubmit.data ? revSubmit.data.revisionId : '';
+    var unauthPhTry = revId ? transitionBomRevisionForUser_(purchUser, { revisionId: revId, action: 'PLANT_HEAD_APPROVE' }) : { ok: false };
+    var phApproveRev = revId ? transitionBomRevisionForUser_(cooUser, { revisionId: revId, action: 'PLANT_HEAD_APPROVE', remarks: 'Verified qty update' }) : { ok: false };
+    var revsMid = listBomRevisionsForUser_(purchUser, { mouldNo: '3991' });
+    var midRevsArr = (revsMid && revsMid.ok && revsMid.data && revsMid.data.revisions) || [];
+    var r00StillActiveMid = Boolean(midRevsArr.some(function(r) { return r.revisionCode === 'R00' && r.status === 'ACTIVE'; }));
+    var dirApproveRev = revId ? transitionBomRevisionForUser_(boardUser, { revisionId: revId, action: 'DIRECTOR_APPROVE', remarks: 'Approved R01' }) : { ok: false };
+    var revsAfter = listBomRevisionsForUser_(purchUser, { mouldNo: '3991' });
+    var afterRevsArr = (revsAfter && revsAfter.ok && revsAfter.data && revsAfter.data.revisions) || [];
+    var r01NowActive = Boolean(afterRevsArr.some(function(r) { return r.revisionId === revId && r.status === 'ACTIVE'; }));
+
+    record('1. BOM initial R00 registers without approval; duplicate upload detects changes and BOM revision follows Plant Head -> Director keeping prior revision active until final approval',
+      Boolean(Array.isArray(r00Reg) && r00Reg.length === 1 && r00Reg[0].revisionCode === 'R00' &&
+        dupAnalysis && dupAnalysis.isExactDuplicateBom && dupAnalysis.existingMoulds.indexOf('3991') !== -1 &&
+        revSubmit && revSubmit.ok && revSubmit.data.status === 'PENDING_PLANT_HEAD' &&
+        unauthPhTry && !unauthPhTry.ok && unauthPhTry.error.code === 'FORBIDDEN' &&
+        phApproveRev && phApproveRev.ok && phApproveRev.data.status === 'PENDING_DIRECTOR' &&
+        r00StillActiveMid &&
+        dirApproveRev && dirApproveRev.ok && dirApproveRev.data.status === 'ACTIVE' &&
+        r01NowActive),
+      'revStatusEnd=' + (dirApproveRev && dirApproveRev.data && dirApproveRev.data.status));
+
+    // 2. Two PRs with pr annexure.pdf format + discount + finance approval
+    var pr1Save = savePurchaseRequestForUser_(designUser, {
+      department: 'RND',
+      category: 'MOULD_COMPONENT',
+      mouldNo: '3991',
+      formNo: 'DIN/F/PRD/02',
+      revNo: '00',
+      issueNo: '00',
+      effectiveDate: '2023-07-01',
+      regNo: '474',
+      prDate: '2026-12-15',
+      proposedSupplier: 'Precision Electrodes Co',
+      purposeMode: 'MOULD',
+      quotationNo: '1928',
+      discountPct: 5,
+      items: [
+        { itemName: 'Electrode Roughing Block', specification: 'G1', uom: 'Nos', quantity: 10, rate: 5000 }
+      ],
+      reason: 'Mould 3991 EDM roughing',
+      neededByDate: '2099-12-31',
+      submitNow: true
+    });
+    var pr2Save = savePurchaseRequestForUser_(designUser, {
+      department: 'RND',
+      category: 'MOULD_COMPONENT',
+      mouldNo: '3991',
+      regNo: '477',
+      prDate: '2026-12-15',
+      proposedSupplier: 'Precision Electrodes Co',
+      purposeMode: 'MOULD',
+      quotationNo: '1929',
+      discountPct: 8,
+      items: [
+        { itemName: 'Electrode Finishing Block', specification: 'F1', uom: 'Nos', quantity: 5, rate: 20000 }
+      ],
+      reason: 'Mould 3991 EDM finishing',
+      neededByDate: '2099-12-31',
+      submitNow: true
+    });
+    var pr1App = transitionPurchaseRequestForUser_(finUser, { prId: pr1Save.data.prId, targetStatus: 'Approved' });
+    var pr2App = transitionPurchaseRequestForUser_(finUser, { prId: pr2Save.data.prId, targetStatus: 'Approved' });
+    record('2. PRs store PR Annexure control fields, discount math, and both PRs approve cleanly',
+      Boolean(pr1Save.ok && pr2Save.ok && pr1App.ok && pr2App.ok &&
+        pr1Save.data.formNo === 'DIN/F/PRD/02' && pr1Save.data.regNo === '474' &&
+        pr1Save.data.subtotalBeforeDiscount === 50000 && pr1Save.data.discountAmount === 2500 && pr1Save.data.estimatedTotal === 47500 &&
+        pr2Save.data.discountAmount === 8000 && pr2Save.data.estimatedTotal === 92000),
+      'PR1Net=' + (pr1Save.data && pr1Save.data.estimatedTotal) + ', PR2Net=' + (pr2Save.data && pr2Save.data.estimatedTotal));
+
+    // 3. Quotations Received & Finalized Quotation isolation
+    saveSupplierProfileForUser_(purchUser, {
+      supplierName: 'Precision Electrodes Co',
+      legalName: 'Precision Electrodes Pvt Ltd',
+      registeredAddress: 'Plot 88, Ambattur Industrial Estate, Chennai',
+      supplierGstin: '33AAACP1111B1Z5',
+      creditDays: 30,
+      activeStatus: 'ACTIVE'
+    });
+    saveSupplierProfileForUser_(purchUser, {
+      supplierName: 'Competing Vendor Unselected',
+      registeredAddress: 'Peenya, Bengaluru',
+      supplierGstin: '29AAACC2222B1Z8',
+      creditDays: 30,
+      activeStatus: 'ACTIVE'
+    });
+    var qComp = saveReceivedQuotationForUser_(purchUser, {
+      mouldNo: '3991',
+      prIds: [pr1Save.data.prId, pr2Save.data.prId],
+      supplierName: 'Competing Vendor Unselected',
+      quotationNo: 'COMP-999',
+      quotationDate: '2026-12-16',
+      grossAmount: 165000,
+      discountPct: 0
+    });
+    var qWin = saveReceivedQuotationForUser_(purchUser, {
+      mouldNo: '3991',
+      prIds: [pr1Save.data.prId, pr2Save.data.prId],
+      supplierName: 'Precision Electrodes Co',
+      quotationNo: '1928/1929',
+      quotationDate: '2026-12-17',
+      grossAmount: 150000,
+      discountPct: 5
+    });
+    var qFin = finalizeSupplierQuotationForUser_(purchUser, {
+      quotationId: qWin.data.quotationId,
+      mouldNo: '3991',
+      prIds: [pr1Save.data.prId, pr2Save.data.prId]
+    });
+    var qList = listQuotationsReceivedForUser_(purchUser, { mouldNo: '3991' });
+    record('3. Competing quotations retained internally while only selected quote is finalized',
+      Boolean(qComp.ok && qWin.ok && qFin.ok && qFin.data.isFinalized === true &&
+        qList.ok && qList.data.length === 2 &&
+        qList.data.filter(function(q) { return q.isFinalized; }).length === 1),
+      'quotesCount=' + (qList.data && qList.data.length));
+
+    // 4. Multi-PR + Grouped Annexure Set PO + Discount + Multi-page PDF HTML (WITH_COST / WITHOUT_COST) & Signatures Isolation
+    var poCreate = savePurchaseOrderForUser_(purchUser, {
+      supplierEmail: 'orders@precisionelectrodes.test',
+      buyerDepartment: 'RND',
+      prIds: [pr1Save.data.prId, pr2Save.data.prId],
+      finalizedQuotationId: qFin.data.quotationId,
+      supplierName: 'Precision Electrodes Co',
+      quotationNo: '1928/1929',
+      quotationDate: '2026-12-17',
+      poDate: '2026-12-18',
+      deliveryTerms: 'Within 10 Days Ex-Works',
+      freightTerms: 'Extra at Actuals',
+      discountPct: 5,
+      annexurePricingMode: 'WITH_COST',
+      bomRevisionCode: 'R01',
+      lines: [
+        {
+          mouldNo: '3991',
+          description: '3991 - Graphite Electrode Set',
+          poQty: 15,
+          uom: "No's",
+          unitPrice: 10000,
+          isGroupedSet: true,
+          groupType: 'ELECTRODE_SET',
+          annexureCode: 'A',
+          annexureTitle: 'ANNEXURE A — GRAPHITE ELECTRODE SCHEDULE',
+          combinedSetPrice: 150000,
+          bomRevisionCode: 'R01',
+          components: [
+            { componentNo: 1, partNumber: 'P03-A', description: 'Roughing Electrode R1', finishedSize: '100x80x50', material: 'Graphite', qty: 10, uom: "No's", unitPrice: 5000, lineAmount: 50000 },
+            { componentNo: 2, partNumber: 'P03-B', description: 'Finishing Electrode F1', finishedSize: '80x60x40', material: 'Graphite', qty: 5, uom: "No's", unitPrice: 20000, lineAmount: 100000 }
+          ]
+        }
+      ],
+      submitNow: true
+    });
+    var finAppPo = transitionPurchaseOrderForUser_(finUser, { poId: poCreate.data.poId, targetStatus: 'FINANCE_APPROVED' });
+    var phAppPo = transitionPurchaseOrderForUser_(cooUser, { poId: poCreate.data.poId, targetStatus: 'PLANT_HEAD_APPROVED' });
+    var dirIssPo = transitionPurchaseOrderForUser_(boardUser, { poId: poCreate.data.poId, targetStatus: 'ISSUED' });
+    var issuedPo = dirIssPo.data;
+    var allPrsNow = loadAllPurchaseRequests_();
+    var bothPrsOrdered = [pr1Save.data.prId, pr2Save.data.prId].every(function(pid) {
+      var found = allPrsNow.filter(function(x) { return x && x.prId === pid; })[0];
+      return found && found.status === 'Ordered';
+    });
+
+    var htmlWithCost = buildIssuedPoPdfHtml_(issuedPo, { hasFile: false, name: '', publicUrl: '', blob: null }, { annexurePricingMode: 'WITH_COST' });
+    var htmlNoCost = buildIssuedPoPdfHtml_(issuedPo, { hasFile: false, name: '', publicUrl: '', blob: null }, { annexurePricingMode: 'WITHOUT_COST' });
+    var sigPos = htmlWithCost.indexOf('class="sig-tbl"');
+    var annexPos = htmlWithCost.indexOf('class="annexure-page"');
+    var sigAfterAnnex = htmlWithCost.indexOf('class="sig-tbl"', annexPos);
+
+    var annexNoCostHtml = annexPos !== -1 && htmlNoCost.indexOf('class="annexure-page"') !== -1
+      ? htmlNoCost.slice(htmlNoCost.indexOf('class="annexure-page"'))
+      : htmlNoCost;
+
+    record('4. Grouped PO links multiple PRs, applies discount accurately, keeps signatures strictly on Main PO before Annexures, supports WITH_COST/WITHOUT_COST Annexures, and excludes competing quotes',
+      Boolean(poCreate.ok && dirIssPo.ok &&
+        issuedPo.prIds.length === 2 &&
+        issuedPo.subtotalBeforeDiscount === 150000 &&
+        issuedPo.discountAmount === 7500 &&
+        issuedPo.finalPayableAmount === 142500 &&
+        bothPrsOrdered &&
+        htmlWithCost.indexOf(pr1Save.data.prId) !== -1 &&
+        htmlWithCost.indexOf(pr2Save.data.prId) !== -1 &&
+        htmlWithCost.indexOf('Competing Vendor Unselected') === -1 &&
+        htmlWithCost.indexOf('COMP-999') === -1 &&
+        htmlWithCost.indexOf('50,000.00') !== -1 &&
+        htmlWithCost.indexOf('Page " counter(page) " of " counter(pages)') !== -1 &&
+        sigPos > 0 && annexPos > sigPos && sigAfterAnnex === -1 &&
+        annexNoCostHtml.indexOf('TECHNICAL SCHEDULE ONLY (NO RATES)') !== -1 &&
+        annexNoCostHtml.indexOf('50,000.00') === -1 &&
+        annexNoCostHtml.indexOf('1,00,000.00') === -1),
+      'finalPayable=' + (issuedPo && issuedPo.finalPayableAmount) + ', sigBeforeAnnex=' + (annexPos > sigPos));
+
+    // 5. Public PO QR displays expandable grouped components without financial figures
+    var pubQrRes = verifyPublicPurchaseOrderQr_(issuedPo.gsn, issuedPo.verificationToken);
+    var pubJson = JSON.stringify(pubQrRes);
+    var pubLine = pubQrRes && pubQrRes.ok && pubQrRes.data.items && pubQrRes.data.items[0];
+    record('5. Public PO QR returns grouped components cleanly with zero unit prices or financials leaked',
+      Boolean(pubQrRes && pubQrRes.ok && pubQrRes.data.verified === true &&
+        pubLine && pubLine.isGroupedSet === true && pubLine.annexureCode === 'A' &&
+        Array.isArray(pubLine.components) && pubLine.components.length === 2 &&
+        pubJson.indexOf('unitPrice') === -1 && pubJson.indexOf('lineAmount') === -1 &&
+        pubJson.indexOf('142500') === -1 && pubJson.indexOf('discountAmount') === -1),
+      'componentsCount=' + (pubLine && pubLine.components && pubLine.components.length));
+
+    // 6. Budget Threshold Alerts (20,40,60,80,90,95), 95% Hard Stop & 100% Over-Budget Block
+    props.setProperty(PROP_KEYS.PROJECTS_MASTER_STORE, JSON.stringify([{
+      projectId: 'PRJ-ERP-3992',
+      projectName: 'Tool 3992 Budget Test',
+      customer: 'KTPL Test OEM',
+      mouldNumber: '3992',
+      fullBudget: 1000000,
+      status: 'Active'
+    }]));
+    props.setProperty(PROP_KEYS.BUDGET_THRESHOLD_POLICY, JSON.stringify({
+      alertThresholdsPct: [20, 40, 60, 80, 90, 95],
+      financeStopThresholdPct: 95,
+      approvedBudgetBlockPct: 100
+    }));
+    var prev30 = evaluatePoBudgetPreviewForUser_(purchUser, {
+      lines: [{ mouldNo: '3992', description: 'Steel Block', poQty: 1, unitPrice: 300000 }]
+    });
+    var prevStop = savePurchaseOrderForUser_(purchUser, {
+      supplierEmail: 'orders@precisionelectrodes.test',
+      buyerDepartment: 'PRODUCTION',
+      projectId: 'PRJ-ERP-3992',
+      supplierName: 'Precision Electrodes Co',
+      quotationNo: 'Q-BUD-96',
+      quotationDate: '2026-12-18',
+      lines: [{ mouldNo: '3992', description: 'Steel Block', poQty: 1, unitPrice: 385000 }], // 385k/400k = 96.25% >= 95% stop
+      submitNow: true
+    });
+    var prevOver = savePurchaseOrderForUser_(purchUser, {
+      supplierEmail: 'orders@precisionelectrodes.test',
+      buyerDepartment: 'PRODUCTION',
+      projectId: 'PRJ-ERP-3992',
+      supplierName: 'Precision Electrodes Co',
+      quotationNo: 'Q-BUD-105',
+      quotationDate: '2026-12-18',
+      lines: [{ mouldNo: '3992', description: 'Full Mould Package', poQty: 1, unitPrice: 1050000 }], // 105% > 100%
+      submitNow: true
+    });
+    props.setProperty(PROP_KEYS.PROJECTS_MASTER_STORE, JSON.stringify([{
+      projectId: 'PRJ-ERP-3992-ONLYFULL',
+      projectName: 'Full Cap Probe',
+      customer: 'KTPL Test OEM',
+      mouldNumber: '3992F',
+      fullBudget: 1000000,
+      status: 'Active'
+    }]));
+    // Test pure 100% over-budget block without hitting 95% 40% stop first by adjusting operational stop policy to 110%
+    props.setProperty(PROP_KEYS.BUDGET_THRESHOLD_POLICY, JSON.stringify({
+      alertThresholdsPct: [20, 40, 50, 60, 80, 90, 95, 100],
+      financeStopThresholdPct: 110,
+      approvedBudgetBlockPct: 100
+    }));
+    var prev50Alert = evaluatePoBudgetPreviewForUser_(purchUser, {
+      projectId: 'PRJ-ERP-3992-ONLYFULL',
+      lines: [{ mouldNo: '3992F', description: '50% Budget Preview Line', poQty: 1, unitPrice: 520000 }]
+    });
+    var prevOverAlert100 = evaluatePoBudgetPreviewForUser_(purchUser, {
+      projectId: 'PRJ-ERP-3992-ONLYFULL',
+      lines: [{ mouldNo: '3992F', description: 'Overbudget Preview Line', poQty: 1, unitPrice: 1050000 }]
+    });
+    var overBudgetBlockRes = savePurchaseOrderForUser_(purchUser, {
+      supplierEmail: 'orders@precisionelectrodes.test',
+      buyerDepartment: 'PRODUCTION',
+      projectId: 'PRJ-ERP-3992-ONLYFULL',
+      supplierName: 'Precision Electrodes Co',
+      quotationNo: 'Q-BUD-OVER',
+      quotationDate: '2026-12-18',
+      lines: [{ mouldNo: '3992F', description: 'Overbudget Line', poQty: 1, unitPrice: 1050000 }],
+      submitNow: true
+    });
+    props.deleteProperty(PROP_KEYS.BUDGET_THRESHOLD_POLICY);
+    var defaultPol = getBudgetThresholdPolicy_();
+    var util100Metrics = (typeof calculateUtilizationMetrics_ === 'function')
+      ? calculateUtilizationMetrics_(1000000, 1000000)
+      : null;
+    record('6. Budget evaluator fires progressive alerts (incl. 50% & 100%), preserves 95% hard stop & enforces 100% over-budget block cleanly, and respects policy config',
+      Boolean(prev30.ok && prev30.data.crossedThresholds.indexOf(20) !== -1 &&
+        prev50Alert && prev50Alert.ok && prev50Alert.data.crossedThresholds.indexOf(50) !== -1 &&
+        prevOverAlert100 && prevOverAlert100.ok && prevOverAlert100.data.crossedThresholds.indexOf(100) !== -1 &&
+        defaultPol.alertThresholds.join(',') === '20,40,50,60,80,90,95,100' &&
+        defaultPol.financeStopThresholdPct === 95 &&
+        util100Metrics && util100Metrics.crossedThresholds.indexOf(50) !== -1 &&
+        util100Metrics.crossedThresholds.indexOf(100) !== -1 &&
+        util100Metrics.financialStop === true && util100Metrics.financeStopThresholdPct === 95 &&
+        prevStop && !prevStop.ok && prevStop.error.code === 'BUDGET_HARD_STOP_REACHED' &&
+        prevOver && !prevOver.ok &&
+        overBudgetBlockRes && !overBudgetBlockRes.ok && overBudgetBlockRes.error.code === 'PO_BUDGET_EXCEEDED'),
+      'stopErr=' + (prevStop.error && prevStop.error.code) + ', overErr=' + (overBudgetBlockRes.error && overBudgetBlockRes.error.code));
+
+    // 7. Purchase Bill requires GSN + QR & Legacy Backfill populates missing GSN/QR without altering PO data
+    var curPos = loadAllPurchaseOrders_();
+    var legacyPo = normalizePurchaseOrderRecord_({
+      poId: 'PO-LEG-MISSING-QR',
+      poNumber: 'KTPL/PUR/777/25-26',
+      poDate: '2026-08-10',
+      buyerDepartment: 'PRODUCTION',
+      supplierId: poCreate.data.supplierId,
+      supplierName: 'Precision Electrodes Co',
+      supplierGstin: '33AAACP1111B1Z5',
+      creditDays: 30,
+      paymentTerms: '30 Days',
+      quotationNo: 'Q-LEG-777',
+      quotationDate: '2026-08-08',
+      subtotalAmount: 25000,
+      totalPoValue: 25000,
+      finalPayableAmount: 25000,
+      status: 'ISSUED',
+      gsn: '',
+      verificationToken: '',
+      lines: [{ poLineId: 'POL-LEG-777', poId: 'PO-LEG-MISSING-QR', poNumber: 'KTPL/PUR/777/25-26', lineNo: 1, mouldNo: '3991', description: 'Legacy Block', poQty: 1, uom: "No's", unitPrice: 25000, lineAmount: 25000 }]
+    });
+    curPos.push(legacyPo);
+    persistPurchaseOrderWithLines_(legacyPo, curPos.slice(0, curPos.length - 1));
+
+    var blockedLegBill = savePurchaseBillForUser_(finUser, {
+      billMode: 'PO_BACKED',
+      department: 'PRODUCTION',
+      poId: 'PO-LEG-MISSING-QR',
+      poRef: 'KTPL/PUR/777/25-26',
+      billNumber: 'INV-LEG-1',
+      purchaseDate: '2026-12-18',
+      baseAmount: 25000,
+      taxAmount: 4500,
+      totalAmount: 29500
+    });
+    var backfillRes = backfillLegacyApprovedPoGsnAndQrForUser_(cooUser, {});
+    var afterBackfillPos = loadAllPurchaseOrders_();
+    var backfilledLegacy = afterBackfillPos.filter(function(o) { return o && o.poId === 'PO-LEG-MISSING-QR'; })[0];
+    var allowedAfterBackfill = savePurchaseBillForUser_(finUser, {
+      billMode: 'PO_BACKED',
+      department: 'PRODUCTION',
+      poId: 'PO-LEG-MISSING-QR',
+      poRef: 'KTPL/PUR/777/25-26',
+      billNumber: 'INV-LEG-1',
+      purchaseDate: '2026-12-18',
+      baseAmount: 25000,
+      taxAmount: 4500,
+      totalAmount: 29500,
+      lines: [{ poLineId: 'POL-LEG-777', poLineIdQty: 1, qty: 1, billedQty: 1, receivedQty: 1, unitPrice: 25000, billedAmount: 25000 }]
+    });
+    record('7. Purchase Bills reject POs without GSN/QR and succeed after authorized backfill preserves PO number & amount',
+      Boolean(blockedLegBill && !blockedLegBill.ok && blockedLegBill.error.code === 'PO_GSN_OR_QR_REQUIRED' &&
+        backfillRes && backfillRes.ok && backfillRes.data.migratedCount >= 1 &&
+        backfilledLegacy && backfilledLegacy.gsn && backfilledLegacy.verificationToken &&
+        backfilledLegacy.poNumber === 'KTPL/PUR/777/25-26' && backfilledLegacy.totalPoValue === 25000 &&
+        allowedAfterBackfill && allowedAfterBackfill.ok),
+      'blockedErr=' + (blockedLegBill.error && blockedLegBill.error.code) + ', gsnAssigned=' + (backfilledLegacy && backfilledLegacy.gsn));
+
+    // 8. Rendered UI checks
+    var htmlUi = String(options.renderedHtml || '');
+    if (htmlUi) {
+      record('8. Rendered frontend includes BOM revisions, multi-PRs, quotations, grouped sets, Annexure Without-Cost, filters & GSN backfill hooks',
+        Boolean(htmlUi.indexOf('bom-submit-revision-upload') !== -1 &&
+          htmlUi.indexOf('po-toggle-pr') !== -1 &&
+          htmlUi.indexOf('po-save-received-quote') !== -1 &&
+          htmlUi.indexOf('po-group-lines-into-set') !== -1 &&
+          htmlUi.indexOf('WITHOUT_COST') !== -1 &&
+          htmlUi.indexOf('po-flt-bomrev') !== -1 &&
+          htmlUi.indexOf('api_backfillLegacyPoGsnAndQr') !== -1),
+        'htmlBytes=' + htmlUi.length);
+    }
+  } finally {
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
 }

@@ -77,8 +77,20 @@ function calculateUtilizationMetrics_(approvedAmount, utilizedAmount) {
   var utilized = (isFinite(parsedUtilized) && parsedUtilized > 0) ? parsedUtilized : 0;
   var remaining = Math.max(0, approved - utilized);
   var rawPercentage = computeRawUtilizationPct_(approved, utilized);
+  var policy = (typeof getBudgetThresholdPolicy_ === 'function')
+    ? getBudgetThresholdPolicy_()
+    : { alertThresholds: UTILIZATION_ALERT_THRESHOLDS, financeStopThresholdPct: FINANCIAL_STOP_THRESHOLD, approvedBudgetBlockPct: 100 };
+  var thresholds = Array.isArray(policy.alertThresholds) && policy.alertThresholds.length
+    ? policy.alertThresholds
+    : UTILIZATION_ALERT_THRESHOLDS;
+  var stopLimit = (isFinite(Number(policy.financeStopThresholdPct)) && Number(policy.financeStopThresholdPct) > 0)
+    ? Number(policy.financeStopThresholdPct)
+    : FINANCIAL_STOP_THRESHOLD;
+  var blockLimit = (isFinite(Number(policy.approvedBudgetBlockPct)) && Number(policy.approvedBudgetBlockPct) > 0)
+    ? Number(policy.approvedBudgetBlockPct)
+    : 100;
 
-  var crossedThresholds = UTILIZATION_ALERT_THRESHOLDS.filter(function(t) {
+  var crossedThresholds = thresholds.filter(function(t) {
     return rawPercentage >= t;
   });
 
@@ -88,8 +100,11 @@ function calculateUtilizationMetrics_(approvedAmount, utilizedAmount) {
     remainingAmount: remaining,
     utilizationPct: rawPercentage,
     utilizationPctDisplay: formatUtilizationPctDisplay_(rawPercentage),
-    overBudget: approved > 0 && rawPercentage >= 100,
-    financialStop: rawPercentage >= FINANCIAL_STOP_THRESHOLD,
+    overBudget: approved > 0 && rawPercentage >= blockLimit,
+    budgetExceeded: approved > 0 && utilized > approved + 0.01,
+    financialStop: rawPercentage >= stopLimit,
+    financeStopThresholdPct: stopLimit,
+    approvedBudgetBlockPct: blockLimit,
     crossedThresholds: crossedThresholds,
     highestThreshold: crossedThresholds.length > 0 ? crossedThresholds[crossedThresholds.length - 1] : null
   };
