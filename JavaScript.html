@@ -37103,7 +37103,6 @@ function buildSalesEditSectionProformaHtml_(l, canManage) {
         '<td ' + tdCenter + '><strong>' + escapeHtml(p.status) + '</strong></td>' +
         '<td ' + tdCenter + '>' + getSalesPiApprovalBadgeHtml_(p) + getSalesPiApprovalTrailHtml_(p) + '</td>' +
         '<td style="text-align:center;vertical-align:middle;white-space:nowrap;"><div style="display:inline-flex;gap:6px;align-items:center;justify-content:center;flex-wrap:nowrap;">' +
-        '<button type="button" class="button button-secondary button-sm" style="' + actBtnStyle + '" ' + ktplDataActionAttrs('spi-preview-pi', p.piId) + '>Preview</button>' +
         '<button type="button" class="button button-secondary button-sm" style="' + actBtnStyle + '" ' + ktplDataActionAttrs('spi-download-pi-pdf', p.piId) + '>PDF</button>' +
         appActions + '</div></td></tr>';
     });
