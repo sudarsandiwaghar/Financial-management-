@@ -33567,10 +33567,6 @@ function transitionSalesPiApprovalUi_(piId, action) {
       showToast('Remarks are required when returning or rejecting a Proforma Invoice.', 'error');
       return;
     }
-  } else if (action === 'APPROVE') {
-    var optRem = window.prompt('Optional approval remarks for ' + pi.piNumber + ' (leave blank to continue):', '');
-    if (optRem === null) return;
-    remarks = String(optRem || '').trim();
   }
   var isPreviewOpen = Boolean(document.getElementById('spi-preview-modal-root'));
   google.script.run
