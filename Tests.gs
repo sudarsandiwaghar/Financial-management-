@@ -15300,3 +15300,358 @@ function runErpAnnexureWorkflowIntegrationTests(options) {
     }
   };
 }
+
+function runBomBulkCostingUploadTests(options) {
+  options = options || {};
+  var renderedHtml = String(options.renderedHtml || '');
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(name, passed, details) {
+    results.push({ testName: name, name: name, passed: Boolean(passed), details: details || '', detail: details || '' });
+  };
+
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    BOM_COSTING_CONFIG.PROP_WORKBOOK_ID,
+    PROP_KEYS.WORKBOOK_ID,
+    PROP_KEYS.BOM_REVISIONS_STORE,
+    PROP_KEYS.BOM_COSTING_IMPORT_HISTORY,
+    PROP_KEYS.AUTHORIZED_RATE_EDITORS,
+    PROP_KEYS.AUTHORIZED_COSTING_EDITORS,
+    PROP_KEYS.PROJECTS_MASTER_STORE,
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+
+  var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : this;
+  var origSpreadsheetApp = rootGlobal.SpreadsheetApp;
+
+  try {
+    var finEmail = 'finance.bulkcost@karthigeya.com';
+    var costEmail = 'costing.bulkcost@karthigeya.com';
+    var purchEmail = 'purchase.bulkcost@karthigeya.com';
+    props.setProperty(PROP_KEYS.AUTHORIZED_RATE_EDITORS, finEmail);
+    props.setProperty(PROP_KEYS.AUTHORIZED_COSTING_EDITORS, costEmail);
+
+    var finUser = { authenticated: true, email: finEmail, role: 'DEPARTMENT_HEAD', division: 'FINANCE', accessibleDivisions: ['FINANCE'], isAdmin: false };
+    var costingUser = { authenticated: true, email: costEmail, role: 'DEPARTMENT_HEAD', division: 'PRODUCTION', accessibleDivisions: ['PRODUCTION'], isAdmin: false };
+    var purchUser = { authenticated: true, email: purchEmail, role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: [], isPurchaseDesk: true, isAdmin: false };
+    var designUser = { authenticated: true, email: 'design.bulkcost@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'RND', accessibleDivisions: ['RND'], isAdmin: false };
+
+    var mockWb = (typeof createIsolatedMockSpreadsheet_ === 'function')
+      ? createIsolatedMockSpreadsheet_('MockBulkCostingWb')
+      : SpreadsheetApp.create('MockBulkCostingWb_' + new Date().getTime());
+    if (mockWb) {
+      if (typeof createIsolatedMockSpreadsheet_ === 'function' && rootGlobal.SpreadsheetApp) {
+        rootGlobal.SpreadsheetApp = Object.assign({}, origSpreadsheetApp || {}, {
+          openById: function() { return mockWb; }
+        });
+      }
+      var itemsSheet = mockWb.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS) || mockWb.insertSheet(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS);
+      var extHeaders = BOM_3283_EXTENDED_HEADERS.slice();
+      if (extHeaders.indexOf('Target Price') === -1) extHeaders.push('Target Price');
+      if (extHeaders.indexOf('Actual Price') === -1) extHeaders.push('Actual Price');
+      var emptyPad = function() { return ''; };
+      function mkBomSheetRow(sk, jobNo, revDate, sec, pNo, desc, qty, mat, rate, uom, conv, appSt) {
+        var map = {
+          'Stable Key': sk,
+          'Row Type': 'BOM_ITEM',
+          'Project Name': 'COST TEST MOULD',
+          'Part Number': 'PN-' + jobNo,
+          'Job Number': jobNo,
+          'Revision / Date': revDate,
+          'BOM Section': sec,
+          'Source Page': '1',
+          'Source Item Number': pNo,
+          'Description': desc,
+          'Quantity': qty,
+          'Finished Size (As Printed)': '100 x 100 x 20',
+          'Material': mat,
+          'Condition': 'FINISH',
+          'Remarks': '',
+          'OCR Review Status': 'VERIFIED',
+          'Import Timestamp': '2026-12-20',
+          'Finance Unit Rate': rate !== null ? rate : '',
+          'Currency': rate ? 'INR' : '',
+          'Pricing Basis / UOM': uom || '',
+          'Conversion Factor (UOM per BOM Qty)': conv !== null ? conv : '',
+          'Supplier or Quote Reference': '',
+          'Costing Status': rate ? 'COSTED' : 'UNCOSTED',
+          'Extended Cost': '',
+          'Approval Status': appSt || 'Pending'
+        };
+        return extHeaders.map(function(h) { return map.hasOwnProperty(h) ? map[h] : emptyPad(); });
+      }
+      var seedRows = [
+        extHeaders,
+        mkBomSheetRow('BOM-UP-6601-1', '6601', 'R00', 'MOULD BASE', '1', 'TOP CLAMPING PLATE', 2, 'C-45', null, '', null, 'Pending'),
+        mkBomSheetRow('BOM-UP-6601-2', '6601', 'R00', 'MOULD BASE', '2', 'DOWEL PIN', 4, 'EN-31', null, '', null, 'Pending'),
+        mkBomSheetRow('BOM-UP-6601-3', '6601', 'R00', 'CORE BLOCK', '3', 'CORE INSERT', 1, 'H-13', null, '', null, 'Pending'),
+        mkBomSheetRow('BOM-UP-6601-4', '6601', 'R00', 'CAVITY', '4', 'SHARED SPACER BLOCK', 3, 'P-20', 500, 'PER_UNIT', null, 'Pending'),
+        mkBomSheetRow('BOM-UP-6601-5', '6601', 'R00', 'EJECTION', '5', 'SHARED SPACER BLOCK', 2, 'P-20', 900, 'PER_UNIT', null, 'Approved'),
+        mkBomSheetRow('BOM-UP-6601-6', '6601', 'R00', 'HEATING', '6', 'CARTRIDGE HEATER', 4, 'SS', null, '', null, 'Pending')
+      ];
+      itemsSheet.getRange(1, 1, seedRows.length, extHeaders.length).setValues(seedRows);
+      if (!mockWb.getSheetByName(BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS)) mockWb.insertSheet(BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS);
+      if (!mockWb.getSheetByName(BOM_COSTING_CONFIG.SHEETS.IMPORT_LOG)) mockWb.insertSheet(BOM_COSTING_CONFIG.SHEETS.IMPORT_LOG);
+      props.setProperty(BOM_COSTING_CONFIG.PROP_WORKBOOK_ID, mockWb.getId());
+      props.setProperty(PROP_KEYS.WORKBOOK_ID, mockWb.getId());
+      if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+    }
+
+    // Seed active R00 & unapproved R01 revision for Mould 6601
+    props.setProperty(PROP_KEYS.BOM_REVISIONS_STORE, JSON.stringify([
+      { revisionId: 'REV-6601-00', mouldNo: '6601', revisionNo: 0, revisionCode: 'R00', status: 'ACTIVE', isInitialUpload: true },
+      { revisionId: 'REV-6601-01', mouldNo: '6601', revisionNo: 1, revisionCode: 'R01', status: 'PENDING_PLANT_HEAD', isInitialUpload: false }
+    ]));
+
+    // 1. Catalog loads existing approved Mould 6601 R00 (excluding unapproved R01) & initial count matches
+    var catRes = getBomMouldRevisionCatalogForUser_(finUser);
+    var m6601 = (catRes && catRes.ok && catRes.data.moulds || []).filter(function(m) { return m.mouldNo === '6601'; })[0];
+    record('1. Catalog loads Mould 6601 with active approved revision R00 (excludes pending R01)',
+      Boolean(catRes.ok && m6601 && m6601.activeRevisionCode === 'R00' && m6601.itemCount === 6 &&
+        m6601.revisions.some(function(r) { return r.revisionCode === 'R00' && r.isApproved; }) &&
+        !m6601.revisions.some(function(r) { return r.revisionCode === 'R01'; })),
+      'itemCount=' + (m6601 ? m6601.itemCount : 0));
+
+    // 2. Excel (.xlsx matrix) costing upload with PER_KG (Conversion Factor) and PER_MM and PER_NO -> Extended Cost formulas + no duplicate BOM items
+    var excelMatrix = [
+      ['Mould Number', 'Part Number / P No.', 'Component Description', 'Finance Rate', 'Currency', 'Pricing Basis / UOM', 'Conversion Factor', 'Supplier / Quote Reference'],
+      ['6601', '1', 'TOP CLAMPING PLATE', '250', 'INR', 'PER_KG', '12.5', 'QT-EXL-101'],
+      ['6601', '2', 'DOWEL PIN', '40', 'INR', 'PER_NO', '', 'QT-EXL-102'],
+      ['6601', '3', 'CORE INSERT', '15', 'INR', 'PER_MM', '120', 'QT-EXL-103']
+    ];
+    var excelPrev = previewBomCostingUploadForUser_(finUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'costing_6601.xlsx', fileKind: 'XLSX', matrix: excelMatrix
+    });
+    var excelConf = confirmBomCostingUploadForUser_(finUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'costing_6601.xlsx', fileKind: 'XLSX', matrix: excelMatrix
+    });
+    var pRowsEx = (excelPrev.data && excelPrev.data.previewRows) || [];
+    var wsAfterExcel = getBomCostingWorkspaceData_({ userProfile: finUser, _trustedServerCall: true, forceRefresh: true });
+    var sheetRows6601AfterExcel = (wsAfterExcel.data && wsAfterExcel.data.rows || []).filter(function(r) { return r.jobNumber === '6601' && r.rowType === 'BOM_ITEM'; });
+    record('2. Excel costing import calculates PER_KG/PER_NO/PER_MM Extended Cost accurately and creates 0 duplicate BOM items',
+      Boolean(excelPrev.ok && excelPrev.data.counts.newCostingEntries === 3 &&
+        pRowsEx[0].proposedExtendedCost === 6250 && pRowsEx[1].proposedExtendedCost === 160 && pRowsEx[2].proposedExtendedCost === 1800 &&
+        excelConf.ok && excelConf.data.importedCount === 3 && sheetRows6601AfterExcel.length === 6),
+      'extCosts=' + [pRowsEx[0] && pRowsEx[0].proposedExtendedCost, pRowsEx[1] && pRowsEx[1].proposedExtendedCost, pRowsEx[2] && pRowsEx[2].proposedExtendedCost].join('/'));
+
+    // 3. CSV costing upload + optional columns omitted + unmatched/duplicate/invalid price/missing conversion detection
+    var csvText = [
+      'Part Number,Component Description,Finance Rate,Pricing Basis / UOM,Conversion Factor,Finance Notes',
+      '6,CARTRIDGE HEATER,750,PER_UNIT,,Valid CSV new costing',
+      '6,CARTRIDGE HEATER,800,PER_UNIT,,Duplicate row in file',
+      '999,UNKNOWN PLATE,300,PER_UNIT,,Unmatched item',
+      '1,TOP CLAMPING PLATE,-100,PER_KG,12.5,Negative price invalid',
+      '2,DOWEL PIN,abc,PER_UNIT,,Non-numeric price invalid',
+      '3,CORE INSERT,120,PER_KG,,Missing conversion factor for PER_KG'
+    ].join('\n');
+    var csvPrev = previewBomCostingUploadForUser_(finUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'costing_6601.csv', fileKind: 'CSV', csvText: csvText
+    });
+    var csvCnt = (csvPrev.data && csvPrev.data.counts) || {};
+    var csvRows = (csvPrev.data && csvPrev.data.previewRows) || [];
+    var csvConf = confirmBomCostingUploadForUser_(finUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'costing_6601.csv', fileKind: 'CSV', csvText: csvText,
+      selectedRowIndices: [0]
+    });
+    record('3. CSV preview classifies Matched, Duplicate Row, BOM Item Not Found, Invalid Price, Missing Required Info and imports only valid matched row',
+      Boolean(csvPrev.ok &&
+        csvRows[0].status === 'Matched' &&
+        csvRows[1].status === 'Duplicate Row' &&
+        csvRows[2].status === 'BOM Item Not Found' &&
+        csvRows[3].status === 'Invalid Price' &&
+        csvRows[4].status === 'Invalid Price' &&
+        csvRows[5].status === 'Missing Required Information' &&
+        csvCnt.unmatchedRows === 1 && csvCnt.duplicateRows === 1 &&
+        csvConf.ok && csvConf.data.importedCount === 1),
+      'statuses=' + csvRows.map(function(r) { return r.status; }).join(','));
+
+    // 4. Ambiguous match by shared description (without Part Number) -> Multiple Possible Matches -> resolved via resolvedStableKey
+    var ambigCsv = 'Component Description,Target Price\nSHARED SPACER BLOCK,1450\n';
+    var ambigPrev = previewBomCostingUploadForUser_(costingUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'ambig_target.csv', fileKind: 'CSV', csvText: ambigCsv
+    });
+    var ambigRow = ambigPrev.data && ambigPrev.data.previewRows[0];
+    var resolvedPrev = previewBomCostingUploadForUser_(costingUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'ambig_target.csv', fileKind: 'CSV', csvText: ambigCsv,
+      rowOverrides: { '1': { resolvedStableKey: 'BOM-UP-6601-4' } }
+    });
+    record('4. Shared description without Part Number triggers Multiple Possible Matches until explicitly resolved',
+      Boolean(ambigPrev.ok && ambigRow && ambigRow.status === 'Multiple Possible Matches' &&
+        ambigRow.candidateMatches.length === 2 &&
+        resolvedPrev.ok && resolvedPrev.data.previewRows[0].status === 'Matched' &&
+        resolvedPrev.data.previewRows[0].stableKey === 'BOM-UP-6601-4'),
+      'ambigStatus=' + (ambigRow && ambigRow.status) + ', resolvedKey=' + (resolvedPrev.data && resolvedPrev.data.previewRows[0].stableKey));
+
+    // 5. PDF costing upload (uncompressed PDF text stream + uncertain OCR row handling without inventing prices)
+    var rawPdfContent = [
+      '%PDF-1.4',
+      '1 0 obj <<>> endobj',
+      '2 0 obj <<>> stream',
+      'BT /F1 12 Tf',
+      '(Part Number | Component Description | Finance Rate | Pricing Basis / UOM) Tj',
+      '(2 | DOWEL PIN | 55 | PER_UNIT) Tj',
+      '(3 | CORE INSERT) Tj',
+      'ET',
+      'endstream endobj',
+      '%%EOF'
+    ].join('\n');
+    var pdfB64 = Utilities.base64Encode(Utilities.newBlob(rawPdfContent, 'application/pdf').getBytes());
+    var pdfPrev = previewBomCostingUploadForUser_(finUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'quote_costing.pdf', fileKind: 'PDF', base64Data: pdfB64
+    });
+    var pdfRows = (pdfPrev.data && pdfPrev.data.previewRows) || [];
+    record('5. PDF costing upload parses valid row from %PDF stream and flags incomplete PDF line without inventing prices',
+      Boolean(pdfPrev.ok && pdfRows.length === 2 &&
+        pdfRows[0].status === 'Existing Costing Found' && pdfRows[0].proposed.unitRate === 55 &&
+        pdfRows[1].status === 'Missing Required Information' && pdfRows[1].proposed.unitRate === undefined),
+      'pdfRows=' + pdfRows.map(function(r) { return r.partNumber + ':' + r.status; }).join(','));
+
+    // 6. Existing & Approved Costing overwrite protection + diff accuracy
+    var approvedOverwriteCsv = 'Part Number,Finance Rate,Pricing Basis / UOM\n5,1250,PER_UNIT\n';
+    var appPrev = previewBomCostingUploadForUser_(finUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'overwrite_approved.csv', fileKind: 'CSV', csvText: approvedOverwriteCsv
+    });
+    var blockedAppConf = confirmBomCostingUploadForUser_(finUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'overwrite_approved.csv', fileKind: 'CSV', csvText: approvedOverwriteCsv,
+      confirmOverwriteExisting: true, confirmOverwriteApproved: false
+    });
+    var allowedAppConf = confirmBomCostingUploadForUser_(finUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'overwrite_approved.csv', fileKind: 'CSV', csvText: approvedOverwriteCsv,
+      confirmOverwriteExisting: true, confirmOverwriteApproved: true
+    });
+    var appRow0 = appPrev.data && appPrev.data.previewRows[0];
+    record('6. Approved costing diff shows old vs new (900 -> 1250, +350) and blocks import without explicit confirmOverwriteApproved',
+      Boolean(appPrev.ok && appRow0 && appRow0.status === 'Existing Costing Found' && appRow0.hasExistingApproved &&
+        appRow0.diffs[0].oldValue === 900 && appRow0.diffs[0].newValue === 1250 && appRow0.diffs[0].delta === 350 &&
+        blockedAppConf && !blockedAppConf.ok && blockedAppConf.error.code === 'APPROVED_COSTING_CONFIRMATION_REQUIRED' &&
+        allowedAppConf && allowedAppConf.ok && allowedAppConf.data.importedCount === 1),
+      'blockedCode=' + (blockedAppConf.error && blockedAppConf.error.code));
+
+    // 7. RBAC Ownership Enforcement: Costing -> Target Price only; Purchase -> Actual Price + Supplier Ref only (denied Target/Finance Rate); Design -> Forbidden
+    var costTargetCsv = 'Part Number,Target Price\n1,2900\n';
+    var costTargetConf = confirmBomCostingUploadForUser_(costingUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'target_costing.csv', fileKind: 'CSV', csvText: costTargetCsv
+    });
+    var purchActualCsv = 'Part Number,Actual Price,Supplier / Quote Reference\n1,3100,QT-PUR-888\n';
+    var purchActualBlocked = confirmBomCostingUploadForUser_(purchUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'actual_purchase.csv', fileKind: 'CSV', csvText: purchActualCsv
+    });
+    var purchActualConf = confirmBomCostingUploadForUser_(purchUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'actual_purchase.csv', fileKind: 'CSV', csvText: purchActualCsv,
+      confirmOverwriteExisting: true
+    });
+    var purchDeniedTarget = confirmBomCostingUploadForUser_(purchUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'illegal_target.csv', fileKind: 'CSV', csvText: 'Part Number,Target Price,Finance Rate\n1,100,200\n'
+    });
+    var designDenied = previewBomCostingUploadForUser_(designUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'design_block.csv', fileKind: 'CSV', csvText: costTargetCsv
+    });
+    var catDesignDenied = getBomMouldRevisionCatalogForUser_(designUser);
+    var tplDesignDenied = getBomCostingTemplateDataForUser_(designUser, { mouldNumber: '6601' });
+    var histDesignDenied = getBomCostingUploadHistoryForUser_(designUser, {});
+    var wsAfterRoles = getBomCostingWorkspaceData_({ userProfile: finUser, _trustedServerCall: true, forceRefresh: true });
+    var finViewRow1 = (wsAfterRoles.data && wsAfterRoles.data.rows || []).filter(function(r) { return r.stableKey === 'BOM-UP-6601-1'; })[0];
+    var wsAsCosting = getBomCostingWorkspaceData_({ userProfile: costingUser, _trustedServerCall: true, forceRefresh: true });
+    var costViewRow1 = (wsAsCosting.data && wsAsCosting.data.rows || []).filter(function(r) { return r.stableKey === 'BOM-UP-6601-1'; })[0];
+    record('7. Department RBAC enforces separate Target Price (Costing), Actual Price+Supplier (Purchase), Finance Rate, and blocks Design across all APIs',
+      Boolean(costTargetConf.ok && purchActualBlocked && !purchActualBlocked.ok && purchActualBlocked.error.code === 'EXISTING_COSTING_CONFIRMATION_REQUIRED' &&
+        purchActualConf.ok &&
+        purchDeniedTarget && !purchDeniedTarget.ok && purchDeniedTarget.error.code === 'FORBIDDEN' &&
+        designDenied && !designDenied.ok && designDenied.error.code === 'FORBIDDEN' &&
+        catDesignDenied && !catDesignDenied.ok && tplDesignDenied && !tplDesignDenied.ok && histDesignDenied && !histDesignDenied.ok &&
+        costViewRow1 && costViewRow1.targetPrice === 2900 &&
+        finViewRow1 && finViewRow1.actualPrice === 3100 && finViewRow1.unitRate === 250 && finViewRow1.supplierRef === 'QT-PUR-888'),
+      'target=' + (costViewRow1 && costViewRow1.targetPrice) + ', actual=' + (finViewRow1 && finViewRow1.actualPrice) + ', finRate=' + (finViewRow1 && finViewRow1.unitRate));
+
+    // 8. Costing Template prefills BOM items with role-scoped columns & round-trips cleanly
+    var tplPurch = getBomCostingTemplateDataForUser_(purchUser, { mouldNumber: '6601', bomRevision: 'R00' });
+    var tplPurchCols = (tplPurch.ok && tplPurch.data.columns || []).map(function(c) { return c.key; });
+    var tplCosting = getBomCostingTemplateDataForUser_(costingUser, { mouldNumber: '6601', bomRevision: 'R00' });
+    var tplCostCols = (tplCosting.ok && tplCosting.data.columns || []).map(function(c) { return c.key; });
+    var roundTripCsv = ['Mould Number,BOM Revision,Stable Key,Part Number / P No.,Component Description,Quantity,Existing Pricing Basis / UOM,Actual Price (Purchase),Supplier / Quote Reference',
+      '6601,R00,BOM-UP-6601-2,2,DOWEL PIN,4,,88,QT-ROUNDTRIP-02'].join('\n');
+    var rtConf = confirmBomCostingUploadForUser_(purchUser, {
+      mouldNumber: '6601', bomRevision: 'R00', fileName: 'KTPL_Costing_Template_6601_R00.csv', fileKind: 'CSV', csvText: roundTripCsv,
+      confirmOverwriteExisting: true
+    });
+    record('8. Download Costing Template scaffolds role-scoped columns (Purchase gets Actual+Supplier; Costing gets Target) and round-trips cleanly',
+      Boolean(tplPurch.ok && tplPurch.data.rows.length === 6 &&
+        tplPurchCols.indexOf('actualPrice') !== -1 && tplPurchCols.indexOf('targetPrice') === -1 && tplPurchCols.indexOf('unitRate') === -1 &&
+        tplCostCols.indexOf('targetPrice') !== -1 && tplCostCols.indexOf('actualPrice') === -1 &&
+        rtConf.ok && rtConf.data.importedCount === 1),
+      'purchCols=' + tplPurchCols.join(',') + ' | costCols=' + tplCostCols.join(','));
+
+    // 9. Costing Upload History persistence, batch details, and 8500-byte safety
+    var histRes = getBomCostingUploadHistoryForUser_(finUser, { mouldNumber: '6601' });
+    var rawHistProp = props.getProperty(PROP_KEYS.BOM_COSTING_IMPORT_HISTORY) || '';
+    var histList = (histRes.ok && histRes.data && histRes.data.history) || [];
+    record('9. Costing Upload History persists batch audit metadata & changes safely within 8500B property budget',
+      Boolean(histRes.ok && histList.length >= 4 && rawHistProp.length <= 8500 &&
+        histList[0].uploadId.indexOf('COST-IMP-') === 0 && histList[0].mouldNumber === '6601' && histList[0].rowResults.length >= 1),
+      'batches=' + histList.length + ', propBytes=' + rawHistProp.length);
+
+    // 10. UI & HTML verification (separate Upload Costing, Template, History buttons from BOM Upload)
+    if (renderedHtml) {
+      record('10. Rendered UI renders separate Upload Costing, Download Costing Template, View Costing Upload History & API calls',
+        Boolean(renderedHtml.indexOf('bom-open-costing-upload') !== -1 &&
+          renderedHtml.indexOf('bom-open-costing-template') !== -1 &&
+          renderedHtml.indexOf('bom-open-costing-history') !== -1 &&
+          renderedHtml.indexOf('bom-open-upload-modal') !== -1 &&
+          renderedHtml.indexOf('api_previewBomCostingUpload') !== -1 &&
+          renderedHtml.indexOf('api_confirmBomCostingUpload') !== -1 &&
+          renderedHtml.indexOf('api_getBomCostingTemplateData') !== -1 &&
+          renderedHtml.indexOf('api_getBomCostingUploadHistory') !== -1),
+        'htmlBytes=' + renderedHtml.length);
+    }
+
+    // 11. PO budget calculations reflect updated Approved BOM extended cost & technical BOM records stay intact
+    var wsFinal = getBomCostingWorkspaceData_({ userProfile: finUser, _trustedServerCall: true, forceRefresh: true });
+    var rowsFinal6601 = (wsFinal.data && wsFinal.data.rows || []).filter(function(r) { return r && r.jobNumber === '6601' && r.rowType === 'BOM_ITEM'; });
+    var r1Final = rowsFinal6601.filter(function(r) { return r.stableKey === 'BOM-UP-6601-1'; })[0];
+    var r5Final = rowsFinal6601.filter(function(r) { return r.stableKey === 'BOM-UP-6601-5'; })[0];
+    var techIntact = Boolean(rowsFinal6601.length === 6 && r1Final && r1Final.itemNo === '1' &&
+      r1Final.description === 'TOP CLAMPING PLATE' && r1Final.quantity === 2 &&
+      r1Final.finishedSize === '100 x 100 x 20' && r1Final.material === 'C-45' &&
+      r5Final && r5Final.itemNo === '5' && r5Final.description === 'SHARED SPACER BLOCK' && r5Final.quantity === 2);
+    var poCatalogsFinal = (typeof loadPurchaseReferenceCatalogs_ === 'function') ? loadPurchaseReferenceCatalogs_([], []) : { bomItems: [] };
+    var poBudgetEval = (typeof evaluatePoBudgetUtilization_ === 'function')
+      ? evaluatePoBudgetUtilization_({
+          mouldNumbersSummary: '6601',
+          totalPoValue: 2600,
+          finalPayableAmount: 2600,
+          lines: [{ bomStableKey: 'BOM-UP-6601-5', mouldNo: '6601', poQty: 2, unitPrice: 1300 }]
+        }, poCatalogsFinal, [], '')
+      : null;
+    record('11. PO budget calculation reflects updated Approved BOM extendedCost (2500) & existing technical BOM fields remain unchanged',
+      Boolean(techIntact && r5Final && r5Final.extendedCost === 2500 &&
+        poBudgetEval && poBudgetEval.approvedBudget === 2500 && poBudgetEval.approvedBudgetBlocked === true),
+      'techIntact=' + techIntact + ', bomExt5=' + (r5Final && r5Final.extendedCost) + ', approvedBudget=' + (poBudgetEval && poBudgetEval.approvedBudget) + ', scope=' + (poBudgetEval && poBudgetEval.scopeLabel));
+  } finally {
+    rootGlobal.SpreadsheetApp = origSpreadsheetApp;
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}

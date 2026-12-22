@@ -129,6 +129,7 @@ var PROP_KEYS = {
   PO_CUSTOM_MOULDS_STORE:   'PO_CUSTOM_MOULDS_STORE',   // Quick-created PO Mould Numbers
   PO_CUSTOM_DESCRIPTIONS_STORE: 'PO_CUSTOM_DESCRIPTIONS_STORE', // Quick-created PO Line Descriptions
   BOM_REVISIONS_STORE:      'BOM_REVISIONS_STORE',      // BOM Revision Approval (Plant Head -> Director) & History store
+  BOM_COSTING_IMPORT_HISTORY: 'BOM_COSTING_IMPORT_HISTORY', // Bounded bulk BOM Costing Upload batch history & diffs
   PO_QUOTATIONS_STORE:      'PO_QUOTATIONS_STORE',      // Quotations Received & Finalized Quotation metadata store
   BUDGET_THRESHOLD_POLICY:  'BUDGET_THRESHOLD_POLICY',  // Optional Script Property override for configurable budget alert/stop limits
   PO_BUDGET_ALERTS_LOG:     'PO_BUDGET_ALERTS_LOG',     // Deduplicated PO/BOM budget alert event history

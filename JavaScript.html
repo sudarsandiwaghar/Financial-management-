@@ -14440,6 +14440,44 @@ var BomCostState = {
     rowIncludes: {},
     confirmDuplicateAck: false,
     error: ''
+  },
+  costingUploadState: {
+    moulds: [],
+    catalogLoading: false,
+    selectedMouldNo: '',
+    selectedRevision: 'R00',
+    fileName: '',
+    fileKind: '',
+    fileBase64: '',
+    csvText: '',
+    sheetMatrices: null,
+    columnMapping: {},
+    showColumnMapper: false,
+    rowOverrides: {},
+    selectedRowIndices: {},
+    editingRowIdx: null,
+    statusFilter: 'ALL',
+    confirmOverwriteExisting: false,
+    confirmOverwriteApproved: false,
+    loading: false,
+    applying: false,
+    preview: null,
+    importResult: null,
+    error: ''
+  },
+  costingTemplateState: {
+    moulds: [],
+    selectedMouldNo: '',
+    selectedRevision: 'R00',
+    loading: false,
+    downloading: false,
+    error: ''
+  },
+  costingHistoryState: {
+    history: [],
+    mouldFilter: 'ALL',
+    loading: false,
+    error: ''
   }
 };
 
@@ -15344,6 +15382,769 @@ function confirmBomUploadImportUi() {
     }, AppState.sessionToken);
 }
 
+// ─── Dedicated BOM Costing Bulk Upload, Costing Template & Upload History UI ─
+
+function getCostingStatusBadgeClass_(status) {
+  switch (String(status || '')) {
+    case 'Matched': return 'bom-pill-verified';
+    case 'Existing Costing Found': return 'bom-pill-uncosted';
+    case 'Duplicate Row': return 'bom-pill-uncosted';
+    case 'Multiple Possible Matches': return 'bom-pill-uncosted';
+    case 'BOM Item Not Found':
+    case 'Invalid Price':
+    case 'Missing Required Information':
+    case 'Unauthorized Field':
+      return 'bom-pill-review';
+    default: return 'bom-pill-neutral';
+  }
+}
+
+function escapeCostingCsvCellSafe_(val) {
+  var s = String(val === null || val === undefined ? '' : val);
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+
+function formatCostingRoleSummary_(data) {
+  var perms = (data && data.permissions) || {};
+  var parts = [];
+  if (perms.canEditTargetPrice) parts.push('Target Price (Costing)');
+  if (perms.canEditActualPrice) parts.push('Actual Price (Purchase)');
+  if (perms.canEditCostingSupplierRef) parts.push('Supplier / Quote Ref');
+  if (perms.canEditFinanceRate) parts.push('Finance Rate, Currency, UOM, Conversion, Approval, Notes');
+  return parts.length ? parts.join(' · ') : 'Read-Only';
+}
+
+function initCostingMouldCatalogForState_(stateObj, renderFn) {
+  stateObj.catalogLoading = true;
+  stateObj.error = '';
+  renderFn();
+  google.script.run
+    .withSuccessHandler(function(res) {
+      stateObj.catalogLoading = false;
+      if (!res || !res.ok || !res.data) {
+        stateObj.error = (res && res.error) ? res.error.message : 'Failed to load approved BOM moulds.';
+        renderFn();
+        return;
+      }
+      stateObj.moulds = Array.isArray(res.data.moulds) ? res.data.moulds : [];
+      if (stateObj.moulds.length > 0 && !stateObj.selectedMouldNo) {
+        stateObj.selectedMouldNo = stateObj.moulds[0].mouldNo;
+        stateObj.selectedRevision = stateObj.moulds[0].activeRevisionCode || 'R00';
+      }
+      renderFn();
+    })
+    .withFailureHandler(function(err) {
+      stateObj.catalogLoading = false;
+      stateObj.error = 'Error loading BOM catalogue: ' + (err && err.message ? err.message : err);
+      renderFn();
+    })
+    .api_getBomCostingMouldRevisions(AppState.sessionToken);
+}
+
+function openBomCostingUploadModal_() {
+  var perms = (BomCostState.data && BomCostState.data.permissions) || {};
+  if (!perms.canUploadCostingBulk || perms.isDesign) {
+    showToast('You do not have permission to upload bulk BOM costing.', 'error');
+    return;
+  }
+  BomCostState.costingUploadState = {
+    moulds: [],
+    catalogLoading: true,
+    selectedMouldNo: '',
+    selectedRevision: 'R00',
+    fileName: '',
+    fileKind: '',
+    fileBase64: '',
+    csvText: '',
+    sheetMatrices: null,
+    columnMapping: {},
+    showColumnMapper: false,
+    rowOverrides: {},
+    selectedRowIndices: {},
+    editingRowIdx: null,
+    statusFilter: 'ALL',
+    confirmOverwriteExisting: false,
+    confirmOverwriteApproved: false,
+    loading: false,
+    applying: false,
+    preview: null,
+    importResult: null,
+    error: ''
+  };
+  initCostingMouldCatalogForState_(BomCostState.costingUploadState, function() {
+    openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+  });
+}
+
+function getSelectedCostingMouldEntry_(moulds, mouldNo) {
+  var key = String(mouldNo || '').trim().toUpperCase();
+  return (moulds || []).filter(function(m) { return String(m.mouldNo || '').toUpperCase() === key; })[0] || null;
+}
+
+function renderBomCostingUploadModalHtml_() {
+  var st = BomCostState.costingUploadState || {};
+  var prev = st.preview;
+  var res = st.importResult;
+  var moulds = st.moulds || [];
+  var selMould = getSelectedCostingMouldEntry_(moulds, st.selectedMouldNo);
+  var revs = selMould && Array.isArray(selMould.revisions) ? selMould.revisions : [];
+  var selRevObj = revs.filter(function(rv) { return rv.revisionCode === st.selectedRevision; })[0] || revs[0] || null;
+  var itemCnt = selRevObj ? selRevObj.itemCount : (selMould ? selMould.itemCount : 0);
+
+  var html = '';
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:12px;">';
+  html += '  <div><h3 style="margin:0;color:var(--navy);">Upload Costing (Separate Bulk Costing Import)</h3>';
+  html += '    <div style="font-size:11.5px;color:var(--slate);">Updates costing against existing approved BOM items without creating duplicate BOM items. Your editable scope: <strong>' + escapeHtml(formatCostingRoleSummary_(BomCostState.data)) + '</strong></div>';
+  html += '  </div>';
+  html += '  <button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  html += '</div>';
+
+  if (res) {
+    html += '<div style="padding:14px;background:#ecfdf5;border:1px solid #86efac;border-radius:10px;margin-bottom:12px;">';
+    html += '  <div style="font-size:15px;font-weight:750;color:#14532d;margin-bottom:6px;">Costing Import Completed</div>';
+    html += '  <div style="font-size:12.5px;color:#166534;margin-bottom:10px;">Reference: <code>' + escapeHtml(res.uploadId || '') + '</code> · Mould: <strong>' + escapeHtml(res.mouldNumber || '') + '</strong> · Revision: <strong>' + escapeHtml(res.bomRevision || '') + '</strong> · File: <code>' + escapeHtml(res.fileName || '') + '</code></div>';
+    html += '  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:12px;">';
+    html += '    <div style="background:#fff;padding:8px 10px;border-radius:8px;border:1px solid #bbf7d0;"><div style="font-size:10.5px;color:var(--slate);">UPDATED / IMPORTED</div><div style="font-size:18px;font-weight:700;color:#15803d;">' + escapeHtml(String(res.importedCount || 0)) + '</div></div>';
+    html += '    <div style="background:#fff;padding:8px 10px;border-radius:8px;border:1px solid var(--line);"><div style="font-size:10.5px;color:var(--slate);">SKIPPED</div><div style="font-size:18px;font-weight:700;color:var(--slate);">' + escapeHtml(String(res.skippedCount || 0)) + '</div></div>';
+    html += '    <div style="background:#fff;padding:8px 10px;border-radius:8px;border:1px solid #fecaca;"><div style="font-size:10.5px;color:var(--slate);">REJECTED</div><div style="font-size:18px;font-weight:700;color:#b91c1c;">' + escapeHtml(String(res.rejectedCount || 0)) + '</div></div>';
+    html += '    <div style="background:#fff;padding:8px 10px;border-radius:8px;border:1px solid #bfdbfe;"><div style="font-size:10.5px;color:var(--slate);">FIELDS CHANGED</div><div style="font-size:18px;font-weight:700;color:#1d4ed8;">' + escapeHtml(String(res.changedCount || 0)) + '</div></div>';
+    html += '  </div>';
+    html += '  <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">';
+    html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-cu-dl-result', 'CSV') + '>⬇ Download Import Result (.csv)</button>';
+    html += '    <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('bom-cu-dl-result', 'XLSX') + '>⬇ Download Import Result (.xlsx)</button>';
+    html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-open-costing-history') + '>View Costing Upload History</button>';
+    html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Close</button>';
+    html += '  </div>';
+    html += '</div>';
+    return html;
+  }
+
+  // Step 1: Mould Number, BOM Revision & File Picker
+  html += '<div class="bom-section-card" style="padding:12px 14px;margin-bottom:12px;background:#f8fafc;">';
+  if (st.catalogLoading) {
+    html += '<div style="font-size:12px;color:#1e40af;">Loading existing Mould Numbers and Approved BOM Revisions…</div>';
+  } else {
+    html += '  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;align-items:end;">';
+    html += '    <div><label for="bom-cu-mould-sel" style="font-size:11.5px;font-weight:700;display:block;margin-bottom:4px;">Mould Number *</label>';
+    html += '      <select id="bom-cu-mould-sel" class="form-control" style="font-size:12px;" ' + ktplDataEventAttrs('change', 'bom-cu-mould') + '>';
+    if (moulds.length === 0) html += '<option value="">No approved moulds found</option>';
+    moulds.forEach(function(m) {
+      html += '<option value="' + escapeHtml(m.mouldNo) + '"' + (m.mouldNo === st.selectedMouldNo ? ' selected' : '') + '>' + escapeHtml(m.mouldNo + (m.projectName ? (' — ' + m.projectName) : '')) + '</option>';
+    });
+    html += '      </select></div>';
+    html += '    <div><label for="bom-cu-rev-sel" style="font-size:11.5px;font-weight:700;display:block;margin-bottom:4px;">Approved BOM Revision *</label>';
+    html += '      <select id="bom-cu-rev-sel" class="form-control" style="font-size:12px;" ' + ktplDataEventAttrs('change', 'bom-cu-rev') + '>';
+    revs.forEach(function(rv) {
+      html += '<option value="' + escapeHtml(rv.revisionCode) + '"' + (rv.revisionCode === st.selectedRevision ? ' selected' : '') + '>' + escapeHtml(rv.revisionCode + (rv.isActive ? ' (Active)' : ' (Approved)')) + '</option>';
+    });
+    if (revs.length === 0) html += '<option value="R00">R00</option>';
+    html += '      </select></div>';
+    html += '    <div style="padding:7px 10px;background:#fff;border:1px solid var(--line);border-radius:8px;font-size:12px;">';
+    html += '      <div><strong>Mould Number:</strong> <code>' + escapeHtml(st.selectedMouldNo || '—') + '</code> · <strong>Rev:</strong> <code>' + escapeHtml(st.selectedRevision || 'R00') + '</code></div>';
+    html += '      <div><strong>Approved BOM Items:</strong> <code>' + escapeHtml(String(itemCnt || 0)) + '</code></div>';
+    html += '    </div>';
+    html += '  </div>';
+    html += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);">';
+    html += '    <div><label for="bom-cu-file-input" style="font-size:11.5px;font-weight:700;display:block;margin-bottom:4px;">Upload Costing File (.xlsx, .csv, or .pdf)</label>';
+    html += '      ' + renderStyledFileUploadHtml({ id: 'bom-cu-file-input', accept: '.xlsx,.csv,.pdf', buttonLabel: 'Choose Costing File', emptyLabel: st.fileName || 'No file chosen', ariaLabel: 'Upload Costing File', changeAction: 'bom-cu-file', style: 'min-width:260px;' }) + '</div>';
+    html += '    <div style="display:flex;gap:8px;flex-wrap:wrap;">';
+    html += '      <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-open-costing-template') + '>⬇ Download Costing Template</button>';
+    if (prev && Array.isArray(prev.headersMeta) && prev.headersMeta.length > 0) {
+      html += '      <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-cu-toggle-map') + '>' + (st.showColumnMapper ? 'Hide Column Mapping' : 'Map Excel / CSV Columns') + '</button>';
+      html += '      <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-cu-revalidate') + '>Re-Validate Data</button>';
+    }
+    html += '    </div>';
+    html += '  </div>';
+  }
+  if (st.loading) {
+    html += '  <div style="margin-top:10px;padding:8px 10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;color:#1e40af;font-size:12px;">Parsing costing file and matching against Mould ' + escapeHtml(st.selectedMouldNo || '') + ' (' + escapeHtml(st.selectedRevision || 'R00') + ')…</div>';
+  }
+  if (st.error) {
+    html += '  <div style="margin-top:10px;padding:8px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;color:#b91c1c;font-size:12px;"><strong>Error:</strong> ' + escapeHtml(st.error) + '</div>';
+  }
+  html += '</div>';
+
+  if (prev) {
+    var cnt = prev.counts || {};
+    html += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:10px;">';
+    html += '  <div style="padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;"><div style="font-size:10px;color:var(--slate);font-weight:700;">TOTAL UPLOADED</div><div style="font-size:17px;font-weight:700;color:var(--navy);">' + (cnt.totalRows || 0) + '</div></div>';
+    html += '  <div style="padding:8px 10px;border:1px solid #bbf7d0;border-radius:8px;background:#f0fdf4;"><div style="font-size:10px;color:#166534;font-weight:700;">MATCHED ROWS</div><div style="font-size:17px;font-weight:700;color:#15803d;">' + (cnt.matchedRows || 0) + '</div></div>';
+    html += '  <div style="padding:8px 10px;border:1px solid #bfdbfe;border-radius:8px;background:#eff6ff;"><div style="font-size:10px;color:#1e40af;font-weight:700;">NEW COSTING</div><div style="font-size:17px;font-weight:700;color:#1d4ed8;">' + (cnt.newCostingEntries || 0) + '</div></div>';
+    html += '  <div style="padding:8px 10px;border:1px solid #fde68a;border-radius:8px;background:#fffbeb;"><div style="font-size:10px;color:#92400e;font-weight:700;">EXISTING COSTING</div><div style="font-size:17px;font-weight:700;color:#b45309;">' + (cnt.existingCostingEntries || 0) + '</div></div>';
+    html += '  <div style="padding:8px 10px;border:1px solid #fecaca;border-radius:8px;background:#fef2f2;"><div style="font-size:10px;color:#991b1b;font-weight:700;">UNMATCHED ROWS</div><div style="font-size:17px;font-weight:700;color:#b91c1c;">' + (cnt.unmatchedRows || 0) + '</div></div>';
+    html += '  <div style="padding:8px 10px;border:1px solid #fecaca;border-radius:8px;background:#fef2f2;"><div style="font-size:10px;color:#991b1b;font-weight:700;">INVALID / DUP / OTHER</div><div style="font-size:17px;font-weight:700;color:#b91c1c;">' + (cnt.invalidRows || 0) + '</div></div>';
+    html += '</div>';
+
+    if (Array.isArray(prev.pdfExtractionWarnings) && prev.pdfExtractionWarnings.length > 0) {
+      html += '<div style="margin-bottom:10px;padding:8px 12px;background:#fffbeb;border:1px solid #f59e0b;border-radius:8px;font-size:11.5px;color:#92400e;"><strong>PDF Extraction Notice (' + escapeHtml(prev.pdfSource || 'PDF') + '):</strong> ' + escapeHtml(prev.pdfExtractionWarnings.join(' ')) + ' Review rows carefully or correct inline below; for best accuracy use Download Costing Template (.xlsx / .csv).</div>';
+    }
+    if (Array.isArray(prev.unauthorizedMappedColumns) && prev.unauthorizedMappedColumns.length > 0) {
+      html += '<div style="margin-bottom:10px;padding:8px 12px;background:#fef2f2;border:1px solid #f87171;border-radius:8px;font-size:11.5px;color:#991b1b;"><strong>Restricted Column Mapping Blocked:</strong> Your role cannot import <code>' + escapeHtml(prev.unauthorizedMappedColumns.join(', ')) + '</code>. Clear those column mappings to proceed with permitted fields.</div>';
+    }
+
+    if (st.showColumnMapper && Array.isArray(prev.headersMeta)) {
+      html += '<div style="margin-bottom:10px;padding:10px 12px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;">';
+      html += '  <div style="font-size:12px;font-weight:700;color:var(--navy);margin-bottom:6px;">Column Mapping (' + escapeHtml(prev.fileName || '') + ')</div>';
+      html += '  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;">';
+      prev.headersMeta.forEach(function(hm) {
+        var curMap = st.columnMapping.hasOwnProperty(String(hm.colIndex)) ? st.columnMapping[String(hm.colIndex)] : hm.mappedField;
+        html += '    <div style="background:#fff;padding:6px 8px;border:1px solid var(--line);border-radius:6px;">';
+        html += '      <div style="font-size:10.5px;color:var(--slate);margin-bottom:3px;">Source Col ' + (hm.colIndex + 1) + ': <strong>' + escapeHtml(hm.headerText) + '</strong></div>';
+        html += '      <select class="form-control" style="font-size:11.5px;" ' + ktplDataEventAttrs('change', 'bom-cu-map-col', String(hm.colIndex)) + '>';
+        html += '        <option value="">(Ignore Column)</option>';
+        (prev.fieldOptions || []).forEach(function(fo) {
+          html += '        <option value="' + escapeHtml(fo.key) + '"' + (curMap === fo.key ? ' selected' : '') + '>' + escapeHtml(fo.label) + '</option>';
+        });
+        html += '      </select></div>';
+      });
+      html += '  </div>';
+      html += '</div>';
+    }
+
+    var allPrevRows = prev.previewRows || [];
+    var filteredPrevRows = allPrevRows.filter(function(r) {
+      if (st.statusFilter === 'READY') return r.canImport;
+      if (st.statusFilter === 'EXISTING') return r.status === 'Existing Costing Found';
+      if (st.statusFilter === 'ISSUES') return !r.canImport;
+      return true;
+    });
+
+    html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">';
+    html += '  <div style="font-size:12px;font-weight:700;color:var(--navy);">Preview &amp; Costing Validation (' + filteredPrevRows.length + ' shown of ' + allPrevRows.length + ')</div>';
+    html += '  <select class="form-control" style="width:auto;font-size:11.5px;" ' + ktplDataEventAttrs('change', 'bom-cu-filter-status') + '>';
+    html += '    <option value="ALL"' + (st.statusFilter === 'ALL' ? ' selected' : '') + '>All Rows (' + allPrevRows.length + ')</option>';
+    html += '    <option value="READY"' + (st.statusFilter === 'READY' ? ' selected' : '') + '>Importable (' + (cnt.matchedRows || 0) + ')</option>';
+    html += '    <option value="EXISTING"' + (st.statusFilter === 'EXISTING' ? ' selected' : '') + '>Existing Costing (' + (cnt.existingCostingEntries || 0) + ')</option>';
+    html += '    <option value="ISSUES"' + (st.statusFilter === 'ISSUES' ? ' selected' : '') + '>Unmatched / Invalid (' + ((cnt.unmatchedRows || 0) + (cnt.invalidRows || 0)) + ')</option>';
+    html += '  </select>';
+    html += '</div>';
+
+    html += '<div style="max-height:330px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff;">';
+    html += '  <table class="table" style="font-size:11.5px;margin:0;"><thead><tr>';
+    html += '    <th style="width:32px;">Apply</th><th>Row</th><th>Status</th><th>P No.</th><th>Description</th><th>Qty</th><th>Existing vs Uploaded &amp; Diff</th><th>Validation / Actions</th>';
+    html += '  </tr></thead><tbody>';
+
+    filteredPrevRows.forEach(function(pr) {
+      var isInc = pr.canImport && (st.selectedRowIndices.hasOwnProperty(pr.previewIndex) ? Boolean(st.selectedRowIndices[pr.previewIndex]) : Boolean(pr.include));
+      var badgeCls = getCostingStatusBadgeClass_(pr.status);
+      var diffParts = (pr.diffs || []).map(function(d) {
+        return escapeHtml(d.label + ': ' + (d.oldValue !== null && d.oldValue !== '' ? d.oldValue : '—') + ' → ' + d.newValue + (d.delta !== null ? (' (Δ ' + (d.delta >= 0 ? '+' : '') + d.delta + ')') : ''));
+      });
+      if (diffParts.length === 0 && pr.proposed && Object.keys(pr.proposed).length > 0) {
+        diffParts = Object.keys(pr.proposed).map(function(pk) {
+          return escapeHtml(pk + ': ' + pr.proposed[pk] + ' (no change)');
+        });
+      }
+      if (pr.proposedExtendedCost !== undefined && pr.proposedExtendedCost !== null) {
+        diffParts.push('<strong>Ext. Cost: ' + formatInr(pr.proposedExtendedCost) + '</strong> (' + escapeHtml(pr.proposedCostingStatus || '') + ')');
+      }
+
+      html += '<tr>';
+      html += '  <td><input type="checkbox"' + (isInc ? ' checked' : '') + (!pr.canImport ? ' disabled' : '') + ' ' + ktplDataEventAttrs('change', 'bom-cu-row-inc', String(pr.previewIndex)) + '></td>';
+      html += '  <td>' + escapeHtml(String(pr.rowNumber)) + '</td>';
+      html += '  <td><span class="bom-status-pill ' + badgeCls + '">' + escapeHtml(pr.status) + '</span></td>';
+      html += '  <td><code>' + escapeHtml(pr.partNumber || '—') + '</code></td>';
+      html += '  <td>' + escapeHtml(pr.description || '—') + (pr.matchedBomItem ? ('<div style="font-size:10.5px;color:var(--slate);">Key: <code>' + escapeHtml(pr.matchedBomItem.stableKey) + '</code></div>') : '') + '</td>';
+      html += '  <td>' + escapeHtml(pr.matchedBomItem && pr.matchedBomItem.quantity !== null ? String(pr.matchedBomItem.quantity) : '—') + '</td>';
+      html += '  <td style="max-width:250px;">' + (diffParts.length ? diffParts.join('<br>') : '—') + '</td>';
+      html += '  <td style="max-width:250px;">';
+      var msgs = (pr.errors || []).concat(pr.warnings || []);
+      if (msgs.length) html += '<div style="font-size:10.5px;color:' + (pr.errors && pr.errors.length ? '#b91c1c' : '#92400e') + ';margin-bottom:4px;">' + escapeHtml(msgs.join(' ')) + '</div>';
+      if (Array.isArray(pr.candidateMatches) && pr.candidateMatches.length > 0 && !pr.matchedBomItem) {
+        html += '<select class="form-control" style="font-size:11px;margin-bottom:4px;" ' + ktplDataEventAttrs('change', 'bom-cu-resolve-match', String(pr.matrixRowIndex)) + '>';
+        html += '  <option value="">-- Select Exact BOM Item --</option>';
+        pr.candidateMatches.forEach(function(cm) {
+          html += '  <option value="' + escapeHtml(cm.stableKey) + '">' + escapeHtml((cm.itemNo || '') + ' · ' + (cm.bomSection || '') + ' · ' + (cm.description || '').slice(0, 38) + ' [' + cm.stableKey + ']') + '</option>';
+        });
+        html += '</select>';
+      }
+      html += '<div style="display:flex;gap:4px;flex-wrap:wrap;">';
+      html += '  <button type="button" class="button button-secondary button-sm" style="padding:2px 6px;font-size:10.5px;" ' + ktplDataActionAttrs('bom-cu-edit-row', String(pr.previewIndex)) + '>Edit Row</button>';
+      html += '  <button type="button" class="button button-secondary button-sm" style="padding:2px 6px;font-size:10.5px;" ' + ktplDataActionAttrs('bom-cu-skip-row', String(pr.matrixRowIndex)) + '>' + (pr.skipped ? 'Unskip' : 'Skip') + '</button>';
+      html += '</div>';
+      html += '  </td>';
+      html += '</tr>';
+
+      if (st.editingRowIdx === pr.previewIndex) {
+        var allowedF = prev.allowedFields || {};
+        html += '<tr style="background:#f8fafc;"><td colspan="8"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;padding:6px;">';
+        if (allowedF.targetPrice) html += '<div><label style="font-size:10px;">Target Price</label><input id="bom-cu-ed-target" class="form-control" style="font-size:11px;" value="' + escapeHtml(pr.proposed.targetPrice !== undefined ? String(pr.proposed.targetPrice) : '') + '"></div>';
+        if (allowedF.actualPrice) html += '<div><label style="font-size:10px;">Actual Price</label><input id="bom-cu-ed-actual" class="form-control" style="font-size:11px;" value="' + escapeHtml(pr.proposed.actualPrice !== undefined ? String(pr.proposed.actualPrice) : '') + '"></div>';
+        if (allowedF.unitRate) {
+          html += '<div><label style="font-size:10px;">Finance Rate</label><input id="bom-cu-ed-rate" class="form-control" style="font-size:11px;" value="' + escapeHtml(pr.proposed.unitRate !== undefined ? String(pr.proposed.unitRate) : '') + '"></div>';
+          html += '<div><label style="font-size:10px;">Pricing UOM</label><input id="bom-cu-ed-uom" class="form-control" style="font-size:11px;" value="' + escapeHtml(pr.proposed.pricingUom || '') + '" placeholder="PER_UNIT / PER_KG / PER_MM"></div>';
+          html += '<div><label style="font-size:10px;">Conversion Factor</label><input id="bom-cu-ed-conv" class="form-control" style="font-size:11px;" value="' + escapeHtml(pr.proposed.conversionFactor !== undefined ? String(pr.proposed.conversionFactor) : '') + '"></div>';
+        }
+        if (allowedF.supplierRef) html += '<div><label style="font-size:10px;">Supplier / Quote Ref</label><input id="bom-cu-ed-sup" class="form-control" style="font-size:11px;" value="' + escapeHtml(pr.proposed.supplierRef || '') + '"></div>';
+        if (allowedF.financeNotes) html += '<div><label style="font-size:10px;">Remarks / Notes</label><input id="bom-cu-ed-notes" class="form-control" style="font-size:11px;" value="' + escapeHtml(pr.proposed.financeNotes || '') + '"></div>';
+        html += '<div style="display:flex;align-items:flex-end;gap:6px;">';
+        html += '  <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('bom-cu-save-row-edit', String(pr.matrixRowIndex)) + '>Apply Fix</button>';
+        html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-cu-edit-row', '-1') + '>Cancel</button>';
+        html += '</div></div></td></tr>';
+      }
+    });
+    html += '</tbody></table></div>';
+
+    var selectedCount = allPrevRows.filter(function(pr) {
+      if (!pr.canImport) return false;
+      return st.selectedRowIndices.hasOwnProperty(pr.previewIndex) ? Boolean(st.selectedRowIndices[pr.previewIndex]) : Boolean(pr.include);
+    }).length;
+    var selectedHasExisting = allPrevRows.some(function(pr) {
+      var inc = pr.canImport && (st.selectedRowIndices.hasOwnProperty(pr.previewIndex) ? Boolean(st.selectedRowIndices[pr.previewIndex]) : Boolean(pr.include));
+      return inc && pr.hasExistingCosting;
+    });
+    var selectedHasApproved = allPrevRows.some(function(pr) {
+      var inc = pr.canImport && (st.selectedRowIndices.hasOwnProperty(pr.previewIndex) ? Boolean(st.selectedRowIndices[pr.previewIndex]) : Boolean(pr.include));
+      return inc && pr.hasExistingApproved;
+    });
+
+    html += '<div style="margin-top:10px;padding:10px 12px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;">';
+    if (selectedHasApproved) {
+      html += '<label style="display:flex;align-items:center;gap:8px;font-size:12px;color:#991b1b;font-weight:700;margin-bottom:6px;cursor:pointer;">';
+      html += '  <input type="checkbox"' + (st.confirmOverwriteApproved ? ' checked' : '') + ' ' + ktplDataEventAttrs('change', 'bom-cu-ack-approved') + '>';
+      html += '  <span>Approved Costing Override Confirmation: Some selected BOM items have Approved costing. Confirm before overwriting approved values (history is preserved).</span></label>';
+    }
+    if (selectedHasExisting && !selectedHasApproved) {
+      html += '<label style="display:flex;align-items:center;gap:8px;font-size:12px;color:#92400e;font-weight:600;margin-bottom:6px;cursor:pointer;">';
+      html += '  <input type="checkbox"' + (st.confirmOverwriteExisting ? ' checked' : '') + ' ' + ktplDataEventAttrs('change', 'bom-cu-ack-existing') + '>';
+      html += '  <span>I confirm replacing existing editable costing values for the selected matched BOM items.</span></label>';
+    }
+    html += '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">';
+    html += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Cancel</button>';
+    html += '    <button type="button" class="button button-primary button-sm"' + ((selectedCount === 0 || st.applying) ? ' disabled' : '') + ' ' + ktplDataActionAttrs('bom-cu-confirm-import') + '>' + (st.applying ? ('Importing ' + selectedCount + ' row(s)…') : ('Import Costing (' + selectedCount + ')')) + '</button>';
+    html += '  </div>';
+    html += '</div>';
+  } else if (!st.catalogLoading) {
+    html += '<div style="display:flex;justify-content:flex-end;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Close</button></div>';
+  }
+  return html;
+}
+
+function handleBomCostingFileSelect_(inputEl) {
+  if (!inputEl || !inputEl.files || !inputEl.files[0]) return;
+  var file = inputEl.files[0];
+  var name = String(file.name || '');
+  var lower = name.toLowerCase();
+  var st = BomCostState.costingUploadState;
+  st.fileName = name;
+  st.preview = null;
+  st.importResult = null;
+  st.sheetMatrices = null;
+  st.rowOverrides = {};
+  st.selectedRowIndices = {};
+  st.columnMapping = {};
+  st.confirmOverwriteExisting = false;
+  st.confirmOverwriteApproved = false;
+  st.error = '';
+
+  if (lower.slice(-4) !== '.csv' && lower.slice(-5) !== '.xlsx' && lower.slice(-4) !== '.pdf') {
+    st.error = 'Unsupported file "' + name + '". Upload Costing supports Excel (.xlsx), CSV (.csv), and PDF (.pdf).';
+    openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+    return;
+  }
+  if (file.size === 0 || file.size > 5 * 1024 * 1024) {
+    st.error = file.size === 0 ? ('Uploaded file "' + name + '" is empty.') : ('Uploaded file "' + name + '" exceeds the 5 MB size limit.');
+    openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+    return;
+  }
+
+  st.loading = true;
+  openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+  var reader = new FileReader();
+  reader.onerror = function() {
+    st.loading = false;
+    st.error = 'Unable to read "' + name + '". Please check file permissions.';
+    openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+  };
+  if (lower.slice(-4) === '.csv') {
+    st.fileKind = 'CSV';
+    st.fileBase64 = '';
+    reader.onload = function(ev) {
+      st.loading = false;
+      st.csvText = String((ev && ev.target && ev.target.result) || '');
+      runBomCostingUploadPreview_();
+    };
+    reader.readAsText(file);
+  } else {
+    st.fileKind = lower.slice(-4) === '.pdf' ? 'PDF' : 'XLSX';
+    st.csvText = '';
+    reader.onload = function(ev) {
+      var buf = ev && ev.target && ev.target.result;
+      if (!buf || !buf.byteLength) {
+        st.loading = false;
+        st.error = 'Uploaded file "' + name + '" is empty.';
+        openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+        return;
+      }
+      var bytes = new Uint8Array(buf);
+      var binStr = '';
+      var chunk = 8192;
+      for (var bi = 0; bi < bytes.length; bi += chunk) {
+        binStr += String.fromCharCode.apply(null, bytes.subarray(bi, Math.min(bytes.length, bi + chunk)));
+      }
+      st.fileBase64 = btoa(binStr);
+      if (st.fileKind === 'PDF') {
+        st.loading = false;
+        runBomCostingUploadPreview_();
+        return;
+      }
+      loadExternalScriptOnce(
+        'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
+        function() { return Boolean(window.XLSX && typeof window.XLSX.read === 'function'); }
+      ).then(function() {
+        try {
+          var wb = window.XLSX.read(bytes, { type: 'array', cellDates: true, raw: false });
+          var sheetMats = [];
+          (wb.SheetNames || []).forEach(function(sn) {
+            var ws = wb.Sheets[sn];
+            if (!ws) return;
+            var rows = window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false, blankrows: false });
+            if (Array.isArray(rows) && rows.length >= 2) {
+              sheetMats.push({
+                sheetName: sn,
+                matrix: rows.map(function(row) {
+                  return (Array.isArray(row) ? row : []).map(function(cell) {
+                    if (cell instanceof Date && !isNaN(cell.getTime())) return cell.toISOString().slice(0, 10);
+                    return cell === null || cell === undefined ? '' : String(cell);
+                  });
+                })
+              });
+            }
+          });
+          if (sheetMats.length > 0) st.sheetMatrices = sheetMats;
+        } catch (eX) {}
+        st.loading = false;
+        runBomCostingUploadPreview_();
+      }).catch(function() {
+        st.loading = false;
+        runBomCostingUploadPreview_();
+      });
+    };
+    reader.readAsArrayBuffer(file);
+  }
+}
+
+function buildBomCostingPreviewPayload_() {
+  var st = BomCostState.costingUploadState;
+  return {
+    mouldNumber: st.selectedMouldNo,
+    bomRevision: st.selectedRevision,
+    fileName: st.fileName,
+    fileKind: st.fileKind,
+    csvText: st.csvText,
+    base64Data: st.fileBase64,
+    sheetMatrices: Array.isArray(st.sheetMatrices) && st.sheetMatrices.length > 0 ? st.sheetMatrices : undefined,
+    matrix: (st.preview && Array.isArray(st.preview.matrix) && st.preview.matrix.length > 0) ? st.preview.matrix : undefined,
+    columnMapping: Object.keys(st.columnMapping || {}).length > 0 ? st.columnMapping : undefined,
+    rowOverrides: Object.keys(st.rowOverrides || {}).length > 0 ? st.rowOverrides : undefined
+  };
+}
+
+function runBomCostingUploadPreview_() {
+  var st = BomCostState.costingUploadState;
+  st.loading = true;
+  st.error = '';
+  openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+  google.script.run
+    .withSuccessHandler(function(res) {
+      st.loading = false;
+      if (!res || !res.ok || !res.data) {
+        st.error = (res && res.error) ? res.error.message : 'Unable to parse costing file.';
+        st.preview = null;
+        openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+        return;
+      }
+      st.preview = res.data;
+      st.selectedRowIndices = {};
+      (res.data.previewRows || []).forEach(function(pr) {
+        st.selectedRowIndices[pr.previewIndex] = Boolean(pr.include);
+      });
+      openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+    })
+    .withFailureHandler(function(err) {
+      st.loading = false;
+      st.error = (err && err.message) ? err.message : 'Costing preview error.';
+      openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+    })
+    .api_previewBomCostingUpload(buildBomCostingPreviewPayload_(), AppState.sessionToken);
+}
+
+function confirmBomCostingUploadImportUi_() {
+  var st = BomCostState.costingUploadState;
+  if (st.applying || !st.preview) return;
+  var reqPayload = buildBomCostingPreviewPayload_();
+  reqPayload.selectedRowIndices = (st.preview.previewRows || []).filter(function(pr) {
+    if (!pr.canImport) return false;
+    return st.selectedRowIndices.hasOwnProperty(pr.previewIndex) ? Boolean(st.selectedRowIndices[pr.previewIndex]) : Boolean(pr.include);
+  }).map(function(pr) { return pr.previewIndex; });
+  reqPayload.confirmOverwriteExisting = Boolean(st.confirmOverwriteExisting);
+  reqPayload.confirmOverwriteApproved = Boolean(st.confirmOverwriteApproved);
+
+  st.applying = true;
+  st.error = '';
+  openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+  google.script.run
+    .withSuccessHandler(function(res) {
+      st.applying = false;
+      if (!res || !res.ok || !res.data) {
+        st.error = (res && res.error) ? res.error.message : 'Costing import failed.';
+        openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+        showToast(st.error, 'error');
+        return;
+      }
+      st.importResult = res.data;
+      invalidateViewSyncTokens_(['bom-costing', 'purchase-orders', 'purchase-bills', 'dept-pr', 'mould-costing', 'overview']);
+      showToast(res.message || 'Costing Import Completed.', 'success');
+      openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+      loadBomCostingView({ forceRefresh: true });
+    })
+    .withFailureHandler(function(err) {
+      st.applying = false;
+      st.error = (err && err.message) ? err.message : 'Costing import failed.';
+      openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+    })
+    .api_confirmBomCostingUpload(reqPayload, AppState.sessionToken);
+}
+
+function downloadCostingBatchResultFile_(resultObj, fmt) {
+  if (!resultObj) return;
+  var rows = Array.isArray(resultObj.rowResults) ? resultObj.rowResults : [];
+  var headers = ['Upload Reference', 'Mould Number', 'BOM Revision', 'Row #', 'Outcome', 'Validation Status', 'Stable Key', 'Part Number', 'Description', 'Proposed Extended Cost', 'Changes', 'Notes / Reason'];
+  var outRows = rows.map(function(r) {
+    return [
+      resultObj.uploadId || '',
+      resultObj.mouldNumber || '',
+      resultObj.bomRevision || '',
+      r.rowNumber || '',
+      r.outcome || '',
+      r.status || '',
+      r.stableKey || '',
+      r.partNumber || '',
+      r.description || '',
+      r.proposedExtendedCost !== undefined && r.proposedExtendedCost !== null ? r.proposedExtendedCost : '',
+      r.changesCount || 0,
+      r.reason || ''
+    ];
+  });
+  var fileSlug = (resultObj.uploadId || 'Costing_Import_Result') + '_' + (resultObj.mouldNumber || 'BOM');
+  if (fmt === 'CSV') {
+    var csvLines = [headers.map(escapeCostingCsvCellSafe_).join(',')].concat(
+      outRows.map(function(row) { return row.map(escapeCostingCsvCellSafe_).join(','); })
+    );
+    triggerClientFileDownload(new Blob([csvLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' }), fileSlug + '.csv');
+  } else {
+    var rowXml = [];
+    rowXml.push(buildSimpleBrandedXlsxRow_(1, headers, true));
+    outRows.forEach(function(rVals, idx) { rowXml.push(buildSimpleBrandedXlsxRow_(idx + 2, rVals, false)); });
+    var colWidths = [22, 16, 14, 10, 14, 24, 20, 14, 34, 20, 12, 36];
+    var bytes = packageKtplBrandedXlsxBytes_({
+      sheetName: 'Costing Import Result',
+      freezeRow: 1,
+      autoFilterRef: 'A1:' + xlsxColLetters_(headers.length - 1) + Math.max(1, outRows.length + 1),
+      colsXml: '<cols>' + colWidths.map(function(w, i) { return '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>'; }).join('') + '</cols>',
+      rowsXml: rowXml
+    });
+    triggerClientFileDownload(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), fileSlug + '.xlsx');
+  }
+}
+
+function buildSimpleBrandedXlsxRow_(rowIdx, cells, isHeader) {
+  var xml = '<row r="' + rowIdx + '">';
+  var style = isHeader ? 2 : 4;
+  for (var c = 0; c < cells.length; c++) {
+    var ref = xlsxColLetters_(c) + rowIdx;
+    var val = cells[c];
+    if (!isHeader && typeof val === 'number' && isFinite(val)) {
+      xml += '<c r="' + ref + '" s="' + style + '"><v>' + val + '</v></c>';
+    } else {
+      var strVal = String(val === null || val === undefined ? '' : val);
+      if (!isHeader && strVal.charAt(0) === '=') strVal = "'" + strVal;
+      xml += '<c r="' + ref + '" t="inlineStr" s="' + style + '"><is><t xml:space="preserve">' + escapeXmlText_(strVal) + '</t></is></c>';
+    }
+  }
+  xml += '</row>';
+  return xml;
+}
+
+function openBomCostingTemplateModal_() {
+  var perms = (BomCostState.data && BomCostState.data.permissions) || {};
+  if (!perms.canDownloadCostingTemplate || perms.isDesign) {
+    showToast('You do not have permission to download BOM Costing Templates.', 'error');
+    return;
+  }
+  BomCostState.costingTemplateState = {
+    moulds: [],
+    selectedMouldNo: (BomCostState.costingUploadState && BomCostState.costingUploadState.selectedMouldNo) || '',
+    selectedRevision: (BomCostState.costingUploadState && BomCostState.costingUploadState.selectedRevision) || 'R00',
+    loading: true,
+    downloading: false,
+    error: ''
+  };
+  initCostingMouldCatalogForState_(BomCostState.costingTemplateState, function() {
+    openMouldModalShell(renderBomCostingTemplateModalHtml_(), '680px');
+  });
+}
+
+function renderBomCostingTemplateModalHtml_() {
+  var st = BomCostState.costingTemplateState || {};
+  var moulds = st.moulds || [];
+  var selMould = getSelectedCostingMouldEntry_(moulds, st.selectedMouldNo);
+  var revs = selMould && Array.isArray(selMould.revisions) ? selMould.revisions : [];
+  var html = '';
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:12px;">';
+  html += '  <div><h3 style="margin:0;color:var(--navy);">Download Costing Template</h3><div style="font-size:11.5px;color:var(--slate);">Prefills existing approved BOM items with editable columns scoped to your department.</div></div>';
+  html += '  <button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  html += '</div>';
+  if (st.catalogLoading) {
+    html += '<div style="padding:12px;font-size:12px;color:#1e40af;">Loading approved Moulds and BOM Revisions…</div>';
+  } else {
+    html += '<div class="admin-form-grid" style="grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px;">';
+    html += '  <div class="form-group"><label>Mould Number *</label><select id="bom-ct-mould-sel" class="form-control" ' + ktplDataEventAttrs('change', 'bom-ct-mould') + '>';
+    moulds.forEach(function(m) {
+      html += '<option value="' + escapeHtml(m.mouldNo) + '"' + (m.mouldNo === st.selectedMouldNo ? ' selected' : '') + '>' + escapeHtml(m.mouldNo + (m.projectName ? (' — ' + m.projectName) : '')) + '</option>';
+    });
+    html += '  </select></div>';
+    html += '  <div class="form-group"><label>Approved BOM Revision *</label><select id="bom-ct-rev-sel" class="form-control" ' + ktplDataEventAttrs('change', 'bom-ct-rev') + '>';
+    revs.forEach(function(rv) {
+      html += '<option value="' + escapeHtml(rv.revisionCode) + '"' + (rv.revisionCode === st.selectedRevision ? ' selected' : '') + '>' + escapeHtml(rv.revisionCode + ' (' + (rv.itemCount || 0) + ' items)') + '</option>';
+    });
+    if (revs.length === 0) html += '<option value="R00">R00</option>';
+    html += '  </select></div>';
+    html += '</div>';
+    html += '<div style="padding:10px 12px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;font-size:12px;color:var(--slate);margin-bottom:12px;">Editable columns included for your role: <strong>' + escapeHtml(formatCostingRoleSummary_(BomCostState.data)) + '</strong>. Upload the completed template via <strong>Upload Costing</strong>.</div>';
+    if (st.error) html += '<div style="margin-bottom:10px;padding:8px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;color:#b91c1c;font-size:12px;">' + escapeHtml(st.error) + '</div>';
+    html += '<div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">';
+    html += '  <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Close</button>';
+    html += '  <button type="button" class="button button-secondary button-sm"' + (st.downloading ? ' disabled' : '') + ' ' + ktplDataActionAttrs('bom-ct-download', 'CSV') + '>⬇ Download CSV Template</button>';
+    html += '  <button type="button" class="button button-primary button-sm"' + (st.downloading ? ' disabled' : '') + ' ' + ktplDataActionAttrs('bom-ct-download', 'XLSX') + '>⬇ Download Excel (.xlsx) Template</button>';
+    html += '</div>';
+  }
+  return html;
+}
+
+function downloadBomCostingTemplateUi_(fmt) {
+  var st = BomCostState.costingTemplateState;
+  st.downloading = true;
+  st.error = '';
+  openMouldModalShell(renderBomCostingTemplateModalHtml_(), '680px');
+  google.script.run
+    .withSuccessHandler(function(res) {
+      st.downloading = false;
+      if (!res || !res.ok || !res.data) {
+        st.error = (res && res.error) ? res.error.message : 'Unable to generate Costing Template.';
+        openMouldModalShell(renderBomCostingTemplateModalHtml_(), '680px');
+        return;
+      }
+      var td = res.data;
+      var cols = td.columns || [];
+      var rows = td.rows || [];
+      var fileSlug = 'KTPL_Costing_Template_' + (td.mouldNumber || 'BOM') + '_' + (td.bomRevision || 'R00');
+      if (fmt === 'CSV') {
+        var hdrCsv = cols.map(function(c) { return escapeCostingCsvCellSafe_(c.header); }).join(',');
+        var rowLines = rows.map(function(r) {
+          return cols.map(function(c) { return escapeCostingCsvCellSafe_(r[c.key]); }).join(',');
+        });
+        triggerClientFileDownload(new Blob([[hdrCsv].concat(rowLines).join('\r\n')], { type: 'text/csv;charset=utf-8;' }), fileSlug + '.csv');
+      } else {
+        var rowXml = [];
+        rowXml.push(buildSimpleBrandedXlsxRow_(1, cols.map(function(c) { return c.header; }), true));
+        rows.forEach(function(r, idx) {
+          rowXml.push(buildSimpleBrandedXlsxRow_(idx + 2, cols.map(function(c) { return r[c.key]; }), false));
+        });
+        var bytes = packageKtplBrandedXlsxBytes_({
+          sheetName: 'Costing Template',
+          freezeRow: 1,
+          autoFilterRef: 'A1:' + xlsxColLetters_(Math.max(0, cols.length - 1)) + Math.max(1, rows.length + 1),
+          colsXml: '<cols>' + cols.map(function(c, i) {
+            var w = c.key === 'description' ? 38 : (c.key === 'stableKey' ? 22 : (c.key === 'financeNotes' ? 28 : 18));
+            return '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>';
+          }).join('') + '</cols>',
+          rowsXml: rowXml
+        });
+        triggerClientFileDownload(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), fileSlug + '.xlsx');
+      }
+      showToast('Downloaded ' + fmt + ' Costing Template (' + rows.length + ' BOM items).', 'success');
+      openMouldModalShell(renderBomCostingTemplateModalHtml_(), '680px');
+    })
+    .withFailureHandler(function(err) {
+      st.downloading = false;
+      st.error = (err && err.message) ? err.message : 'Failed to download Costing Template.';
+      openMouldModalShell(renderBomCostingTemplateModalHtml_(), '680px');
+    })
+    .api_getBomCostingTemplateData({ mouldNumber: st.selectedMouldNo, bomRevision: st.selectedRevision }, AppState.sessionToken);
+}
+
+function openBomCostingHistoryModal_() {
+  var perms = (BomCostState.data && BomCostState.data.permissions) || {};
+  if (!perms.canViewCostingUploadHistory || perms.isDesign) {
+    showToast('You do not have permission to view Costing Upload History.', 'error');
+    return;
+  }
+  BomCostState.costingHistoryState = { history: [], mouldFilter: 'ALL', loading: true, error: '' };
+  openMouldModalShell(renderBomCostingHistoryModalHtml_(), '980px');
+  google.script.run
+    .withSuccessHandler(function(res) {
+      BomCostState.costingHistoryState.loading = false;
+      if (!res || !res.ok || !res.data) {
+        BomCostState.costingHistoryState.error = (res && res.error) ? res.error.message : 'Failed to load Costing Upload History.';
+      } else {
+        BomCostState.costingHistoryState.history = Array.isArray(res.data.history) ? res.data.history : [];
+      }
+      openMouldModalShell(renderBomCostingHistoryModalHtml_(), '980px');
+    })
+    .withFailureHandler(function(err) {
+      BomCostState.costingHistoryState.loading = false;
+      BomCostState.costingHistoryState.error = (err && err.message) ? err.message : 'History load error.';
+      openMouldModalShell(renderBomCostingHistoryModalHtml_(), '980px');
+    })
+    .api_getBomCostingUploadHistory({}, AppState.sessionToken);
+}
+
+function renderBomCostingHistoryModalHtml_() {
+  var st = BomCostState.costingHistoryState || {};
+  var hist = Array.isArray(st.history) ? st.history : [];
+  var html = '';
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:12px;">';
+  html += '  <div><h3 style="margin:0;color:var(--navy);">Costing Upload History</h3><div style="font-size:11.5px;color:var(--slate);">Audit trail of all bulk costing uploads, row outcomes, and changed values.</div></div>';
+  html += '  <button type="button" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);">&times;</button>';
+  html += '</div>';
+  if (st.loading) {
+    html += '<div style="padding:12px;font-size:12px;color:#1e40af;">Loading Costing Upload History…</div>';
+    return html;
+  }
+  if (st.error) {
+    html += '<div style="padding:10px 12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#b91c1c;font-size:12px;margin-bottom:10px;">' + escapeHtml(st.error) + '</div>';
+  }
+  if (hist.length === 0) {
+    html += '<div style="padding:20px;text-align:center;color:var(--slate);font-size:12.5px;">No Costing Upload batches have been recorded yet.</div>';
+  } else {
+    html += '<div style="max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff;">';
+    html += '  <table class="table" style="font-size:11.5px;margin:0;"><thead><tr>';
+    html += '    <th>Upload Ref</th><th>Mould / Rev</th><th>File</th><th>Uploaded By / Date</th><th>Counts</th><th>Status</th><th>Results Download</th>';
+    html += '  </tr></thead><tbody>';
+    hist.forEach(function(item, idx) {
+      var stBadge = item.status === 'COMPLETED' ? 'bom-pill-verified' : (item.status === 'PARTIAL' ? 'bom-pill-uncosted' : 'bom-pill-review');
+      html += '<tr>';
+      html += '  <td><code>' + escapeHtml(item.uploadId || '') + '</code></td>';
+      html += '  <td><strong>' + escapeHtml(item.mouldNumber || '') + '</strong> · <code>' + escapeHtml(item.bomRevision || 'R00') + '</code></td>';
+      html += '  <td><code>' + escapeHtml(item.fileName || '') + '</code> <span class="bom-status-pill bom-pill-neutral">' + escapeHtml(item.fileType || '') + '</span></td>';
+      html += '  <td>' + escapeHtml(item.uploadedBy || '') + '<div style="font-size:10.5px;color:var(--slate);">' + escapeHtml((item.uploadedAt || '').replace('T', ' ').slice(0, 19)) + '</div></td>';
+      html += '  <td>Updated: <strong>' + (item.importedCount || 0) + '</strong> · Skip: ' + (item.skippedCount || 0) + ' · Rej: ' + (item.rejectedCount || 0) + '</td>';
+      html += '  <td><span class="bom-status-pill ' + stBadge + '">' + escapeHtml(item.status || '') + '</span></td>';
+      html += '  <td><div style="display:flex;gap:4px;">';
+      html += '    <button type="button" class="button button-secondary button-sm" style="padding:2px 6px;font-size:10.5px;" ' + ktplDataActionAttrs('bom-ch-dl-batch', String(idx), 'CSV') + '>⬇ CSV</button>';
+      html += '    <button type="button" class="button button-primary button-sm" style="padding:2px 6px;font-size:10.5px;" ' + ktplDataActionAttrs('bom-ch-dl-batch', String(idx), 'XLSX') + '>⬇ XLSX</button>';
+      html += '  </div></td>';
+      html += '</tr>';
+    });
+    html += '</tbody></table></div>';
+  }
+  html += '<div style="display:flex;justify-content:flex-end;margin-top:12px;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('close-mould-modal') + '>Close</button></div>';
+  return html;
+}
+
 function buildBomSelectOptionsHtml(list, selectedVal, emptyLabel) {
   var html = '<option value="">' + escapeHtml(emptyLabel || '-- Select --') + '</option>';
   var seen = {};
@@ -15406,6 +16207,15 @@ function renderBomCostingView(data) {
   }
   if (canImportBom) {
     bomActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-open-upload-modal') + '>Upload BOM (.xlsx / .csv)</button>';
+  }
+  if (perms.canUploadCostingBulk && !perms.isDesign) {
+    bomActionsHtml += '<button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('bom-open-costing-upload') + '>Upload Costing</button>';
+  }
+  if (perms.canDownloadCostingTemplate && !perms.isDesign) {
+    bomActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-open-costing-template') + '>Download Costing Template</button>';
+  }
+  if (perms.canViewCostingUploadHistory && !perms.isDesign) {
+    bomActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-open-costing-history') + '>View Costing Upload History</button>';
   }
   if (Array.isArray(meta.revisionHistory) && meta.revisionHistory.length > 0) {
     bomActionsHtml += '<button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('bom-open-revision-history') + '>Revision History (' + meta.revisionHistory.length + ')</button>';
@@ -33282,6 +34092,56 @@ var AppPwaState = {
           openBomUploadModal();
         }
         break;
+      case 'bom-open-costing-upload': openBomCostingUploadModal_(); break;
+      case 'bom-open-costing-template': openBomCostingTemplateModal_(); break;
+      case 'bom-open-costing-history': openBomCostingHistoryModal_(); break;
+      case 'bom-cu-toggle-map':
+        BomCostState.costingUploadState.showColumnMapper = !BomCostState.costingUploadState.showColumnMapper;
+        openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+        break;
+      case 'bom-cu-revalidate':
+        if (BomCostState.costingUploadState.fileName) runBomCostingUploadPreview_();
+        break;
+      case 'bom-cu-edit-row': {
+        var rEditIdx = Number(a0);
+        BomCostState.costingUploadState.editingRowIdx = (BomCostState.costingUploadState.editingRowIdx === rEditIdx || rEditIdx < 0) ? null : rEditIdx;
+        openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+        break;
+      }
+      case 'bom-cu-save-row-edit': {
+        var mRowKey = String(a0);
+        var stCu = BomCostState.costingUploadState;
+        var prevOv = stCu.rowOverrides[mRowKey] || {};
+        var gEd = function(id) { var node = document.getElementById(id); return node ? node.value : undefined; };
+        if (gEd('bom-cu-ed-target') !== undefined) prevOv.targetPrice = gEd('bom-cu-ed-target');
+        if (gEd('bom-cu-ed-actual') !== undefined) prevOv.actualPrice = gEd('bom-cu-ed-actual');
+        if (gEd('bom-cu-ed-rate') !== undefined) prevOv.unitRate = gEd('bom-cu-ed-rate');
+        if (gEd('bom-cu-ed-uom') !== undefined) prevOv.pricingUom = gEd('bom-cu-ed-uom');
+        if (gEd('bom-cu-ed-conv') !== undefined) prevOv.conversionFactor = gEd('bom-cu-ed-conv');
+        if (gEd('bom-cu-ed-sup') !== undefined) prevOv.supplierRef = gEd('bom-cu-ed-sup');
+        if (gEd('bom-cu-ed-notes') !== undefined) prevOv.financeNotes = gEd('bom-cu-ed-notes');
+        stCu.rowOverrides[mRowKey] = prevOv;
+        stCu.editingRowIdx = null;
+        runBomCostingUploadPreview_();
+        break;
+      }
+      case 'bom-cu-skip-row': {
+        var sKey = String(a0);
+        var stSkip = BomCostState.costingUploadState;
+        stSkip.rowOverrides[sKey] = stSkip.rowOverrides[sKey] || {};
+        stSkip.rowOverrides[sKey].skip = !stSkip.rowOverrides[sKey].skip;
+        runBomCostingUploadPreview_();
+        break;
+      }
+      case 'bom-cu-confirm-import': confirmBomCostingUploadImportUi_(); break;
+      case 'bom-cu-dl-result': downloadCostingBatchResultFile_(BomCostState.costingUploadState.importResult, a0 || 'XLSX'); break;
+      case 'bom-ct-download': downloadBomCostingTemplateUi_(a0 || 'XLSX'); break;
+      case 'bom-ch-dl-batch': {
+        var hList = (BomCostState.costingHistoryState && BomCostState.costingHistoryState.history) || [];
+        var hItem = hList[Number(a0)];
+        if (hItem) downloadCostingBatchResultFile_(hItem, a1 || 'XLSX');
+        break;
+      }
       case 'bom-cancel-upload-to-po': openPoFormModal({ preserveDraft: true, isDirty: isPoDraftDirty_() }); break;
       case 'bom-dismiss-import-report': BomCostState.lastImportReport = null; if (BomCostState.data) renderBomCostingView(BomCostState.data); break;
       case 'po-dismiss-bom-upload-report': PurchaseOrdersState.lastBomUploadReport = null; if (PurchaseOrdersState.modalOpen && typeof refreshPoModalInPlace_ === 'function') refreshPoModalInPlace_(); break;
@@ -33724,6 +34584,61 @@ var AppPwaState = {
       case 'bom-upload-map': onBomUploadMappingChange(Number(a0), el.value); break;
       case 'bom-upload-row-inc': toggleBomUploadRowInclude(Number(a0), el.checked); break;
       case 'bom-upload-ack': BomCostState.uploadState.confirmDuplicateAck = Boolean(el.checked); break;
+      case 'bom-cu-mould': {
+        var stCuM = BomCostState.costingUploadState;
+        stCuM.selectedMouldNo = el.value || '';
+        var mEntry = getSelectedCostingMouldEntry_(stCuM.moulds, stCuM.selectedMouldNo);
+        stCuM.selectedRevision = (mEntry && mEntry.activeRevisionCode) || 'R00';
+        stCuM.preview = null;
+        if (stCuM.fileName) runBomCostingUploadPreview_();
+        else openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+        break;
+      }
+      case 'bom-cu-rev': {
+        BomCostState.costingUploadState.selectedRevision = el.value || 'R00';
+        BomCostState.costingUploadState.preview = null;
+        if (BomCostState.costingUploadState.fileName) runBomCostingUploadPreview_();
+        else openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+        break;
+      }
+      case 'bom-cu-file': handleBomCostingFileSelect_(el); break;
+      case 'bom-cu-map-col':
+        BomCostState.costingUploadState.columnMapping[String(a0)] = el.value || '';
+        runBomCostingUploadPreview_();
+        break;
+      case 'bom-cu-filter-status':
+        BomCostState.costingUploadState.statusFilter = el.value || 'ALL';
+        openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+        break;
+      case 'bom-cu-row-inc':
+        BomCostState.costingUploadState.selectedRowIndices[Number(a0)] = Boolean(el.checked);
+        openMouldModalShell(renderBomCostingUploadModalHtml_(), '1040px');
+        break;
+      case 'bom-cu-resolve-match': {
+        var mrk = String(a0);
+        BomCostState.costingUploadState.rowOverrides[mrk] = BomCostState.costingUploadState.rowOverrides[mrk] || {};
+        BomCostState.costingUploadState.rowOverrides[mrk].resolvedStableKey = el.value || '';
+        runBomCostingUploadPreview_();
+        break;
+      }
+      case 'bom-cu-ack-existing':
+        BomCostState.costingUploadState.confirmOverwriteExisting = Boolean(el.checked);
+        break;
+      case 'bom-cu-ack-approved':
+        BomCostState.costingUploadState.confirmOverwriteApproved = Boolean(el.checked);
+        break;
+      case 'bom-ct-mould': {
+        var stCt = BomCostState.costingTemplateState;
+        stCt.selectedMouldNo = el.value || '';
+        var ctEntry = getSelectedCostingMouldEntry_(stCt.moulds, stCt.selectedMouldNo);
+        stCt.selectedRevision = (ctEntry && ctEntry.activeRevisionCode) || 'R00';
+        openMouldModalShell(renderBomCostingTemplateModalHtml_(), '680px');
+        break;
+      }
+      case 'bom-ct-rev':
+        BomCostState.costingTemplateState.selectedRevision = el.value || 'R00';
+        openMouldModalShell(renderBomCostingTemplateModalHtml_(), '680px');
+        break;
       case 'pb-filter': onPurchaseBillFilterChange(); break;
       case 'pb-pr-filter': onFinancePrFilterChange(); break;
       case 'dept-pr-filter': onDeptPrFilterChange(); break;

@@ -11464,3 +11464,1734 @@ function listBomRevisionsForUser_(userProfile, filters) {
     }
   };
 }
+
+// ─── 14. Dedicated Bulk Costing Upload, Costing Template & Upload History ────
+
+var BOM_COSTING_UPLOAD_STATUS = {
+  MATCHED: 'Matched',
+  EXISTING_COSTING_FOUND: 'Existing Costing Found',
+  BOM_ITEM_NOT_FOUND: 'BOM Item Not Found',
+  DUPLICATE_ROW: 'Duplicate Row',
+  INVALID_PRICE: 'Invalid Price',
+  MISSING_REQUIRED_INFO: 'Missing Required Information',
+  MULTIPLE_POSSIBLE_MATCHES: 'Multiple Possible Matches',
+  UNAUTHORIZED_FIELD: 'Unauthorized Field'
+};
+
+var BOM_COSTING_UPLOAD_FIELDS_ = [
+  { key: 'stableKey', label: 'Stable Key', roleScope: 'ID', numeric: false, aliases: ['stable key', 'stablekey', 'bom stable key', 'bom key', 'item key'] },
+  { key: 'mouldNumber', label: 'Mould Number', roleScope: 'ID', numeric: false, aliases: ['mould number', 'mould no', 'mould no.', 'mold number', 'mold no', 'job number', 'job no', 'job no.'] },
+  { key: 'bomRevision', label: 'BOM Revision', roleScope: 'ID', numeric: false, aliases: ['bom revision', 'bom rev', 'revision', 'rev', 'revision code', 'revision / date'] },
+  { key: 'partNumber', label: 'Part Number / P No.', roleScope: 'ID', numeric: false, aliases: ['part number', 'part no', 'part no.', 'p no', 'p no.', 'p.no', 'pno', 'source item number', 'item no', 'item number', 'part number / p no.'] },
+  { key: 'description', label: 'Component Description', roleScope: 'ID', numeric: false, aliases: ['component description', 'description', 'item description', 'part description', 'component name'] },
+  { key: 'quantity', label: 'Quantity', roleScope: 'ID', numeric: true, aliases: ['quantity', 'qty', 'calc qty', 'bom qty', 'source qty', 'source qty (as printed)'] },
+  { key: 'targetPrice', label: 'Target Price (Costing)', roleScope: 'TARGET_PRICE', numeric: true, aliases: ['target price', 'target price (costing)', 'target rate', 'target cost', 'planned price'] },
+  { key: 'actualPrice', label: 'Actual Price (Purchase)', roleScope: 'ACTUAL_PRICE', numeric: true, aliases: ['actual price', 'actual price (purchase)', 'actual rate', 'actual purchase price', 'purchase rate', 'po rate'] },
+  { key: 'unitRate', label: 'Finance Rate', roleScope: 'FINANCE_RATE', numeric: true, aliases: ['finance rate', 'finance unit rate', 'unit rate', 'unit rate (inr)', 'rate', 'unit price', 'finance rate (inr)', 'cost'] },
+  { key: 'currency', label: 'Currency', roleScope: 'FINANCE_RATE', numeric: false, aliases: ['currency', 'curr'] },
+  { key: 'pricingUom', label: 'Pricing Basis / UOM', roleScope: 'FINANCE_RATE', numeric: false, aliases: ['pricing basis / uom', 'pricing basis', 'pricing uom', 'uom', 'unit', 'basis', 'existing pricing basis / uom'] },
+  { key: 'conversionFactor', label: 'Conversion Factor', roleScope: 'FINANCE_RATE', numeric: true, aliases: ['conversion factor', 'conversion factor (uom per bom qty)', 'conv factor', 'factor', 'weight kg', 'weight'] },
+  { key: 'supplierRef', label: 'Supplier / Quote Reference', roleScope: 'SUPPLIER_REF', numeric: false, aliases: ['supplier / quote reference', 'supplier or quote reference', 'supplier / quote ref', 'supplier ref', 'quote ref', 'supplier', 'vendor', 'quotation no', 'quote no'] },
+  { key: 'approvalStatus', label: 'Approval Status', roleScope: 'FINANCE_RATE', numeric: false, aliases: ['approval status', 'costing approval', 'cost approval'] },
+  { key: 'approvedBy', label: 'Approved By', roleScope: 'FINANCE_RATE', numeric: false, aliases: ['approved by', 'approver'] },
+  { key: 'approvedDate', label: 'Approved Date', roleScope: 'FINANCE_RATE', numeric: false, aliases: ['approved date', 'approval date'] },
+  { key: 'financeNotes', label: 'Finance Notes / Costing Remarks', roleScope: 'FINANCE_RATE', numeric: false, aliases: ['finance notes', 'finance notes / costing remarks', 'costing remarks', 'costing notes', 'notes', 'remarks'] }
+];
+
+var BOM_COSTING_IMPORT_HISTORY_HEADERS = [
+  'Upload Reference', 'Mould Number', 'BOM Revision', 'File Name', 'File Type',
+  'Uploaded By', 'Upload Date', 'Status', 'Total Rows', 'Imported Count',
+  'Skipped Count', 'Rejected Count', 'Changed Costing Values', 'Row Results JSON'
+];
+
+/**
+ * Checks whether the caller has permission to access Costing Upload, Template, or History.
+ */
+function enforceBomCostingBulkAccess_(userProfile, actionLabel) {
+  var authErr = (typeof enforceAuth_ === 'function') ? enforceAuth_(userProfile) : null;
+  if (authErr) return authErr;
+  var caps = (typeof getBomWorkflowCapabilities_ === 'function') ? getBomWorkflowCapabilities_(userProfile) : null;
+  if (!caps || caps.isDesign || !caps.canUploadCostingBulk) {
+    if (typeof emitRbacDeniedEvent_ === 'function') {
+      emitRbacDeniedEvent_('BOM_COSTING_UPLOAD_DENIED', userProfile, 'BOM_COSTING_UPLOAD', actionLabel || '',
+        'Unauthorized role attempted BOM Costing upload workflow.', 'HIGH');
+    }
+    return bomError_('FORBIDDEN', 'Only authorized Costing, Purchase, or Finance users can access BOM Costing Upload, Templates, or Upload History.');
+  }
+  return null;
+}
+
+function getBomCostingUploadAllowedFieldsMap_(caps) {
+  caps = caps || {};
+  return {
+    targetPrice: Boolean(caps.canEditTargetPrice),
+    actualPrice: Boolean(caps.canEditActualPrice),
+    supplierRef: Boolean(caps.canEditCostingSupplierRef || caps.canEditActualPrice || caps.canEditFinanceRate),
+    unitRate: Boolean(caps.canEditFinanceRate),
+    currency: Boolean(caps.canEditFinanceRate),
+    pricingUom: Boolean(caps.canEditFinanceRate),
+    conversionFactor: Boolean(caps.canEditFinanceRate),
+    approvalStatus: Boolean(caps.canEditFinanceRate),
+    approvedBy: Boolean(caps.canEditFinanceRate),
+    approvedDate: Boolean(caps.canEditFinanceRate),
+    financeNotes: Boolean(caps.canEditFinanceRate)
+  };
+}
+
+function normalizeBomCostingUomValue_(rawUom, approvedUoms) {
+  var s = outerTrim_(rawUom);
+  if (!s) return '';
+  var list = Array.isArray(approvedUoms) && approvedUoms.length ? approvedUoms : BOM_COSTING_CONFIG.DEFAULT_UOMS;
+  for (var i = 0; i < list.length; i++) {
+    if (String(list[i]).toUpperCase() === s.toUpperCase()) return list[i];
+  }
+  var upper = s.toUpperCase().replace(/[\s\-\/]+/g, '_');
+  var aliasMap = {
+    'PER_NO': 'PER_UNIT',
+    'PER_NOS': 'PER_UNIT',
+    'NO': 'PER_UNIT',
+    'NOS': 'PER_UNIT',
+    'EA': 'PER_UNIT',
+    'EACH': 'PER_UNIT',
+    'PER_EA': 'PER_UNIT',
+    'UNIT': 'PER_UNIT',
+    'PER_PIECE': 'PER_PC',
+    'PC': 'PER_PC',
+    'PCS': 'PER_PC',
+    'PER_PCS': 'PER_PC',
+    'KG': 'PER_KG',
+    'PER_KGS': 'PER_KG',
+    'MM': 'PER_MM',
+    'M': 'PER_M',
+    'METER': 'PER_M',
+    'MTR': 'PER_M',
+    'SET': 'PER_SET',
+    'LOT': 'PER_LOT',
+    'LUMPSUM': 'LUMP_SUM'
+  };
+  var mapped = aliasMap[upper] || upper;
+  for (var j = 0; j < list.length; j++) {
+    if (String(list[j]).toUpperCase() === mapped) return list[j];
+  }
+  return s;
+}
+
+function parseCostingNumberStrict_(rawVal, opts) {
+  opts = opts || {};
+  if (rawVal === null || rawVal === undefined) return { empty: true, ok: true, value: null };
+  var s = outerTrim_(rawVal);
+  if (!s) return { empty: true, ok: true, value: null };
+  if (s.charAt(0) === '=') {
+    return { empty: false, ok: false, value: null, error: 'Formula values are not accepted for numeric costing fields.' };
+  }
+  // Strip currency signs/prefix and thousands commas carefully, keep digits, dot, sign
+  var cleaned = s
+    .replace(/^(INR|RS\.?|USD|EUR|GBP|JPY|\$|€|£|¥|₹)\s*/i, '')
+    .replace(/\s*(INR|RS\.?|USD|EUR|GBP|JPY)$/i, '')
+    .replace(/,/g, '')
+    .trim();
+  if (!cleaned || !/^[+-]?\d+(\.\d+)?$/.test(cleaned)) {
+    return { empty: false, ok: false, value: null, error: 'Invalid numeric price/factor "' + s + '".' };
+  }
+  var num = Number(cleaned);
+  if (!isFinite(num)) {
+    return { empty: false, ok: false, value: null, error: 'Number out of range "' + s + '".' };
+  }
+  if (opts.positiveOnly && num <= 0) {
+    return { empty: false, ok: false, value: null, error: 'Conversion Factor must be greater than 0.' };
+  }
+  if (!opts.allowNegative && num < 0) {
+    return { empty: false, ok: false, value: null, error: 'Costing price cannot be negative ("' + s + '").' };
+  }
+  return { empty: false, ok: true, value: opts.round2 ? (Math.round(num * 100) / 100) : num };
+}
+
+function normalizeCostingApprovalStatusValue_(rawVal, approvedList) {
+  var s = outerTrim_(rawVal);
+  if (!s) return '';
+  var list = Array.isArray(approvedList) && approvedList.length ? approvedList : BOM_COSTING_CONFIG.DEFAULT_APPROVAL_STATUSES;
+  for (var i = 0; i < list.length; i++) {
+    if (String(list[i]).toLowerCase() === s.toLowerCase()) return list[i];
+  }
+  return s;
+}
+
+function normalizeCostingCurrencyValue_(rawVal, approvedList) {
+  var s = outerTrim_(rawVal).toUpperCase();
+  if (!s) return '';
+  var list = Array.isArray(approvedList) && approvedList.length ? approvedList : BOM_COSTING_CONFIG.DEFAULT_CURRENCIES;
+  for (var i = 0; i < list.length; i++) {
+    if (String(list[i]).toUpperCase() === s) return list[i];
+  }
+  return s;
+}
+
+function normalizeCostingIsoDate_(rawVal) {
+  if (!rawVal) return { ok: true, value: '' };
+  if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
+    return { ok: true, value: Utilities.formatDate(rawVal, Session.getScriptTimeZone() || 'Asia/Kolkata', 'yyyy-MM-dd') };
+  }
+  var s = outerTrim_(rawVal);
+  if (!s) return { ok: true, value: '' };
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return { ok: true, value: s };
+  var dmy = /^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})$/.exec(s);
+  if (dmy) {
+    var dd = ('0' + dmy[1]).slice(-2);
+    var mm = ('0' + dmy[2]).slice(-2);
+    return { ok: true, value: dmy[3] + '-' + mm + '-' + dd };
+  }
+  return { ok: false, value: s, error: 'Approved Date "' + s + '" must use YYYY-MM-DD (or DD/MM/YYYY) format.' };
+}
+
+/**
+ * Loads all existing Mould Numbers, their approved/active BOM Revisions,
+ * and approved BOM items scoped cleanly for Upload Costing and Costing Templates.
+ */
+function buildBomApprovedItemsCatalogForCosting_(options) {
+  options = options || {};
+  var ss = resolveOrCreateBomSpreadsheet_(options, false);
+  var bomSheet = ss ? ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS) : null;
+  var vSheet = ss ? ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.VALIDATION_LISTS) : null;
+  var sheetIdx = bomSheet ? readLegacyOrSavedBomSheetIndexSafe_(bomSheet) : { byKey: {}, bySig: {}, customUploadedItems: [], stats: {} };
+  var dataset = (typeof getBom3283ReferenceDataset_ === 'function') ? getBom3283ReferenceDataset_() : { meta: {}, items: [] };
+  var refMeta = (dataset && dataset.meta) || {};
+  var primaryJob = outerTrim_(refMeta.jobNumber) || '3283';
+  var primaryProj = outerTrim_(refMeta.partName) || 'D5 - SHELL-PAINTED';
+  var primaryPart = outerTrim_(refMeta.partNumber) || 'SPM01040043';
+
+  var allRevs = (typeof loadAllBomRevisions_ === 'function') ? loadAllBomRevisions_() : [];
+  var revSummary = (typeof getBomRevisionsSummaryByMould_ === 'function') ? getBomRevisionsSummaryByMould_() : { activeByMould: {} };
+  var activeByMould = revSummary.activeByMould || {};
+
+  var itemsByMould = {};
+  var metaByMould = {};
+
+  function registerApprovedItem(src, savedOverlay, isUploaded) {
+    if (savedOverlay && outerTrim_(savedOverlay.rowType).toUpperCase() === 'REVISION_REMOVED') return;
+    var jobNo = outerTrim_((savedOverlay && savedOverlay.jobNumber) || src.jobNumber || primaryJob);
+    if (!jobNo) return;
+    var mKey = jobNo.toUpperCase();
+    var actRevObj = activeByMould[mKey] || null;
+    var activeRevCode = (actRevObj && actRevObj.revisionCode) ? actRevObj.revisionCode : 'R00';
+
+    var stableKey = outerTrim_((savedOverlay && savedOverlay.stableKey) || src.stableKey);
+    if (!stableKey) return;
+    var useSaved = Boolean(isUploaded || (savedOverlay && savedOverlay.originalOcrText && savedOverlay.originalOcrText.indexOf('UPDATED_FROM_BOM_UPLOAD') === 0));
+    var itemNo = outerTrim_(useSaved && savedOverlay && savedOverlay.itemNo !== undefined ? savedOverlay.itemNo : (src.pNo !== undefined ? src.pNo : (src.itemNo !== undefined ? src.itemNo : '')));
+    var desc = outerTrim_(useSaved && savedOverlay && savedOverlay.description ? savedOverlay.description : src.description);
+    var qtyRaw = outerTrim_(useSaved && savedOverlay ? savedOverlay.qtyRaw : src.qtyRaw);
+    var qtyNum = (useSaved && savedOverlay)
+      ? savedOverlay.quantity
+      : ((src.qtyNumeric !== undefined && src.qtyNumeric !== null) ? src.qtyNumeric : ((typeof parseBomSourceQuantity_ === 'function') ? parseBomSourceQuantity_(qtyRaw) : null));
+    if (qtyNum === null && qtyRaw !== '' && !isNaN(Number(qtyRaw))) qtyNum = Number(qtyRaw);
+
+    var unitRate = (savedOverlay && savedOverlay.unitRate !== null && savedOverlay.unitRate !== undefined) ? savedOverlay.unitRate : null;
+    var targetPrice = (savedOverlay && savedOverlay.targetPrice !== null && savedOverlay.targetPrice !== undefined) ? savedOverlay.targetPrice : null;
+    var actualPrice = (savedOverlay && savedOverlay.actualPrice !== null && savedOverlay.actualPrice !== undefined) ? savedOverlay.actualPrice : null;
+    var currency = (savedOverlay && savedOverlay.currency) ? savedOverlay.currency : '';
+    var pricingUom = (savedOverlay && savedOverlay.pricingUom) ? savedOverlay.pricingUom : '';
+    var conversionFactor = (savedOverlay && savedOverlay.conversionFactor !== null && savedOverlay.conversionFactor !== undefined) ? savedOverlay.conversionFactor : null;
+    var supplierRef = (savedOverlay && savedOverlay.supplierRef) ? savedOverlay.supplierRef : '';
+    var approvalStatus = (savedOverlay && savedOverlay.approvalStatus) ? savedOverlay.approvalStatus : 'Pending';
+    var approvedBy = (savedOverlay && savedOverlay.approvedBy) ? savedOverlay.approvedBy : '';
+    var approvedDate = (savedOverlay && savedOverlay.approvedDate) ? savedOverlay.approvedDate : '';
+    var financeNotes = (savedOverlay && savedOverlay.financeNotes) ? savedOverlay.financeNotes : '';
+    var ocrStatus = (savedOverlay && savedOverlay.ocrStatus) ? savedOverlay.ocrStatus : BOM_COSTING_CONFIG.OCR_STATUS.VERIFIED;
+
+    var computedCost = evaluateBomRowCostingByWorkbookRules_({
+      rowType: BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM,
+      itemNo: itemNo,
+      description: desc,
+      quantity: qtyNum !== null ? qtyNum : qtyRaw,
+      sourceQty: qtyRaw,
+      ocrStatus: ocrStatus,
+      unitRate: unitRate,
+      pricingUom: pricingUom,
+      conversionFactor: conversionFactor
+    });
+
+    if (!itemsByMould[mKey]) itemsByMould[mKey] = [];
+    if (!metaByMould[mKey]) {
+      metaByMould[mKey] = {
+        mouldNo: jobNo,
+        projectName: outerTrim_((savedOverlay && savedOverlay.projectName) || src.projectName || primaryProj),
+        partNumber: outerTrim_((savedOverlay && savedOverlay.partNumber) || src.partNumber || primaryPart),
+        activeRevisionCode: activeRevCode
+      };
+    }
+
+    itemsByMould[mKey].push({
+      stableKey: stableKey,
+      sheetRowNumber: savedOverlay ? savedOverlay.sheetRowNumber : null,
+      mouldNo: jobNo,
+      bomRevision: activeRevCode,
+      projectName: outerTrim_((savedOverlay && savedOverlay.projectName) || src.projectName || primaryProj),
+      partNumber: outerTrim_((savedOverlay && savedOverlay.partNumber) || src.partNumber || primaryPart),
+      bomSection: outerTrim_((savedOverlay && savedOverlay.bomSection) || src.section || src.bomSection) || 'GENERAL',
+      itemNo: itemNo,
+      description: desc,
+      qtyRaw: qtyRaw,
+      quantity: qtyNum,
+      finishedSize: outerTrim_((savedOverlay && savedOverlay.finishedSize) || src.finishedSize),
+      material: outerTrim_((savedOverlay && savedOverlay.material) || src.material),
+      ocrStatus: ocrStatus,
+      targetPrice: targetPrice,
+      actualPrice: actualPrice,
+      unitRate: unitRate,
+      currency: currency,
+      pricingUom: pricingUom,
+      conversionFactor: conversionFactor,
+      supplierRef: supplierRef,
+      approvalStatus: approvalStatus,
+      approvedBy: approvedBy,
+      approvedDate: approvedDate,
+      financeNotes: financeNotes,
+      costingStatus: computedCost.costingStatus,
+      extendedCost: computedCost.extendedCost
+    });
+  }
+
+  ((dataset && dataset.items) || []).forEach(function(it) {
+    if (!it || !it.stableKey) return;
+    var saved = sheetIdx.byKey[it.stableKey] ||
+      sheetIdx.bySig[(primaryJob + '|' + it.pNo + '|' + it.description).toLowerCase()] ||
+      null;
+    registerApprovedItem(it, saved, false);
+  });
+
+  (sheetIdx.customUploadedItems || []).forEach(function(up) {
+    registerApprovedItem(up, up, true);
+  });
+
+  // Also include any sheet rows under non-3283/non-BOM-UP stableKeys if they are real BOM items
+  Object.keys(sheetIdx.byKey || {}).forEach(function(k) {
+    var row = sheetIdx.byKey[k];
+    if (!row || k.indexOf('3283-B') === 0 || k.indexOf('BOM-UP-') === 0) return;
+    registerApprovedItem(row, row, true);
+  });
+
+  var moulds = Object.keys(metaByMould).sort().map(function(mKey) {
+    var mInfo = metaByMould[mKey];
+    var mItems = itemsByMould[mKey] || [];
+    var revList = [];
+    var seenRev = {};
+
+    // Check BOM_Revisions store for approved/active revisions on this mould
+    allRevs.forEach(function(rv) {
+      if (!rv || outerTrim_(rv.mouldNo).toUpperCase() !== mKey) return;
+      var st = outerTrim_(rv.status).toUpperCase();
+      if (st !== 'ACTIVE') return;
+      var rc = outerTrim_(rv.revisionCode) || 'R00';
+      if (seenRev[rc.toUpperCase()]) return;
+      seenRev[rc.toUpperCase()] = true;
+      revList.push({
+        revisionCode: rc,
+        status: st,
+        isApproved: true,
+        isActive: rc.toUpperCase() === mInfo.activeRevisionCode.toUpperCase(),
+        itemCount: mItems.length,
+        approvedAt: rv.directorApprovedAt || rv.submittedAt || ''
+      });
+    });
+
+    if (!seenRev[mInfo.activeRevisionCode.toUpperCase()]) {
+      revList.push({
+        revisionCode: mInfo.activeRevisionCode,
+        status: 'ACTIVE',
+        isApproved: true,
+        isActive: true,
+        itemCount: mItems.length,
+        approvedAt: ''
+      });
+    }
+
+    var unapprovedPending = allRevs.filter(function(rv) {
+      return rv && outerTrim_(rv.mouldNo).toUpperCase() === mKey &&
+        (rv.status === 'PENDING_PLANT_HEAD' || rv.status === 'PENDING_DIRECTOR' || rv.status === 'RETURNED');
+    }).map(function(rv) {
+      return { revisionCode: rv.revisionCode, status: rv.status, isApproved: false, isActive: false };
+    });
+
+    return {
+      mouldNo: mInfo.mouldNo,
+      projectName: mInfo.projectName,
+      partNumber: mInfo.partNumber,
+      activeRevisionCode: mInfo.activeRevisionCode,
+      itemCount: mItems.length,
+      revisions: revList,
+      unapprovedRevisions: unapprovedPending
+    };
+  });
+
+  return {
+    ss: ss,
+    bomSheet: bomSheet,
+    vSheet: vSheet,
+    dropdowns: readBomApprovedDropdownOptions_(vSheet),
+    moulds: moulds,
+    itemsByMould: itemsByMould,
+    metaByMould: metaByMould
+  };
+}
+
+function getBomMouldRevisionCatalogForUser_(userProfile) {
+  var authErr = enforceBomCostingBulkAccess_(userProfile, 'CATALOG');
+  if (authErr) return authErr;
+  var catalog = buildBomApprovedItemsCatalogForCosting_({});
+  return {
+    ok: true,
+    data: {
+      moulds: catalog.moulds,
+      dropdowns: catalog.dropdowns
+    }
+  };
+}
+
+/**
+ * Extracts raw text lines from PDF bytes in-memory when Drive OCR is unavailable
+ * (handles uncompressed PDF text streams / literals cleanly without inventing data),
+ * or delegates to Drive OCR when Advanced Drive Service is available.
+ */
+function extractBomCostingPdfTextSafe_(payload) {
+  payload = payload || {};
+  if (payload.ocrText !== undefined && outerTrim_(payload.ocrText) !== '') {
+    return { ok: true, text: String(payload.ocrText), source: 'CLIENT_OCR_TEXT', warnings: [] };
+  }
+  if (payload.pdfText !== undefined && outerTrim_(payload.pdfText) !== '') {
+    return { ok: true, text: String(payload.pdfText), source: 'PDF_TEXT', warnings: [] };
+  }
+  var b64Str = String(payload.base64Data || '').replace(/^data:[^;]+;base64,/i, '');
+  if (!b64Str) {
+    return { ok: false, text: '', source: 'NONE', warnings: ['No PDF content or extracted text was supplied.'] };
+  }
+  if (b64Str.length > 7000000) {
+    return { ok: false, text: '', source: 'NONE', warnings: ['Uploaded PDF exceeds the 5 MB file limit.'] };
+  }
+  var bytes = Utilities.base64Decode(b64Str);
+  if (!bytes || bytes.length === 0) {
+    return { ok: false, text: '', source: 'NONE', warnings: ['Uploaded PDF file is empty.'] };
+  }
+  if (bytes.length > 5 * 1024 * 1024) {
+    return { ok: false, text: '', source: 'NONE', warnings: ['Uploaded PDF exceeds the 5 MB file limit.'] };
+  }
+
+  // Verify %PDF magic bytes before OCR or stream inspection
+  var sigStr = '';
+  for (var si = 0; si < Math.min(5, bytes.length); si++) {
+    sigStr += String.fromCharCode(bytes[si] & 0xFF);
+  }
+  if (sigStr.indexOf('%PDF') !== 0) {
+    return { ok: false, text: '', source: 'INVALID_PDF', warnings: ['File does not start with valid %PDF header signature.'] };
+  }
+
+  var warnings = [];
+  // Primary runtime path in Apps Script: Temporary private Drive file -> Drive OCR -> immediate delete
+  if (typeof Drive !== 'undefined' && Drive && Drive.Files && typeof DriveApp !== 'undefined' && DriveApp && typeof DocumentApp !== 'undefined') {
+    var tempPdfId = '';
+    try {
+      var pdfBlob = Utilities.newBlob(bytes, 'application/pdf', outerTrim_(payload.fileName) || 'costing_upload.pdf');
+      var tmpPdfFile = DriveApp.createFile(pdfBlob);
+      tempPdfId = tmpPdfFile.getId();
+      try {
+        tmpPdfFile.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+      } catch (ePriv) {}
+      var ocrDoc = extractScannedPdfViaDriveOcr_(tempPdfId, 'en');
+      var outLines = [];
+      if (ocrDoc && Array.isArray(ocrDoc.elements)) {
+        ocrDoc.elements.forEach(function(el) {
+          if (!el) return;
+          if (el.kind === 'TEXT' && el.text) outLines.push(el.text);
+          else if (el.kind === 'TABLE' && Array.isArray(el.rows)) {
+            el.rows.forEach(function(tr) {
+              if (!Array.isArray(tr)) return;
+              var rowTxt = tr.map(function(cell) { return outerTrim_(cell && cell.text !== undefined ? cell.text : cell); }).join(' | ');
+              if (rowTxt.replace(/[\|\s]/g, '')) outLines.push(rowTxt);
+            });
+          }
+        });
+      }
+      var joinedOcr = outLines.join('\n').trim();
+      if (joinedOcr) {
+        return { ok: true, text: joinedOcr, source: 'DRIVE_OCR', warnings: warnings };
+      }
+    } catch (eOcr) {
+      warnings.push('Drive OCR fallback notice: ' + (eOcr && eOcr.message ? eOcr.message : 'unavailable'));
+    } finally {
+      if (tempPdfId) {
+        try {
+          if (typeof Drive !== 'undefined' && Drive && Drive.Files && typeof Drive.Files.remove === 'function') {
+            Drive.Files.remove(tempPdfId);
+          } else {
+            DriveApp.getFileById(tempPdfId).setTrashed(true);
+          }
+        } catch (eCleanPdf) {}
+      }
+    }
+  }
+
+  // Fallback in-memory PDF text extractor for uncompressed PDF text operators (...) Tj / TJ
+  var latinChars = [];
+  for (var bi = 0; bi < bytes.length; bi++) {
+    var code = bytes[bi] & 0xFF;
+    latinChars.push((code >= 32 && code <= 126) || code === 10 || code === 13 || code === 9 ? String.fromCharCode(code) : ' ');
+  }
+  var pdfAscii = latinChars.join('');
+  var extractedChunks = [];
+  var tjRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g;
+  var mTj;
+  while ((mTj = tjRegex.exec(pdfAscii)) !== null) {
+    var unesc = mTj[1].replace(/\\([()\\])/g, '$1').replace(/\\n/g, '\n').trim();
+    if (unesc) extractedChunks.push(unesc);
+  }
+  if (extractedChunks.length > 0) {
+    warnings.push('Extracted embedded PDF text streams directly. Carefully verify row values before importing.');
+    return { ok: true, text: extractedChunks.join('\n'), source: 'PDF_STREAM_TEXT', warnings: warnings };
+  }
+
+  return {
+    ok: false,
+    text: '',
+    source: 'PDF_UNREADABLE',
+    warnings: warnings.concat(['Could not automatically extract readable tabular rows from this PDF. Please verify Drive OCR is enabled or export/upload as Excel (.xlsx) or CSV (.csv), or add/correct rows manually.'])
+  };
+}
+
+function parseBomCostingTextLinesToMatrix_(rawText) {
+  var lines = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
+    .map(function(l) { return outerTrim_(l); })
+    .filter(function(l) { return Boolean(l); });
+
+  var matrix = [];
+  var uncertainRows = [];
+  if (lines.length === 0) return { matrix: matrix, uncertainRows: uncertainRows };
+
+  function splitLineSmart(line) {
+    if (line.indexOf('|') !== -1) return line.split('|').map(outerTrim_);
+    if (line.indexOf('\t') !== -1) return line.split('\t').map(outerTrim_);
+    if (line.indexOf(';') !== -1) return line.split(';').map(outerTrim_);
+    if (/\s{2,}/.test(line)) return line.split(/\s{2,}/).map(outerTrim_);
+    if (line.indexOf(',') !== -1) {
+      // CSV-safe split if line has quoted text or non-number commas
+      var parsed = parseBomCsvToMatrixLenient_(line);
+      if (parsed && parsed[0] && parsed[0].length > 1) return parsed[0];
+    }
+    return [line];
+  }
+
+  for (var i = 0; i < lines.length; i++) {
+    var cells = splitLineSmart(lines[i]);
+    if (cells.length >= 2) {
+      matrix.push(cells);
+    } else if (/^\s*[A-Za-z0-9\-]+/.test(lines[i])) {
+      // Flag single-column ambiguous lines if they look like truncated table items
+      var maybeItem = /^(\d+|P\d+)\s+(.+)$/i.exec(lines[i]);
+      if (maybeItem) {
+        if (matrix.length === 0) {
+          matrix.push(['Part Number', 'Component Description', 'Finance Rate', 'Pricing Basis / UOM']);
+        }
+        matrix.push([maybeItem[1], maybeItem[2], '', '']);
+        uncertainRows.push({
+          matrixRowIndex: matrix.length - 1,
+          rawLine: lines[i],
+          reason: 'Ambiguous or missing price columns extracted from PDF line. Correct manually before importing.'
+        });
+      }
+    }
+  }
+  return { matrix: matrix, uncertainRows: uncertainRows };
+}
+
+function autoMapCostingHeaderField_(headerText) {
+  var h = outerTrim_(headerText).toLowerCase().replace(/\s+/g, ' ');
+  if (!h) return '';
+  for (var i = 0; i < BOM_COSTING_UPLOAD_FIELDS_.length; i++) {
+    var def = BOM_COSTING_UPLOAD_FIELDS_[i];
+    if (def.key.toLowerCase() === h || def.label.toLowerCase() === h) return def.key;
+    for (var j = 0; j < def.aliases.length; j++) {
+      if (def.aliases[j] === h) return def.key;
+    }
+  }
+  // Safe partial fallback only for unambiguous keywords
+  if (h.indexOf('stable') !== -1 && h.indexOf('key') !== -1) return 'stableKey';
+  if (h.indexOf('target') !== -1 && (h.indexOf('price') !== -1 || h.indexOf('cost') !== -1)) return 'targetPrice';
+  if (h.indexOf('actual') !== -1 && (h.indexOf('price') !== -1 || h.indexOf('rate') !== -1)) return 'actualPrice';
+  if (h.indexOf('finance') !== -1 && h.indexOf('rate') !== -1) return 'unitRate';
+  if (h.indexOf('conversion') !== -1 || h.indexOf('conv factor') !== -1) return 'conversionFactor';
+  if (h.indexOf('supplier') !== -1 || h.indexOf('quote') !== -1) return 'supplierRef';
+  if (h.indexOf('approved') !== -1 && h.indexOf('date') !== -1) return 'approvedDate';
+  if (h.indexOf('approved') !== -1 && h.indexOf('by') !== -1) return 'approvedBy';
+  if (h.indexOf('approval') !== -1 && h.indexOf('status') !== -1) return 'approvalStatus';
+  if (h.indexOf('remark') !== -1 || h.indexOf('note') !== -1) return 'financeNotes';
+  return '';
+}
+
+function buildCostingColumnMappingForMatrix_(matrix, explicitColumnMap) {
+  var safeMat = Array.isArray(matrix) ? matrix : [];
+  var headerRowIdx = 0;
+  var bestScore = -1;
+  var scanLimit = Math.min(safeMat.length, 15);
+  for (var r = 0; r < scanLimit; r++) {
+    var row = Array.isArray(safeMat[r]) ? safeMat[r] : [];
+    var score = 0;
+    for (var c = 0; c < row.length; c++) {
+      if (autoMapCostingHeaderField_(row[c])) score++;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      headerRowIdx = r;
+    }
+  }
+
+  var headerRow = Array.isArray(safeMat[headerRowIdx]) ? safeMat[headerRowIdx] : [];
+  var explicitObj = (explicitColumnMap && typeof explicitColumnMap === 'object') ? explicitColumnMap : null;
+  var headersMeta = [];
+  var fieldToCol = {};
+
+  for (var ci = 0; ci < headerRow.length; ci++) {
+    var hText = outerTrim_(headerRow[ci]) || ('Column ' + (ci + 1));
+    var autoKey = autoMapCostingHeaderField_(hText);
+    var mappedKey = autoKey;
+    if (explicitObj) {
+      if (Object.prototype.hasOwnProperty.call(explicitObj, String(ci))) {
+        mappedKey = outerTrim_(explicitObj[String(ci)]);
+      } else if (Object.prototype.hasOwnProperty.call(explicitObj, hText)) {
+        mappedKey = outerTrim_(explicitObj[hText]);
+      }
+    }
+    headersMeta.push({
+      colIndex: ci,
+      headerText: hText,
+      autoMappedField: autoKey,
+      mappedField: mappedKey
+    });
+    if (mappedKey && fieldToCol[mappedKey] === undefined) {
+      fieldToCol[mappedKey] = ci;
+    }
+  }
+
+  return {
+    headerRowIndex: headerRowIdx,
+    headersMeta: headersMeta,
+    fieldToCol: fieldToCol
+  };
+}
+
+function buildRedactedBomExistingCostingSnapshot_(bomItem, caps) {
+  caps = caps || {};
+  var out = {
+    stableKey: bomItem.stableKey,
+    itemNo: bomItem.itemNo,
+    description: bomItem.description,
+    quantity: bomItem.quantity,
+    qtyRaw: bomItem.qtyRaw,
+    bomSection: bomItem.bomSection,
+    costingStatus: bomItem.costingStatus
+  };
+  if (caps.canViewTargetPrice || caps.canEditTargetPrice) out.targetPrice = bomItem.targetPrice;
+  if (caps.canViewActualPrice || caps.canEditActualPrice) {
+    out.actualPrice = bomItem.actualPrice;
+    out.supplierRef = bomItem.supplierRef;
+  }
+  if (caps.canViewFinanceRate || caps.canEditFinanceRate) {
+    out.unitRate = bomItem.unitRate;
+    out.currency = bomItem.currency;
+    out.pricingUom = bomItem.pricingUom;
+    out.conversionFactor = bomItem.conversionFactor;
+    out.supplierRef = bomItem.supplierRef;
+    out.approvalStatus = bomItem.approvalStatus;
+    out.approvedBy = bomItem.approvedBy;
+    out.approvedDate = bomItem.approvedDate;
+    out.financeNotes = bomItem.financeNotes;
+    out.extendedCost = bomItem.extendedCost;
+  }
+  return out;
+}
+
+/**
+ * Matches an uploaded costing row strictly against loaded approved BOM items
+ * for the selected Mould Number + BOM Revision. Never creates duplicate BOM items
+ * and never auto-matches by description alone when multiple BOM items share it.
+ */
+function matchCostingRowToApprovedBomItems_(rowInput, mouldItems, explicitResolvedStableKey) {
+  var byKey = {};
+  (mouldItems || []).forEach(function(it) { if (it && it.stableKey) byKey[it.stableKey] = it; });
+
+  if (explicitResolvedStableKey) {
+    var manualTarget = byKey[outerTrim_(explicitResolvedStableKey)] || null;
+    if (manualTarget) {
+      return { status: 'MATCHED', item: manualTarget, candidates: [manualTarget], matchMethod: 'MANUAL_RESOLVED' };
+    }
+    return { status: 'NOT_FOUND', item: null, candidates: [], matchMethod: 'MANUAL_KEY_INVALID' };
+  }
+
+  var sk = outerTrim_(rowInput.stableKey);
+  if (sk) {
+    if (byKey[sk]) {
+      return { status: 'MATCHED', item: byKey[sk], candidates: [byKey[sk]], matchMethod: 'STABLE_KEY' };
+    }
+    return { status: 'NOT_FOUND', item: null, candidates: [], matchMethod: 'STABLE_KEY_NOT_FOUND' };
+  }
+
+  var pNoNorm = outerTrim_(rowInput.partNumber).toLowerCase();
+  var descNorm = normalizeBomMatchToken_(rowInput.description);
+  if (!pNoNorm && !descNorm) {
+    return { status: 'NOT_FOUND', item: null, candidates: [], matchMethod: 'NO_IDENTIFIER' };
+  }
+
+  if (pNoNorm) {
+    var pMatches = (mouldItems || []).filter(function(it) {
+      return outerTrim_(it.itemNo).toLowerCase() === pNoNorm;
+    });
+    if (pMatches.length === 1) {
+      return { status: 'MATCHED', item: pMatches[0], candidates: pMatches, matchMethod: 'PART_NUMBER' };
+    }
+    if (pMatches.length > 1) {
+      if (descNorm) {
+        var exactDescMatches = pMatches.filter(function(it) {
+          return normalizeBomMatchToken_(it.description) === descNorm;
+        });
+        if (exactDescMatches.length === 1) {
+          return { status: 'MATCHED', item: exactDescMatches[0], candidates: exactDescMatches, matchMethod: 'PART_AND_DESCRIPTION' };
+        }
+        if (exactDescMatches.length > 1) {
+          return { status: 'MULTIPLE', item: null, candidates: exactDescMatches.slice(0, 12), matchMethod: 'AMBIGUOUS_PART_DESC' };
+        }
+      }
+      return { status: 'MULTIPLE', item: null, candidates: pMatches.slice(0, 12), matchMethod: 'MULTIPLE_PART_NUMBER' };
+    }
+    // Check substring candidate hints only — never auto-match across differing Part Numbers
+    if (descNorm) {
+      var descHintMatches = (mouldItems || []).filter(function(it) {
+        return normalizeBomMatchToken_(it.description) === descNorm;
+      });
+      if (descHintMatches.length > 0) {
+        return { status: 'MULTIPLE', item: null, candidates: descHintMatches.slice(0, 12), matchMethod: 'PART_MISMATCH_DESC_CANDIDATES' };
+      }
+    }
+    return { status: 'NOT_FOUND', item: null, candidates: [], matchMethod: 'PART_NOT_FOUND' };
+  }
+
+  // No Part Number provided: NEVER match by description alone when multiple BOM items share a description
+  var descCandidates = (mouldItems || []).filter(function(it) {
+    return normalizeBomMatchToken_(it.description) === descNorm;
+  });
+  if (descCandidates.length === 1) {
+    return { status: 'MATCHED', item: descCandidates[0], candidates: descCandidates, matchMethod: 'UNIQUE_DESCRIPTION' };
+  }
+  if (descCandidates.length > 1) {
+    return { status: 'MULTIPLE', item: null, candidates: descCandidates.slice(0, 12), matchMethod: 'MULTIPLE_DESCRIPTION' };
+  }
+  return { status: 'NOT_FOUND', item: null, candidates: [], matchMethod: 'DESC_NOT_FOUND' };
+}
+
+/**
+ * Parses, maps, matches, and validates a Bulk Costing Upload (.xlsx, .csv, or .pdf)
+ * against a specific existing Mould Number + Approved BOM Revision without modifying data.
+ */
+function previewBomCostingUploadForUser_(userProfile, payload) {
+  var authErr = enforceBomCostingBulkAccess_(userProfile, 'PREVIEW');
+  if (authErr) return authErr;
+
+  var caps = getBomWorkflowCapabilities_(userProfile);
+  var allowedFields = getBomCostingUploadAllowedFieldsMap_(caps);
+  payload = payload || {};
+
+  var mouldNo = outerTrim_(payload.mouldNumber || payload.mouldNo || payload.jobNumber);
+  if (!mouldNo) {
+    return bomError_('MOULD_REQUIRED', 'Please select an existing Mould Number before uploading costing.');
+  }
+
+  var catalog = buildBomApprovedItemsCatalogForCosting_({});
+  var mKey = mouldNo.toUpperCase();
+  var mouldMeta = catalog.metaByMould[mKey] || null;
+  var mouldItems = catalog.itemsByMould[mKey] || [];
+  var mouldCatalogEntry = catalog.moulds.filter(function(m) { return m.mouldNo.toUpperCase() === mKey; })[0] || null;
+  if (!mouldMeta || !mouldCatalogEntry || mouldItems.length === 0) {
+    return bomError_('MOULD_NOT_FOUND', 'Mould Number "' + mouldNo + '" was not found in approved BOM Items.');
+  }
+
+  var bomRevision = outerTrim_(payload.bomRevision || mouldMeta.activeRevisionCode || 'R00');
+  var isApprovedRev = mouldCatalogEntry.revisions.some(function(r) {
+    return r.revisionCode.toUpperCase() === bomRevision.toUpperCase() && r.isApproved;
+  });
+  if (!isApprovedRev) {
+    return bomError_('UNAPPROVED_BOM_REVISION', 'BOM Revision "' + bomRevision + '" for Mould "' + mouldNo + '" is not an active/approved BOM revision.');
+  }
+
+  var fileName = outerTrim_(payload.fileName);
+  var mimeType = outerTrim_(payload.mimeType).toLowerCase();
+  var fileKind = outerTrim_(payload.fileKind).toUpperCase();
+  if (!fileKind) {
+    if (/\.xlsx$/i.test(fileName) || mimeType.indexOf('spreadsheetml') !== -1) fileKind = 'XLSX';
+    else if (/\.csv$/i.test(fileName) || mimeType === 'text/csv') fileKind = 'CSV';
+    else if (/\.pdf$/i.test(fileName) || mimeType === 'application/pdf') fileKind = 'PDF';
+    else if (payload.csvText) fileKind = 'CSV';
+    else if (payload.pdfText || payload.ocrText) fileKind = 'PDF';
+  }
+  if (fileKind !== 'XLSX' && fileKind !== 'CSV' && fileKind !== 'PDF') {
+    return bomError_('UNSUPPORTED_FILE_FORMAT', 'Unsupported file format. Upload Costing supports Excel (.xlsx), CSV (.csv), and PDF (.pdf).');
+  }
+  if (fileName && !/\.(xlsx|csv|pdf)$/i.test(fileName)) {
+    return bomError_('UNSUPPORTED_FILE_FORMAT', 'Unsupported file extension "' + fileName + '". Only .xlsx, .csv, and .pdf files are supported.');
+  }
+
+  var matrix = Array.isArray(payload.matrix) ? payload.matrix : null;
+  var pdfExtractionWarnings = [];
+  var pdfUncertainRowIndices = {};
+  var pdfSource = '';
+
+  if (!matrix && Array.isArray(payload.sheetMatrices) && payload.sheetMatrices.length > 0) {
+    var reqSheetName = outerTrim_(payload.sheetName);
+    var pickedSheet = reqSheetName
+      ? payload.sheetMatrices.filter(function(s) { return s && s.sheetName === reqSheetName; })[0]
+      : payload.sheetMatrices[0];
+    if (pickedSheet && Array.isArray(pickedSheet.matrix)) matrix = pickedSheet.matrix;
+  }
+
+  if (!matrix) {
+    try {
+      if (fileKind === 'CSV') {
+        if (payload.csvText !== undefined && payload.csvText !== null && String(payload.csvText) !== '') {
+          matrix = parseBomCsvToMatrixLenient_(String(payload.csvText));
+        } else if (payload.base64Data) {
+          var csvB64 = String(payload.base64Data).replace(/^data:[^;]+;base64,/i, '');
+          var csvBytes = Utilities.base64Decode(csvB64);
+          if (csvBytes.length > 5 * 1024 * 1024) return bomError_('FILE_TOO_LARGE', 'Uploaded file exceeds the 5 MB limit.');
+          matrix = parseBomCsvToMatrixLenient_(Utilities.newBlob(csvBytes, 'text/csv', fileName || 'costing.csv').getDataAsString('UTF-8'));
+        }
+      } else if (fileKind === 'XLSX') {
+        if (payload.base64Data && typeof parseXlsxBlobToSheetMatrices_ === 'function') {
+          var xB64 = String(payload.base64Data).replace(/^data:[^;]+;base64,/i, '');
+          var xBytes = Utilities.base64Decode(xB64);
+          if (xBytes.length > 5 * 1024 * 1024) return bomError_('FILE_TOO_LARGE', 'Uploaded Excel file exceeds the 5 MB limit.');
+          var xBlob = Utilities.newBlob(xBytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', fileName || 'costing.xlsx');
+          var xSheets = parseXlsxBlobToSheetMatrices_(xBlob).filter(function(s) { return s && Array.isArray(s.matrix) && s.matrix.length >= 2; });
+          if (xSheets.length > 0) matrix = xSheets[0].matrix;
+        }
+      } else if (fileKind === 'PDF') {
+        var pdfRes = extractBomCostingPdfTextSafe_(payload);
+        pdfExtractionWarnings = pdfRes.warnings || [];
+        pdfSource = pdfRes.source || '';
+        if (!pdfRes.ok) {
+          return bomError_('PDF_EXTRACTION_INCOMPLETE', pdfExtractionWarnings[0] || 'Unable to parse PDF costing rows.');
+        }
+        var parsedPdf = parseBomCostingTextLinesToMatrix_(pdfRes.text);
+        matrix = parsedPdf.matrix;
+        (parsedPdf.uncertainRows || []).forEach(function(u) {
+          pdfUncertainRowIndices[u.matrixRowIndex] = u.reason;
+        });
+      }
+    } catch (eParse) {
+      return bomError_('PARSE_FAILED', 'Unable to parse uploaded ' + fileKind + ' file: ' + (eParse && eParse.message ? eParse.message : eParse));
+    }
+  }
+
+  if (!Array.isArray(matrix) || matrix.length < 2) {
+    return bomError_('EMPTY_OR_UNPARSEABLE_FILE', 'No header and costing data rows were found in the uploaded file.');
+  }
+
+  var explicitColumnMap = payload.columnMap || payload.columnMapping || null;
+  var colMapInfo = buildCostingColumnMappingForMatrix_(matrix, explicitColumnMap);
+  var fCol = colMapInfo.fieldToCol;
+  var rowOverrides = (payload.rowOverrides && typeof payload.rowOverrides === 'object') ? payload.rowOverrides : {};
+  var dropdowns = catalog.dropdowns || { currencies: BOM_COSTING_CONFIG.DEFAULT_CURRENCIES, pricingUoms: BOM_COSTING_CONFIG.DEFAULT_UOMS, approvalStatuses: BOM_COSTING_CONFIG.DEFAULT_APPROVAL_STATUSES };
+
+  // Detect explicit unauthorized column mapping immediately
+  var unauthorizedMappedCols = [];
+  Object.keys(fCol).forEach(function(fk) {
+    if (!fk) return;
+    if (['stableKey', 'mouldNumber', 'bomRevision', 'partNumber', 'description', 'quantity'].indexOf(fk) !== -1) return;
+    if (!allowedFields[fk] && explicitColumnMap) {
+      unauthorizedMappedCols.push(fk);
+    }
+  });
+
+  var seenMatchedKeys = {};
+  var seenFallbackSigs = {};
+  var previewRows = [];
+  var counts = {
+    totalRows: 0,
+    matchedRows: 0,
+    newCostingEntries: 0,
+    existingCostingEntries: 0,
+    unmatchedRows: 0,
+    invalidRows: 0,
+    duplicateRows: 0,
+    approvedProtectedRows: 0,
+    unauthorizedRows: 0
+  };
+
+  for (var rIdx = colMapInfo.headerRowIndex + 1; rIdx < matrix.length; rIdx++) {
+    var rawRow = Array.isArray(matrix[rIdx]) ? matrix[rIdx] : [];
+    var hasAnyCell = rawRow.some(function(c) { return outerTrim_(c) !== ''; });
+    if (!hasAnyCell) continue;
+
+    var ov = rowOverrides[String(rIdx)] || rowOverrides[String(previewRows.length)] || null;
+    if (ov && ov.skip === true) {
+      // Preserve skipped marker cleanly in counts & list so user can un-skip
+    }
+
+    function rawFieldVal(fk) {
+      if (ov && Object.prototype.hasOwnProperty.call(ov, fk) && ov[fk] !== undefined) {
+        return ov[fk];
+      }
+      var ci = fCol[fk];
+      return ci !== undefined ? rawRow[ci] : undefined;
+    }
+
+    var rowInput = {
+      stableKey: outerTrim_(rawFieldVal('stableKey')),
+      mouldNumber: outerTrim_(rawFieldVal('mouldNumber')) || mouldNo,
+      rawMouldNumber: outerTrim_(rawFieldVal('mouldNumber')),
+      bomRevision: outerTrim_(rawFieldVal('bomRevision')) || bomRevision,
+      rawBomRevision: outerTrim_(rawFieldVal('bomRevision')),
+      partNumber: outerTrim_(rawFieldVal('partNumber')),
+      description: outerTrim_(rawFieldVal('description')),
+      quantity: outerTrim_(rawFieldVal('quantity')),
+      targetPriceRaw: rawFieldVal('targetPrice'),
+      actualPriceRaw: rawFieldVal('actualPrice'),
+      unitRateRaw: rawFieldVal('unitRate'),
+      currencyRaw: rawFieldVal('currency'),
+      pricingUomRaw: rawFieldVal('pricingUom'),
+      conversionFactorRaw: rawFieldVal('conversionFactor'),
+      supplierRefRaw: rawFieldVal('supplierRef'),
+      approvalStatusRaw: rawFieldVal('approvalStatus'),
+      approvedByRaw: rawFieldVal('approvedBy'),
+      approvedDateRaw: rawFieldVal('approvedDate'),
+      financeNotesRaw: rawFieldVal('financeNotes')
+    };
+
+    var rowErrors = [];
+    var rowWarnings = [];
+    var rowPdfUncertain = Boolean(pdfUncertainRowIndices[rIdx]);
+    if (rowPdfUncertain) {
+      rowWarnings.push(pdfUncertainRowIndices[rIdx]);
+    }
+
+    if (rowInput.rawMouldNumber && rowInput.rawMouldNumber.toUpperCase() !== mouldNo.toUpperCase()) {
+      rowErrors.push('Row Mould Number "' + rowInput.rawMouldNumber + '" does not match selected Mould "' + mouldNo + '".');
+    }
+    if (rowInput.rawBomRevision && rowInput.rawBomRevision.toUpperCase() !== bomRevision.toUpperCase()) {
+      rowErrors.push('Row BOM Revision "' + rowInput.rawBomRevision + '" does not match selected Revision "' + bomRevision + '".');
+    }
+
+    var matchRes = matchCostingRowToApprovedBomItems_(rowInput, mouldItems, ov && ov.resolvedStableKey);
+    var matchedItem = matchRes.item;
+
+    // Duplicate detection within uploaded file
+    var isDuplicate = false;
+    var dupSig = matchedItem
+      ? matchedItem.stableKey
+      : ((rowInput.partNumber.toLowerCase() || '') + '|' + normalizeBomMatchToken_(rowInput.description));
+    if (dupSig && dupSig !== '|') {
+      if ((matchedItem && seenMatchedKeys[matchedItem.stableKey]) || (!matchedItem && seenFallbackSigs[dupSig])) {
+        isDuplicate = true;
+        rowErrors.push('Duplicate row detected in uploaded file for this BOM item.');
+      } else {
+        if (matchedItem) seenMatchedKeys[matchedItem.stableKey] = true;
+        else seenFallbackSigs[dupSig] = true;
+      }
+    }
+
+    // Parse numbers & domain fields without inventing missing values
+    var targetParsed = parseCostingNumberStrict_(rowInput.targetPriceRaw, { round2: true });
+    var actualParsed = parseCostingNumberStrict_(rowInput.actualPriceRaw, { round2: true });
+    var rateParsed = parseCostingNumberStrict_(rowInput.unitRateRaw, { round2: false });
+    var convParsed = parseCostingNumberStrict_(rowInput.conversionFactorRaw, { positiveOnly: true });
+    var dateParsed = normalizeCostingIsoDate_(rowInput.approvedDateRaw);
+
+    var hasInvalidPrice = false;
+    if (!targetParsed.ok) { hasInvalidPrice = true; rowErrors.push('Target Price: ' + targetParsed.error); }
+    if (!actualParsed.ok) { hasInvalidPrice = true; rowErrors.push('Actual Price: ' + actualParsed.error); }
+    if (!rateParsed.ok) { hasInvalidPrice = true; rowErrors.push('Finance Rate: ' + rateParsed.error); }
+    if (!convParsed.ok) { hasInvalidPrice = true; rowErrors.push('Conversion Factor: ' + convParsed.error); }
+    if (!dateParsed.ok) { rowErrors.push(dateParsed.error); }
+
+    var curVal = normalizeCostingCurrencyValue_(rowInput.currencyRaw, dropdowns.currencies);
+    if (curVal && dropdowns.currencies.indexOf(curVal) === -1) {
+      rowErrors.push('Currency "' + curVal + '" is not in approved Currencies.');
+    }
+    var uomVal = normalizeBomCostingUomValue_(rowInput.pricingUomRaw, dropdowns.pricingUoms);
+    if (uomVal && dropdowns.pricingUoms.indexOf(uomVal) === -1) {
+      rowErrors.push('Pricing Basis / UOM "' + uomVal + '" is not in approved Pricing UOMs.');
+    }
+    var appStatusVal = normalizeCostingApprovalStatusValue_(rowInput.approvalStatusRaw, dropdowns.approvalStatuses);
+    if (appStatusVal && dropdowns.approvalStatuses.indexOf(appStatusVal) === -1) {
+      rowErrors.push('Approval Status "' + appStatusVal + '" is not in approved Approval Statuses.');
+    }
+
+    var supRefVal = outerTrim_(rowInput.supplierRefRaw);
+    var appByVal = outerTrim_(rowInput.approvedByRaw);
+    var notesVal = outerTrim_(rowInput.financeNotesRaw);
+
+    var parsedValues = {
+      targetPrice: targetParsed.empty ? undefined : targetParsed.value,
+      actualPrice: actualParsed.empty ? undefined : actualParsed.value,
+      unitRate: rateParsed.empty ? undefined : rateParsed.value,
+      currency: curVal !== '' ? curVal : undefined,
+      pricingUom: uomVal !== '' ? uomVal : undefined,
+      conversionFactor: convParsed.empty ? undefined : convParsed.value,
+      supplierRef: supRefVal !== '' ? supRefVal : undefined,
+      approvalStatus: appStatusVal !== '' ? appStatusVal : undefined,
+      approvedBy: appByVal !== '' ? appByVal : undefined,
+      approvedDate: dateParsed.value !== '' ? dateParsed.value : undefined,
+      financeNotes: notesVal !== '' ? notesVal : undefined
+    };
+
+    // Determine attempted writes & enforce per-role column ownership
+    var attemptedUnauthorized = [];
+    var hasAnyPermittedCostingInput = false;
+    Object.keys(parsedValues).forEach(function(fk) {
+      var val = parsedValues[fk];
+      if (val === undefined) return;
+      var existingSame = matchedItem && matchedItem[fk] !== undefined && matchedItem[fk] !== null &&
+        String(matchedItem[fk]) === String(val);
+      if (allowedFields[fk]) {
+        hasAnyPermittedCostingInput = true;
+      } else if (!existingSame) {
+        attemptedUnauthorized.push(fk);
+      }
+    });
+
+    if (attemptedUnauthorized.length > 0) {
+      rowErrors.push('Role "' + (userProfile.role || 'USER') + '" is not permitted to modify: ' + attemptedUnauthorized.join(', ') + '.');
+    }
+
+    var missingRequired = false;
+    if (!hasAnyPermittedCostingInput && !hasInvalidPrice && attemptedUnauthorized.length === 0) {
+      missingRequired = true;
+      rowErrors.push('No permitted costing values found in row (missing required price or costing attributes).');
+    }
+
+    // Validate Conversion Factor & UOM requirements for Finance Rate rows
+    var effRate = parsedValues.unitRate !== undefined ? parsedValues.unitRate : (matchedItem ? matchedItem.unitRate : null);
+    var effUom = parsedValues.pricingUom !== undefined ? parsedValues.pricingUom : (matchedItem ? matchedItem.pricingUom : '');
+    var uomChanged = Boolean(parsedValues.pricingUom !== undefined && matchedItem && matchedItem.pricingUom &&
+      String(parsedValues.pricingUom).toUpperCase() !== String(matchedItem.pricingUom).toUpperCase());
+    var effConv = parsedValues.conversionFactor !== undefined
+      ? parsedValues.conversionFactor
+      : ((!uomChanged && matchedItem) ? matchedItem.conversionFactor : null);
+    var isFinanceCostingRow = Boolean(parsedValues.unitRate !== undefined || parsedValues.pricingUom !== undefined || parsedValues.conversionFactor !== undefined);
+
+    if (allowedFields.unitRate && isFinanceCostingRow && effRate !== null && effRate > 0) {
+      if (!effUom) {
+        missingRequired = true;
+        rowErrors.push('Pricing Basis / UOM is required when Finance Rate is set.');
+      } else if (BOM_COSTING_CONFIG.COMPATIBLE_COUNT_UOMS.indexOf(effUom) === -1 && !(effConv !== null && isFinite(Number(effConv)) && Number(effConv) > 0)) {
+        missingRequired = true;
+        rowErrors.push('Conversion Factor (> 0) is required for Pricing Basis "' + effUom + '" (e.g., weight in kg for PER_KG or length in mm for PER_MM).');
+      }
+    }
+
+    // Compute Existing vs Proposed Diff & Extended Cost
+    var diffs = [];
+    var hasExistingCosting = false;
+    var hasExistingApproved = Boolean(matchedItem && matchedItem.approvalStatus === 'Approved');
+    var proposedExtCost = null;
+    var proposedCostStatus = '';
+
+    if (matchedItem) {
+      var trackFields = [
+        { key: 'targetPrice', label: 'Target Price', permitted: allowedFields.targetPrice },
+        { key: 'actualPrice', label: 'Actual Price', permitted: allowedFields.actualPrice },
+        { key: 'unitRate', label: 'Finance Rate', permitted: allowedFields.unitRate },
+        { key: 'currency', label: 'Currency', permitted: allowedFields.currency },
+        { key: 'pricingUom', label: 'Pricing UOM', permitted: allowedFields.pricingUom },
+        { key: 'conversionFactor', label: 'Conversion Factor', permitted: allowedFields.conversionFactor },
+        { key: 'supplierRef', label: 'Supplier / Quote Ref', permitted: allowedFields.supplierRef },
+        { key: 'approvalStatus', label: 'Approval Status', permitted: allowedFields.approvalStatus },
+        { key: 'approvedBy', label: 'Approved By', permitted: allowedFields.approvedBy },
+        { key: 'approvedDate', label: 'Approved Date', permitted: allowedFields.approvedDate },
+        { key: 'financeNotes', label: 'Finance Notes', permitted: allowedFields.financeNotes }
+      ];
+      trackFields.forEach(function(tf) {
+        if (!tf.permitted) return;
+        var newVal = parsedValues[tf.key];
+        if (newVal === undefined) return;
+        var oldVal = matchedItem[tf.key];
+        var hasOld = oldVal !== null && oldVal !== undefined && String(oldVal).trim() !== '';
+        var changed = String(hasOld ? oldVal : '') !== String(newVal);
+        if (hasOld && changed) hasExistingCosting = true;
+        if (changed) {
+          var delta = (typeof newVal === 'number' && typeof oldVal === 'number') ? (Math.round((newVal - oldVal) * 100) / 100) : null;
+          diffs.push({ field: tf.key, label: tf.label, oldValue: hasOld ? oldVal : null, newValue: newVal, delta: delta });
+        }
+      });
+
+      var evalRes = evaluateBomRowCostingByWorkbookRules_({
+        rowType: BOM_COSTING_CONFIG.ROW_TYPE.BOM_ITEM,
+        itemNo: matchedItem.itemNo,
+        description: matchedItem.description,
+        quantity: matchedItem.quantity !== null ? matchedItem.quantity : matchedItem.qtyRaw,
+        sourceQty: matchedItem.qtyRaw,
+        ocrStatus: matchedItem.ocrStatus,
+        unitRate: effRate,
+        pricingUom: effUom || 'PER_UNIT',
+        conversionFactor: effConv
+      });
+      if (!effUom && allowedFields.unitRate && parsedValues.unitRate !== undefined) {
+        proposedCostStatus = 'MISSING_UOM';
+        proposedExtCost = null;
+      } else {
+        proposedCostStatus = evalRes.costingStatus;
+        proposedExtCost = evalRes.extendedCost;
+      }
+    }
+
+    // Assign exact row status
+    var status = BOM_COSTING_UPLOAD_STATUS.MATCHED;
+    if (attemptedUnauthorized.length > 0) {
+      status = BOM_COSTING_UPLOAD_STATUS.UNAUTHORIZED_FIELD;
+    } else if (isDuplicate) {
+      status = BOM_COSTING_UPLOAD_STATUS.DUPLICATE_ROW;
+    } else if (matchRes.status === 'MULTIPLE') {
+      status = BOM_COSTING_UPLOAD_STATUS.MULTIPLE_POSSIBLE_MATCHES;
+    } else if (matchRes.status === 'NOT_FOUND' || (rowInput.rawMouldNumber && rowInput.rawMouldNumber.toUpperCase() !== mouldNo.toUpperCase()) || (rowInput.rawBomRevision && rowInput.rawBomRevision.toUpperCase() !== bomRevision.toUpperCase())) {
+      status = BOM_COSTING_UPLOAD_STATUS.BOM_ITEM_NOT_FOUND;
+    } else if (hasInvalidPrice) {
+      status = BOM_COSTING_UPLOAD_STATUS.INVALID_PRICE;
+    } else if (missingRequired || rowPdfUncertain) {
+      status = BOM_COSTING_UPLOAD_STATUS.MISSING_REQUIRED_INFO;
+    } else if (hasExistingApproved && diffs.length > 0) {
+      status = BOM_COSTING_UPLOAD_STATUS.EXISTING_COSTING_FOUND;
+      rowWarnings.push('Existing costing is APPROVED. Explicit confirmation required to overwrite approved costing.');
+    } else if (hasExistingCosting) {
+      status = BOM_COSTING_UPLOAD_STATUS.EXISTING_COSTING_FOUND;
+      rowWarnings.push('Existing costing values found; explicit confirmation required before overwriting.');
+    }
+
+    var canImportRow = (status === BOM_COSTING_UPLOAD_STATUS.MATCHED || status === BOM_COSTING_UPLOAD_STATUS.EXISTING_COSTING_FOUND) && rowErrors.length === 0;
+    var skipped = Boolean(ov && ov.skip === true);
+
+    counts.totalRows++;
+    if (status === BOM_COSTING_UPLOAD_STATUS.MATCHED) {
+      counts.matchedRows++;
+      counts.newCostingEntries++;
+    } else if (status === BOM_COSTING_UPLOAD_STATUS.EXISTING_COSTING_FOUND) {
+      counts.matchedRows++;
+      counts.existingCostingEntries++;
+      if (hasExistingApproved) counts.approvedProtectedRows++;
+    } else if (status === BOM_COSTING_UPLOAD_STATUS.BOM_ITEM_NOT_FOUND) {
+      counts.unmatchedRows++;
+    } else {
+      counts.invalidRows++;
+      if (status === BOM_COSTING_UPLOAD_STATUS.DUPLICATE_ROW) counts.duplicateRows++;
+      if (status === BOM_COSTING_UPLOAD_STATUS.UNAUTHORIZED_FIELD) counts.unauthorizedRows++;
+    }
+
+    var permittedProposedOut = {};
+    Object.keys(parsedValues).forEach(function(fk) {
+      if (allowedFields[fk] && parsedValues[fk] !== undefined) {
+        permittedProposedOut[fk] = parsedValues[fk];
+      }
+    });
+
+    previewRows.push({
+      previewIndex: previewRows.length,
+      matrixRowIndex: rIdx,
+      rowNumber: rIdx + 1,
+      status: status,
+      include: Boolean(canImportRow && !skipped),
+      skipped: skipped,
+      canImport: canImportRow,
+      matchMethod: matchRes.matchMethod,
+      stableKey: matchedItem ? matchedItem.stableKey : (rowInput.stableKey || ''),
+      mouldNumber: mouldNo,
+      bomRevision: bomRevision,
+      partNumber: rowInput.partNumber || (matchedItem ? matchedItem.itemNo : ''),
+      description: rowInput.description || (matchedItem ? matchedItem.description : ''),
+      matchedBomItem: matchedItem ? {
+        stableKey: matchedItem.stableKey,
+        itemNo: matchedItem.itemNo,
+        description: matchedItem.description,
+        bomSection: matchedItem.bomSection,
+        quantity: matchedItem.quantity,
+        qtyRaw: matchedItem.qtyRaw
+      } : null,
+      candidateMatches: (matchRes.candidates || []).map(function(c) {
+        return {
+          stableKey: c.stableKey,
+          itemNo: c.itemNo,
+          bomSection: c.bomSection,
+          description: c.description,
+          quantity: c.quantity
+        };
+      }),
+      existing: matchedItem ? buildRedactedBomExistingCostingSnapshot_(matchedItem, caps) : null,
+      proposed: permittedProposedOut,
+      rawAttemptedUnauthorized: attemptedUnauthorized,
+      diffs: diffs,
+      hasExistingCosting: hasExistingCosting,
+      hasExistingApproved: hasExistingApproved,
+      proposedCostingStatus: caps.canEditFinanceRate ? proposedCostStatus : undefined,
+      proposedExtendedCost: caps.canEditFinanceRate ? proposedExtCost : undefined,
+      errors: rowErrors,
+      warnings: rowWarnings,
+      pdfUncertain: rowPdfUncertain
+    });
+  }
+
+  return {
+    ok: true,
+    data: {
+      mouldNumber: mouldNo,
+      bomRevision: bomRevision,
+      mouldProjectName: mouldMeta.projectName,
+      mouldPartNumber: mouldMeta.partNumber,
+      approvedBomItemCount: mouldItems.length,
+      fileName: fileName || ('costing_upload.' + fileKind.toLowerCase()),
+      fileKind: fileKind,
+      pdfSource: pdfSource,
+      pdfExtractionWarnings: pdfExtractionWarnings,
+      unauthorizedMappedColumns: unauthorizedMappedCols,
+      headersMeta: colMapInfo.headersMeta,
+      fieldOptions: BOM_COSTING_UPLOAD_FIELDS_.filter(function(f) {
+        if (f.roleScope === 'ID') return true;
+        return Boolean(allowedFields[f.key]);
+      }).map(function(f) { return { key: f.key, label: f.label }; }),
+      allowedFields: allowedFields,
+      counts: counts,
+      requiresExistingOverwriteConfirmation: counts.existingCostingEntries > 0,
+      requiresApprovedOverwriteConfirmation: counts.approvedProtectedRows > 0,
+      matrix: matrix,
+      previewRows: previewRows
+    }
+  };
+}
+
+function loadBomCostingImportHistoryList_() {
+  var propKey = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.BOM_COSTING_IMPORT_HISTORY)
+    ? PROP_KEYS.BOM_COSTING_IMPORT_HISTORY
+    : 'BOM_COSTING_IMPORT_HISTORY';
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(propKey);
+    if (!raw) return [];
+    var parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveBomCostingImportHistoryRecord_(record, ssOpt) {
+  var propKey = (typeof PROP_KEYS !== 'undefined' && PROP_KEYS.BOM_COSTING_IMPORT_HISTORY)
+    ? PROP_KEYS.BOM_COSTING_IMPORT_HISTORY
+    : 'BOM_COSTING_IMPORT_HISTORY';
+  var list = loadBomCostingImportHistoryList_();
+  list.unshift(record);
+  if (list.length > 30) list = list.slice(0, 30);
+
+  // Keep Script Property safely under 8500 bytes while preserving full recent batches
+  var copyForProp = list.map(function(item) {
+    return {
+      uploadId: item.uploadId,
+      mouldNumber: item.mouldNumber,
+      bomRevision: item.bomRevision,
+      fileName: item.fileName,
+      fileType: item.fileType,
+      uploadedBy: item.uploadedBy,
+      uploadedAt: item.uploadedAt,
+      status: item.status,
+      totalRows: item.totalRows,
+      importedCount: item.importedCount,
+      skippedCount: item.skippedCount,
+      rejectedCount: item.rejectedCount,
+      changedCostingValues: Array.isArray(item.changedCostingValues) ? item.changedCostingValues.slice(0, 25) : [],
+      rowResults: Array.isArray(item.rowResults) ? item.rowResults.slice(0, 40) : []
+    };
+  });
+  while (copyForProp.length > 1 && JSON.stringify(copyForProp).length > 8200) {
+    copyForProp.pop();
+  }
+  if (JSON.stringify(copyForProp).length > 8400 && copyForProp.length === 1) {
+    copyForProp[0].rowResults = copyForProp[0].rowResults.slice(0, 15);
+    copyForProp[0].changedCostingValues = copyForProp[0].changedCostingValues.slice(0, 15);
+  }
+  try {
+    PropertiesService.getScriptProperties().setProperty(propKey, JSON.stringify(copyForProp));
+  } catch (eProp) {}
+
+  try {
+    var ss = ssOpt || resolveOrCreateBomSpreadsheet_({}, false);
+    if (ss) {
+      var histSh = ensureSheetWithHeaders_(ss, 'BOM_Costing_Upload_History', BOM_COSTING_IMPORT_HISTORY_HEADERS, true);
+      if (histSh) {
+        var nextRow = histSh.getLastRow() + 1;
+        ensureSheetMinDimensions_(histSh, nextRow, BOM_COSTING_IMPORT_HISTORY_HEADERS.length);
+        var rowArr = [
+          record.uploadId || '',
+          record.mouldNumber || '',
+          record.bomRevision || '',
+          record.fileName || '',
+          record.fileType || '',
+          record.uploadedBy || '',
+          record.uploadedAt || '',
+          record.status || '',
+          record.totalRows || 0,
+          record.importedCount || 0,
+          record.skippedCount || 0,
+          record.rejectedCount || 0,
+          JSON.stringify(record.changedCostingValues || []).slice(0, 15000),
+          JSON.stringify(record.rowResults || []).slice(0, 30000)
+        ];
+        histSh.getRange(nextRow, 1, 1, rowArr.length).setValues([rowArr.map(function(v) {
+          return typeof v === 'string' && typeof sanitizeSpreadsheetCell_ === 'function' ? sanitizeSpreadsheetCell_(v) : v;
+        })]);
+      }
+    }
+  } catch (eShHist) {}
+}
+
+/**
+ * Confirms and applies Bulk Costing Upload updates to existing matched BOM Items
+ * using batched sheet writes, preserving technical BOM columns and role ownership.
+ */
+function confirmBomCostingUploadForUser_(userProfile, payload) {
+  var authErr = enforceBomCostingBulkAccess_(userProfile, 'CONFIRM');
+  if (authErr) return authErr;
+
+  payload = payload || {};
+  var caps = getBomWorkflowCapabilities_(userProfile);
+  var allowedFields = getBomCostingUploadAllowedFieldsMap_(caps);
+
+  // Run authoritative server preview on payload so client cannot spoof validation/RBAC/diff status
+  var previewRes = previewBomCostingUploadForUser_(userProfile, payload);
+  if (!previewRes || !previewRes.ok || !previewRes.data) return previewRes;
+  var prevData = previewRes.data;
+
+  var selectedIndicesMap = null;
+  if (Array.isArray(payload.selectedRowIndices)) {
+    selectedIndicesMap = {};
+    payload.selectedRowIndices.forEach(function(idx) { selectedIndicesMap[Number(idx)] = true; });
+  }
+
+  // Strictly reject if caller attempted to write unauthorized fields
+  if ((prevData.unauthorizedMappedColumns && prevData.unauthorizedMappedColumns.length > 0)) {
+    if (typeof emitRbacDeniedEvent_ === 'function') {
+      emitRbacDeniedEvent_('BOM_COSTING_FIELD_FORBIDDEN', userProfile, 'BOM_COSTING_UPLOAD', prevData.mouldNumber,
+        'Attempted to upload unauthorized costing column(s): ' + prevData.unauthorizedMappedColumns.join(', '), 'HIGH');
+    }
+    return bomError_('FORBIDDEN', 'Your role is not allowed to import restricted costing fields: ' + prevData.unauthorizedMappedColumns.join(', '));
+  }
+
+  var rowsToConsider = prevData.previewRows || [];
+  var chosenRows = [];
+  var skippedRows = [];
+  var rejectedRows = [];
+
+  for (var i = 0; i < rowsToConsider.length; i++) {
+    var pr = rowsToConsider[i];
+    if (pr.status === BOM_COSTING_UPLOAD_STATUS.UNAUTHORIZED_FIELD || (pr.rawAttemptedUnauthorized && pr.rawAttemptedUnauthorized.length > 0)) {
+      if (typeof emitRbacDeniedEvent_ === 'function') {
+        emitRbacDeniedEvent_('BOM_COSTING_FIELD_FORBIDDEN', userProfile, 'BOM_COSTING_UPLOAD', pr.stableKey || prevData.mouldNumber,
+          'Attempted to upload unauthorized costing value for row ' + pr.rowNumber + ': ' + (pr.rawAttemptedUnauthorized || []).join(', '), 'HIGH');
+      }
+      return bomError_('FORBIDDEN', 'Row ' + pr.rowNumber + ': You are not authorized to modify restricted field(s): ' + (pr.rawAttemptedUnauthorized || []).join(', '));
+    }
+
+    var isSelected = selectedIndicesMap
+      ? Boolean(selectedIndicesMap[pr.previewIndex])
+      : Boolean(pr.include && !pr.skipped);
+
+    if (!isSelected) {
+      skippedRows.push(pr);
+    } else if (!pr.canImport) {
+      rejectedRows.push(pr);
+    } else {
+      chosenRows.push(pr);
+    }
+  }
+
+  if (chosenRows.length === 0) {
+    return bomError_('NO_IMPORTABLE_ROWS', 'No valid matched costing rows are selected for import.');
+  }
+
+  var needsExistingConfirm = chosenRows.some(function(r) { return r.hasExistingCosting; });
+  var needsApprovedConfirm = chosenRows.some(function(r) { return r.hasExistingApproved; });
+  if (needsApprovedConfirm && payload.confirmOverwriteApproved !== true) {
+    return bomError_('APPROVED_COSTING_CONFIRMATION_REQUIRED', 'One or more selected rows already have Approved costing. Check the explicit approved-costing overwrite confirmation before importing.');
+  }
+  if (needsExistingConfirm && payload.confirmOverwriteExisting !== true && payload.confirmOverwriteApproved !== true) {
+    return bomError_('EXISTING_COSTING_CONFIRMATION_REQUIRED', 'Existing costing entries found for selected items. Check the overwrite confirmation before replacing values.');
+  }
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(BOM_COSTING_CONFIG.LOCK_TIMEOUT_MS)) {
+    return bomError_('LOCK_TIMEOUT', 'Another BOM workbook operation is currently in progress. Please retry.');
+  }
+
+  try {
+    var ss = resolveOrCreateBomSpreadsheet_({}, false);
+    var bomSheet = ss ? ss.getSheetByName(BOM_COSTING_CONFIG.SHEETS.BOM_ITEMS) : null;
+    if (!bomSheet || bomSheet.getLastRow() <= 1 || bomSheet.getLastColumn() <= 0) {
+      return bomError_('WORKBOOK_INCOMPLETE', 'BOM Items sheet is missing or empty.');
+    }
+
+    // Ensure Target Price / Actual Price headers exist if needed before batch write
+    var ensureCols = [];
+    chosenRows.forEach(function(r) {
+      if (r.proposed.targetPrice !== undefined && ensureCols.indexOf('Target Price') === -1) ensureCols.push('Target Price');
+      if (r.proposed.actualPrice !== undefined && ensureCols.indexOf('Actual Price') === -1) ensureCols.push('Actual Price');
+    });
+    if (ensureCols.length > 0) ensureBomHeaderColumnsSafe_(bomSheet, ensureCols);
+
+    var lastRow = bomSheet.getLastRow();
+    var lastCol = bomSheet.getLastColumn();
+    var headers = bomSheet.getRange(1, 1, 1, lastCol).getValues()[0];
+    var colMap = getBomItemsColumnIndexMapFromRow_(headers);
+    if (!colMap.stableKey) {
+      return bomError_('MISSING_HEADER', 'Required column "Stable Key" not found in BOM Items.');
+    }
+
+    var sheetRange = bomSheet.getRange(2, 1, lastRow - 1, lastCol);
+    var sheetGrid = sheetRange.getValues();
+    var rowNumByKey = {};
+    for (var sr = 0; sr < sheetGrid.length; sr++) {
+      var skVal = outerTrim_(sheetGrid[sr][colMap.stableKey - 1]);
+      if (skVal) rowNumByKey[skVal] = sr;
+    }
+
+    var actorEmail = outerTrim_(userProfile && userProfile.email);
+    var todayStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Kolkata', 'yyyy-MM-dd');
+    var importedResults = [];
+    var changedCostingValues = [];
+    var gridModified = false;
+
+    for (var ci = 0; ci < chosenRows.length; ci++) {
+      var cr = chosenRows[ci];
+      var gIdx = rowNumByKey[cr.stableKey];
+      if (gIdx === undefined) {
+        rejectedRows.push({
+          rowNumber: cr.rowNumber,
+          stableKey: cr.stableKey,
+          partNumber: cr.partNumber,
+          description: cr.description,
+          status: 'WORKBOOK_ROW_MISSING',
+          reason: 'BOM item "' + cr.stableKey + '" is not yet materialized in BOM Items worksheet. Run initial BOM migration first.'
+        });
+        continue;
+      }
+
+      var targetRowArr = sheetGrid[gIdx];
+      var sheetRowNumber = gIdx + 2;
+      var prop = cr.proposed || {};
+
+      function writeGridCell(colIdx, val, isText) {
+        if (!colIdx || val === undefined) return;
+        targetRowArr[colIdx - 1] = isText ? asLiteralSheetText_(val) : val;
+        gridModified = true;
+      }
+
+      if (allowedFields.targetPrice && prop.targetPrice !== undefined) writeGridCell(colMap.targetPrice, prop.targetPrice, false);
+      if (allowedFields.actualPrice && prop.actualPrice !== undefined) writeGridCell(colMap.actualPrice, prop.actualPrice, false);
+      if (allowedFields.supplierRef && prop.supplierRef !== undefined) writeGridCell(colMap.supplierRef, prop.supplierRef, true);
+
+      if (allowedFields.unitRate) {
+        if (prop.unitRate !== undefined) writeGridCell(colMap.unitRate, prop.unitRate, false);
+        if (prop.currency !== undefined) writeGridCell(colMap.currency, prop.currency, true);
+        if (prop.pricingUom !== undefined) writeGridCell(colMap.pricingUom, prop.pricingUom, true);
+        if (prop.conversionFactor !== undefined) writeGridCell(colMap.conversionFactor, prop.conversionFactor, false);
+        if (prop.approvalStatus !== undefined) {
+          writeGridCell(colMap.approvalStatus, prop.approvalStatus, true);
+          if (prop.approvalStatus === 'Approved') {
+            if (prop.approvedBy === undefined) writeGridCell(colMap.approvedBy, actorEmail, true);
+            if (prop.approvedDate === undefined) writeGridCell(colMap.approvedDate, todayStr, true);
+          }
+        }
+        if (prop.approvedBy !== undefined) writeGridCell(colMap.approvedBy, prop.approvedBy, true);
+        if (prop.approvedDate !== undefined) writeGridCell(colMap.approvedDate, prop.approvedDate, true);
+        if (prop.financeNotes !== undefined) writeGridCell(colMap.financeNotes, prop.financeNotes, true);
+      }
+
+      // Ensure formula cells exist for Costing Status & Extended Cost on updated rows
+      if (colMap.costingStatus) {
+        var stCell = bomSheet.getRange(sheetRowNumber, colMap.costingStatus);
+        if (!stCell.getFormula()) {
+          stCell.setFormula(
+            '=IF(B' + sheetRowNumber + '="SECTION_HEADING","SECTION_HEADING",' +
+            'IF(AND(I' + sheetRowNumber + '="",J' + sheetRowNumber + '="",K' + sheetRowNumber + '="",T' + sheetRowNumber + '=""),"",' +
+            'IF(OR(R' + sheetRowNumber + '="REVIEW_REQUIRED",R' + sheetRowNumber + '="UNCERTAIN_HEADER"),"REVIEW_REQUIRED",' +
+            'IF(OR(NOT(ISNUMBER(K' + sheetRowNumber + ')),K' + sheetRowNumber + '<=0),"INVALID_QTY",' +
+            'IF(OR(T' + sheetRowNumber + '="",NOT(ISNUMBER(T' + sheetRowNumber + ')),T' + sheetRowNumber + '<=0),"UNCOSTED",' +
+            'IF(V' + sheetRowNumber + '="","MISSING_UOM",' +
+            'IF(OR(V' + sheetRowNumber + '="PER_UNIT",V' + sheetRowNumber + '="PER_PC",V' + sheetRowNumber + '="PER_PCS",V' + sheetRowNumber + '="PER_EA",V' + sheetRowNumber + '="EACH",V' + sheetRowNumber + '="NOS",V' + sheetRowNumber + '="NO",V' + sheetRowNumber + '="UNIT",V' + sheetRowNumber + '="PC",V' + sheetRowNumber + '="PCS",AND(ISNUMBER(W' + sheetRowNumber + '),W' + sheetRowNumber + '>0)),"COSTED","INCOMPATIBLE_UOM")))))))'
+          );
+        }
+      }
+      if (colMap.extendedCost) {
+        var extCell = bomSheet.getRange(sheetRowNumber, colMap.extendedCost);
+        if (!extCell.getFormula()) {
+          extCell.setFormula('=IF(Y' + sheetRowNumber + '="COSTED",K' + sheetRowNumber + '*T' + sheetRowNumber + '*IF(AND(ISNUMBER(W' + sheetRowNumber + '),W' + sheetRowNumber + '>0),W' + sheetRowNumber + ',1),"")');
+        }
+      }
+
+      // Write back computed costing status/extended cost into the batch only for value cells when columns are non-formula; avoid clobbering formulas!
+      (cr.diffs || []).forEach(function(d) {
+        changedCostingValues.push({
+          stableKey: cr.stableKey,
+          partNumber: cr.partNumber,
+          field: d.field,
+          label: d.label,
+          oldValue: d.oldValue,
+          newValue: d.newValue
+        });
+      });
+
+      importedResults.push({
+        rowNumber: cr.rowNumber,
+        stableKey: cr.stableKey,
+        partNumber: cr.partNumber,
+        description: cr.description,
+        outcome: 'IMPORTED',
+        status: cr.status,
+        changesCount: (cr.diffs || []).length,
+        proposedExtendedCost: cr.proposedExtendedCost
+      });
+    }
+
+    if (gridModified) {
+      // Write only updated non-formula columns safely row-by-row via contiguous column ranges where edited,
+      // OR overwrite only non-formula columns in batch so spreadsheet formula columns stay intact.
+      var formulaColMap = {};
+      if (colMap.costingStatus) formulaColMap[colMap.costingStatus] = true;
+      if (colMap.extendedCost) formulaColMap[colMap.extendedCost] = true;
+      var editableColIndices = [
+        colMap.targetPrice, colMap.actualPrice, colMap.supplierRef,
+        colMap.unitRate, colMap.currency, colMap.pricingUom, colMap.conversionFactor,
+        colMap.approvalStatus, colMap.approvedBy, colMap.approvedDate, colMap.financeNotes
+      ].filter(function(ci2) { return Boolean(ci2 && !formulaColMap[ci2]); });
+
+      editableColIndices.forEach(function(colIdx) {
+        var colVals = sheetGrid.map(function(rArr) { return [rArr[colIdx - 1]]; });
+        bomSheet.getRange(2, colIdx, sheetGrid.length, 1).setValues(colVals);
+      });
+    }
+
+    SpreadsheetApp.flush();
+    if (typeof invalidateWorkbookReadCache_ === 'function') invalidateWorkbookReadCache_();
+    if (typeof bumpPortalSyncToken_ === 'function') bumpPortalSyncToken_(['BOM', 'PO', 'PB', 'PR', 'PROJ', 'OVERVIEW']);
+
+    var nowIso = new Date().toISOString();
+    var uploadId = 'COST-IMP-' + Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Kolkata', 'yyyyMMdd') + '-' + Utilities.getUuid().slice(0, 6).toUpperCase();
+    var combinedRowResults = importedResults
+      .concat(skippedRows.map(function(sr2) {
+        return {
+          rowNumber: sr2.rowNumber,
+          stableKey: sr2.stableKey || '',
+          partNumber: sr2.partNumber || '',
+          description: sr2.description || '',
+          outcome: 'SKIPPED',
+          status: sr2.status,
+          reason: (sr2.errors && sr2.errors.length ? sr2.errors.join(' ') : 'Skipped by user or unselected')
+        };
+      }))
+      .concat(rejectedRows.map(function(rr2) {
+        return {
+          rowNumber: rr2.rowNumber,
+          stableKey: rr2.stableKey || '',
+          partNumber: rr2.partNumber || '',
+          description: rr2.description || '',
+          outcome: 'REJECTED',
+          status: rr2.status,
+          reason: rr2.reason || (rr2.errors || []).join(' ') || 'Validation error'
+        };
+      }));
+
+    var batchStatus = importedResults.length === 0
+      ? 'FAILED'
+      : ((skippedRows.length > 0 || rejectedRows.length > 0) ? 'PARTIAL' : 'COMPLETED');
+
+    var historyRecord = {
+      uploadId: uploadId,
+      mouldNumber: prevData.mouldNumber,
+      bomRevision: prevData.bomRevision,
+      fileName: prevData.fileName,
+      fileType: prevData.fileKind,
+      uploadedBy: actorEmail,
+      uploadedAt: nowIso,
+      status: batchStatus,
+      totalRows: prevData.counts.totalRows,
+      importedCount: importedResults.length,
+      skippedCount: skippedRows.length,
+      rejectedCount: rejectedRows.length,
+      changedCostingValues: changedCostingValues,
+      rowResults: combinedRowResults
+    };
+    saveBomCostingImportHistoryRecord_(historyRecord, ss);
+
+    return {
+      ok: true,
+      message: 'Costing Import Completed: ' + importedResults.length + ' updated, ' + skippedRows.length + ' skipped, ' + rejectedRows.length + ' rejected.',
+      data: {
+        uploadId: uploadId,
+        mouldNumber: prevData.mouldNumber,
+        bomRevision: prevData.bomRevision,
+        fileName: prevData.fileName,
+        fileType: prevData.fileKind,
+        status: batchStatus,
+        importedCount: importedResults.length,
+        skippedCount: skippedRows.length,
+        rejectedCount: rejectedRows.length,
+        changedCount: changedCostingValues.length,
+        changedCostingValues: changedCostingValues,
+        rowResults: combinedRowResults
+      }
+    };
+  } catch (err) {
+    Logger.log('BomCostingWorkbook: confirmBomCostingUploadForUser_ error: ' + err.message);
+    return bomError_('COSTING_IMPORT_FAILED', 'Failed to apply Costing Upload changes. Check server logs.');
+  } finally {
+    try { lock.releaseLock(); } catch (eRel) {}
+  }
+}
+
+function getBomCostingUploadHistoryForUser_(userProfile, filters) {
+  var authErr = enforceBomCostingBulkAccess_(userProfile, 'HISTORY');
+  if (authErr) return authErr;
+  var caps = getBomWorkflowCapabilities_(userProfile);
+  filters = filters || {};
+  var mouldFilter = outerTrim_(filters.mouldNumber || filters.mouldNo).toUpperCase();
+
+  var rawList = loadBomCostingImportHistoryList_();
+  var filtered = rawList.filter(function(rec) {
+    if (!rec) return false;
+    if (mouldFilter && outerTrim_(rec.mouldNumber).toUpperCase() !== mouldFilter) return false;
+    return true;
+  }).map(function(rec) {
+    var visibleChanges = (rec.changedCostingValues || []).filter(function(ch) {
+      if (!ch || !ch.field) return true;
+      if (ch.field === 'targetPrice') return Boolean(caps.canViewTargetPrice || caps.canEditTargetPrice);
+      if (ch.field === 'actualPrice') return Boolean(caps.canViewActualPrice || caps.canEditActualPrice);
+      if (ch.field === 'supplierRef') return Boolean(caps.canViewActualPrice || caps.canViewFinanceRate || caps.canEditCostingSupplierRef);
+      return Boolean(caps.canViewFinanceRate || caps.canEditFinanceRate);
+    });
+    return {
+      uploadId: rec.uploadId,
+      mouldNumber: rec.mouldNumber,
+      bomRevision: rec.bomRevision,
+      fileName: rec.fileName,
+      fileType: rec.fileType,
+      uploadedBy: rec.uploadedBy,
+      uploadedAt: rec.uploadedAt,
+      status: rec.status,
+      totalRows: rec.totalRows,
+      importedCount: rec.importedCount,
+      skippedCount: rec.skippedCount,
+      rejectedCount: rec.rejectedCount,
+      changedCostingValues: visibleChanges,
+      rowResults: rec.rowResults || []
+    };
+  });
+
+  return {
+    ok: true,
+    data: {
+      history: filtered
+    }
+  };
+}
+
+/**
+ * Generates prefilled Costing Template row data & role-scoped editable columns
+ * for a selected Mould Number + BOM Revision.
+ */
+function getBomCostingTemplateDataForUser_(userProfile, payload) {
+  var authErr = enforceBomCostingBulkAccess_(userProfile, 'TEMPLATE');
+  if (authErr) return authErr;
+
+  var caps = getBomWorkflowCapabilities_(userProfile);
+  var allowedFields = getBomCostingUploadAllowedFieldsMap_(caps);
+  payload = payload || {};
+
+  var catalog = buildBomApprovedItemsCatalogForCosting_({});
+  var mouldNo = outerTrim_(payload.mouldNumber || payload.mouldNo);
+  if (!mouldNo && catalog.moulds.length > 0) mouldNo = catalog.moulds[0].mouldNo;
+  if (!mouldNo) {
+    return bomError_('MOULD_NOT_FOUND', 'No approved BOM Mould records were found for costing template generation.');
+  }
+
+  var mKey = mouldNo.toUpperCase();
+  var mouldMeta = catalog.metaByMould[mKey] || null;
+  var mouldItems = catalog.itemsByMould[mKey] || [];
+  if (!mouldMeta || mouldItems.length === 0) {
+    return bomError_('MOULD_NOT_FOUND', 'Mould Number "' + mouldNo + '" has no approved BOM items.');
+  }
+  var bomRevision = outerTrim_(payload.bomRevision || mouldMeta.activeRevisionCode || 'R00');
+
+  var columns = [
+    { key: 'mouldNumber', header: 'Mould Number', editable: false, type: 'str' },
+    { key: 'bomRevision', header: 'BOM Revision', editable: false, type: 'str' },
+    { key: 'stableKey', header: 'Stable Key', editable: false, type: 'str' },
+    { key: 'partNumber', header: 'Part Number / P No.', editable: false, type: 'str' },
+    { key: 'description', header: 'Component Description', editable: false, type: 'str' },
+    { key: 'quantity', header: 'Quantity', editable: false, type: 'qty' },
+    { key: 'existingPricingUom', header: 'Existing Pricing Basis / UOM', editable: false, type: 'str' }
+  ];
+
+  if (allowedFields.targetPrice) {
+    columns.push({ key: 'targetPrice', header: 'Target Price (Costing)', editable: true, type: 'curr' });
+  }
+  if (allowedFields.actualPrice) {
+    columns.push({ key: 'actualPrice', header: 'Actual Price (Purchase)', editable: true, type: 'curr' });
+  }
+  if (allowedFields.unitRate) {
+    columns.push(
+      { key: 'unitRate', header: 'Finance Rate', editable: true, type: 'curr' },
+      { key: 'currency', header: 'Currency', editable: true, type: 'str' },
+      { key: 'pricingUom', header: 'Pricing Basis / UOM', editable: true, type: 'str' },
+      { key: 'conversionFactor', header: 'Conversion Factor', editable: true, type: 'conv' }
+    );
+  }
+  if (allowedFields.supplierRef) {
+    columns.push({ key: 'supplierRef', header: 'Supplier / Quote Reference', editable: true, type: 'str' });
+  }
+  if (allowedFields.approvalStatus) {
+    columns.push(
+      { key: 'approvalStatus', header: 'Approval Status', editable: true, type: 'str' },
+      { key: 'approvedBy', header: 'Approved By', editable: true, type: 'str' },
+      { key: 'approvedDate', header: 'Approved Date', editable: true, type: 'str' },
+      { key: 'financeNotes', header: 'Finance Notes / Costing Remarks', editable: true, type: 'str' }
+    );
+  }
+
+  var rows = mouldItems.map(function(it) {
+    var rec = {
+      mouldNumber: mouldNo,
+      bomRevision: bomRevision,
+      stableKey: it.stableKey,
+      partNumber: it.itemNo || '',
+      description: it.description || '',
+      quantity: it.quantity !== null ? it.quantity : (it.qtyRaw || ''),
+      existingPricingUom: it.pricingUom || ''
+    };
+    if (allowedFields.targetPrice) rec.targetPrice = it.targetPrice !== null && it.targetPrice !== undefined ? it.targetPrice : '';
+    if (allowedFields.actualPrice) rec.actualPrice = it.actualPrice !== null && it.actualPrice !== undefined ? it.actualPrice : '';
+    if (allowedFields.unitRate) {
+      rec.unitRate = it.unitRate !== null && it.unitRate !== undefined ? it.unitRate : '';
+      rec.currency = it.currency || 'INR';
+      rec.pricingUom = it.pricingUom || '';
+      rec.conversionFactor = it.conversionFactor !== null && it.conversionFactor !== undefined ? it.conversionFactor : '';
+    }
+    if (allowedFields.supplierRef) rec.supplierRef = it.supplierRef || '';
+    if (allowedFields.approvalStatus) {
+      rec.approvalStatus = it.approvalStatus || 'Pending';
+      rec.approvedBy = it.approvedBy || '';
+      rec.approvedDate = it.approvedDate || '';
+      rec.financeNotes = it.financeNotes || '';
+    }
+    return rec;
+  });
+
+  return {
+    ok: true,
+    data: {
+      mouldNumber: mouldNo,
+      bomRevision: bomRevision,
+      projectName: mouldMeta.projectName,
+      partNumber: mouldMeta.partNumber,
+      columns: columns,
+      rows: rows,
+      dropdowns: catalog.dropdowns
+    }
+  };
+}

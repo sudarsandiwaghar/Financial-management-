@@ -1223,6 +1223,66 @@ function api_saveBomTechnicalItem(payload, sessionToken) {
   }
 }
 
+function api_getBomCostingMouldRevisions(sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    var authErr = enforceAuth_(user);
+    if (authErr) return authErr;
+    return getBomMouldRevisionCatalogForUser_(user);
+  } catch (e) {
+    Logger.log('API: api_getBomCostingMouldRevisions error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to load BOM Mould & Revision catalog.');
+  }
+}
+
+function api_previewBomCostingUpload(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    var authErr = enforceAuth_(user);
+    if (authErr) return authErr;
+    return previewBomCostingUploadForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_previewBomCostingUpload error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to preview Costing Upload.');
+  }
+}
+
+function api_confirmBomCostingUpload(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    var authErr = enforceAuth_(user);
+    if (authErr) return authErr;
+    return confirmBomCostingUploadForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_confirmBomCostingUpload error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to import Costing Upload.');
+  }
+}
+
+function api_getBomCostingUploadHistory(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    var authErr = enforceAuth_(user);
+    if (authErr) return authErr;
+    return getBomCostingUploadHistoryForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_getBomCostingUploadHistory error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to load Costing Upload History.');
+  }
+}
+
+function api_getBomCostingTemplateData(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    var authErr = enforceAuth_(user);
+    if (authErr) return authErr;
+    return getBomCostingTemplateDataForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_getBomCostingTemplateData error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to generate Costing Template.');
+  }
+}
+
 function api_saveBomActualPrice(payload, sessionToken) {
   try {
     var user = resolveCurrentUser_(sessionToken);
