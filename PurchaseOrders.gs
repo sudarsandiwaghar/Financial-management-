@@ -2317,6 +2317,58 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     }
     effectiveSupplierEmail = effectiveSupplierEmail.toLowerCase();
 
+    var qMetaMapGlobal = (typeof getPurchaseAttachmentMetaMap_ === 'function') ? getPurchaseAttachmentMetaMap_() : {};
+    var qPolicyGlobal = (typeof getPurchasePolicyConfig_ === 'function') ? getPurchasePolicyConfig_() : null;
+    var qExpectedFolderGlobal = (qPolicyGlobal && qPolicyGlobal.attachmentsFolderId) ? String(qPolicyGlobal.attachmentsFolderId) : '';
+
+    var verifiedReceivedQuots = [];
+    if (Array.isArray(payload.quotationsReceived)) {
+      var existingRecvById = {};
+      ((existingPo && Array.isArray(existingPo.quotationsReceived)) ? existingPo.quotationsReceived : []).forEach(function(erq) {
+        var ek = erq && purchaseTrim_(erq.attachmentFileId || erq.fileId);
+        if (ek) existingRecvById[ek] = erq;
+      });
+      for (var rqi = 0; rqi < payload.quotationsReceived.length; rqi++) {
+        var rq = payload.quotationsReceived[rqi];
+        if (!rq || typeof rq !== 'object') continue;
+        var rqFileId = purchaseTrim_(rq.attachmentFileId || rq.fileId);
+        if (rqFileId) {
+          var prevRq = existingRecvById[rqFileId];
+          var rqName = '';
+          var rqMime = '';
+          if (prevRq) {
+            rqName = purchaseTrim_(rq.attachmentName || rq.fileName || prevRq.attachmentName || prevRq.fileName);
+            rqMime = purchaseTrim_(rq.mimeType || rq.attachmentMimeType || prevRq.mimeType || prevRq.attachmentMimeType).toLowerCase();
+          } else {
+            var rqMeta = qMetaMapGlobal[rqFileId];
+            if (!rqMeta || rqMeta.scope !== 'PO_QUOTATION' || (qExpectedFolderGlobal && String(rqMeta.folderId || '') !== qExpectedFolderGlobal)) {
+              return errorResponse_('INVALID_ATTACHMENT', 'Uploaded received quotation file could not be verified. Please re-upload a PDF, Excel (.xls/.xlsx), or CSV file.');
+            }
+            if (rqMeta.entityId && (!existingPo || rqMeta.entityId !== existingPo.poId)) {
+              return errorResponse_('FORBIDDEN', 'A received quotation file is already bound to another Purchase Order.');
+            }
+            rqName = purchaseTrim_(rqMeta.fileName || rq.attachmentName || rq.fileName);
+            rqMime = purchaseTrim_(rqMeta.mimeType || rq.mimeType || rq.attachmentMimeType).toLowerCase();
+          }
+          if (!rqName || !/\.(pdf|xlsx|xls|csv)$/i.test(rqName)) {
+            return errorResponse_('INVALID_ATTACHMENT', 'Received quotation files must be PDF (.pdf), Excel (.xls/.xlsx), or CSV (.csv) documents.');
+          }
+          verifiedReceivedQuots.push({
+            attachmentFileId: rqFileId,
+            attachmentName: rqName,
+            mimeType: rqMime,
+            fileKind: purchaseTrim_(rq.fileKind).toUpperCase(),
+            uploadedBy: purchaseTrim_(rq.uploadedBy) || userProfile.email,
+            uploadedAt: purchaseTrim_(rq.uploadedAt) || purchaseNowIso_()
+          });
+        } else {
+          verifiedReceivedQuots.push(rq);
+        }
+      }
+    } else if (existingPo && Array.isArray(existingPo.quotationsReceived)) {
+      verifiedReceivedQuots = existingPo.quotationsReceived;
+    }
+
     var clearQuotAtt = Boolean(payload.clearQuotationAttachment);
     var reqQuotAttId = clearQuotAtt ? '' : purchaseTrim_(payload.quotationAttachmentFileId);
     var reqQuotAttName = clearQuotAtt ? '' : purchaseTrim_(payload.quotationAttachmentName);
@@ -2332,11 +2384,8 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
           finalQuotAttName = reqQuotAttName || existingPo.quotationAttachmentName || '';
           finalQuotAttMime = reqQuotAttMime || existingPo.quotationAttachmentMimeType || '';
         } else {
-          var qMetaMap = (typeof getPurchaseAttachmentMetaMap_ === 'function') ? getPurchaseAttachmentMetaMap_() : {};
-          var qMeta = qMetaMap[reqQuotAttId];
-          var qPolicy = (typeof getPurchasePolicyConfig_ === 'function') ? getPurchasePolicyConfig_() : null;
-          var qExpectedFolder = (qPolicy && qPolicy.attachmentsFolderId) ? String(qPolicy.attachmentsFolderId) : '';
-          if (!qMeta || qMeta.scope !== 'PO_QUOTATION' || (qExpectedFolder && String(qMeta.folderId || '') !== qExpectedFolder)) {
+          var qMeta = qMetaMapGlobal[reqQuotAttId];
+          if (!qMeta || qMeta.scope !== 'PO_QUOTATION' || (qExpectedFolderGlobal && String(qMeta.folderId || '') !== qExpectedFolderGlobal)) {
             return errorResponse_('INVALID_ATTACHMENT', 'Uploaded quotation file could not be verified. Please re-upload a PDF, Excel (.xls/.xlsx), or CSV file.');
           }
           if (qMeta.entityId && (!existingPo || qMeta.entityId !== existingPo.poId)) {
@@ -2965,7 +3014,7 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
       finalizedQuotationId: finalizedQuotationId || (existingPo ? existingPo.finalizedQuotationId : ''),
       quotationFinalizedBy: finalizedQuotationId ? (existingPo && existingPo.quotationFinalizedBy ? existingPo.quotationFinalizedBy : userProfile.email) : (existingPo ? existingPo.quotationFinalizedBy : ''),
       quotationFinalizedAt: finalizedQuotationId ? (existingPo && existingPo.quotationFinalizedAt ? existingPo.quotationFinalizedAt : nowIso) : (existingPo ? existingPo.quotationFinalizedAt : ''),
-      quotationsReceived: Array.isArray(payload.quotationsReceived) ? payload.quotationsReceived : (existingPo && Array.isArray(existingPo.quotationsReceived) ? existingPo.quotationsReceived : []),
+      quotationsReceived: verifiedReceivedQuots,
       budgetValidation: budgetEvalSave,
       shipTo: shipTo,
       packingForwarding: packingForwarding,
@@ -3024,14 +3073,25 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
     if (!persistRes.ok) return persistRes.error;
     recordPoBudgetAlertEventSafe_(userProfile, record.poId, record.poNumber, budgetEvalSave);
 
-    if (finalQuotAttId && typeof getPurchaseAttachmentMetaMap_ === 'function' && typeof savePurchaseAttachmentMetaMap_ === 'function') {
+    var quotIdsToBind = [];
+    if (finalQuotAttId) quotIdsToBind.push(finalQuotAttId);
+    verifiedReceivedQuots.forEach(function(rqb) {
+      if (rqb && rqb.attachmentFileId && quotIdsToBind.indexOf(rqb.attachmentFileId) === -1) {
+        quotIdsToBind.push(rqb.attachmentFileId);
+      }
+    });
+    if (quotIdsToBind.length > 0 && typeof getPurchaseAttachmentMetaMap_ === 'function' && typeof savePurchaseAttachmentMetaMap_ === 'function') {
       try {
         var bindMetaMap = getPurchaseAttachmentMetaMap_();
-        if (bindMetaMap[finalQuotAttId]) {
-          bindMetaMap[finalQuotAttId].entityType = 'PO';
-          bindMetaMap[finalQuotAttId].entityId = poId;
-          savePurchaseAttachmentMetaMap_(bindMetaMap);
-        }
+        var boundAny = false;
+        quotIdsToBind.forEach(function(qidBind) {
+          if (bindMetaMap[qidBind]) {
+            bindMetaMap[qidBind].entityType = 'PO';
+            bindMetaMap[qidBind].entityId = poId;
+            boundAny = true;
+          }
+        });
+        if (boundAny) savePurchaseAttachmentMetaMap_(bindMetaMap);
       } catch (eBindQuot) {}
     }
 

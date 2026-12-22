@@ -27474,6 +27474,9 @@ function createFreshPoDraft(existingPo, opts) {
       quotationNo: existingPo.quotationNo || '',
       quotationDate: existingPo.quotationDate || '',
       finalizedQuotationId: existingPo.finalizedQuotationId || '',
+      quotationsReceived: Array.isArray(existingPo.quotationsReceived) ? JSON.parse(JSON.stringify(existingPo.quotationsReceived)) : [],
+      _receivedQuotUploading: false,
+      _receivedQuotUploadError: '',
       quotationAttachmentFileId: existingPo.quotationAttachmentFileId || '',
       quotationAttachmentName: existingPo.quotationAttachmentName || '',
       quotationAttachmentMimeType: existingPo.quotationAttachmentMimeType || '',
@@ -27512,10 +27515,14 @@ function createFreshPoDraft(existingPo, opts) {
           poQty: Number(l.poQty) || 1,
           uom: l.uom || "No's",
           unitPrice: (l.unitPrice === '' || l.unitPrice === null || l.unitPrice === undefined) ? '' : Number(l.unitPrice),
+          setDescription: l.setDescription || '',
           isGroupedSet: Boolean(l.isGroupedSet),
           groupType: l.groupType || '',
+          pricingMethod: l.pricingMethod || '',
+          showComponentPricing: l.showComponentPricing !== undefined ? Boolean(l.showComponentPricing) : (String(l.annexurePricingMode || existingPo.annexurePricingMode || 'WITH_COST').toUpperCase() !== 'WITHOUT_COST'),
           annexureCode: l.annexureCode || '',
           annexureTitle: l.annexureTitle || '',
+          annexurePricingMode: l.annexurePricingMode || existingPo.annexurePricingMode || 'WITH_COST',
           combinedSetPrice: Number(l.combinedSetPrice) || 0,
           discountPct: Number(l.discountPct) || 0,
           discountAmount: Number(l.discountAmount) || 0,
@@ -27560,6 +27567,9 @@ function createFreshPoDraft(existingPo, opts) {
     quotationNo: '',
     quotationDate: '',
     finalizedQuotationId: '',
+    quotationsReceived: [],
+    _receivedQuotUploading: false,
+    _receivedQuotUploadError: '',
     quotationAttachmentFileId: '',
     quotationAttachmentName: '',
     quotationAttachmentMimeType: '',
@@ -29035,6 +29045,32 @@ function validatePoQuotationFileClient_(file) {
   return { ok: true, kind: info.kind, canonicalMime: info.canonicalMime, fileName: name };
 }
 
+function sanitizeDraftReceivedQuotsForSave_(list) {
+  return (Array.isArray(list) ? list : []).filter(function(item) {
+    return item && typeof item === 'object' && (item.attachmentFileId || item.quotationId || item.quotationNo || item.supplierName);
+  }).map(function(item) {
+    var out = {};
+    Object.keys(item).forEach(function(k) {
+      if (k.indexOf('_') === 0) return;
+      out[k] = item[k];
+    });
+    return out;
+  });
+}
+
+function renderPoQuotation2iStatusHtml_(d) {
+  d = d || {};
+  var hasFin = Boolean(!d.clearQuotationAttachment && (d.quotationAttachmentFileId || d._quotationLocalPreview) && d.quotationAttachmentName);
+  if (hasFin) {
+    var viewTarget = d.poId && d.quotationAttachmentFileId && !d._quotationLocalPreview ? d.poId : '__DRAFT__';
+    return '<div style="margin-top:6px;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 8px;border:1px solid #bbf7d0;background:#f0fdf4;border-radius:6px;font-size:11px;">' +
+      '<span style="color:#166534;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Finalized: ' + escapeHtml(d.quotationAttachmentName) + '</span>' +
+      '<button type="button" class="button button-secondary button-sm" style="padding:1px 7px;font-size:10.5px;flex-shrink:0;" ' + ktplDataActionAttrs('po-view-quotation', viewTarget) + '>View</button>' +
+      '</div>';
+  }
+  return '<div style="margin-top:6px;font-size:10.8px;color:var(--slate);">Upload Received / Finalized quotations in Section 4 below.</div>';
+}
+
 function renderPoQuotationUploadControlHtml_(d) {
   d = d || {};
   var hasFile = Boolean(!d.clearQuotationAttachment && (d.quotationAttachmentFileId || d._quotationLocalPreview) && d.quotationAttachmentName);
@@ -29043,10 +29079,10 @@ function renderPoQuotationUploadControlHtml_(d) {
   var wrapCls = 'po-quot-upload-wrap' + (errMsg ? ' has-error' : (hasFile ? ' has-file' : ''));
   var h = '<div class="' + wrapCls + '">';
   h += '  <div class="po-quot-upload-head">';
-  h += '    <div><span class="po-quot-upload-label">Upload Quotation File</span> <span class="po-quot-upload-hint">(1 file · PDF, .xls, .xlsx, or .csv · max 5 MB)</span></div>';
+  h += '    <div><span class="po-quot-upload-label">2. Finalized Quotation Upload</span> <span class="po-quot-upload-hint">(1 file · PDF, .xls, .xlsx, or .csv · max 5 MB)</span></div>';
   h += '    <div style="display:flex;gap:6px;align-items:center;">';
   h += '      <input id="po-f-quot-file" type="file" accept=".pdf,.xls,.xlsx,.csv,application/pdf,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" style="display:none;" ' + ktplDataEventAttrs('change', 'po-quot-file-select') + '>';
-  h += '      <button type="button" id="po-btn-quot-choose" class="button button-secondary button-sm" style="padding:3px 9px;font-size:11px;" ' + (isUploading ? 'disabled aria-disabled="true"' : ktplDataActionAttrs('po-quot-file-trigger')) + '>' + (isUploading ? 'Uploading…' : (hasFile ? 'Replace File' : 'Choose Quotation File')) + '</button>';
+  h += '      <button type="button" id="po-btn-quot-choose" class="button button-primary button-sm" style="padding:3px 9px;font-size:11px;" ' + (isUploading ? 'disabled aria-disabled="true"' : ktplDataActionAttrs('po-quot-file-trigger')) + '>' + (isUploading ? 'Uploading…' : (hasFile ? 'Replace Finalized File' : 'Upload Finalized Quotation')) + '</button>';
   h += '    </div>';
   h += '  </div>';
   if (isUploading) {
@@ -29118,6 +29154,196 @@ function updatePoQuotationUploadSlotOnly_() {
   if (slot && PurchaseOrdersState.draft) {
     slot.innerHTML = renderPoQuotationUploadControlHtml_(PurchaseOrdersState.draft);
   }
+  var slot2i = document.getElementById('po-2i-quot-status-slot');
+  if (slot2i && PurchaseOrdersState.draft) {
+    slot2i.innerHTML = renderPoQuotation2iStatusHtml_(PurchaseOrdersState.draft);
+  }
+}
+
+function updatePoReceivedQuotsSlotOnly_() {
+  var slot = document.getElementById('po-recv-quots-slot');
+  if (slot && PurchaseOrdersState.draft) {
+    slot.innerHTML = renderPoReceivedQuotsUploadHtml_(PurchaseOrdersState.draft);
+  }
+}
+
+function renderPoReceivedQuotsUploadHtml_(d) {
+  d = d || {};
+  var list = Array.isArray(d.quotationsReceived) ? d.quotationsReceived : [];
+  var isUploading = Boolean(d._receivedQuotUploading);
+  var errMsg = String(d._receivedQuotUploadError || '').trim();
+  var wrapCls = 'po-quot-upload-wrap' + (errMsg ? ' has-error' : (list.length > 0 ? ' has-file' : ''));
+  var h = '<div class="' + wrapCls + '">';
+  h += '  <div class="po-quot-upload-head">';
+  h += '    <div><span class="po-quot-upload-label">1. Received Quotations (Multiple Uploads)</span> <span class="po-quot-upload-hint">(Internal comparison only · multiple PDF / Excel / CSV · max 5 MB each)</span></div>';
+  h += '    <div style="display:flex;gap:6px;align-items:center;">';
+  h += '      <input id="po-f-recv-quots-files" type="file" multiple accept=".pdf,.xls,.xlsx,.csv,application/pdf,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" style="display:none;" ' + ktplDataEventAttrs('change', 'po-recv-quots-select') + '>';
+  h += '      <button type="button" id="po-btn-recv-quots-choose" class="button button-secondary button-sm" style="padding:3px 9px;font-size:11px;" ' + (isUploading ? 'disabled aria-disabled="true"' : ktplDataActionAttrs('po-recv-quots-trigger')) + '>' + (isUploading ? 'Uploading…' : '+ Upload Received Quote(s)') + '</button>';
+  h += '    </div>';
+  h += '  </div>';
+  if (isUploading) {
+    h += '  <div style="font-size:11px;color:#1e40af;font-weight:600;">Uploading received quotation files securely to private storage…</div>';
+  }
+  if (list.length === 0) {
+    h += '  <div style="font-size:10.8px;color:var(--slate);">No competing received quotation files uploaded yet. Upload one or more supplier quotes for internal audit; none are shared on the supplier PO.</div>';
+  } else {
+    h += '  <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">';
+    list.forEach(function(item, idx) {
+      if (!item) return;
+      var fName = item.attachmentName || item.fileName || item.quotationNo || ('Quotation ' + (idx + 1));
+      var fMime = item.attachmentMimeType || item.mimeType || '';
+      var fInfo = classifyPoQuotationFileType_(fName, fMime) || { badge: 'FILE', cls: 'po-quot-type-csv' };
+      var isFinalMatch = Boolean(!d.clearQuotationAttachment && d.quotationAttachmentFileId && item.attachmentFileId && d.quotationAttachmentFileId === item.attachmentFileId);
+      h += '  <div class="po-quot-file-chip">';
+      h += '    <div class="po-quot-file-info">';
+      h += '      <span class="po-quot-type-pill ' + fInfo.cls + '">' + escapeHtml(fInfo.badge) + '</span>';
+      if (item.attachmentFileId || item._localPreviewBase64) {
+        h += '    <a href="#po-received-quotation" class="po-quot-file-name" title="Click to view ' + escapeHtml(fName) + '" ' + ktplDataActionAttrs('po-view-received-quot', String(idx)) + '>' + escapeHtml(fName) + '</a>';
+      } else {
+        h += '    <span class="po-quot-file-name">' + escapeHtml(fName) + '</span>';
+      }
+      if (isFinalMatch) {
+        h += '    <span class="bom-status-pill bom-pill-verified" style="font-size:9.5px;padding:1px 6px;">Finalized</span>';
+      }
+      h += '    </div>';
+      h += '    <div style="display:flex;gap:5px;flex-shrink:0;">';
+      if (item.attachmentFileId || item._localPreviewBase64) {
+        h += '    <button type="button" class="button button-secondary button-sm" style="padding:2px 7px;font-size:10.5px;" ' + ktplDataActionAttrs('po-view-received-quot', String(idx)) + '>View</button>';
+      }
+      if (!isFinalMatch && item.attachmentFileId) {
+        h += '    <button type="button" class="button button-primary button-sm" style="padding:2px 7px;font-size:10.5px;" ' + ktplDataActionAttrs('po-recv-quot-finalize', String(idx)) + '>Finalize →</button>';
+      }
+      h += '      <button type="button" class="button button-secondary button-sm" style="padding:2px 7px;font-size:10.5px;color:#991b1b;" ' + ktplDataActionAttrs('po-recv-quot-remove', String(idx)) + '>Remove</button>';
+      h += '    </div>';
+      h += '  </div>';
+    });
+    h += '  </div>';
+  }
+  if (errMsg) {
+    h += '  <div style="margin-top:5px;font-size:10.8px;color:#991b1b;font-weight:600;">' + escapeHtml(errMsg) + '</div>';
+  }
+  h += '</div>';
+  return h;
+}
+
+function triggerPoReceivedQuotsChooser_() {
+  var inp = document.getElementById('po-f-recv-quots-files');
+  if (inp && typeof inp.click === 'function') {
+    inp.value = '';
+    inp.click();
+  }
+}
+
+function handlePoReceivedQuotsSelected_(inputEl) {
+  if (!PurchaseOrdersState.draft) PurchaseOrdersState.draft = createFreshPoDraft(null);
+  var d = PurchaseOrdersState.draft;
+  var files = inputEl && inputEl.files ? Array.prototype.slice.call(inputEl.files) : [];
+  if (files.length === 0) return;
+
+  if (!Array.isArray(d.quotationsReceived)) d.quotationsReceived = [];
+  d._receivedQuotUploading = true;
+  d._receivedQuotUploadError = '';
+  updatePoReceivedQuotsSlotOnly_();
+
+  var idx = 0;
+  var uploadedCount = 0;
+  var uploadNext = function() {
+    if (idx >= files.length) {
+      d._receivedQuotUploading = false;
+      if (inputEl) inputEl.value = '';
+      updatePoReceivedQuotsSlotOnly_();
+      if (uploadedCount > 0) {
+        showToast('Uploaded ' + uploadedCount + ' received quotation file(s) for internal comparison.', 'success');
+      }
+      return;
+    }
+    var file = files[idx++];
+    var check = validatePoQuotationFileClient_(file);
+    if (!check.ok) {
+      d._receivedQuotUploadError = check.message;
+      showToast(check.message, 'error');
+      uploadNext();
+      return;
+    }
+    var reader = new FileReader();
+    reader.onerror = function() {
+      d._receivedQuotUploadError = 'Failed to read "' + check.fileName + '".';
+      uploadNext();
+    };
+    reader.onload = function() {
+      var dataUrl = String(reader.result || '');
+      var commaIdx = dataUrl.indexOf(',');
+      var base64Data = commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : '';
+      if (!base64Data) {
+        d._receivedQuotUploadError = 'Selected quotation "' + check.fileName + '" appears empty.';
+        uploadNext();
+        return;
+      }
+      google.script.run
+        .withSuccessHandler(function(res) {
+          if (!res || !res.ok || !res.data || !res.data.attachmentFileId) {
+            d._receivedQuotUploadError = (res && res.error && res.error.message) ? res.error.message : ('Unable to upload "' + check.fileName + '".');
+            showToast(d._receivedQuotUploadError, 'error');
+            uploadNext();
+            return;
+          }
+          d.quotationsReceived.push({
+            attachmentFileId: res.data.attachmentFileId,
+            attachmentName: res.data.attachmentName || check.fileName,
+            attachmentMimeType: res.data.mimeType || check.canonicalMime,
+            fileKind: res.data.fileKind || check.kind,
+            uploadedAt: new Date().toISOString(),
+            _localPreviewBase64: base64Data
+          });
+          uploadedCount++;
+          updatePoReceivedQuotsSlotOnly_();
+          uploadNext();
+        })
+        .withFailureHandler(function(err) {
+          d._receivedQuotUploadError = 'Upload error for "' + check.fileName + '": ' + (err && err.message ? err.message : 'Server error.');
+          showToast(d._receivedQuotUploadError, 'error');
+          uploadNext();
+        })
+        .api_uploadPurchaseAttachment({
+          scope: 'PO_QUOTATION',
+          fileName: check.fileName,
+          mimeType: check.canonicalMime,
+          base64Data: base64Data
+        }, AppState.sessionToken);
+    };
+    reader.readAsDataURL(file);
+  };
+  uploadNext();
+}
+
+function promoteReceivedQuotToFinalizedUi_(idx) {
+  if (!PurchaseOrdersState.draft) return;
+  var d = PurchaseOrdersState.draft;
+  var list = Array.isArray(d.quotationsReceived) ? d.quotationsReceived : [];
+  var item = list[idx];
+  if (!item || !item.attachmentFileId) return;
+  d.quotationAttachmentFileId = item.attachmentFileId;
+  d.quotationAttachmentName = item.attachmentName || item.fileName || 'Finalized Quotation';
+  d.quotationAttachmentMimeType = item.attachmentMimeType || item.mimeType || '';
+  d.clearQuotationAttachment = false;
+  d._quotationUploading = false;
+  d._quotationUploadError = '';
+  d._quotationLocalPreview = item._localPreviewBase64 ? {
+    fileName: d.quotationAttachmentName,
+    mimeType: d.quotationAttachmentMimeType,
+    fileKind: item.fileKind || '',
+    base64Data: item._localPreviewBase64
+  } : null;
+  updatePoReceivedQuotsSlotOnly_();
+  updatePoQuotationUploadSlotOnly_();
+  showToast('Selected "' + d.quotationAttachmentName + '" as the Finalized Quotation for this PO.', 'success');
+}
+
+function removePoReceivedQuotFileUi_(idx) {
+  if (!PurchaseOrdersState.draft || !Array.isArray(PurchaseOrdersState.draft.quotationsReceived)) return;
+  PurchaseOrdersState.draft.quotationsReceived.splice(idx, 1);
+  updatePoReceivedQuotsSlotOnly_();
+  showToast('Removed received quotation from draft. Save the PO to persist.', 'info');
 }
 
 function triggerPoQuotationFileChooser_() {
@@ -29636,7 +29862,7 @@ function displayLoadedPoQuotationPayload_(data) {
     });
 }
 
-function openPoQuotationViewerUi(poId) {
+function openPoQuotationViewerUi(poId, optFileIdx, optKind) {
   var qv = PurchaseOrdersState.quotationViewer;
   qv.open = true;
   qv.billId = '';
@@ -29651,6 +29877,33 @@ function openPoQuotationViewerUi(poId) {
   qv.poNumber = '';
   qv.quotationNo = '';
   qv.quotationDate = '';
+
+  if (qv.poId === '__DRAFT_RECV__') {
+    var dRecv = PurchaseOrdersState.draft;
+    var rList = (dRecv && Array.isArray(dRecv.quotationsReceived)) ? dRecv.quotationsReceived : [];
+    var rItem = rList[Number(optFileIdx)];
+    if (rItem && rItem._localPreviewBase64) {
+      displayLoadedPoQuotationPayload_({
+        fileName: rItem.attachmentName || rItem.fileName || 'Received Quotation',
+        mimeType: rItem.attachmentMimeType || rItem.mimeType || '',
+        base64Data: rItem._localPreviewBase64,
+        poNumber: (dRecv && dRecv.poNumber) || 'DRAFT (Received Quote)',
+        quotationNo: rItem.quotationNo || '',
+        quotationDate: rItem.quotationDate || ''
+      });
+      return;
+    }
+    if (dRecv && dRecv.poId && rItem && rItem.attachmentFileId) {
+      qv.poId = dRecv.poId;
+      optFileIdx = rItem.attachmentFileId;
+      optKind = 'PO_RECEIVED_QUOTATION';
+    } else {
+      qv.loading = false;
+      qv.error = 'Received quotation file is not available for preview.';
+      renderPoQuotationViewerModalBody_();
+      return;
+    }
+  }
 
   if (qv.poId === '__DRAFT__') {
     var d = PurchaseOrdersState.draft;
@@ -29702,7 +29955,8 @@ function openPoQuotationViewerUi(poId) {
     .api_downloadPurchaseAttachment({
       entityType: 'PO',
       entityId: qv.poId,
-      attachmentKind: 'PO_QUOTATION'
+      attachmentKind: optKind || 'PO_QUOTATION',
+      fileId: (optKind === 'PO_RECEIVED_QUOTATION' && optFileIdx) ? String(optFileIdx) : ''
     }, AppState.sessionToken);
 }
 
@@ -30761,11 +31015,15 @@ function syncMouldSetDescriptionLabel_(setLine) {
   }
 }
 
-function createMouldSetFromSelectedBomUi_() {
+function createMouldSetFromSelectedBomUi_(requestedMode) {
   if (!PurchaseOrdersState.data || !PurchaseOrdersState.data.catalogs) return;
   if (!PurchaseOrdersState.draft) PurchaseOrdersState.draft = createFreshPoDraft(null);
   syncPoFormInputsToState_();
   var d = PurchaseOrdersState.draft;
+  var chosenMode = requestedMode
+    ? (String(requestedMode).toUpperCase() === 'WITHOUT_COST' ? 'WITHOUT_COST' : 'WITH_COST')
+    : ((String(d.annexurePricingMode || '').toUpperCase() === 'WITHOUT_COST') ? 'WITHOUT_COST' : 'WITH_COST');
+  d.annexurePricingMode = chosenMode;
   var selMap = PurchaseOrdersState.bomSelectedKeys || {};
   var selectedKeys = Object.keys(selMap).filter(function(k) { return Boolean(selMap[k]); });
   if (selectedKeys.length === 0) {
@@ -30817,10 +31075,10 @@ function createMouldSetFromSelectedBomUi_() {
     isGroupedSet: true,
     groupType: 'MOLD_SET',
     pricingMethod: 'COMBINED_SET_PRICE',
-    showComponentPricing: false,
+    showComponentPricing: chosenMode === 'WITH_COST',
     annexureCode: nextCode,
     annexureTitle: 'ANNEXURE ' + nextCode + ' — ' + defaultBaseName,
-    annexurePricingMode: (String(d.annexurePricingMode || '').toUpperCase() === 'WITHOUT_COST') ? 'WITHOUT_COST' : 'WITH_COST',
+    annexurePricingMode: chosenMode,
     combinedSetPrice: 0,
     discountPct: 0,
     discountAmount: 0,
@@ -31318,31 +31576,7 @@ function togglePoGroupExpandUi_(idx) {
 }
 
 function savePoReceivedQuotationUi_() {
-  syncPoFormInputsToState_();
-  var d = PurchaseOrdersState.draft || {};
-  var g = function(id) { var el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
-  var sup = g('po-qt-sup');
-  var qNo = g('po-qt-no');
-  if (!sup || !qNo) { showToast('Enter Supplier Name and Quote No. to record quotation.', 'error'); return; }
-  google.script.run
-    .withSuccessHandler(function(res) {
-      if (!res || !res.ok) { showToast((res && res.error) ? res.error.message : 'Unable to save quotation.', 'error'); return; }
-      if (PurchaseOrdersState.data && Array.isArray(res.quotations)) PurchaseOrdersState.data.quotations = res.quotations;
-      showToast(res.message || 'Quotation saved.', 'success');
-      refreshPoModalInPlace_();
-    })
-    .withFailureHandler(function(err) { showToast('Quotation save error: ' + err.message, 'error'); })
-    .api_saveReceivedQuotation({
-      poId: d.poId || '',
-      prIds: d.prIds || [],
-      mouldNo: d.mouldNo || '',
-      supplierName: sup,
-      quotationNo: qNo,
-      quotationDate: g('po-qt-date'),
-      grossAmount: Number(g('po-qt-gross')) || 0,
-      discountPct: Number(g('po-qt-disc')) || 0,
-      creditDays: g('po-qt-cd') ? Number(g('po-qt-cd')) : null
-    }, AppState.sessionToken);
+  triggerPoReceivedQuotsChooser_();
 }
 
 function finalizePoQuotationUi_(quotationId) {
@@ -31512,7 +31746,7 @@ function submitPoDraftUi(submitNow, opts) {
   var d = PurchaseOrdersState.draft;
   if (!d) return;
 
-  if (d._quotationUploading) {
+  if (d._quotationUploading || d._receivedQuotUploading) {
     setPoModalErrorUi_('Please wait for the quotation file upload to finish before saving this Purchase Order.');
     return;
   }
@@ -31550,6 +31784,7 @@ function submitPoDraftUi(submitNow, opts) {
     quotationNo: d.quotationNo,
     quotationDate: d.quotationDate,
     finalizedQuotationId: d.finalizedQuotationId || '',
+    quotationsReceived: sanitizeDraftReceivedQuotsForSave_(d.quotationsReceived),
     quotationAttachmentFileId: d.clearQuotationAttachment ? '' : (d.quotationAttachmentFileId || ''),
     quotationAttachmentName: d.clearQuotationAttachment ? '' : (d.quotationAttachmentName || ''),
     quotationAttachmentMimeType: d.clearQuotationAttachment ? '' : (d.quotationAttachmentMimeType || ''),
@@ -33482,6 +33717,16 @@ function updatePoBomPickerDom_() {
     setBtn.disabled = (selKeys.length === 0);
     setBtn.textContent = selKeys.length > 0 ? ('Create Mould Set (' + selKeys.length + ')') : 'Create Mould Set';
   }
+  var annexWcBtn = document.getElementById('po-bom-add-annex-with-cost-btn');
+  if (annexWcBtn) {
+    annexWcBtn.disabled = (selKeys.length === 0);
+    annexWcBtn.textContent = selKeys.length > 0 ? ('+ Add Annexure With Cost (' + selKeys.length + ')') : '+ Add Annexure (With Cost)';
+  }
+  var annexNcBtn = document.getElementById('po-bom-add-annex-no-cost-btn');
+  if (annexNcBtn) {
+    annexNcBtn.disabled = (selKeys.length === 0);
+    annexNcBtn.textContent = selKeys.length > 0 ? ('+ Add Annexure Without Cost (' + selKeys.length + ')') : '+ Add Annexure (Without Cost)';
+  }
   var clrBtn = document.getElementById('po-bom-clear-sel-btn');
   if (clrBtn) clrBtn.style.display = (selKeys.length > 0) ? 'inline-flex' : 'none';
   updatePoBomSupplierPreviewOnly_();
@@ -33599,7 +33844,14 @@ function renderPoBomWorkspacePanelHtml_(d, bomList, filteredBomCatalog, sups) {
   out += '    <div id="po-bom-assign-summary" style="font-size:11.5px;font-weight:600;color:var(--navy);">' + (selCount === 0 ? 'Check one or more BOM items in the table on the left.' : (selCount + ' BOM item(s) selected and ready to add.')) + '</div>';
   out += '    <div id="po-bom-sup-preview-slot" style="font-size:11px;padding:7px 9px;background:#f8fafc;border:1px solid var(--line);border-radius:6px;line-height:1.45;">' + getPoBomSupplierPreviewHtml_(d) + '</div>';
   out += '    <button type="button" id="po-bom-add-selected-btn" class="button button-primary button-sm"' + (selCount === 0 ? ' disabled' : '') + ' ' + ktplDataActionAttrs('po-bom-add-selected') + '>' + (selCount > 0 ? ('Add Selected (' + selCount + ') to PO') : 'Add Selected to PO') + '</button>';
-  out += '    <button type="button" id="po-bom-create-set-btn" class="button button-secondary button-sm"' + (selCount === 0 ? ' disabled' : '') + ' ' + ktplDataActionAttrs('po-create-mould-set') + '>' + (selCount > 0 ? ('Create Mould Set (' + selCount + ')') : 'Create Mould Set') + '</button>';
+  out += '    <div style="border-top:1px dashed var(--line);padding-top:7px;margin-top:2px;display:flex;flex-direction:column;gap:5px;">';
+  out += '      <div style="font-size:11px;font-weight:700;color:var(--navy);">Add Selected as Annexure Mould Set</div>';
+  out += '      <div style="display:grid;grid-template-columns:1fr;gap:5px;">';
+  out += '        <button type="button" id="po-bom-add-annex-with-cost-btn" class="button button-secondary button-sm"' + (selCount === 0 ? ' disabled' : '') + ' ' + ktplDataActionAttrs('po-bom-add-annexure', 'WITH_COST') + '>' + (selCount > 0 ? ('+ Add Annexure With Cost (' + selCount + ')') : '+ Add Annexure (With Cost)') + '</button>';
+  out += '        <button type="button" id="po-bom-add-annex-no-cost-btn" class="button button-secondary button-sm"' + (selCount === 0 ? ' disabled' : '') + ' ' + ktplDataActionAttrs('po-bom-add-annexure', 'WITHOUT_COST') + '>' + (selCount > 0 ? ('+ Add Annexure Without Cost (' + selCount + ')') : '+ Add Annexure (Without Cost)') + '</button>';
+  out += '      </div>';
+  out += '      <button type="button" id="po-bom-create-set-btn" class="button button-secondary button-sm" style="display:none;"' + (selCount === 0 ? ' disabled' : '') + ' ' + ktplDataActionAttrs('po-create-mould-set') + '>' + (selCount > 0 ? ('Create Mould Set (' + selCount + ')') : 'Create Mould Set') + '</button>';
+  out += '    </div>';
   if (!d.amendmentMode) {
     out += '  <button type="button" id="po-bom-save-draft-next-btn" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-save-draft-next') + '>Save Draft &amp; Pick Next Supplier</button>';
   }
@@ -34287,7 +34539,7 @@ function renderPoFormModalHtml() {
   h += '            <input id="po-f-qno" class="form-control" value="' + escapeHtml(d.quotationNo) + '" placeholder="Quotation No *" ' + ktplDataEventAttrs('input', 'po-draft-field', 'quotationNo') + '>';
   h += '            <input id="po-f-qdate" type="date" class="form-control" value="' + escapeHtml(d.quotationDate) + '" ' + ktplDataEventAttrs('change', 'po-draft-field', 'quotationDate') + '>';
   h += '          </div>';
-  h += '          <div id="po-quot-upload-slot">' + renderPoQuotationUploadControlHtml_(d) + '</div>';
+  h += '          <div id="po-2i-quot-status-slot">' + renderPoQuotation2iStatusHtml_(d) + '</div>';
   h += '        </div>';
   h += '        <div class="pb-attr-box">';
   h += '          <div class="pb-attr-title"><span>2J. Expected Delivery &amp; P&amp;F</span></div>';
@@ -34306,22 +34558,15 @@ function renderPoFormModalHtml() {
   h += '      </div>';
   h += '    </div>';
 
-  // Section 4: Quotations Received & Finalized Quotation
+  // Section 4: Quotations Received (Multiple Uploads) & Finalized Quotation Upload
   h += '    <div class="po-modal-section-card">';
-  h += '      <div class="po-modal-section-title"><span>4. Quotations Received &amp; Finalized Quotation (Compares Quotes Internally)</span></div>';
-  h += '      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(125px, 1fr));gap:6px;margin-bottom:8px;padding:8px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;">';
-  h += '        <input id="po-qt-sup" class="form-control" style="font-size:12px;" placeholder="Supplier Name *">';
-  h += '        <input id="po-qt-no" class="form-control" style="font-size:12px;" placeholder="Quote No. *">';
-  h += '        <input id="po-qt-date" type="date" class="form-control" style="font-size:12px;" value="' + escapeHtml(d.poDate || getLocalTodayIso()) + '">';
-  h += '        <input id="po-qt-gross" type="number" step="0.01" min="0" class="form-control" style="font-size:12px;" placeholder="Quoted Gross (₹)">';
-  h += '        <input id="po-qt-disc" type="number" step="0.01" min="0" max="100" class="form-control" style="font-size:12px;" placeholder="Disc %">';
-  h += '        <input id="po-qt-cd" type="number" step="1" min="0" class="form-control" style="font-size:12px;" placeholder="Credit Days">';
-  h += '        <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-save-received-quote') + '>+ Record Quote</button>';
+  h += '      <div class="po-modal-section-title"><span>4. Quotations Received &amp; Finalized Quotation (2-Stage Quotation Uploads)</span></div>';
+  h += '      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(290px, 1fr));gap:10px;">';
+  h += '        <div id="po-recv-quots-slot">' + renderPoReceivedQuotsUploadHtml_(d) + '</div>';
+  h += '        <div id="po-quot-upload-slot">' + renderPoQuotationUploadControlHtml_(d) + '</div>';
   h += '      </div>';
-  if (scopedQuotes.length === 0) {
-    h += '      <div style="font-size:11.5px;color:var(--slate);">No competing supplier quotations recorded yet for this PO scope. Record quotes above and finalize the selected vendor quote (non-selected quotes remain hidden from supplier POs).</div>';
-  } else {
-    h += '      <div class="util-table-wrap"><table class="data-table" style="font-size:11.5px;"><thead><tr><th>Supplier</th><th>Quote No / Date</th><th style="text-align:right;">Gross (₹)</th><th style="text-align:right;">Disc %</th><th style="text-align:right;">Net Quoted (₹)</th><th>Status</th><th style="text-align:right;">Action</th></tr></thead><tbody>';
+  if (scopedQuotes.length > 0) {
+    h += '      <div class="util-table-wrap" style="margin-top:8px;"><table class="data-table" style="font-size:11.5px;"><thead><tr><th>Supplier</th><th>Quote No / Date</th><th style="text-align:right;">Gross (₹)</th><th style="text-align:right;">Disc %</th><th style="text-align:right;">Net Quoted (₹)</th><th>Status</th><th style="text-align:right;">Action</th></tr></thead><tbody>';
     scopedQuotes.forEach(function(qt) {
       var isFinQ = Boolean(qt.isFinalized || (d.finalizedQuotationId && d.finalizedQuotationId === qt.quotationId));
       h += '<tr>';
@@ -34846,6 +35091,7 @@ var AppPwaState = {
       }
       case 'po-group-lines-into-set': groupCurrentPoLinesIntoSetUi_(); break;
       case 'po-create-mould-set': createMouldSetFromSelectedBomUi_(); break;
+      case 'po-bom-add-annexure': createMouldSetFromSelectedBomUi_(a0 || 'WITH_COST'); break;
       case 'po-annex-select':
         PurchaseOrdersState.activeAnnexureLineIdx = Number(a0);
         PurchaseOrdersState.annexureComponentsExpanded = true;
@@ -34887,6 +35133,10 @@ var AppPwaState = {
     case 'po-edit-resend-email': openPoResendEmailModalUi(a0); break;
       case 'po-quot-file-trigger': triggerPoQuotationFileChooser_(); break;
       case 'po-quot-file-remove': removePoQuotationAttachmentUi_(); break;
+      case 'po-recv-quots-trigger': triggerPoReceivedQuotsChooser_(); break;
+      case 'po-recv-quot-finalize': promoteReceivedQuotToFinalizedUi_(Number(a0)); break;
+      case 'po-recv-quot-remove': removePoReceivedQuotFileUi_(Number(a0)); break;
+      case 'po-view-received-quot': openPoQuotationViewerUi('__DRAFT_RECV__', a0); break;
       case 'provision-attachments-folder': provisionPrivateAttachmentsFolderUi_(a0, el); break;
       case 'po-view-quotation': {
         if (ev && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.button === 0) {
@@ -35352,6 +35602,7 @@ var AppPwaState = {
       case 'po-annex-field': onPoAnnexureSetFieldChanged_(Number(a0), a1, el.type === 'checkbox' ? el.checked : el.value, { refresh: true }); break;
       case 'po-annex-comp-field': onPoAnnexureComponentFieldChanged_(Number(a0), Number(a1), el.dataset.arg2, el.value); break;
       case 'po-quot-file-select': handlePoQuotationFileSelected_(el); break;
+      case 'po-recv-quots-select': handlePoReceivedQuotsSelected_(el); break;
       case 'po-toggle-pr': togglePoMultiPrUi_(a0, el.checked); break;
       case 'po-line-uom-select':
         if (el.value === '__ADD_NEW__') openInlineAddPoUom_(Number(a0));

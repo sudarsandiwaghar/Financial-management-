@@ -12750,13 +12750,15 @@ function runPoQuotationAttachmentTests(options) {
       ),
       'HasLink=' + (pdfHtmlWith.indexOf('href="' + shareUrl + '"') !== -1) + ', Attached=' + (pdfHtmlAttached.indexOf('(attached to this email)') !== -1) + ', HasMissingFallback=' + (pdfHtmlWithout.indexOf('No quotation attached') !== -1));
 
-    // 5. Client UI contract verifies upload chooser below Quotation No/Date, viewer, CSV/Excel support, jsPDF link, and CSP frame-src
+    // 5. Client UI contract verifies 2-stage quotation upload choosers, viewer, CSV/Excel support, jsPDF link, and CSP frame-src
     var uiHtml = typeof options.renderedHtml === 'string' ? options.renderedHtml : '';
     var uiOk = !uiHtml || Boolean(
       uiHtml.indexOf('id="po-quot-upload-slot"') !== -1 &&
+      uiHtml.indexOf('id="po-recv-quots-slot"') !== -1 &&
       uiHtml.indexOf('id="po-f-quot-file"') !== -1 &&
-      uiHtml.indexOf('Upload Quotation File') !== -1 &&
-      uiHtml.indexOf('Choose Quotation File') !== -1 &&
+      uiHtml.indexOf('id="po-f-recv-quots-files"') !== -1 &&
+      uiHtml.indexOf('Finalized Quotation Upload') !== -1 &&
+      uiHtml.indexOf('Upload Finalized Quotation') !== -1 &&
       uiHtml.indexOf('No quotation attached') !== -1 &&
       uiHtml.indexOf('function openPoQuotationViewerUi(') !== -1 &&
       uiHtml.indexOf('function openPoQuotationInNewTabUi_(') !== -1 &&
@@ -15676,13 +15678,17 @@ function runPoAnnexureAndMouldSetTests(options) {
     PROP_KEYS.PROJECTS_MASTER_STORE,
     PROP_KEYS.PROJECT_COST_ENTRIES_STORE,
     PROP_KEYS.BOM_COSTING_DATA_STORE,
-    PROP_KEYS.BOM_REVISIONS_STORE
+    PROP_KEYS.BOM_REVISIONS_STORE,
+    PROP_KEYS.PURCHASE_POLICY_CONFIG,
+    PROP_KEYS.PURCHASE_ATTACHMENTS_META
   ].filter(Boolean);
   var backup = {};
   backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
 
   try {
     backupKeys.forEach(function(k) { props.deleteProperty(k); });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+    props.setProperty(PROP_KEYS.PURCHASE_POLICY_CONFIG, JSON.stringify({ attachmentsFolderId: 'local-annex-quot-folder' }));
     var purchUser = { authenticated: true, email: 'purch.annex@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: ['SUPPLY_CHAIN'], isPurchaseDesk: true, isAdmin: false };
 
     saveSupplierProfileForUser_(purchUser, {
@@ -15885,20 +15891,72 @@ function runPoAnnexureAndMouldSetTests(options) {
         (dupCompErr.error.code === 'DUPLICATE_BOM_COMPONENT_IN_PO' || dupCompErr.error.code === 'BOM_ITEM_NOT_FOUND')),
       'dupCode=' + (dupCompErr && dupCompErr.error && dupCompErr.error.code));
 
-    // 6. Rendered UI placement & controls verification (Top Annexure section, Create Mould Set, Show Component Pricing, Set Description, no duplicate bottom control)
+    // 6. Two-bifurcation uploaded Received Quotations + Finalized Quotation save, download & forged-file block
+    var recvPdfB64 = Utilities.base64Encode(Utilities.newBlob('%PDF-1.4\n%Received Quote A\n%%EOF', 'application/pdf').getBytes());
+    var recvCsvB64 = Utilities.base64Encode(Utilities.newBlob('Part,Rate\nPlate,42000\n', 'text/csv').getBytes());
+    var finPdfB64 = Utilities.base64Encode(Utilities.newBlob('%PDF-1.4\n%Finalized Quote\n%%EOF', 'application/pdf').getBytes());
+    var upRecv1 = uploadPurchaseAttachmentForUser_(purchUser, { scope: 'PO_QUOTATION', fileName: 'VendorA_Quote.pdf', mimeType: 'application/pdf', base64Data: recvPdfB64 });
+    var upRecv2 = uploadPurchaseAttachmentForUser_(purchUser, { scope: 'PO_QUOTATION', fileName: 'VendorB_Quote.csv', mimeType: 'text/csv', base64Data: recvCsvB64 });
+    var upFin = uploadPurchaseAttachmentForUser_(purchUser, { scope: 'PO_QUOTATION', fileName: 'Selected_Final_Quote.pdf', mimeType: 'application/pdf', base64Data: finPdfB64 });
+    var poMultiUpload = savePurchaseOrderForUser_(purchUser, {
+      supplierEmail: 'quotes@steelmould.test',
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Steelmould Sets India Pvt Ltd',
+      quotationNo: 'QT-2STAGE-01',
+      quotationDate: '2026-12-22',
+      poDate: '2026-12-22',
+      quotationsReceived: [
+        { attachmentFileId: upRecv1.data.attachmentFileId, attachmentName: upRecv1.data.attachmentName, attachmentMimeType: upRecv1.data.mimeType, fileKind: 'PDF' },
+        { attachmentFileId: upRecv2.data.attachmentFileId, attachmentName: upRecv2.data.attachmentName, attachmentMimeType: upRecv2.data.mimeType, fileKind: 'CSV' }
+      ],
+      quotationAttachmentFileId: upFin.data.attachmentFileId,
+      quotationAttachmentName: upFin.data.attachmentName,
+      quotationAttachmentMimeType: upFin.data.mimeType,
+      lines: [{ description: 'Core Pin Set', poQty: 2, uom: "No's", unitPrice: 15000 }]
+    });
+    var dlRecv2 = poMultiUpload && poMultiUpload.ok
+      ? getPurchaseAttachmentForUser_(purchUser, { entityType: 'PO', entityId: poMultiUpload.data.poId, attachmentKind: 'PO_RECEIVED_QUOTATION', fileId: upRecv2.data.attachmentFileId })
+      : null;
+    var forgedRecvPo = savePurchaseOrderForUser_(purchUser, {
+      supplierEmail: 'quotes@steelmould.test',
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Steelmould Sets India Pvt Ltd',
+      quotationNo: 'QT-FORGE-RECV',
+      quotationDate: '2026-12-22',
+      poDate: '2026-12-22',
+      quotationsReceived: [{ attachmentFileId: 'forged-recv-id', attachmentName: 'evil.pdf' }],
+      lines: [{ description: 'Blocked Pin', poQty: 1, uom: "No's", unitPrice: 1000 }]
+    });
+    record('6. Multi-upload Received Quotations + Finalized Quotation save, retrieve by PO_RECEIVED_QUOTATION, and block forged fileIds',
+      Boolean(upRecv1.ok && upRecv2.ok && upFin.ok && poMultiUpload && poMultiUpload.ok &&
+        Array.isArray(poMultiUpload.data.quotationsReceived) && poMultiUpload.data.quotationsReceived.length === 2 &&
+        poMultiUpload.data.quotationAttachmentFileId === upFin.data.attachmentFileId &&
+        dlRecv2 && dlRecv2.ok && dlRecv2.data.fileName === 'VendorB_Quote.csv' &&
+        forgedRecvPo && !forgedRecvPo.ok),
+      'recvCount=' + (poMultiUpload.data && poMultiUpload.data.quotationsReceived && poMultiUpload.data.quotationsReceived.length) + ', dlOk=' + Boolean(dlRecv2 && dlRecv2.ok));
+
+    // 7. Rendered UI placement & controls verification (Top BOM Annexure Add buttons, 2 quotation upload boxes without manual typing row)
     if (renderedHtml) {
       var topAnnexIdx = renderedHtml.indexOf('po-top-annexure-section');
       var topDropdownMatches = renderedHtml.match(/id="po-f-annexmode"/g) || [];
-      record('6. Rendered UI places Annexure Options & Create Mould Set at top without duplicate bottom control',
+      var finQuotInputMatches = renderedHtml.match(/po-f-quot-file/g) || [];
+      record('7. Rendered UI exposes top BOM Annexure With/Without Cost buttons and 2-upload quotation sections without manual quote typing row',
         Boolean(topAnnexIdx !== -1 &&
           renderedHtml.indexOf('po-bom-create-set-btn') !== -1 &&
+          renderedHtml.indexOf('po-bom-add-annex-with-cost-btn') !== -1 &&
+          renderedHtml.indexOf('po-bom-add-annex-no-cost-btn') !== -1 &&
           renderedHtml.indexOf('po-create-mould-set') !== -1 &&
           renderedHtml.indexOf('po-annex-pricing-method') !== -1 &&
           renderedHtml.indexOf('po-annex-show-pricing') !== -1 &&
           renderedHtml.indexOf('po-annex-set-desc') !== -1 &&
           renderedHtml.indexOf('po-annex-combined-price') !== -1 &&
-          topDropdownMatches.length <= 2),
-        'topDropdownCount=' + topDropdownMatches.length);
+          renderedHtml.indexOf('po-f-recv-quots-files') !== -1 &&
+          renderedHtml.indexOf('po-f-quot-file') !== -1 &&
+          renderedHtml.indexOf('po-qt-sup') === -1 &&
+          renderedHtml.indexOf('po-qt-gross') === -1 &&
+          topDropdownMatches.length <= 2 &&
+          finQuotInputMatches.length >= 1),
+        'topDropdownCount=' + topDropdownMatches.length + ', hasRecv=' + (renderedHtml.indexOf('po-f-recv-quots-files') !== -1) + ', removedManual=' + (renderedHtml.indexOf('po-qt-sup') === -1));
     }
   } finally {
     backupKeys.forEach(function(k) {

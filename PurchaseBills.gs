@@ -7153,9 +7153,22 @@ function getPurchaseAttachmentForUser_(userProfile, payload) {
       if (poOrdersList[poi] && poOrdersList[poi].poId === entityId) { targetPo = poOrdersList[poi]; break; }
     }
     if (!targetPo) return errorResponse_('NOT_FOUND', 'Purchase Order "' + entityId + '" was not found.');
-    expectedFileId = extractDriveFileIdFromRef_(targetPo.quotationAttachmentFileId, '');
-    expectedFileName = targetPo.quotationAttachmentName || '';
-    expectedMimeType = targetPo.quotationAttachmentMimeType || '';
+    if (attachmentKind === 'PO_RECEIVED_QUOTATION' && requestedFileId) {
+      var recvList = Array.isArray(targetPo.quotationsReceived) ? targetPo.quotationsReceived : [];
+      var recvHit = recvList.filter(function(rq) {
+        return rq && (rq.attachmentFileId === requestedFileId || rq.fileId === requestedFileId);
+      })[0] || null;
+      if (!recvHit) {
+        return errorResponse_('ATTACHMENT_NOT_FOUND', 'Requested received quotation file was not found on this Purchase Order.');
+      }
+      expectedFileId = extractDriveFileIdFromRef_(recvHit.attachmentFileId || recvHit.fileId, '');
+      expectedFileName = recvHit.attachmentName || recvHit.fileName || 'received-quotation.pdf';
+      expectedMimeType = recvHit.mimeType || recvHit.attachmentMimeType || '';
+    } else {
+      expectedFileId = extractDriveFileIdFromRef_(targetPo.quotationAttachmentFileId, '');
+      expectedFileName = targetPo.quotationAttachmentName || '';
+      expectedMimeType = targetPo.quotationAttachmentMimeType || '';
+    }
     poContextMeta = {
       poNumber: targetPo.poNumber || targetPo.poId,
       quotationNo: targetPo.quotationNo || '',
