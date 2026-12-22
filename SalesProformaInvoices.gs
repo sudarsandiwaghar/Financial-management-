@@ -12,8 +12,9 @@ var SALES_PI_STAGES = ['Advance', 'Trial', 'Before Dispatch', 'SOP'];
 var SALES_WIP_STAGES = ['Design', 'Manufacturing', 'Trial', 'Hold'];
 var SALES_PI_STATUSES = ['Issued', 'Partially Paid', 'Closed', 'Cancelled'];
 var SALES_PI_APPROVAL_STATUSES = ['DRAFT', 'FINANCE_REVIEW', 'PLANT_HEAD_REVIEW', 'DIRECTOR_REVIEW', 'APPROVED', 'RETURNED', 'REJECTED'];
-var SALES_PI_PLANT_HEAD_EMAILS = ['sivashankareg@karthigeya.com'];
+var SALES_PI_PLANT_HEAD_EMAILS = ['sivashankarg@karthigeya.com'];
 var SALES_PI_DIRECTOR_EMAILS = ['arasu.t@karthigeya.com', 'parthasarathy.g@karthigeya.com'];
+var SALES_PI_SUPER_ADMIN_EMAILS = ['sudarsandiwagar11@gmail.com'];
 var SALES_VIEW_STAGES = ['ACTIVE_WIP', 'SALES', 'CLOSED'];
 
 var SALES_PI_SHEET_NAMES = {
@@ -1336,18 +1337,18 @@ function createSalesProformaInvoiceForUser_(userProfile, payload) {
     var resolvedRegType = custRegType || (existingProf ? existingProf.customerRegistrationType : '') || (cmMatch ? cmMatch.registrationType : '');
 
     var actorName = spiTrim_(userProfile.name || userProfile.email);
-    var initialApprovalStatus = submitForApproval ? 'FINANCE_REVIEW' : 'DRAFT';
+    var initialApprovalStatus = submitForApproval ? 'PLANT_HEAD_REVIEW' : 'DRAFT';
     var initialHistory = [
       {
-        action: submitForApproval ? 'PI_CREATED_AND_SUBMITTED' : 'PI_CREATED_DRAFT',
+        action: submitForApproval ? 'PI_CREATED_AND_SENT_TO_PLANT_HEAD' : 'PI_CREATED_DRAFT',
         fromStatus: '',
         toStatus: initialApprovalStatus,
-        stage: submitForApproval ? 'SUBMIT' : 'DRAFT',
+        stage: submitForApproval ? 'FINANCE' : 'DRAFT',
         actorEmail: userProfile.email,
         actorName: actorName,
         actorRole: userProfile.role || '',
         timestamp: nowIso,
-        remarks: submitForApproval ? 'Created and submitted for Finance approval.' : 'Saved as Draft PI.'
+        remarks: submitForApproval ? 'Created and sent directly to Plant Head (sivashankarg@karthigeya.com) for approval.' : 'Saved as Draft PI.'
       }
     ];
 
@@ -1389,6 +1390,9 @@ function createSalesProformaInvoiceForUser_(userProfile, payload) {
       submittedBy: submitForApproval ? userProfile.email : '',
       submittedName: submitForApproval ? actorName : '',
       submittedAt: submitForApproval ? nowIso : '',
+      financeApprovedBy: submitForApproval ? userProfile.email : '',
+      financeApprovedName: submitForApproval ? actorName : '',
+      financeApprovedAt: submitForApproval ? nowIso : '',
       approvalHistory: initialHistory,
       createdBy: userProfile.email,
       createdAt: nowIso,
@@ -2513,7 +2517,8 @@ function getSalesPiApprovalCapabilities_(userProfile) {
   var emailLower = spiTrim_(userProfile && userProfile.email).toLowerCase();
   var division = spiTrim_(userProfile && userProfile.division).toUpperCase();
   var role = spiTrim_(userProfile && userProfile.role).toUpperCase();
-  var canManageFinance = canManageSalesProformaFinance_(userProfile);
+  var isSuperAdmin = Boolean(authenticated && (userProfile.isAdmin === true || SALES_PI_SUPER_ADMIN_EMAILS.indexOf(emailLower) !== -1));
+  var canManageFinance = Boolean(canManageSalesProformaFinance_(userProfile) || isSuperAdmin);
   var isAssignedFinance = Boolean(
     authenticated &&
     division === 'FINANCE' &&
@@ -2582,17 +2587,17 @@ function transitionSalesProformaApprovalForUser_(userProfile, payload) {
         return errorResponse_('INVALID_TRANSITION', 'Only Draft or Returned Proforma Invoices can be submitted for approval.');
       }
       if (!caps.canSubmit) {
-        return errorResponse_('FORBIDDEN', 'Only authorized Finance or Admin users can submit a Proforma Invoice for approval.');
+        return errorResponse_('FORBIDDEN', 'Only authorized Finance or Super Admin users can submit a Proforma Invoice for approval.');
       }
-      nextStatus = 'FINANCE_REVIEW';
-      stageLabel = 'SUBMIT';
+      nextStatus = 'PLANT_HEAD_REVIEW';
+      stageLabel = 'FINANCE';
       updated.submittedBy = userProfile.email;
       updated.submittedName = actorName;
       updated.submittedAt = nowIso;
-      updated.financeApprovedBy = '';
-      updated.financeApprovedName = '';
-      updated.financeApprovedAt = '';
-      updated.financeRemarks = '';
+      updated.financeApprovedBy = userProfile.email;
+      updated.financeApprovedName = actorName;
+      updated.financeApprovedAt = nowIso;
+      if (remarks) updated.financeRemarks = remarks;
       updated.plantHeadApprovedBy = '';
       updated.plantHeadApprovedName = '';
       updated.plantHeadApprovedAt = '';
@@ -2614,7 +2619,7 @@ function transitionSalesProformaApprovalForUser_(userProfile, payload) {
         if (remarks) updated.financeRemarks = remarks;
       } else if (curStatus === 'PLANT_HEAD_REVIEW') {
         if (!caps.canApprovePlantHead) {
-          return errorResponse_('FORBIDDEN', 'Plant Head (sivashankareg@karthigeya.com / COO) authorization is required for Stage 2.');
+          return errorResponse_('FORBIDDEN', 'Plant Head (sivashankarg@karthigeya.com) authorization is required for Plant Head approval.');
         }
         nextStatus = 'DIRECTOR_REVIEW';
         stageLabel = 'PLANT_HEAD';

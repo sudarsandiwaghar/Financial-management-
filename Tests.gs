@@ -14527,7 +14527,7 @@ function runSalesPiApprovalAndCustomerMasterTests(options) {
     props.setProperty(PROP_KEYS.SALES_PROJECT_TRACKER_STORE, JSON.stringify([trackerRow]));
 
     var finUser = { authenticated: true, email: 'finance.ktpl@karthigeya.com', name: 'Finance User', role: 'DEPARTMENT_HEAD', division: 'FINANCE' };
-    var phUser = { authenticated: true, email: 'sivashankareg@karthigeya.com', name: 'Sivashankar', role: 'COO', division: '' };
+    var phUser = { authenticated: true, email: 'sivashankarg@karthigeya.com', name: 'Sivashankar', role: 'COO', division: '' };
     var dir1User = { authenticated: true, email: 'arasu.t@karthigeya.com', name: 'Arasu T', role: 'BOARD', division: '' };
     var dir2User = { authenticated: true, email: 'parthasarathy.g@karthigeya.com', name: 'Parthasarathy G', role: 'BOARD', division: '' };
     var otherUser = { authenticated: true, email: 'sales.user@karthigeya.com', name: 'Sales User', role: 'DEPARTMENT_HEAD', division: 'SALES' };
@@ -14571,16 +14571,11 @@ function runSalesPiApprovalAndCustomerMasterTests(options) {
       Boolean(piRes && piRes.ok && pi && pi.approvalStatus === 'DRAFT' && pi.customerGstin === '33ABMFA4928N1Z1' && pi.customerPan === 'ABMFA4928N'),
       pi ? (pi.piNumber + ' status=' + pi.approvalStatus) : 'failed');
 
-    // 4. Approval workflow: Submit -> Finance -> Plant Head -> Director
+    // 4. Approval workflow: Submit (by Finance or Super Admin) -> straight to PLANT_HEAD_REVIEW -> DIRECTOR_REVIEW -> APPROVED
     var subRes = transitionSalesProformaApprovalForUser_(finUser, { piId: pi.piId, action: 'SUBMIT' });
-    record('Submit transitions DRAFT -> FINANCE_REVIEW',
-      Boolean(subRes && subRes.ok && subRes.data.proformaInvoice.approvalStatus === 'FINANCE_REVIEW'),
+    record('Submit transitions DRAFT directly -> PLANT_HEAD_REVIEW',
+      Boolean(subRes && subRes.ok && subRes.data.proformaInvoice.approvalStatus === 'PLANT_HEAD_REVIEW' && subRes.data.proformaInvoice.financeApprovedBy === 'finance.ktpl@karthigeya.com'),
       subRes && subRes.data ? subRes.data.proformaInvoice.approvalStatus : 'err');
-
-    var finApp = transitionSalesProformaApprovalForUser_(finUser, { piId: pi.piId, action: 'APPROVE' });
-    record('Finance approval transitions FINANCE_REVIEW -> PLANT_HEAD_REVIEW',
-      Boolean(finApp && finApp.ok && finApp.data.proformaInvoice.approvalStatus === 'PLANT_HEAD_REVIEW'),
-      finApp && finApp.data ? finApp.data.proformaInvoice.approvalStatus : 'err');
 
     var badPh = transitionSalesProformaApprovalForUser_(otherUser, { piId: pi.piId, action: 'APPROVE' });
     record('Unauthorized user blocked from Plant Head approval',
@@ -14588,15 +14583,15 @@ function runSalesPiApprovalAndCustomerMasterTests(options) {
       badPh && badPh.error ? badPh.error.code : 'unexpected');
 
     var phApp = transitionSalesProformaApprovalForUser_(phUser, { piId: pi.piId, action: 'APPROVE' });
-    record('Plant Head (sivashankareg@karthigeya.com) transitions -> DIRECTOR_REVIEW',
+    record('Plant Head (sivashankarg@karthigeya.com) transitions -> DIRECTOR_REVIEW',
       Boolean(phApp && phApp.ok && subRes.ok && phApp.data.proformaInvoice.approvalStatus === 'DIRECTOR_REVIEW'),
       phApp && phApp.data ? phApp.data.proformaInvoice.approvalStatus : 'err');
 
-    var superAdminUser = { authenticated: true, email: 'super.admin@karthigeya.com', name: 'Super Admin', role: 'CEO', division: '', isAdmin: true };
+    var superAdminUser = { authenticated: true, email: 'sudarsandiwagar11@gmail.com', name: 'Sudarsan', role: 'CEO', division: '', isAdmin: true };
     var saCaps = getSalesPiApprovalCapabilities_(superAdminUser);
     var saDirBlock = transitionSalesProformaApprovalForUser_(superAdminUser, { piId: pi.piId, action: 'APPROVE' });
-    record('Super Admin sees progress without auto-approving any stage',
-      Boolean(!saCaps.canApproveFinance && !saCaps.canApprovePlantHead && !saCaps.canApproveDirector && saDirBlock && !saDirBlock.ok && saDirBlock.error && saDirBlock.error.code === 'FORBIDDEN'),
+    record('Super Admin (sudarsandiwagar11@gmail.com) can submit but cannot auto-approve Plant Head/Director stages',
+      Boolean(saCaps.canSubmit && !saCaps.canApproveFinance && !saCaps.canApprovePlantHead && !saCaps.canApproveDirector && saDirBlock && !saDirBlock.ok && saDirBlock.error && saDirBlock.error.code === 'FORBIDDEN'),
       saDirBlock && saDirBlock.error ? saDirBlock.error.code : 'unexpected');
 
     var badDir = transitionSalesProformaApprovalForUser_(phUser, { piId: pi.piId, action: 'APPROVE' });
@@ -14610,8 +14605,8 @@ function runSalesPiApprovalAndCustomerMasterTests(options) {
       Boolean(dirApp && dirApp.ok && finalPi && finalPi.approvalStatus === 'APPROVED' && finalPi.directorApprovedBy === 'arasu.t@karthigeya.com' && finalPi.directorApprovedAt),
       finalPi ? (finalPi.approvalStatus + ' by ' + finalPi.directorApprovedBy) : 'err');
 
-    // 5. Director 2 can also approve a separate PI in DIRECTOR_REVIEW
-    var pi2Res = createSalesProformaInvoiceForUser_(finUser, {
+    // 5. Super Admin creates PI with submitForApproval: true -> straight to PLANT_HEAD_REVIEW -> Director 2 approves
+    var pi2Res = createSalesProformaInvoiceForUser_(superAdminUser, {
       trackerId: 'SPT-PI-TEST-1',
       paymentStage: 'Trial',
       piDate: '2026-12-22',
@@ -14621,14 +14616,13 @@ function runSalesPiApprovalAndCustomerMasterTests(options) {
       lineItems: [{ description: 'Trial Stage', qty: 1, unitPrice: 100000, paymentPct: 30 }]
     });
     var pi2Id = pi2Res.data.proformaInvoice.piId;
-    transitionSalesProformaApprovalForUser_(finUser, { piId: pi2Id, action: 'APPROVE' });
     transitionSalesProformaApprovalForUser_(phUser, { piId: pi2Id, action: 'APPROVE' });
     var dir2App = transitionSalesProformaApprovalForUser_(dir2User, { piId: pi2Id, action: 'APPROVE' });
-    record('Director 2 (parthasarathy.g@karthigeya.com) completes approval -> APPROVED',
-      Boolean(dir2App && dir2App.ok && dir2App.data.proformaInvoice.approvalStatus === 'APPROVED' && dir2App.data.proformaInvoice.directorApprovedBy === 'parthasarathy.g@karthigeya.com'),
+    record('Super Admin submit goes straight to Plant Head, then Director 2 completes approval',
+      Boolean(pi2Res.data.proformaInvoice.approvalStatus === 'PLANT_HEAD_REVIEW' && dir2App && dir2App.ok && dir2App.data.proformaInvoice.approvalStatus === 'APPROVED' && dir2App.data.proformaInvoice.directorApprovedBy === 'parthasarathy.g@karthigeya.com'),
       dir2App && dir2App.data ? dir2App.data.proformaInvoice.directorApprovedBy : 'err');
 
-    // 6. Return & Resubmit flow + Seal asset presence
+    // 6. Return & Resubmit flow (goes straight to PLANT_HEAD_REVIEW) + Seal asset presence
     var pi3Res = createSalesProformaInvoiceForUser_(finUser, {
       trackerId: 'SPT-PI-TEST-1',
       paymentStage: 'SOP',
@@ -14639,11 +14633,11 @@ function runSalesPiApprovalAndCustomerMasterTests(options) {
       lineItems: [{ description: 'SOP Stage', qty: 1, unitPrice: 100000, paymentPct: 10 }]
     });
     var pi3Id = pi3Res.data.proformaInvoice.piId;
-    var retRes = transitionSalesProformaApprovalForUser_(finUser, { piId: pi3Id, action: 'RETURN', remarks: 'Fix GSTIN' });
+    var retRes = transitionSalesProformaApprovalForUser_(phUser, { piId: pi3Id, action: 'RETURN', remarks: 'Fix GSTIN' });
     var resubRes = transitionSalesProformaApprovalForUser_(finUser, { piId: pi3Id, action: 'SUBMIT' });
     var ws = getSalesProformaWorkspaceForUser_(finUser);
-    record('Return -> Resubmit transitions & Seal data URI present in workspace',
-      Boolean(retRes.ok && retRes.data.proformaInvoice.approvalStatus === 'RETURNED' && resubRes.ok && resubRes.data.proformaInvoice.approvalStatus === 'FINANCE_REVIEW' && ws.ok && ws.data.sealDataUri && ws.data.sealDataUri.indexOf('data:image/') === 0),
+    record('Return -> Resubmit transitions straight to PLANT_HEAD_REVIEW & Seal data URI present',
+      Boolean(retRes.ok && retRes.data.proformaInvoice.approvalStatus === 'RETURNED' && resubRes.ok && resubRes.data.proformaInvoice.approvalStatus === 'PLANT_HEAD_REVIEW' && ws.ok && ws.data.sealDataUri && ws.data.sealDataUri.indexOf('data:image/') === 0),
       'sealLen=' + (ws && ws.data && ws.data.sealDataUri ? ws.data.sealDataUri.length : 0));
 
     var passedCount = results.filter(function(r) { return r.passed; }).length;
