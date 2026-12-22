@@ -28297,17 +28297,55 @@ function computePoLinesQtySummaryClient_(lines) {
   };
 }
 
+function computePoLineCommercialAmountClient_(l) {
+  if (!l) return 0;
+  var qty = Number(l.poQty) || 0;
+  var price = Number(l.unitPrice) || 0;
+  if (l.isGroupedSet) {
+    var comb = Number(l.combinedSetPrice) || 0;
+    var method = String(l.pricingMethod || '').toUpperCase() || (comb > 0 ? 'COMBINED_SET_PRICE' : 'INDIVIDUAL_COMPONENT_PRICES');
+    if (method === 'COMBINED_SET_PRICE') {
+      if (comb > 0) {
+        return (qty > 0 && price > 0 && Math.abs(price - comb) < 0.01)
+          ? Math.round(qty * comb * 100) / 100
+          : Math.round(comb * 100) / 100;
+      }
+      return Math.round(qty * price * 100) / 100;
+    }
+    var compSum = Array.isArray(l.components)
+      ? Math.round(l.components.reduce(function(acc, c) {
+          var cq = Number(c && (c.qty !== undefined ? c.qty : c.poQty)) || 0;
+          var cp = Number(c && c.unitPrice) || 0;
+          var hasP = Boolean(c && (c.hasUnitPrice || cp > 0));
+          return acc + (hasP ? (cq * cp) : 0);
+        }, 0) * 100) / 100
+      : 0;
+    if (compSum > 0) {
+      return (qty > 0 && price > 0 && Math.abs(price - compSum) < 0.01)
+        ? Math.round(qty * compSum * 100) / 100
+        : compSum;
+    }
+    if (comb > 0) return Math.round(comb * 100) / 100;
+  }
+  return Math.round(qty * price * 100) / 100;
+}
+
 function onPoLineFieldChange(idx, field, val) {
   if (!PurchaseOrdersState.draft || !PurchaseOrdersState.draft.lines[idx]) return;
   var line = PurchaseOrdersState.draft.lines[idx];
   if (field === 'poQty' || field === 'unitPrice') {
     line[field] = String(val).trim() === '' ? '' : Number(val);
+    if (line.isGroupedSet && field === 'unitPrice' && (!line.pricingMethod || line.pricingMethod === 'COMBINED_SET_PRICE')) {
+      line.combinedSetPrice = Number(line.unitPrice) || 0;
+      var topCombEl = document.getElementById('po-annex-combined-price');
+      if (topCombEl && PurchaseOrdersState.activeAnnexureLineIdx === idx) topCombEl.value = line.combinedSetPrice || '';
+    }
   } else {
     line[field] = val;
   }
   var amtCell = document.getElementById('po-draft-line-amt-' + idx);
   if (amtCell) {
-    amtCell.textContent = formatInr(Math.round((Number(line.poQty) || 0) * (Number(line.unitPrice) || 0) * 100) / 100);
+    amtCell.textContent = formatInr(computePoLineCommercialAmountClient_(line));
   }
   updatePoDraftTotalsOnly();
 }
@@ -28317,8 +28355,7 @@ function updatePoDraftTotalsOnly() {
   var lines = d.lines || [];
   var qtySum = computePoLinesQtySummaryClient_(lines);
   var basicBeforeDisc = Math.round(lines.reduce(function(acc, l) {
-    if (l && l.isGroupedSet && Number(l.combinedSetPrice) > 0) return acc + Number(l.combinedSetPrice);
-    return acc + ((Number(l && l.poQty) || 0) * (Number(l && l.unitPrice) || 0));
+    return acc + computePoLineCommercialAmountClient_(l);
   }, 0) * 100) / 100;
   var discPct = Math.max(0, Math.min(100, Number(d.discountPct) || 0));
   var discAmt = discPct > 0 ? Math.round((basicBeforeDisc * discPct / 100) * 100) / 100 : 0;
@@ -28427,9 +28464,7 @@ function buildDraftAsPoPreviewObject() {
   var lines = (d.lines || []).map(function(l, idx) {
     var qty = Number(l.poQty) || 0;
     var rate = Number(l.unitPrice) || 0;
-    var lineAmt = (l.isGroupedSet && Number(l.combinedSetPrice) > 0)
-      ? Math.round(Number(l.combinedSetPrice) * 100) / 100
-      : Math.round(qty * rate * 100) / 100;
+    var lineAmt = computePoLineCommercialAmountClient_(l);
     return {
       lineNo: idx + 1,
       mouldNo: l.mouldNo || '',
@@ -28450,6 +28485,9 @@ function buildDraftAsPoPreviewObject() {
       annexureCode: l.annexureCode || '',
       annexureTitle: l.annexureTitle || '',
       combinedSetPrice: Number(l.combinedSetPrice) || 0,
+      pricingMethod: l.pricingMethod || '',
+      annexurePricingMode: l.annexurePricingMode || '',
+      showComponentPricing: l.showComponentPricing !== false,
       discountPct: Number(l.discountPct) || 0,
       discountAmount: Number(l.discountAmount) || 0,
       bomRevisionCode: l.bomRevisionCode || '',
@@ -29948,15 +29986,22 @@ function renderKtplPoDocumentHtml(po) {
     var bomDetailsText = buildPoLineBomDetailsTextClient_(l);
     var isGrp = Boolean(l.isGroupedSet || (Array.isArray(l.components) && l.components.length > 0));
     var annexLbl = l.annexureCode ? ('Annexure ' + l.annexureCode) : 'Annexure Below';
+    var hasAnnexDesc = /as per annexure/i.test(String(l.description || ''));
+    var grpBadgeTxt = isGrp
+      ? (hasAnnexDesc
+          ? (Array.isArray(l.components) && l.components.length ? ('(' + l.components.length + ' components)') : '')
+          : ('(As per ' + annexLbl + (Array.isArray(l.components) && l.components.length ? (' · ' + l.components.length + ' components') : '') + ')'))
+      : '';
+    var mainUnitRate = isGrp ? (Number(l.unitPrice || l.combinedSetPrice) || 0) : (Number(l.unitPrice) || 0);
     h += '<tr>';
     h += '  <td style="text-align:center;">' + escapeHtml(String(l.lineNo || (idx + 1))) + '</td>';
     h += '  <td style="text-align:center;">' + escapeHtml(l.mouldNo || '—') + '</td>';
     h += '  <td style="word-break:break-word;overflow-wrap:anywhere;">' + escapeHtml(l.description || '') +
-      (isGrp ? (' <span style="color:#0369a1;font-weight:700;">(As per ' + escapeHtml(annexLbl) + (Array.isArray(l.components) && l.components.length ? (' · ' + l.components.length + ' components') : '') + ')</span>') : '') +
+      (grpBadgeTxt ? (' <span style="color:#0369a1;font-weight:700;">' + escapeHtml(grpBadgeTxt) + '</span>') : '') +
       (bomDetailsText ? ('<div class="ktpl-po-bom-details-line" style="font-size:10px;line-height:1.35;color:#1d4ed8;font-family:var(--font-mono);margin-top:3px;word-break:break-word;overflow-wrap:anywhere;">' + escapeHtml(bomDetailsText) + '</div>') : '') + '</td>';
     h += '  <td style="text-align:center;">' + escapeHtml(String(l.poQty || 0)) + '</td>';
     h += '  <td style="text-align:center;">' + escapeHtml(l.uom || "No's") + '</td>';
-    h += '  <td style="text-align:right;">' + (l.isGroupedSet ? '-' : escapeHtml((Number(l.unitPrice) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))) + '</td>';
+    h += '  <td style="text-align:right;">' + (mainUnitRate > 0 ? escapeHtml(mainUnitRate.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) : '-') + '</td>';
     h += '  <td style="text-align:right;font-weight:700;">' + escapeHtml((Number(l.lineAmount) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td>';
     h += '</tr>';
   });
@@ -30036,28 +30081,46 @@ function renderKtplPoDocumentHtml(po) {
     docGrpLines.forEach(function(gl, ai) {
       var aCode = gl.annexureCode || String.fromCharCode(65 + ai);
       var aTitle = gl.annexureTitle || ('ANNEXURE ' + aCode + ' — ' + (gl.description || 'COMPONENT SCHEDULE'));
+      var glMode = String(gl.annexurePricingMode || docAnnexMode).toUpperCase() === 'WITHOUT_COST' ? 'WITHOUT_COST' : 'WITH_COST';
+      var showCompCost = (glMode === 'WITH_COST') && (gl.showComponentPricing !== false);
       h += '<div style="margin-top:18px;padding-top:14px;border-top:2px dashed #64748b;">';
       h += '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">';
-      h += '    <div><strong style="font-size:13px;color:var(--navy);">' + escapeHtml(aTitle) + '</strong> <span class="bom-status-pill bom-pill-neutral">' + (docAnnexMode === 'WITH_COST' ? 'WITH COST' : 'WITHOUT COST (Technical)') + '</span></div>';
-      h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-download-annexure-pdf', po.poId || '__DRAFT__', aCode, docAnnexMode) + '>Download Annexure ' + escapeHtml(aCode) + ' PDF</button>';
+      h += '    <div><strong style="font-size:13px;color:var(--navy);">' + escapeHtml(aTitle) + '</strong> <span class="bom-status-pill bom-pill-neutral">' + (showCompCost ? 'WITH COST' : 'WITHOUT COST (Technical)') + '</span></div>';
+      h += '    <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-download-annexure-pdf', po.poId || '__DRAFT__', aCode, showCompCost ? 'WITH_COST' : 'WITHOUT_COST') + '>Download Annexure ' + escapeHtml(aCode) + ' PDF</button>';
       h += '  </div>';
-      h += '  <table class="ktpl-po-items-table"><thead><tr><th>#</th><th>Part No.</th><th>Description</th><th>Size / Material</th><th>Qty</th><th>UOM</th>' + (docAnnexMode === 'WITH_COST' ? '<th>Rate (Rs)</th><th>Total (Rs)</th>' : '<th>Condition / Remarks</th>') + '</tr></thead><tbody>';
+      h += '  <table class="ktpl-po-items-table"><thead><tr><th>#</th><th>Mould No.</th><th>Part No.</th><th>Description</th><th>Size / Material</th><th>Qty</th><th>UOM</th>' + (showCompCost ? '<th>Unit Price (Rs)</th><th>Amount (Rs)</th>' : '<th>Condition / Remarks</th>') + '</tr></thead><tbody>';
+      var compTotSum = 0;
       gl.components.forEach(function(c, ci) {
+        var cq = Number(c.qty || c.quantity) || 0;
+        var hasPriceC = Boolean(c.hasUnitPrice || Number(c.unitPrice) > 0);
+        var cr = hasPriceC ? (Number(c.unitPrice) || 0) : 0;
+        var ct = hasPriceC ? (Number(c.lineAmount || (cq * cr)) || 0) : 0;
+        compTotSum = Math.round((compTotSum + ct) * 100) / 100;
         h += '<tr>';
         h += '<td style="text-align:center;">' + escapeHtml(String(c.componentNo || (ci + 1))) + '</td>';
+        h += '<td style="text-align:center;">' + escapeHtml(c.mouldNo || gl.mouldNo || '—') + '</td>';
         h += '<td>' + escapeHtml(c.partNumber || c.bomItemNo || '—') + '</td>';
         h += '<td>' + escapeHtml(c.description || '') + '</td>';
         h += '<td>' + escapeHtml([c.finishedSize, c.material].filter(Boolean).join(' · ') || '—') + '</td>';
-        h += '<td style="text-align:center;">' + escapeHtml(String(c.qty || c.quantity || 0)) + '</td>';
+        h += '<td style="text-align:center;">' + escapeHtml(String(cq)) + '</td>';
         h += '<td style="text-align:center;">' + escapeHtml(c.uom || gl.uom || "No's") + '</td>';
-        if (docAnnexMode === 'WITH_COST') {
-          h += '<td style="text-align:right;">' + escapeHtml((Number(c.unitPrice) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td>';
-          h += '<td style="text-align:right;font-weight:700;">' + escapeHtml((Number(c.lineAmount || ((Number(c.qty) || 0) * (Number(c.unitPrice) || 0))) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td>';
+        if (showCompCost) {
+          h += '<td style="text-align:right;">' + (hasPriceC ? escapeHtml(cr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) : '—') + '</td>';
+          h += '<td style="text-align:right;font-weight:700;">' + (hasPriceC ? escapeHtml(ct.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) : '—') + '</td>';
         } else {
           h += '<td>' + escapeHtml([c.condition, c.remarks].filter(Boolean).join(' · ') || '—') + '</td>';
         }
         h += '</tr>';
       });
+      if (showCompCost) {
+        var gFinalAmt = Number(gl.lineAmount || gl.combinedSetPrice || compTotSum) || 0;
+        h += '<tr style="background:#f8fafc;"><td colspan="7" style="text-align:right;font-weight:700;">COMPONENT SUBTOTAL</td><td colspan="2" style="text-align:right;font-weight:700;">INR ' + escapeHtml(compTotSum.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td></tr>';
+        if (Math.abs(gFinalAmt - compTotSum) > 0.01) {
+          h += '<tr style="background:#f8fafc;"><td colspan="7" style="text-align:right;font-weight:700;">AGREED SET TOTAL</td><td colspan="2" style="text-align:right;font-weight:800;">INR ' + escapeHtml(gFinalAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td></tr>';
+        }
+      } else {
+        h += '<tr style="background:#f8fafc;"><td colspan="7" style="text-align:right;font-weight:700;">TOTAL COMPONENTS: ' + gl.components.length + '</td><td style="text-align:right;font-weight:700;">TECHNICAL SCHEDULE ONLY (NO RATES)</td></tr>';
+      }
       h += '  </tbody></table>';
       h += '</div>';
     });
@@ -30203,7 +30266,9 @@ function downloadKtplPoPdf(po, pdfOpts) {
         doc.setFontSize(8);
         doc.setTextColor(0, 0, 0);
         var isGrp = Boolean(l.isGroupedSet || (Array.isArray(l.components) && l.components.length > 0));
-        var descLabel = String(l.description || '') + (isGrp ? (' (As per ' + (l.annexureCode ? ('Annexure ' + l.annexureCode) : 'Annexure Below') + ')') : '');
+        var hasAnnexTxt = /as per annexure/i.test(String(l.description || ''));
+        var descLabel = String(l.description || '') + ((isGrp && !hasAnnexTxt) ? (' (As per ' + (l.annexureCode ? ('Annexure ' + l.annexureCode) : 'Annexure Below') + ')') : '');
+        var mainRateVal = isGrp ? (Number(l.unitPrice || l.combinedSetPrice) || 0) : (Number(l.unitPrice) || 0);
         var dLinesRaw = doc.splitTextToSize(descLabel, cols[2] - 8);
         var dLines = (Array.isArray(dLinesRaw) && dLinesRaw.length > 0) ? dLinesRaw : [''];
         var bomDetailsText = buildPoLineBomDetailsTextClient_(l);
@@ -30233,7 +30298,7 @@ function downloadKtplPoPdf(po, pdfOpts) {
           dLines,
           String(l.poQty || 0),
           String(l.uom || "No's"),
-          l.isGroupedSet ? '-' : (Number(l.unitPrice) || 0).toFixed(2),
+          mainRateVal > 0 ? mainRateVal.toFixed(2) : '-',
           (Number(l.lineAmount) || 0).toFixed(2)
         ];
         vals.forEach(function(v, ci) {
@@ -30421,25 +30486,28 @@ function downloadKtplPoPdf(po, pdfOpts) {
         drawPdfBanner_();
         var aCode = gl.annexureCode || String.fromCharCode(65 + ai);
         var aTitle = gl.annexureTitle || ('ANNEXURE ' + aCode + ' — ' + (gl.description || 'COMPONENT SCHEDULE'));
+        var glPdfMode = pdfOpts.annexurePricingMode
+          ? (String(pdfOpts.annexurePricingMode).toUpperCase() === 'WITHOUT_COST' ? 'WITHOUT_COST' : 'WITH_COST')
+          : (gl.annexurePricingMode ? String(gl.annexurePricingMode).toUpperCase() : annexMode);
+        var showCost = (glPdfMode !== 'WITHOUT_COST') && (gl.showComponentPricing !== false || pdfOpts.annexurePricingMode === 'WITH_COST');
         doc.setFont('helvetica', 'bold'); doc.setFontSize(12);
         doc.text(aTitle, pageW / 2, y, { align: 'center' });
         y += 14;
         doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5);
-        doc.text('PO: ' + String(po.poNumber || 'DRAFT') + ' | Mould No: ' + String(gl.mouldNo || po.mouldNumbersSummary || '—') + ' | Mode: ' + (annexMode === 'WITH_COST' ? 'WITH COST' : 'WITHOUT COST (Technical Only)'), pageW / 2, y, { align: 'center' });
+        doc.text('PO: ' + String(po.poNumber || 'DRAFT') + ' | Mould No: ' + String(gl.mouldNo || po.mouldNumbersSummary || '—') + ' | Mode: ' + (showCost ? 'WITH COST' : 'WITHOUT COST (Technical Only)'), pageW / 2, y, { align: 'center' });
         y += 14;
 
-        var showCost = annexMode === 'WITH_COST';
-        var aCols = showCost ? [28, 72, 160, 74, 58, 36, 36, 56, 62] : [28, 82, 190, 90, 70, 42, 42, 100];
+        var aCols = showCost ? [24, 52, 64, 148, 70, 34, 34, 54, 58] : [24, 58, 74, 180, 88, 38, 38, 88];
         var aScale = w / aCols.reduce(function(acc, v) { return acc + v; }, 0);
         aCols = aCols.map(function(v) { return Math.floor(v * aScale); });
-        aCols[2] += (w - aCols.reduce(function(acc, v) { return acc + v; }, 0));
+        aCols[3] += (w - aCols.reduce(function(acc, v) { return acc + v; }, 0));
         var aHdrs = showCost
-          ? ['#', 'PART NO', 'DESCRIPTION', 'SIZE', 'MATERIAL', 'QTY', 'UOM', 'RATE', 'TOTAL']
-          : ['#', 'PART NO', 'DESCRIPTION', 'SIZE', 'MATERIAL', 'QTY', 'UOM', 'CONDITION / REMARKS'];
+          ? ['#', 'MOULD NO', 'PART NO', 'DESCRIPTION', 'SIZE / MAT', 'QTY', 'UOM', 'UNIT PRICE', 'AMOUNT']
+          : ['#', 'MOULD NO', 'PART NO', 'DESCRIPTION', 'SIZE / MAT', 'QTY', 'UOM', 'CONDITION / REMARKS'];
 
         var drawAnnexHeader_ = function() {
           var ax = m;
-          doc.setFont('helvetica', 'bold'); doc.setFontSize(7.5);
+          doc.setFont('helvetica', 'bold'); doc.setFontSize(7.2);
           aCols.forEach(function(cw, ci) {
             doc.setFillColor(243, 244, 246);
             doc.rect(ax, y, cw, 18, 'FD');
@@ -30453,29 +30521,31 @@ function downloadKtplPoPdf(po, pdfOpts) {
         var sumAmt = 0;
         gl.components.forEach(function(c, ci) {
           var cq = Number(c.qty || c.quantity) || 0;
-          var cr = Number(c.unitPrice) || 0;
-          var ct = Number(c.lineAmount || (cq * cr)) || 0;
+          var hasPriceC = Boolean(c.hasUnitPrice || Number(c.unitPrice) > 0);
+          var cr = hasPriceC ? (Number(c.unitPrice) || 0) : 0;
+          var ct = hasPriceC ? (Number(c.lineAmount || (cq * cr)) || 0) : 0;
           sumAmt = Math.round((sumAmt + ct) * 100) / 100;
-          var cDescLines = doc.splitTextToSize(String(c.description || ''), aCols[2] - 6);
+          var cDescLines = doc.splitTextToSize(String(c.description || ''), aCols[3] - 6);
           var rh = Math.max(18, cDescLines.length * 9 + 6);
           if (y + rh > pageH - 42) {
             doc.addPage();
             y = 40;
             drawAnnexHeader_();
           }
+          var sizeMatStr = [c.finishedSize, c.material].filter(Boolean).join(' · ') || '—';
           var rowVals = showCost
-            ? [String(c.componentNo || (ci + 1)), String(c.partNumber || c.bomItemNo || '—'), cDescLines, String(c.finishedSize || '—'), String(c.material || '—'), String(cq), String(c.uom || gl.uom || "No's"), cr.toFixed(2), ct.toFixed(2)]
-            : [String(c.componentNo || (ci + 1)), String(c.partNumber || c.bomItemNo || '—'), cDescLines, String(c.finishedSize || '—'), String(c.material || '—'), String(cq), String(c.uom || gl.uom || "No's"), String([c.condition, c.remarks].filter(Boolean).join(' · ') || '—')];
+            ? [String(c.componentNo || (ci + 1)), String(c.mouldNo || gl.mouldNo || '—'), String(c.partNumber || c.bomItemNo || '—'), cDescLines, sizeMatStr, String(cq), String(c.uom || gl.uom || "No's"), hasPriceC ? cr.toFixed(2) : '—', hasPriceC ? ct.toFixed(2) : '—']
+            : [String(c.componentNo || (ci + 1)), String(c.mouldNo || gl.mouldNo || '—'), String(c.partNumber || c.bomItemNo || '—'), cDescLines, sizeMatStr, String(cq), String(c.uom || gl.uom || "No's"), String([c.condition, c.remarks].filter(Boolean).join(' · ') || '—')];
           var cx = m;
-          doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5);
+          doc.setFont('helvetica', 'normal'); doc.setFontSize(7.2);
           rowVals.forEach(function(val, colI) {
             doc.rect(cx, y, aCols[colI], rh);
-            if (colI === 2) {
+            if (colI === 3) {
               for (var k = 0; k < cDescLines.length; k++) doc.text(String(cDescLines[k]), cx + 3, y + 10 + k * 9);
             } else if (showCost && (colI === 7 || colI === 8)) {
               doc.text(String(val), cx + aCols[colI] - 3, y + 11, { align: 'right' });
             } else {
-              doc.text(String(val).slice(0, 26), cx + 3, y + 11);
+              doc.text(String(val).slice(0, 22), cx + 3, y + 11);
             }
             cx += aCols[colI];
           });
@@ -30485,7 +30555,7 @@ function downloadKtplPoPdf(po, pdfOpts) {
         if (showCost) {
           if (y + 38 > pageH - 36) { doc.addPage(); y = 40; }
           doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5);
-          doc.text('GROSS TOTAL: INR ' + sumAmt.toFixed(2), m + w - 4, y + 14, { align: 'right' });
+          doc.text('COMPONENT SUBTOTAL: INR ' + sumAmt.toFixed(2), m + w - 4, y + 14, { align: 'right' });
           var gDiscPct = Number(gl.discountPct) || 0;
           var gDiscAmt = Number(gl.discountAmount) || 0;
           if (gDiscAmt > 0 || gDiscPct > 0) {
@@ -30493,7 +30563,7 @@ function downloadKtplPoPdf(po, pdfOpts) {
             doc.text('DISCOUNT (' + gDiscPct + '%): - INR ' + gDiscAmt.toFixed(2), m + w - 4, y + 14, { align: 'right' });
           }
           y += 14;
-          doc.text('ANNEXURE GRAND TOTAL: INR ' + (Number(gl.combinedSetPrice || gl.lineAmount || (sumAmt - gDiscAmt)) || 0).toFixed(2), m + w - 4, y + 14, { align: 'right' });
+          doc.text('ANNEXURE GRAND TOTAL: INR ' + (Number(gl.lineAmount || gl.combinedSetPrice || (sumAmt - gDiscAmt)) || 0).toFixed(2), m + w - 4, y + 14, { align: 'right' });
         } else {
           if (y + 24 > pageH - 36) { doc.addPage(); y = 40; }
           doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5);
@@ -30640,31 +30710,566 @@ function togglePoMultiPrUi_(prId, checked) {
   refreshPoModalInPlace_();
 }
 
+function mapBomCatalogItemToPoComponent_(item, idx, fallbackMould, revCode) {
+  var qtyRaw = Number(item && item.quantity);
+  var qVal = (isFinite(qtyRaw) && qtyRaw > 0) ? qtyRaw : 1;
+  return {
+    componentNo: (idx || 0) + 1,
+    bomStableKey: (item && item.stableKey) || '',
+    mouldNo: (item && (item.mouldNo || item.jobNumber)) || fallbackMould || '',
+    bomItemNo: (item && item.itemNo) || '',
+    bomSection: (item && item.section) || '',
+    bomRevisionCode: (item && item.bomRevisionCode) || revCode || '',
+    partNumber: (item && (item.partNumber || item.itemNo)) || '',
+    description: (item && item.description) || '',
+    finishedSize: (item && item.finishedSize) || '',
+    material: (item && item.material) || '',
+    condition: (item && item.condition) || '',
+    qty: qVal,
+    uom: (item && item.uom) || "No's",
+    unitPrice: '',
+    hasUnitPrice: false,
+    lineAmount: 0,
+    remarks: (item && item.remarks) || ''
+  };
+}
+
+function getNextPoAnnexureCode_(lines) {
+  var used = {};
+  (lines || []).forEach(function(l) {
+    if (l && l.isGroupedSet && l.annexureCode) {
+      used[String(l.annexureCode).trim().toUpperCase()] = true;
+    }
+  });
+  for (var i = 0; i < 26; i++) {
+    var letter = String.fromCharCode(65 + i);
+    if (!used[letter]) return letter;
+  }
+  return 'A' + String((lines || []).length + 1);
+}
+
+function syncMouldSetDescriptionLabel_(setLine) {
+  if (!setLine) return;
+  var base = String(setLine.setDescription || 'Mould Base Set').trim() || 'Mould Base Set';
+  var code = String(setLine.annexureCode || 'A').trim().toUpperCase() || 'A';
+  var suggested = base + ' (As per Annexure ' + code + ')';
+  if (!setLine._manualDescriptionEdited) {
+    setLine.description = suggested;
+  }
+  if (!setLine._manualTitleEdited) {
+    setLine.annexureTitle = 'ANNEXURE ' + code + ' — ' + base;
+  }
+}
+
+function createMouldSetFromSelectedBomUi_() {
+  if (!PurchaseOrdersState.data || !PurchaseOrdersState.data.catalogs) return;
+  if (!PurchaseOrdersState.draft) PurchaseOrdersState.draft = createFreshPoDraft(null);
+  syncPoFormInputsToState_();
+  var d = PurchaseOrdersState.draft;
+  var selMap = PurchaseOrdersState.bomSelectedKeys || {};
+  var selectedKeys = Object.keys(selMap).filter(function(k) { return Boolean(selMap[k]); });
+  if (selectedKeys.length === 0) {
+    var ungroupedLines = (d.lines || []).filter(function(l) { return l && !l.isGroupedSet && String(l.description || '').trim(); });
+    if (ungroupedLines.length >= 1) {
+      groupCurrentPoLinesIntoSetUi_();
+      return;
+    }
+    showToast('Select one or more BOM items in Section 1 first to Create a Mould Set.', 'warning');
+    return;
+  }
+
+  var bomItems = getEffectivePoBomItems_(PurchaseOrdersState.data.catalogs);
+  var byKey = {};
+  bomItems.forEach(function(b) { if (b && b.stableKey) byKey[b.stableKey] = b; });
+  var existingKeys = getPoDraftLineKeyMap_(d);
+
+  var comps = [];
+  var firstMouldNo = '';
+  selectedKeys.forEach(function(k) {
+    var item = byKey[k];
+    if (!item || existingKeys[k] || item.isValidatedForPo === false) return;
+    existingKeys[k] = true;
+    var comp = mapBomCatalogItemToPoComponent_(item, comps.length, d.mouldNo, d.bomRevisionCode);
+    if (!firstMouldNo && comp.mouldNo) firstMouldNo = comp.mouldNo;
+    comps.push(comp);
+  });
+
+  if (comps.length === 0) {
+    showToast('All checked BOM items are already included in this Purchase Order.', 'info');
+    return;
+  }
+
+  var curLines = (d.lines || []).slice();
+  if (curLines.length === 1 && !curLines[0].description && !curLines[0].bomStableKey && !curLines[0].mouldNo && !curLines[0].isGroupedSet) {
+    curLines = [];
+  }
+
+  var nextCode = getNextPoAnnexureCode_(curLines);
+  var defaultBaseName = nextCode === 'A' ? 'Mould Base Set' : ('Mould Set ' + nextCode);
+  var newSet = {
+    bomStableKey: '',
+    mouldNo: firstMouldNo || d.mouldNo || '',
+    setDescription: defaultBaseName,
+    description: defaultBaseName + ' (As per Annexure ' + nextCode + ')',
+    poQty: 1,
+    uom: 'Set',
+    unitPrice: 0,
+    isGroupedSet: true,
+    groupType: 'MOLD_SET',
+    pricingMethod: 'COMBINED_SET_PRICE',
+    showComponentPricing: false,
+    annexureCode: nextCode,
+    annexureTitle: 'ANNEXURE ' + nextCode + ' — ' + defaultBaseName,
+    annexurePricingMode: (String(d.annexurePricingMode || '').toUpperCase() === 'WITHOUT_COST') ? 'WITHOUT_COST' : 'WITH_COST',
+    combinedSetPrice: 0,
+    discountPct: 0,
+    discountAmount: 0,
+    bomRevisionCode: d.bomRevisionCode || '',
+    components: comps,
+    _expandedGroup: true,
+    remarks: 'As per Annexure ' + nextCode
+  };
+
+  if (firstMouldNo && !d.mouldNo) {
+    d.mouldNo = firstMouldNo;
+  }
+  curLines.push(newSet);
+  d.lines = curLines;
+  PurchaseOrdersState.bomSelectedKeys = {};
+  PurchaseOrdersState.activeAnnexureLineIdx = curLines.length - 1;
+  PurchaseOrdersState.annexureComponentsExpanded = true;
+  refreshPoModalInPlace_();
+  var priceInp = document.getElementById('po-annex-combined-price');
+  if (priceInp && typeof priceInp.focus === 'function') priceInp.focus();
+  showToast('Created ' + newSet.description + ' with ' + comps.length + ' BOM component(s). Enter Combined Set Price or switch Pricing Method in Section 2.', 'success');
+}
+
+function addCheckedBomItemsToActiveSetUi_() {
+  if (!PurchaseOrdersState.data || !PurchaseOrdersState.data.catalogs || !PurchaseOrdersState.draft) return;
+  syncPoFormInputsToState_();
+  var d = PurchaseOrdersState.draft;
+  var idx = resolveActiveAnnexureLineIdx_(d);
+  var setLine = idx >= 0 ? d.lines[idx] : null;
+  if (!setLine || !setLine.isGroupedSet) {
+    createMouldSetFromSelectedBomUi_();
+    return;
+  }
+  var selMap = PurchaseOrdersState.bomSelectedKeys || {};
+  var selectedKeys = Object.keys(selMap).filter(function(k) { return Boolean(selMap[k]); });
+  if (selectedKeys.length === 0) {
+    showToast('Check BOM items in Section 1 first to add them to this Annexure set.', 'warning');
+    return;
+  }
+  var bomItems = getEffectivePoBomItems_(PurchaseOrdersState.data.catalogs);
+  var byKey = {};
+  bomItems.forEach(function(b) { if (b && b.stableKey) byKey[b.stableKey] = b; });
+  var existingKeys = getPoDraftLineKeyMap_(d);
+  var added = 0;
+  setLine.components = Array.isArray(setLine.components) ? setLine.components : [];
+  selectedKeys.forEach(function(k) {
+    var item = byKey[k];
+    if (!item || existingKeys[k] || item.isValidatedForPo === false) return;
+    existingKeys[k] = true;
+    setLine.components.push(mapBomCatalogItemToPoComponent_(item, setLine.components.length, setLine.mouldNo || d.mouldNo, setLine.bomRevisionCode || d.bomRevisionCode));
+    added++;
+  });
+  PurchaseOrdersState.bomSelectedKeys = {};
+  PurchaseOrdersState.annexureComponentsExpanded = true;
+  refreshPoModalInPlace_();
+  showToast(added > 0 ? ('Added ' + added + ' BOM component(s) to Annexure ' + (setLine.annexureCode || 'A') + '.') : 'Checked BOM items are already in this PO.', added > 0 ? 'success' : 'info');
+}
+
+function resolveActiveAnnexureLineIdx_(d) {
+  var lines = (d && d.lines) || [];
+  var idx = Number(PurchaseOrdersState.activeAnnexureLineIdx);
+  if (isFinite(idx) && idx >= 0 && lines[idx] && (lines[idx].isGroupedSet || (Array.isArray(lines[idx].components) && lines[idx].components.length > 0))) {
+    return idx;
+  }
+  for (var i = 0; i < lines.length; i++) {
+    if (lines[i] && (lines[i].isGroupedSet || (Array.isArray(lines[i].components) && lines[i].components.length > 0))) {
+      PurchaseOrdersState.activeAnnexureLineIdx = i;
+      return i;
+    }
+  }
+  return -1;
+}
+
+function onPoAnnexureSetFieldChanged_(lineIdx, field, rawVal, opts) {
+  opts = opts || {};
+  if (!PurchaseOrdersState.draft || !PurchaseOrdersState.draft.lines[lineIdx]) return;
+  var d = PurchaseOrdersState.draft;
+  var setLine = d.lines[lineIdx];
+  PurchaseOrdersState.activeAnnexureLineIdx = lineIdx;
+
+  if (field === 'annexurePricingMode') {
+    var modeUp = String(rawVal || 'WITH_COST').toUpperCase() === 'WITHOUT_COST' ? 'WITHOUT_COST' : 'WITH_COST';
+    setLine.annexurePricingMode = modeUp;
+    d.annexurePricingMode = modeUp;
+    if (modeUp === 'WITHOUT_COST') {
+      setLine.showComponentPricing = false;
+    } else if (setLine.pricingMethod === 'INDIVIDUAL_COMPONENT_PRICES') {
+      setLine.showComponentPricing = true;
+    }
+    refreshPoModalInPlace_();
+    return;
+  }
+
+  if (field === 'pricingMethod') {
+    var meth = String(rawVal || '').toUpperCase() === 'INDIVIDUAL_COMPONENT_PRICES' ? 'INDIVIDUAL_COMPONENT_PRICES' : 'COMBINED_SET_PRICE';
+    setLine.pricingMethod = meth;
+    if (meth === 'INDIVIDUAL_COMPONENT_PRICES') {
+      setLine.showComponentPricing = true;
+      setLine.annexurePricingMode = 'WITH_COST';
+      d.annexurePricingMode = 'WITH_COST';
+      var cSum = Math.round((setLine.components || []).reduce(function(acc, c) {
+        var cq = Number(c && (c.qty !== undefined ? c.qty : c.poQty)) || 0;
+        var cp = Number(c && c.unitPrice) || 0;
+        return acc + (cp > 0 ? (cq * cp) : 0);
+      }, 0) * 100) / 100;
+      if (cSum > 0) {
+        setLine.unitPrice = cSum;
+        setLine.combinedSetPrice = cSum;
+      }
+    } else {
+      if (setLine.annexurePricingMode === 'WITHOUT_COST') setLine.showComponentPricing = false;
+      setLine.combinedSetPrice = Number(setLine.combinedSetPrice) || Number(setLine.unitPrice) || 0;
+      setLine.unitPrice = setLine.combinedSetPrice;
+    }
+    refreshPoModalInPlace_();
+    return;
+  }
+
+  if (field === 'showComponentPricing') {
+    setLine.showComponentPricing = Boolean(rawVal);
+    if (setLine.showComponentPricing && setLine.annexurePricingMode === 'WITHOUT_COST') {
+      setLine.annexurePricingMode = 'WITH_COST';
+    }
+    refreshPoModalInPlace_();
+    return;
+  }
+
+  if (field === 'setDescription') {
+    setLine.setDescription = String(rawVal || '');
+    syncMouldSetDescriptionLabel_(setLine);
+    var descEl = document.getElementById('po-line-desc-' + lineIdx);
+    if (descEl) descEl.value = setLine.description;
+    var titleEl = document.getElementById('po-annex-title');
+    if (titleEl && !setLine._manualTitleEdited) titleEl.value = setLine.annexureTitle;
+    return;
+  }
+
+  if (field === 'annexureTitle') {
+    setLine.annexureTitle = String(rawVal || '');
+    setLine._manualTitleEdited = Boolean(String(rawVal || '').trim());
+    return;
+  }
+
+  if (field === 'annexureCode') {
+    var cleanCode = String(rawVal || '').trim().toUpperCase().slice(0, 6) || 'A';
+    setLine.annexureCode = cleanCode;
+    syncMouldSetDescriptionLabel_(setLine);
+    if (opts.refresh) refreshPoModalInPlace_();
+    return;
+  }
+
+  if (field === 'combinedSetPrice') {
+    var pNum = String(rawVal || '').trim() === '' ? 0 : Math.max(0, Number(rawVal) || 0);
+    setLine.combinedSetPrice = pNum;
+    setLine.unitPrice = pNum;
+    var rowPriceInp = document.getElementById('po-line-price-' + lineIdx);
+    if (rowPriceInp) rowPriceInp.value = pNum || '';
+    var rowAmtCell = document.getElementById('po-draft-line-amt-' + lineIdx);
+    if (rowAmtCell) rowAmtCell.textContent = formatInr(computePoLineCommercialAmountClient_(setLine));
+    updatePoDraftTotalsOnly();
+    updatePoAnnexVarianceNoticeOnly_(lineIdx);
+    return;
+  }
+
+  if (field === 'poQty') {
+    var qNum = String(rawVal || '').trim() === '' ? 1 : Math.max(0.01, Number(rawVal) || 1);
+    setLine.poQty = qNum;
+    var rowQtyInp = document.getElementById('po-line-qty-' + lineIdx);
+    if (rowQtyInp) rowQtyInp.value = qNum;
+    var rAmtCell = document.getElementById('po-draft-line-amt-' + lineIdx);
+    if (rAmtCell) rAmtCell.textContent = formatInr(computePoLineCommercialAmountClient_(setLine));
+    updatePoDraftTotalsOnly();
+    updatePoAnnexVarianceNoticeOnly_(lineIdx);
+  }
+}
+
+function updatePoAnnexVarianceNoticeOnly_(lineIdx) {
+  var slot = document.getElementById('po-annex-variance-slot');
+  if (!slot || !PurchaseOrdersState.draft || !PurchaseOrdersState.draft.lines[lineIdx]) return;
+  slot.innerHTML = buildPoAnnexVarianceNoticeHtml_(PurchaseOrdersState.draft.lines[lineIdx]);
+}
+
+function buildPoAnnexVarianceNoticeHtml_(setLine) {
+  if (!setLine || !setLine.isGroupedSet) return '';
+  var comps = Array.isArray(setLine.components) ? setLine.components : [];
+  var compSum = Math.round(comps.reduce(function(acc, c) {
+    var cq = Number(c && (c.qty !== undefined ? c.qty : c.poQty)) || 0;
+    var cp = Number(c && c.unitPrice) || 0;
+    return acc + (cp > 0 ? (cq * cp) : 0);
+  }, 0) * 100) / 100;
+  var setTotal = computePoLineCommercialAmountClient_(setLine);
+  if (setLine.pricingMethod === 'COMBINED_SET_PRICE' && compSum > 0 && setTotal > 0 && Math.abs(compSum - setTotal) > 0.01) {
+    var diff = Math.round((compSum - setTotal) * 100) / 100;
+    return '<div style="margin-top:6px;padding:6px 10px;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;font-size:11.5px;color:#92400e;"><strong>Optional Component Reference Difference:</strong> Entered component total (' + formatInr(compSum) + ') differs from Combined Set Price (' + formatInr(setTotal) + ') by ' + formatInr(Math.abs(diff)) + '. Only Combined Set Price counts in PO totals.</div>';
+  }
+  return '';
+}
+
+function onPoAnnexureComponentFieldChanged_(lineIdx, compIdx, field, rawVal) {
+  if (!PurchaseOrdersState.draft || !PurchaseOrdersState.draft.lines[lineIdx]) return;
+  var setLine = PurchaseOrdersState.draft.lines[lineIdx];
+  var comp = Array.isArray(setLine.components) ? setLine.components[compIdx] : null;
+  if (!comp) return;
+
+  if (field === 'qty') {
+    var qn = Math.max(0.01, Number(rawVal) || 0);
+    comp.qty = qn;
+    comp.poQty = qn;
+  } else if (field === 'uom') {
+    comp.uom = String(rawVal || "No's").trim() || "No's";
+  } else if (field === 'unitPrice') {
+    var trimmed = String(rawVal === null || rawVal === undefined ? '' : rawVal).trim();
+    if (!trimmed) {
+      comp.unitPrice = '';
+      comp.hasUnitPrice = false;
+      comp.lineAmount = 0;
+    } else {
+      var pn = Math.max(0, Number(trimmed) || 0);
+      comp.unitPrice = pn;
+      comp.hasUnitPrice = pn > 0;
+    }
+  }
+  var effQ = Number(comp.qty || comp.poQty) || 0;
+  var effP = Number(comp.unitPrice) || 0;
+  comp.lineAmount = (comp.hasUnitPrice || effP > 0) ? Math.round(effQ * effP * 100) / 100 : 0;
+
+  var cAmtCell = document.getElementById('po-annex-comp-amt-' + lineIdx + '-' + compIdx);
+  if (cAmtCell) {
+    cAmtCell.textContent = (comp.hasUnitPrice || effP > 0) ? formatInr(comp.lineAmount) : '—';
+  }
+
+  var comps = setLine.components || [];
+  var sumCompAmt = Math.round(comps.reduce(function(acc, c) {
+    return acc + ((c && (c.hasUnitPrice || Number(c.unitPrice) > 0)) ? (Number(c.lineAmount) || 0) : 0);
+  }, 0) * 100) / 100;
+
+  if (setLine.pricingMethod === 'INDIVIDUAL_COMPONENT_PRICES') {
+    setLine.unitPrice = sumCompAmt;
+    setLine.combinedSetPrice = sumCompAmt;
+    var rowPriceEl = document.getElementById('po-line-price-' + lineIdx);
+    if (rowPriceEl) rowPriceEl.value = sumCompAmt;
+    var rowAmtEl = document.getElementById('po-draft-line-amt-' + lineIdx);
+    if (rowAmtEl) rowAmtEl.textContent = formatInr(computePoLineCommercialAmountClient_(setLine));
+    var grpTotEl = document.getElementById('po-annex-group-total-display');
+    if (grpTotEl) grpTotEl.textContent = formatInr(sumCompAmt);
+    updatePoDraftTotalsOnly();
+  } else {
+    updatePoAnnexVarianceNoticeOnly_(lineIdx);
+  }
+}
+
+function removePoAnnexureComponentUi_(lineIdx, compIdx) {
+  if (!PurchaseOrdersState.draft || !PurchaseOrdersState.draft.lines[lineIdx]) return;
+  syncPoFormInputsToState_();
+  var d = PurchaseOrdersState.draft;
+  var setLine = d.lines[lineIdx];
+  if (!Array.isArray(setLine.components)) return;
+  setLine.components.splice(compIdx, 1);
+  setLine.components.forEach(function(c, i) { if (c) c.componentNo = i + 1; });
+  if (setLine.components.length === 0) {
+    d.lines.splice(lineIdx, 1);
+    if (d.lines.length === 0) {
+      d.lines.push({ bomStableKey: '', mouldNo: d.mouldNo || '', description: '', poQty: 1, uom: "No's", unitPrice: 0, remarks: '' });
+    }
+    PurchaseOrdersState.activeAnnexureLineIdx = -1;
+  } else if (setLine.pricingMethod === 'INDIVIDUAL_COMPONENT_PRICES') {
+    var sumAmt = Math.round(setLine.components.reduce(function(acc, c) { return acc + (Number(c && c.lineAmount) || 0); }, 0) * 100) / 100;
+    setLine.unitPrice = sumAmt;
+    setLine.combinedSetPrice = sumAmt;
+  }
+  refreshPoModalInPlace_();
+  showToast('Component removed from PO Annexure set only (original BOM unchanged).', 'info');
+}
+
+function renderPoTopAnnexureOptionsCardHtml_(d) {
+  var lines = (d && d.lines) || [];
+  var groupedEntries = [];
+  lines.forEach(function(l, idx) {
+    if (l && (l.isGroupedSet || (Array.isArray(l.components) && l.components.length > 0))) {
+      groupedEntries.push({ idx: idx, line: l });
+    }
+  });
+  var activeIdx = resolveActiveAnnexureLineIdx_(d);
+  var activeSet = activeIdx >= 0 ? lines[activeIdx] : null;
+  var ungroupedCount = lines.filter(function(l) { return l && !l.isGroupedSet && String(l.description || '').trim(); }).length;
+  var selBomCount = Object.keys(PurchaseOrdersState.bomSelectedKeys || {}).filter(function(k) { return Boolean(PurchaseOrdersState.bomSelectedKeys[k]); }).length;
+
+  var effMode = activeSet
+    ? (activeSet.annexurePricingMode || (String(d.annexurePricingMode || '').toUpperCase() === 'WITHOUT_COST' ? 'WITHOUT_COST' : 'WITH_COST'))
+    : (String(d.annexurePricingMode || '').toUpperCase() === 'WITHOUT_COST' ? 'WITHOUT_COST' : 'WITH_COST');
+
+  var h = '';
+  h += '    <div class="po-modal-section-card" id="po-top-annexure-section">';
+  h += '      <div class="po-modal-section-title"><span>2. Annexure Options &amp; Mould Set Pricing</span>';
+  h += '        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">';
+  if (ungroupedCount >= 2) {
+    h += '          <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-group-lines-into-set') + '>Group Ungrouped Lines into Annexure Set (' + ungroupedCount + ')</button>';
+  }
+  if (activeSet) {
+    h += '          <span class="bom-status-pill bom-pill-verified">Selected Components: ' + (activeSet.components ? activeSet.components.length : 0) + '</span>';
+    h += '          <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-annex-toggle-table') + '>' + (PurchaseOrdersState.annexureComponentsExpanded !== false ? 'Hide Components Table' : 'View / Edit Components (' + (activeSet.components ? activeSet.components.length : 0) + ')') + '</button>';
+    h += '          <button type="button" class="button button-primary button-sm" ' + ktplDataActionAttrs('po-preview-active-annexure') + '>Preview Annexure ' + escapeHtml(activeSet.annexureCode || 'A') + '</button>';
+  } else {
+    h += '          <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-preview-draft') + '>Preview PO &amp; Annexure</button>';
+  }
+  h += '        </div>';
+  h += '      </div>';
+
+  if (groupedEntries.length > 1) {
+    h += '      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">';
+    groupedEntries.forEach(function(ge) {
+      var codeL = ge.line.annexureCode || 'A';
+      var isAct = ge.idx === activeIdx;
+      h += '<button type="button" class="button button-sm ' + (isAct ? 'button-primary' : 'button-secondary') + '" ' + ktplDataActionAttrs('po-annex-select', String(ge.idx)) + '>Annexure ' + escapeHtml(codeL) + ' — ' + escapeHtml(ge.line.setDescription || ge.line.description || 'Mould Set') + ' (' + (ge.line.components ? ge.line.components.length : 0) + ')</button>';
+    });
+    h += '      </div>';
+  }
+
+  if (!activeSet) {
+    h += '      <div class="pb-attr-grid" style="align-items:end;">';
+    h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Annexure Pricing Mode</span></div>';
+    h += '          <select id="po-f-annexmode" class="form-control" ' + ktplDataEventAttrs('change', 'po-draft-field', 'annexurePricingMode') + '>';
+    h += '            <option value="WITH_COST"' + (effMode !== 'WITHOUT_COST' ? ' selected' : '') + '>With Cost (Unit Rates &amp; Totals Shown)</option>';
+    h += '            <option value="WITHOUT_COST"' + (effMode === 'WITHOUT_COST' ? ' selected' : '') + '>Without Cost (Technical Schedule Only)</option>';
+    h += '          </select>';
+    h += '        </div>';
+    h += '        <div class="pb-attr-box" style="grid-column:span 2;background:#f8fafc;padding:10px 12px;border-radius:8px;border:1px solid var(--line);font-size:12px;color:var(--slate);">';
+    h += '          Check BOM components in Section 1 and click <strong>Create Mould Set</strong> to group components into an Annexure (e.g., Mould Base Set at one combined supplier price without component prices, or Individual Component Prices).';
+    h += '        </div>';
+    h += '      </div>';
+  } else {
+    var setPricingMethod = String(activeSet.pricingMethod || 'COMBINED_SET_PRICE').toUpperCase();
+    var isCombined = setPricingMethod === 'COMBINED_SET_PRICE';
+    var showCompCols = isCombined ? (activeSet.showComponentPricing === true && effMode !== 'WITHOUT_COST') : (effMode !== 'WITHOUT_COST' && activeSet.showComponentPricing !== false);
+    var setDescVal = activeSet.setDescription !== undefined ? activeSet.setDescription : String(activeSet.description || '').replace(/\s*\(As per Annexure [^)]+\)\s*$/i, '');
+
+    h += '      <div class="pb-attr-grid">';
+    h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Annexure Pricing Mode</span><span class="bom-status-pill bom-pill-neutral" style="font-size:10px;">Ref: Annexure ' + escapeHtml(activeSet.annexureCode || 'A') + '</span></div>';
+    h += '          <select id="po-f-annexmode" class="form-control" ' + ktplDataEventAttrs('change', 'po-annex-field', String(activeIdx), 'annexurePricingMode') + '>';
+    h += '            <option value="WITH_COST"' + (effMode !== 'WITHOUT_COST' ? ' selected' : '') + '>With Cost (Unit Rates &amp; Totals Shown)</option>';
+    h += '            <option value="WITHOUT_COST"' + (effMode === 'WITHOUT_COST' ? ' selected' : '') + '>Without Cost (Technical Schedule Only)</option>';
+    h += '          </select>';
+    h += '        </div>';
+    h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Pricing Method</span></div>';
+    h += '          <select id="po-annex-pricing-method" class="form-control" ' + ktplDataEventAttrs('change', 'po-annex-field', String(activeIdx), 'pricingMethod') + '>';
+    h += '            <option value="COMBINED_SET_PRICE"' + (isCombined ? ' selected' : '') + '>Combined Set Price</option>';
+    h += '            <option value="INDIVIDUAL_COMPONENT_PRICES"' + (!isCombined ? ' selected' : '') + '>Individual Component Prices</option>';
+    h += '          </select>';
+    h += '        </div>';
+    h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Set Description (Editable) *</span></div>';
+    h += '          <input id="po-annex-set-desc" class="form-control" value="' + escapeHtml(setDescVal) + '" placeholder="e.g. Mould Base Set / Cavity Set / Electrode Set" ' + ktplDataEventAttrs('input', 'po-annex-field', String(activeIdx), 'setDescription') + '>';
+    h += '        </div>';
+    h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Annexure Reference &amp; Title</span></div>';
+    h += '          <div style="display:grid;grid-template-columns:72px 1fr;gap:6px;">';
+    h += '            <input id="po-annex-code" class="form-control" maxlength="6" value="' + escapeHtml(activeSet.annexureCode || 'A') + '" placeholder="A" ' + ktplDataEventAttrs('change', 'po-annex-field', String(activeIdx), 'annexureCode') + '>';
+    h += '            <input id="po-annex-title" class="form-control" value="' + escapeHtml(activeSet.annexureTitle || '') + '" placeholder="ANNEXURE A — Title" ' + ktplDataEventAttrs('input', 'po-annex-field', String(activeIdx), 'annexureTitle') + '>';
+    h += '          </div>';
+    h += '        </div>';
+
+    if (isCombined) {
+      h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Combined Set Price (₹) &amp; Sets Qty *</span></div>';
+      h += '          <div style="display:grid;grid-template-columns:1fr 84px;gap:6px;">';
+      h += '            <input id="po-annex-combined-price" type="number" step="0.01" min="0" class="form-control" value="' + escapeHtml(activeSet.combinedSetPrice > 0 ? String(activeSet.combinedSetPrice) : '') + '" placeholder="Enter Agreed Set Price" ' + ktplDataEventAttrs('input', 'po-annex-field', String(activeIdx), 'combinedSetPrice') + '>';
+      h += '            <input id="po-annex-set-qty" type="number" step="0.01" min="0.01" class="form-control" value="' + escapeHtml(String(activeSet.poQty || 1)) + '" title="Number of Sets" ' + ktplDataEventAttrs('input', 'po-annex-field', String(activeIdx), 'poQty') + '>';
+      h += '          </div>';
+      h += '        </div>';
+    } else {
+      var indTotal = Math.round((activeSet.components || []).reduce(function(acc, c) { return acc + (Number(c && c.lineAmount) || 0); }, 0) * 100) / 100;
+      h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Calculated Group Total</span></div>';
+      h += '          <div id="po-annex-group-total-display" style="font-size:15px;font-weight:800;color:var(--primary);padding:6px 0;">' + formatInr(indTotal) + '</div>';
+      h += '        </div>';
+    }
+
+    h += '        <div class="pb-attr-box" style="display:flex;flex-direction:column;justify-content:center;">';
+    h += '          <label style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--navy);cursor:pointer;">';
+    h += '            <input id="po-annex-show-pricing" type="checkbox"' + (showCompCols ? ' checked' : '') + ' ' + ktplDataEventAttrs('change', 'po-annex-field', String(activeIdx), 'showComponentPricing') + '>';
+    h += '            <span>Show Unit Price and Amount in Annexure</span>';
+    h += '          </label>';
+    h += '          <div style="font-size:11px;color:var(--slate);margin-top:3px;">' + (showCompCols ? 'Component Unit Price &amp; Amount columns are shown in Annexure.' : 'Unit Price &amp; Amount columns hidden in Annexure (Combined Set Price used on Main PO).') + '</div>';
+    h += '        </div>';
+    h += '      </div>';
+
+    h += '      <div id="po-annex-variance-slot">' + buildPoAnnexVarianceNoticeHtml_(activeSet) + '</div>';
+
+    if (selBomCount > 0) {
+      h += '      <div style="margin-top:8px;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-annex-add-checked') + '>+ Add ' + selBomCount + ' Checked BOM Item(s) to Annexure ' + escapeHtml(activeSet.annexureCode || 'A') + '</button></div>';
+    }
+
+    if (PurchaseOrdersState.annexureComponentsExpanded !== false) {
+      var comps = Array.isArray(activeSet.components) ? activeSet.components : [];
+      h += '      <div style="margin-top:10px;max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff;">';
+      h += '        <table class="data-table" style="font-size:11.5px;margin:0;"><thead><tr>';
+      h += '          <th>#</th><th>Mould No.</th><th>P No.</th><th>Description</th><th>Qty</th><th>UOM</th>';
+      if (showCompCols) h += '<th>Unit Price (₹)</th><th style="text-align:right;">Amount (₹)</th>';
+      h += '          <th style="width:46px;text-align:center;">Remove</th>';
+      h += '        </tr></thead><tbody>';
+      comps.forEach(function(cp, ci) {
+        var cq = Number(cp && (cp.qty !== undefined ? cp.qty : cp.poQty)) || 0;
+        var hasCp = Boolean(cp && (cp.hasUnitPrice || Number(cp.unitPrice) > 0));
+        var cRateVal = hasCp ? String(cp.unitPrice) : '';
+        h += '<tr>';
+        h += '  <td>' + (ci + 1) + '</td>';
+        h += '  <td>' + escapeHtml(cp.mouldNo || activeSet.mouldNo || '—') + '</td>';
+        h += '  <td><code>' + escapeHtml(cp.partNumber || cp.bomItemNo || '—') + '</code></td>';
+        h += '  <td>' + escapeHtml(cp.description || '') + (cp.finishedSize || cp.material ? ('<div style="font-size:10px;color:var(--slate);">' + escapeHtml([cp.finishedSize, cp.material].filter(Boolean).join(' · ')) + '</div>') : '') + '</td>';
+        h += '  <td style="width:82px;"><input type="number" step="0.01" min="0.01" class="form-control" style="font-size:11.5px;padding:3px 6px;" value="' + escapeHtml(String(cq)) + '" ' + ktplDataEventAttrs('input', 'po-annex-comp-field', String(activeIdx), String(ci), 'qty') + '></td>';
+        h += '  <td style="width:84px;"><input class="form-control" style="font-size:11.5px;padding:3px 6px;" value="' + escapeHtml(cp.uom || "No's") + '" ' + ktplDataEventAttrs('change', 'po-annex-comp-field', String(activeIdx), String(ci), 'uom') + '></td>';
+        if (showCompCols) {
+          h += '  <td style="width:108px;"><input type="number" step="0.01" min="0" class="form-control" style="font-size:11.5px;padding:3px 6px;" placeholder="Blank" value="' + escapeHtml(cRateVal) + '" ' + ktplDataEventAttrs('input', 'po-annex-comp-field', String(activeIdx), String(ci), 'unitPrice') + '></td>';
+          h += '  <td id="po-annex-comp-amt-' + activeIdx + '-' + ci + '" style="text-align:right;font-weight:700;">' + (hasCp ? formatInr(cp.lineAmount || Math.round(cq * Number(cp.unitPrice) * 100) / 100) : '—') + '</td>';
+        }
+        h += '  <td style="text-align:center;"><button type="button" class="button button-secondary button-sm" style="padding:2px 6px;" title="Remove from Annexure Set (BOM unchanged)" ' + ktplDataActionAttrs('po-annex-remove-comp', String(activeIdx), String(ci)) + '>✕</button></td>';
+        h += '</tr>';
+      });
+      h += '        </tbody></table>';
+      h += '      </div>';
+    }
+  }
+  h += '    </div>';
+  return h;
+}
+
 function groupCurrentPoLinesIntoSetUi_() {
   if (!PurchaseOrdersState.draft) return;
   syncPoFormInputsToState_();
   var d = PurchaseOrdersState.draft;
   var curLines = (d.lines || []).filter(function(l) { return l && !l.isGroupedSet && String(l.description || '').trim(); });
-  if (curLines.length < 2) {
-    showToast('Add at least 2 ungrouped PO lines first to bundle into a Mold Base / Electrode Annexure Set.', 'info');
+  if (curLines.length < 1) {
+    showToast('Select BOM items or add PO lines first to create an Annexure Mould Set.', 'info');
     return;
   }
-  var nextLetter = String.fromCharCode(65 + (d.lines || []).filter(function(l) { return l && l.isGroupedSet; }).length);
-  var setTitle = window.prompt('Grouped Set Description (for Main PO summary & Annexure ' + nextLetter + '):', (d.mouldNo ? (d.mouldNo + ' - ') : '') + 'Mold Base / Electrode Set');
-  if (!setTitle || !String(setTitle).trim()) return;
-  var sumQty = Math.round(curLines.reduce(function(acc, l) { return acc + (Number(l.poQty) || 0); }, 0) * 100) / 100;
+  var nextLetter = getNextPoAnnexureCode_(d.lines || []);
+  var baseDesc = 'Mould Base Set';
   var sumAmt = Math.round(curLines.reduce(function(acc, l) { return acc + ((Number(l.poQty) || 0) * (Number(l.unitPrice) || 0)); }, 0) * 100) / 100;
   var setLine = {
     bomStableKey: '',
     mouldNo: d.mouldNo || (curLines[0] ? curLines[0].mouldNo : ''),
-    description: String(setTitle).trim(),
-    poQty: sumQty || 1,
-    uom: "Set",
+    setDescription: baseDesc,
+    description: baseDesc + ' (As per Annexure ' + nextLetter + ')',
+    poQty: 1,
+    uom: 'Set',
     unitPrice: sumAmt,
     isGroupedSet: true,
     groupType: 'MOLD_SET',
+    pricingMethod: 'COMBINED_SET_PRICE',
+    showComponentPricing: false,
     annexureCode: nextLetter,
-    annexureTitle: 'ANNEXURE ' + nextLetter + ' — ' + String(setTitle).trim(),
+    annexureTitle: 'ANNEXURE ' + nextLetter + ' — ' + baseDesc,
+    annexurePricingMode: (String(d.annexurePricingMode || '').toUpperCase() === 'WITHOUT_COST') ? 'WITHOUT_COST' : 'WITH_COST',
     combinedSetPrice: sumAmt,
     discountPct: 0,
     discountAmount: 0,
@@ -30672,6 +31277,7 @@ function groupCurrentPoLinesIntoSetUi_() {
     components: curLines.map(function(cl, ci) {
       var cq = Number(cl.poQty) || 0;
       var cr = Number(cl.unitPrice) || 0;
+      var hasPr = cr > 0;
       return {
         componentNo: ci + 1,
         bomStableKey: cl.bomStableKey || '',
@@ -30686,19 +31292,22 @@ function groupCurrentPoLinesIntoSetUi_() {
         condition: cl.condition || '',
         qty: cq,
         uom: cl.uom || "No's",
-        unitPrice: cr,
-        lineAmount: Math.round(cq * cr * 100) / 100,
+        unitPrice: hasPr ? cr : '',
+        hasUnitPrice: hasPr,
+        lineAmount: hasPr ? Math.round(cq * cr * 100) / 100 : 0,
         remarks: cl.remarks || ''
       };
     }),
-    _expandedGroup: false,
-    remarks: 'Grouped as Annexure ' + nextLetter
+    _expandedGroup: true,
+    remarks: 'As per Annexure ' + nextLetter
   };
   var keptGrouped = (d.lines || []).filter(function(l) { return l && l.isGroupedSet; });
   keptGrouped.push(setLine);
   d.lines = keptGrouped;
+  PurchaseOrdersState.activeAnnexureLineIdx = keptGrouped.length - 1;
+  PurchaseOrdersState.annexureComponentsExpanded = true;
   refreshPoModalInPlace_();
-  showToast('Bundled ' + curLines.length + ' lines into Annexure ' + nextLetter + ' (Main PO shows combined set summary).', 'success');
+  showToast('Bundled ' + curLines.length + ' line(s) into ' + setLine.description + '.', 'success');
 }
 
 function togglePoGroupExpandUi_(idx) {
@@ -30867,8 +31476,14 @@ function validatePoDraftClient_(d, submitNow) {
     if (!String((ln && ln.description) || '').trim()) errs.push('Line ' + (idx + 1) + ': Description is required.');
     var q = Number(ln && ln.poQty);
     if (!isFinite(q) || q <= 0) errs.push('Line ' + (idx + 1) + ': Quantity must be > 0.');
-    var p = Number(ln && ln.unitPrice);
-    if (!isFinite(p) || p <= 0) errs.push('Line ' + (idx + 1) + ': Unit Price must be > 0.');
+    if (ln && ln.isGroupedSet) {
+      if (computePoLineCommercialAmountClient_(ln) <= 0) {
+        errs.push('Line ' + (idx + 1) + ': Enter a Combined Set Price or Individual Component Prices for the Mould Set.');
+      }
+    } else {
+      var p = Number(ln && ln.unitPrice);
+      if (!isFinite(p) || p <= 0) errs.push('Line ' + (idx + 1) + ': Unit Price must be > 0.');
+    }
   });
   var hasDup = lines.some(function(l) { return Boolean(l && l.hasExistingPo); });
   if (hasDup && !String(d.duplicateBomOverrideReason || '').trim()) {
@@ -32862,6 +33477,11 @@ function updatePoBomPickerDom_() {
     addBtn.disabled = (selKeys.length === 0);
     addBtn.textContent = selKeys.length > 0 ? ('Add Selected (' + selKeys.length + ') to PO') : 'Add Selected to PO';
   }
+  var setBtn = document.getElementById('po-bom-create-set-btn');
+  if (setBtn) {
+    setBtn.disabled = (selKeys.length === 0);
+    setBtn.textContent = selKeys.length > 0 ? ('Create Mould Set (' + selKeys.length + ')') : 'Create Mould Set';
+  }
   var clrBtn = document.getElementById('po-bom-clear-sel-btn');
   if (clrBtn) clrBtn.style.display = (selKeys.length > 0) ? 'inline-flex' : 'none';
   updatePoBomSupplierPreviewOnly_();
@@ -32979,6 +33599,7 @@ function renderPoBomWorkspacePanelHtml_(d, bomList, filteredBomCatalog, sups) {
   out += '    <div id="po-bom-assign-summary" style="font-size:11.5px;font-weight:600;color:var(--navy);">' + (selCount === 0 ? 'Check one or more BOM items in the table on the left.' : (selCount + ' BOM item(s) selected and ready to add.')) + '</div>';
   out += '    <div id="po-bom-sup-preview-slot" style="font-size:11px;padding:7px 9px;background:#f8fafc;border:1px solid var(--line);border-radius:6px;line-height:1.45;">' + getPoBomSupplierPreviewHtml_(d) + '</div>';
   out += '    <button type="button" id="po-bom-add-selected-btn" class="button button-primary button-sm"' + (selCount === 0 ? ' disabled' : '') + ' ' + ktplDataActionAttrs('po-bom-add-selected') + '>' + (selCount > 0 ? ('Add Selected (' + selCount + ') to PO') : 'Add Selected to PO') + '</button>';
+  out += '    <button type="button" id="po-bom-create-set-btn" class="button button-secondary button-sm"' + (selCount === 0 ? ' disabled' : '') + ' ' + ktplDataActionAttrs('po-create-mould-set') + '>' + (selCount > 0 ? ('Create Mould Set (' + selCount + ')') : 'Create Mould Set') + '</button>';
   if (!d.amendmentMode) {
     out += '  <button type="button" id="po-bom-save-draft-next-btn" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-save-draft-next') + '>Save Draft &amp; Pick Next Supplier</button>';
   }
@@ -33513,8 +34134,7 @@ function renderPoFormModalHtml() {
 
   var totQtySummary = computePoLinesQtySummaryClient_(d.lines || []);
   var totBasicBeforeDisc = Math.round((d.lines || []).reduce(function(a, l) {
-    if (l && l.isGroupedSet && Number(l.combinedSetPrice) > 0) return a + Number(l.combinedSetPrice);
-    return a + ((Number(l.poQty) || 0) * (Number(l.unitPrice) || 0));
+    return a + computePoLineCommercialAmountClient_(l);
   }, 0) * 100) / 100;
   var draftDiscPct = Math.max(0, Math.min(100, Number(d.discountPct) || 0));
   var draftDiscAmt = draftDiscPct > 0 ? Math.round((totBasicBeforeDisc * draftDiscPct / 100) * 100) / 100 : (Number(d.discountAmount) || 0);
@@ -33594,11 +34214,14 @@ function renderPoFormModalHtml() {
   }
   h += '    </div>';
 
-  // Section 2: Supplier & Commercial Details (Supplier Name dropdown + GSTIN dropdown + PAN + Address)
+  // Section 2 (Top Placement): Annexure Options & Mould Set Pricing
+  h += renderPoTopAnnexureOptionsCardHtml_(d);
+
+  // Section 3: Supplier & Commercial Details (Supplier Name dropdown + GSTIN dropdown + PAN + Address)
   var canEditSupUi = Boolean(((data.permissions || {}).canEditSuppliers !== undefined) ? data.permissions.canEditSuppliers : canUserEditPurchaseOrdersUi_());
   var curDraftPan = d.supplierPan || extractPanFromGstinClient_(d.supplierGstin || '').pan || '';
   h += '    <div class="po-modal-section-card">';
-  h += '      <div class="po-modal-section-title"><span>2. Supplier &amp; Commercial Header</span>' + (canEditSupUi ? ('<div style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-quick-open', 'SUPPLIER') + '>+ Quick Supplier (Alt+S)</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-edit-supplier') + '>Edit / Add Supplier Master</button></div>') : '') + '</div>';
+  h += '      <div class="po-modal-section-title"><span>3. Supplier &amp; Commercial Header</span>' + (canEditSupUi ? ('<div style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-quick-open', 'SUPPLIER') + '>+ Quick Supplier (Alt+S)</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-edit-supplier') + '>Edit / Add Supplier Master</button></div>') : '') + '</div>';
   h += '      <div class="pb-attr-grid">';
   h += '        <div class="pb-attr-box">';
   h += '          <div class="pb-attr-title"><span>2A. Supplier Name (Dropdown) *</span><span id="po-sup-master-badge" class="bom-status-pill ' + (d.supplierId ? 'bom-pill-verified' : 'bom-pill-neutral') + '" style="font-size:10px;">' + (d.supplierId ? 'Registered Master Loaded' : 'Select Registered Supplier') + '</span></div>';
@@ -33683,9 +34306,9 @@ function renderPoFormModalHtml() {
   h += '      </div>';
   h += '    </div>';
 
-  // Section 3: Quotations Received & Finalized Quotation
+  // Section 4: Quotations Received & Finalized Quotation
   h += '    <div class="po-modal-section-card">';
-  h += '      <div class="po-modal-section-title"><span>3. Quotations Received &amp; Finalized Quotation (Compares Quotes Internally)</span></div>';
+  h += '      <div class="po-modal-section-title"><span>4. Quotations Received &amp; Finalized Quotation (Compares Quotes Internally)</span></div>';
   h += '      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(125px, 1fr));gap:6px;margin-bottom:8px;padding:8px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;">';
   h += '        <input id="po-qt-sup" class="form-control" style="font-size:12px;" placeholder="Supplier Name *">';
   h += '        <input id="po-qt-no" class="form-control" style="font-size:12px;" placeholder="Quote No. *">';
@@ -33715,18 +34338,16 @@ function renderPoFormModalHtml() {
   }
   h += '    </div>';
 
-  // Section 4: Line Items, Grouped Sets & Commercial Totals
+  // Section 5: Line Items, Grouped Sets & Commercial Totals
   h += '    <div class="po-modal-section-card">';
-  h += '      <div class="po-modal-section-title"><span>4. PO Line Items, Grouped Sets (Annexures) &amp; Commercial Breakdown</span><div style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-group-lines-into-set') + '>Group into Annexure Set</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-quick-open', 'MOULD') + '>+ Quick Mould (Alt+M)</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-quick-open', 'DESCRIPTION') + '>+ Quick Desc (Alt+D)</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-add-line') + '>+ Add Manual Line</button></div></div>';
+  h += '      <div class="po-modal-section-title"><span>5. PO Line Items, Grouped Sets (Annexures) &amp; Commercial Breakdown</span><div style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-group-lines-into-set') + '>Group into Annexure Set</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-quick-open', 'MOULD') + '>+ Quick Mould (Alt+M)</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-quick-open', 'DESCRIPTION') + '>+ Quick Desc (Alt+D)</button><button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-add-line') + '>+ Add Manual Line</button></div></div>';
   h += '      <datalist id="po-mould-datalist">' + collectPoMouldOptionsHtml_() + '</datalist>';
   h += '      <datalist id="po-desc-datalist">' + collectPoDescriptionOptionsHtml_() + '</datalist>';
   h += '      <div class="po-lines-table-wrap"><table class="data-table po-lines-table" style="font-size:12px;">';
   h += '        <colgroup><col style="width:38px;"><col style="width:110px;"><col style="width:238px;"><col style="width:92px;"><col style="width:118px;"><col style="width:124px;"><col style="width:104px;"><col style="width:46px;"></colgroup>';
   h += '        <thead><tr><th>#</th><th>Mould No.</th><th>Description *</th><th>Quantity *</th><th>UOM</th><th>Unit Price (Rs) *</th><th style="text-align:right;">Amount (Rs)</th><th></th></tr></thead><tbody>';
   (d.lines || []).forEach(function(l, idx) {
-    var lAmt = (l.isGroupedSet && Number(l.combinedSetPrice) > 0)
-      ? Math.round(Number(l.combinedSetPrice) * 100) / 100
-      : Math.round((Number(l.poQty) || 0) * (Number(l.unitPrice) || 0) * 100) / 100;
+    var lAmt = computePoLineCommercialAmountClient_(l);
     var traceParts = [];
     if (l.isGroupedSet || (Array.isArray(l.components) && l.components.length > 0)) {
       traceParts.push('Grouped Set' + (l.annexureCode ? (' · Annexure ' + l.annexureCode) : '') + ' · ' + (Array.isArray(l.components) ? l.components.length : 0) + ' component(s)');
@@ -33743,9 +34364,9 @@ function renderPoFormModalHtml() {
     h += '  <td>' + (idx + 1) + '</td>';
     h += '  <td><input id="po-line-mould-' + idx + '" list="po-mould-datalist" class="form-control" title="Select Mould or press F2 to Quick-Create" placeholder="Mould / F2" value="' + escapeHtml(l.mouldNo) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'mouldNo') + ' ' + ktplDataEventAttrs('keydown', 'po-quick-f2', 'MOULD', idx) + '></td>';
     h += '  <td><input id="po-line-desc-' + idx + '" list="po-desc-datalist" class="form-control" title="Select Description or press F2 to Quick-Create" placeholder="Description / F2" value="' + escapeHtml(l.description) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'description') + ' ' + ktplDataEventAttrs('keydown', 'po-quick-f2', 'DESCRIPTION', idx) + '></td>';
-    h += '  <td><input type="number" step="0.01" min="0.01" class="form-control" value="' + escapeHtml(qtyValStr) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'poQty') + '></td>';
+    h += '  <td><input id="po-line-qty-' + idx + '" type="number" step="0.01" min="0.01" class="form-control" value="' + escapeHtml(qtyValStr) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'poQty') + '></td>';
     h += '  <td>' + renderPoUomCellHtml_(idx, l.uom) + '</td>';
-    h += '  <td><input type="number" step="0.01" min="0" class="form-control" value="' + escapeHtml(priceValStr) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'unitPrice') + '></td>';
+    h += '  <td><input id="po-line-price-' + idx + '" type="number" step="0.01" min="0" class="form-control" value="' + escapeHtml(priceValStr) + '" ' + ktplDataEventAttrs('input', 'po-line-field', idx, 'unitPrice') + '></td>';
     h += '  <td id="po-draft-line-amt-' + idx + '" class="po-line-amount-cell">' + formatInr(lAmt) + '</td>';
     h += '  <td style="text-align:center;">' + (Array.isArray(l.components) && l.components.length > 0 ? ('<button type="button" class="button button-secondary button-sm" style="margin-bottom:2px;font-size:10px;padding:2px 6px;" ' + ktplDataActionAttrs('po-toggle-group-expand', idx) + '>' + (l._expandedGroup ? 'Hide' : 'Parts') + '</button> ') : '') + '<button type="button" aria-label="Remove PO line" class="button button-secondary button-sm" ' + ktplDataActionAttrs('po-remove-line', idx) + '>✕</button></td>';
     h += '</tr>';
@@ -33765,7 +34386,6 @@ function renderPoFormModalHtml() {
   h += '      </table></div>';
   h += '      <div class="pb-attr-grid" style="margin-bottom:10px;">';
   h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Discount % (5%, 8%, or Custom)</span></div><input id="po-f-discpct" type="number" step="0.01" min="0" max="100" class="form-control" value="' + escapeHtml(String(draftDiscPct)) + '" ' + ktplDataEventAttrs('input', 'po-draft-field', 'discountPct') + '></div>';
-  h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Annexure PDF Pricing Mode</span></div><select id="po-f-annexmode" class="form-control" ' + ktplDataEventAttrs('change', 'po-draft-field', 'annexurePricingMode') + '><option value="WITH_COST"' + (d.annexurePricingMode !== 'WITHOUT_COST' ? ' selected' : '') + '>With Cost (Unit Rates &amp; Totals Shown)</option><option value="WITHOUT_COST"' + (d.annexurePricingMode === 'WITHOUT_COST' ? ' selected' : '') + '>Without Cost (Technical Schedule Only)</option></select></div>';
   h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Additional Charges (₹, P&amp;F / Freight / Other)</span></div><input id="po-f-addchg" type="number" step="0.01" min="0" class="form-control" value="' + escapeHtml(String(addChgVal)) + '" ' + ktplDataEventAttrs('input', 'po-draft-field', 'additionalCharges') + '></div>';
   h += '        <div class="pb-attr-box"><div class="pb-attr-title"><span>Additional Charges Note</span></div><input id="po-f-addnote" class="form-control" value="' + escapeHtml(d.additionalChargesNote || '') + '" placeholder="e.g. Special packing / freight" ' + ktplDataEventAttrs('input', 'po-draft-field', 'additionalChargesNote') + '></div>';
   h += '        <div class="pb-attr-box" style="grid-column:1 / -1;"><div class="pb-attr-title"><span>PO Notes / Special Instructions (Carried to Printable PO)</span></div><textarea id="po-f-notes" rows="2" maxlength="1000" class="form-control" placeholder="e.g. 30 days before payment / Include MTC &amp; dimensional inspection report" ' + ktplDataEventAttrs('input', 'po-draft-field', 'poNotes') + '>' + escapeHtml(d.poNotes || '') + '</textarea></div>';
@@ -34225,6 +34845,32 @@ var AppPwaState = {
         break;
       }
       case 'po-group-lines-into-set': groupCurrentPoLinesIntoSetUi_(); break;
+      case 'po-create-mould-set': createMouldSetFromSelectedBomUi_(); break;
+      case 'po-annex-select':
+        PurchaseOrdersState.activeAnnexureLineIdx = Number(a0);
+        PurchaseOrdersState.annexureComponentsExpanded = true;
+        refreshPoModalInPlace_();
+        break;
+      case 'po-annex-toggle-table':
+        PurchaseOrdersState.annexureComponentsExpanded = (PurchaseOrdersState.annexureComponentsExpanded === false);
+        refreshPoModalInPlace_();
+        break;
+      case 'po-annex-add-checked': addCheckedBomItemsToActiveSetUi_(); break;
+      case 'po-annex-remove-comp': removePoAnnexureComponentUi_(Number(a0), Number(a1)); break;
+      case 'po-preview-active-annexure': {
+        syncPoFormInputsToState_();
+        var prevObj = buildDraftAsPoPreviewObject();
+        var actIdx = resolveActiveAnnexureLineIdx_(PurchaseOrdersState.draft);
+        var actLine = (actIdx >= 0 && prevObj.lines[actIdx]) ? prevObj.lines[actIdx] : null;
+        if (actLine) {
+          var actMode = (actLine.annexurePricingMode || prevObj.annexurePricingMode || 'WITH_COST');
+          if (actLine.showComponentPricing === false) actMode = 'WITHOUT_COST';
+          downloadKtplPoPdf(prevObj, { includeMainPo: false, includeAnnexure: true, annexureCode: actLine.annexureCode || 'A', annexurePricingMode: actMode });
+        } else {
+          previewPoDraftModal();
+        }
+        break;
+      }
       case 'po-toggle-group-expand': togglePoGroupExpandUi_(Number(a0)); break;
       case 'po-save-received-quote': savePoReceivedQuotationUi_(); break;
       case 'po-finalize-quote': finalizePoQuotationUi_(a0); break;
@@ -34703,6 +35349,8 @@ var AppPwaState = {
         }
         break;
       case 'po-draft-field': onPoDraftFieldChanged(a0, el.value); break;
+      case 'po-annex-field': onPoAnnexureSetFieldChanged_(Number(a0), a1, el.type === 'checkbox' ? el.checked : el.value, { refresh: true }); break;
+      case 'po-annex-comp-field': onPoAnnexureComponentFieldChanged_(Number(a0), Number(a1), el.dataset.arg2, el.value); break;
       case 'po-quot-file-select': handlePoQuotationFileSelected_(el); break;
       case 'po-toggle-pr': togglePoMultiPrUi_(a0, el.checked); break;
       case 'po-line-uom-select':
@@ -34805,6 +35453,8 @@ var AppPwaState = {
         break;
       }
       case 'po-line-field': onPoLineFieldChange(Number(a0), a1, el.value); break;
+      case 'po-annex-field': onPoAnnexureSetFieldChanged_(Number(a0), a1, el.type === 'checkbox' ? el.checked : el.value, { refresh: false }); break;
+      case 'po-annex-comp-field': onPoAnnexureComponentFieldChanged_(Number(a0), Number(a1), el.dataset.arg2, el.value); break;
       case 'po-sup-filter': PurchaseOrdersState.supplierFilter = el.value; resetTablePaginationPage_('po-suppliers'); renderPurchaseOrdersWorkspace(); break;
       case 'po-bom-filter':
         PurchaseOrdersState.bomPickerFilter = el.value;

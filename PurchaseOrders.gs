@@ -618,7 +618,8 @@ var PURCHASE_ORDER_LINE_HEADERS = [
   'BOM_Item_No', 'Finished_Size', 'Material', 'Condition',
   'Is_Grouped_Set', 'Group_Type', 'Annexure_Code', 'Annexure_Title',
   'Combined_Set_Price', 'Discount_Pct', 'Discount_Amount', 'Subtotal_Before_Discount',
-  'BOM_Revision_Code', 'Components_JSON'
+  'BOM_Revision_Code', 'Components_JSON',
+  'Pricing_Method', 'Annexure_Pricing_Mode', 'Show_Component_Pricing'
 ];
 
 var PURCHASE_GRN_HEADERS = [
@@ -1033,6 +1034,7 @@ function normalizePoGroupComponentRecord_(raw, parentMouldNo, parentPrId, idx) {
     bomRevisionCode: purchaseTrim_(raw.bomRevisionCode),
     description: purchaseTrim_(raw.description),
     poQty: purchaseRound2_(qty),
+    qty: purchaseRound2_(qty),
     uom: purchaseTrim_(raw.uom) || "No's",
     unitPrice: unitPrice,
     hasUnitPrice: hasUnitPrice,
@@ -1062,6 +1064,18 @@ function normalizePurchaseOrderLineRecord_(raw, poId, poNumber, idx) {
   var discountPct = (isFinite(rawDiscPct) && rawDiscPct > 0 && rawDiscPct <= 100) ? purchaseRound2_(rawDiscPct) : 0;
   var combinedSetPrice = purchaseRound2_(Math.max(0, Number(raw.combinedSetPrice !== undefined ? raw.combinedSetPrice : raw.Combined_Set_Price) || 0));
   var unitPrice = purchaseRound2_(Math.max(0, Number(raw.unitPrice !== undefined ? raw.unitPrice : raw.Unit_Price) || 0));
+  var rawPricingMethod = purchaseTrim_(raw.pricingMethod || raw.Pricing_Method).toUpperCase();
+  var pricingMethod = '';
+  if (isGroupedSet) {
+    if (rawPricingMethod === 'COMBINED_SET_PRICE' || rawPricingMethod === 'INDIVIDUAL_COMPONENT_PRICES') {
+      pricingMethod = rawPricingMethod;
+    } else {
+      pricingMethod = (combinedSetPrice > 0) ? 'COMBINED_SET_PRICE' : 'INDIVIDUAL_COMPONENT_PRICES';
+    }
+  }
+  var lineAnnexModeRaw = purchaseTrim_(raw.annexurePricingMode || raw.Annexure_Pricing_Mode).toUpperCase();
+  var lineAnnexMode = (lineAnnexModeRaw === 'WITH_COST' || lineAnnexModeRaw === 'WITHOUT_COST') ? lineAnnexModeRaw : '';
+  var rawShowComp = raw.showComponentPricing !== undefined ? raw.showComponentPricing : raw.Show_Component_Pricing;
   var compSumAmt = 0;
   var compPricedCount = 0;
   var compQtySum = 0;
@@ -1074,16 +1088,35 @@ function normalizePurchaseOrderLineRecord_(raw, poId, poNumber, idx) {
       }
     });
     if (!(poQty > 0)) {
-      poQty = compPricedCount > 0 ? compQtySum : 1;
+      poQty = (pricingMethod === 'COMBINED_SET_PRICE') ? 1 : (compPricedCount > 0 ? compQtySum : 1);
+    }
+  }
+  var showComponentPricing = true;
+  if (isGroupedSet) {
+    if (rawShowComp !== undefined && rawShowComp !== '') {
+      showComponentPricing = (rawShowComp === true || String(rawShowComp).toLowerCase() === 'true' || String(rawShowComp).toUpperCase() === 'YES');
+    } else if (lineAnnexMode === 'WITHOUT_COST' || (pricingMethod === 'COMBINED_SET_PRICE' && compPricedCount === 0)) {
+      showComponentPricing = false;
     }
   }
   var subtotalBeforeDiscount = 0;
   if (isGroupedSet) {
-    if (combinedSetPrice > 0) {
-      subtotalBeforeDiscount = combinedSetPrice;
-      if (unitPrice <= 0 && poQty === 1) unitPrice = combinedSetPrice;
+    if (pricingMethod === 'COMBINED_SET_PRICE') {
+      if (combinedSetPrice > 0) {
+        if (poQty > 0 && unitPrice > 0 && Math.abs(unitPrice - combinedSetPrice) < 0.01) {
+          subtotalBeforeDiscount = purchaseRound2_(poQty * combinedSetPrice);
+        } else {
+          subtotalBeforeDiscount = combinedSetPrice;
+          if (unitPrice <= 0 && poQty === 1) unitPrice = combinedSetPrice;
+        }
+      } else {
+        subtotalBeforeDiscount = purchaseRound2_(poQty * unitPrice);
+      }
     } else if (compSumAmt > 0) {
-      subtotalBeforeDiscount = compSumAmt;
+      subtotalBeforeDiscount = (poQty > 0 && unitPrice > 0 && Math.abs(unitPrice - compSumAmt) < 0.01)
+        ? purchaseRound2_(poQty * compSumAmt)
+        : compSumAmt;
+      if (unitPrice <= 0 && poQty === 1) unitPrice = compSumAmt;
     } else {
       subtotalBeforeDiscount = purchaseRound2_(poQty * unitPrice);
     }
@@ -1142,6 +1175,10 @@ function normalizePurchaseOrderLineRecord_(raw, poId, poNumber, idx) {
     annexureCode: purchaseTrim_(raw.annexureCode || raw.Annexure_Code).toUpperCase(),
     annexureTitle: purchaseTrim_(raw.annexureTitle || raw.Annexure_Title),
     combinedSetPrice: combinedSetPrice,
+    pricingMethod: pricingMethod,
+    annexurePricingMode: lineAnnexMode,
+    showComponentPricing: showComponentPricing,
+    componentReferenceTotal: compSumAmt,
     hasMultiComponentRates: Boolean(isGroupedSet && (combinedSetPrice > 0 || compPricedCount > 0)),
     componentCount: components.length,
     components: components
@@ -1160,7 +1197,8 @@ function purchaseOrderLineToSheetRow_(l) {
     l.isGroupedSet ? 'YES' : 'NO', l.groupType || '', l.annexureCode || '', l.annexureTitle || '',
     l.combinedSetPrice || 0, l.discountPct || 0, l.discountAmount || 0,
     l.subtotalBeforeDiscount !== undefined ? l.subtotalBeforeDiscount : (l.lineAmount || 0),
-    l.bomRevisionCode || '', JSON.stringify(Array.isArray(l.components) ? l.components : [])
+    l.bomRevisionCode || '', JSON.stringify(Array.isArray(l.components) ? l.components : []),
+    l.pricingMethod || '', l.annexurePricingMode || '', l.showComponentPricing === false ? 'NO' : 'YES'
   ];
 }
 
@@ -2578,7 +2616,8 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
         }
         var cMould = purchaseTrim_(rc.mouldNo) || (cBomItem ? cBomItem.mouldNo : '') || purchaseTrim_(rawLine.mouldNo) || firstResolvedMould;
         if (cMould && !firstCompMould) firstCompMould = cMould;
-        var cQty = Number(rc.poQty !== undefined ? rc.poQty : (rc.quantity !== undefined ? rc.quantity : (cBomItem ? cBomItem.quantity : 1)));
+        var rawCompQty = rc.poQty !== undefined ? rc.poQty : (rc.qty !== undefined ? rc.qty : (rc.quantity !== undefined ? rc.quantity : (cBomItem ? cBomItem.quantity : 1)));
+        var cQty = Number(rawCompQty);
         if (!isFinite(cQty) || cQty <= 0) cQty = 1;
         var cHasPrice = (rc.unitPrice !== undefined && rc.unitPrice !== null && String(rc.unitPrice).trim() !== '' && isFinite(Number(rc.unitPrice)) && Number(rc.unitPrice) > 0);
         var cRate = cHasPrice ? purchaseRound2_(Number(rc.unitPrice)) : 0;
@@ -2643,7 +2682,13 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
       if (!isFinite(qty) || qty <= 0 || qty > 1e9) {
         return errorResponse_('INVALID_INPUT', 'Line ' + (li + 1) + ': Quantity must be a positive number.');
       }
-      var hasValidGroupPrice = isGroupedLine && (combinedSetPrice > 0 || compPricedAmtTotal > 0 || unitPrice > 0);
+      var rawLineMethod = purchaseTrim_(rawLine.pricingMethod).toUpperCase();
+      var rawLineAnnexMode = purchaseTrim_(rawLine.annexurePricingMode).toUpperCase();
+      var hasValidGroupPrice = isGroupedLine && (
+        rawLineMethod === 'INDIVIDUAL_COMPONENT_PRICES'
+          ? (compPricedAmtTotal > 0 || combinedSetPrice > 0 || unitPrice > 0)
+          : (combinedSetPrice > 0 || unitPrice > 0 || compPricedAmtTotal > 0)
+      );
       if ((!isGroupedLine && (!isFinite(unitPrice) || unitPrice <= 0 || unitPrice > 1e12)) || (isGroupedLine && !hasValidGroupPrice)) {
         return errorResponse_('INVALID_INPUT', 'Line ' + (li + 1) + (isGroupedLine ? ': Grouped set requires a Combined Set Price or component unit prices.' : ': Unit Price must be greater than 0.'));
       }
@@ -2679,6 +2724,9 @@ function saveOrAmendPurchaseOrderInternal_(userProfile, payload, opts) {
         uom: uom,
         unitPrice: purchaseRound2_(unitPrice),
         combinedSetPrice: purchaseRound2_(combinedSetPrice),
+        pricingMethod: rawLineMethod,
+        annexurePricingMode: (rawLineAnnexMode === 'WITH_COST' || rawLineAnnexMode === 'WITHOUT_COST') ? rawLineAnnexMode : '',
+        showComponentPricing: rawLine.showComponentPricing,
         discountPct: purchaseRound2_(lineDiscPct),
         discountAmount: purchaseRound2_(Number(rawLine.discountAmount) || 0),
         isGroupedSet: isGroupedLine,
@@ -7147,15 +7195,22 @@ function buildIssuedPoPdfHtml_(po, quotCtx, pdfOptions) {
     var bomDetails = buildPoLineBomDetailsText_(l);
     var isGrp = Boolean(l.isGroupedSet || (Array.isArray(l.components) && l.components.length > 0));
     var annexLbl = l.annexureCode ? ('Annexure ' + l.annexureCode) : 'Annexure Below';
+    var hasAnnexInDesc = /as per annexure/i.test(String(l.description || ''));
+    var grpBadgeTxt = isGrp
+      ? (hasAnnexInDesc
+          ? (Array.isArray(l.components) && l.components.length ? ('(' + l.components.length + ' components)') : '')
+          : ('(As per ' + annexLbl + (Array.isArray(l.components) && l.components.length ? (' \u00b7 ' + l.components.length + ' components') : '') + ')'))
+      : '';
+    var mainUnitRate = isGrp ? (Number(l.unitPrice || l.combinedSetPrice) || 0) : (Number(l.unitPrice) || 0);
     h += '<tr>';
     h += '<td style="text-align:center;">' + escapePoPdfHtml_(String(l.lineNo || (li + 1))) + '</td>';
     h += '<td style="text-align:center;">' + escapePoPdfHtml_(l.mouldNo || '\u2014') + '</td>';
     h += '<td style="word-break:break-word;overflow-wrap:anywhere;">' + escapePoPdfHtml_(l.description || '') +
-      (isGrp ? (' <span style="color:#0369a1;font-weight:700;">(As per ' + escapePoPdfHtml_(annexLbl) + (Array.isArray(l.components) && l.components.length ? (' \u00b7 ' + l.components.length + ' components') : '') + ')</span>') : '') +
+      (grpBadgeTxt ? (' <span style="color:#0369a1;font-weight:700;">' + escapePoPdfHtml_(grpBadgeTxt) + '</span>') : '') +
       (bomDetails ? ('<div style="font-size:7.6px;line-height:1.35;color:#1d4ed8;margin-top:2px;word-break:break-word;overflow-wrap:anywhere;">' + escapePoPdfHtml_(bomDetails) + '</div>') : '') + '</td>';
     h += '<td style="text-align:center;">' + escapePoPdfHtml_(String(l.poQty || 0)) + '</td>';
     h += '<td style="text-align:center;">' + escapePoPdfHtml_(l.uom || "No's") + '</td>';
-    h += '<td style="text-align:right;">' + (l.isGroupedSet ? '-' : escapePoPdfHtml_(formatPoPdfInr_(l.unitPrice || 0))) + '</td>';
+    h += '<td style="text-align:right;">' + (mainUnitRate > 0 ? escapePoPdfHtml_(formatPoPdfInr_(mainUnitRate)) : '-') + '</td>';
     h += '<td style="text-align:right;font-weight:700;">' + escapePoPdfHtml_(formatPoPdfInr_(l.lineAmount || 0)) + '</td>';
     h += '</tr>';
   }
@@ -7235,7 +7290,10 @@ function buildIssuedPoPdfHtml_(po, quotCtx, pdfOptions) {
       var gl = groupedLines[ai];
       var codeLbl = gl.annexureCode || String.fromCharCode(65 + ai);
       var titleLbl = gl.annexureTitle || ('ANNEXURE ' + codeLbl + ' \u2014 ' + (gl.description || 'COMPONENT SCHEDULE'));
-      var showCostCols = annexurePricingMode === 'WITH_COST';
+      var explicitPdfMode = purchaseTrim_(pdfOptions.annexurePricingMode).toUpperCase();
+      var glMode = purchaseTrim_(gl.annexurePricingMode).toUpperCase();
+      var effGlMode = explicitPdfMode || glMode || annexurePricingMode;
+      var showCostCols = (effGlMode !== 'WITHOUT_COST') && (gl.showComponentPricing !== false || explicitPdfMode === 'WITH_COST');
       h += '<div class="annexure-page">';
       h += buildHeaderBanner_();
       h += '<div class="po-title" style="margin-bottom:4px;">' + escapePoPdfHtml_(titleLbl) + '</div>';
@@ -7247,12 +7305,12 @@ function buildIssuedPoPdfHtml_(po, quotCtx, pdfOptions) {
         ' &nbsp;|&nbsp; Mode: <strong>' + (showCostCols ? 'WITH COST' : 'WITHOUT COST (Technical)') + '</strong>' +
         '</div>';
       h += '<table class="items-tbl"><thead><tr>';
-      h += '<th style="width:6%;">S.NO</th><th style="width:14%;">PART NO / BOM</th><th style="width:28%;">DESCRIPTION</th>';
-      h += '<th style="width:13%;">FINISHED SIZE</th><th style="width:11%;">MATERIAL</th><th style="width:6%;">QTY</th><th style="width:6%;">UOM</th>';
+      h += '<th style="width:5%;">S.NO</th><th style="width:9%;">MOULD NO</th><th style="width:12%;">PART NO / BOM</th><th style="width:26%;">DESCRIPTION</th>';
+      h += '<th style="width:12%;">SIZE / MATERIAL</th><th style="width:6%;">QTY</th><th style="width:6%;">UOM</th>';
       if (showCostCols) {
-        h += '<th style="width:8%;">RATE (Rs)</th><th style="width:8%;">TOTAL (Rs)</th>';
+        h += '<th style="width:12%;">UNIT PRICE (Rs)</th><th style="width:12%;">AMOUNT (Rs)</th>';
       } else {
-        h += '<th style="width:16%;">CONDITION / REMARKS</th>';
+        h += '<th style="width:24%;">CONDITION / REMARKS</th>';
       }
       h += '</tr></thead><tbody>';
       var compSum = 0;
@@ -7260,21 +7318,22 @@ function buildIssuedPoPdfHtml_(po, quotCtx, pdfOptions) {
       for (var ci = 0; ci < gl.components.length; ci++) {
         var c = gl.components[ci] || {};
         var cq = Number(c.qty || c.quantity) || 0;
-        var cr = Number(c.unitPrice) || 0;
-        var ct = Number(c.lineAmount || (cq * cr)) || 0;
+        var hasPriceC = Boolean(c.hasUnitPrice || Number(c.unitPrice) > 0);
+        var cr = hasPriceC ? (Number(c.unitPrice) || 0) : 0;
+        var ct = hasPriceC ? (Number(c.lineAmount || (cq * cr)) || 0) : 0;
         compQty = purchaseRound2_(compQty + cq);
         compSum = purchaseRound2_(compSum + ct);
         h += '<tr>';
         h += '<td style="text-align:center;">' + escapePoPdfHtml_(String(c.componentNo || (ci + 1))) + '</td>';
+        h += '<td style="text-align:center;">' + escapePoPdfHtml_(c.mouldNo || gl.mouldNo || '\u2014') + '</td>';
         h += '<td>' + escapePoPdfHtml_(c.partNumber || c.bomItemNo || c.bomStableKey || '\u2014') + '</td>';
         h += '<td style="word-break:break-word;">' + escapePoPdfHtml_(c.description || '') + '</td>';
-        h += '<td>' + escapePoPdfHtml_(c.finishedSize || '\u2014') + '</td>';
-        h += '<td>' + escapePoPdfHtml_(c.material || '\u2014') + '</td>';
+        h += '<td>' + escapePoPdfHtml_([c.finishedSize, c.material].filter(Boolean).join(' \u00b7 ') || '\u2014') + '</td>';
         h += '<td style="text-align:center;">' + escapePoPdfHtml_(String(cq)) + '</td>';
         h += '<td style="text-align:center;">' + escapePoPdfHtml_(c.uom || gl.uom || "No's") + '</td>';
         if (showCostCols) {
-          h += '<td style="text-align:right;">' + escapePoPdfHtml_(formatPoPdfInr_(cr)) + '</td>';
-          h += '<td style="text-align:right;font-weight:700;">' + escapePoPdfHtml_(formatPoPdfInr_(ct)) + '</td>';
+          h += '<td style="text-align:right;">' + (hasPriceC ? escapePoPdfHtml_(formatPoPdfInr_(cr)) : '\u2014') + '</td>';
+          h += '<td style="text-align:right;font-weight:700;">' + (hasPriceC ? escapePoPdfHtml_(formatPoPdfInr_(ct)) : '\u2014') + '</td>';
         } else {
           h += '<td>' + escapePoPdfHtml_([c.condition, c.remarks].filter(Boolean).join(' \u00b7 ') || '\u2014') + '</td>';
         }
@@ -7283,8 +7342,8 @@ function buildIssuedPoPdfHtml_(po, quotCtx, pdfOptions) {
       if (showCostCols) {
         var grpDiscPct = Number(gl.discountPct) || 0;
         var grpDiscAmt = Number(gl.discountAmount) || 0;
-        var grpFinal = Number(gl.combinedSetPrice || gl.lineAmount || (compSum - grpDiscAmt)) || 0;
-        h += '<tr style="background:#f8fafc;"><td colspan="5" style="text-align:right;font-weight:700;">ANNEXURE QTY</td><td style="text-align:center;font-weight:700;">' + escapePoPdfHtml_(String(compQty)) + '</td><td></td><td style="text-align:right;font-weight:700;">GROSS TOTAL</td><td style="text-align:right;font-weight:700;">' + escapePoPdfHtml_(formatPoPdfInr_(compSum)) + '</td></tr>';
+        var grpFinal = Number(gl.lineAmount || gl.combinedSetPrice || (compSum - grpDiscAmt)) || 0;
+        h += '<tr style="background:#f8fafc;"><td colspan="5" style="text-align:right;font-weight:700;">ANNEXURE QTY</td><td style="text-align:center;font-weight:700;">' + escapePoPdfHtml_(String(compQty)) + '</td><td></td><td style="text-align:right;font-weight:700;">' + (gl.pricingMethod === 'COMBINED_SET_PRICE' ? 'COMPONENT SUM' : 'SUBTOTAL') + '</td><td style="text-align:right;font-weight:700;">' + escapePoPdfHtml_(formatPoPdfInr_(compSum)) + '</td></tr>';
         if (grpDiscAmt > 0 || grpDiscPct > 0) {
           h += '<tr><td colspan="7"></td><td style="text-align:right;font-weight:700;">DISCOUNT (' + escapePoPdfHtml_(String(grpDiscPct)) + '%)</td><td style="text-align:right;color:#b91c1c;">- ' + escapePoPdfHtml_(formatPoPdfInr_(grpDiscAmt)) + '</td></tr>';
         }

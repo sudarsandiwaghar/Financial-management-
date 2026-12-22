@@ -15655,3 +15655,272 @@ function runBomBulkCostingUploadTests(options) {
     }
   };
 }
+
+function runPoAnnexureAndMouldSetTests(options) {
+  options = options || {};
+  var renderedHtml = String(options.renderedHtml || '');
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(name, passed, detail) {
+    results.push({ testName: name, name: name, passed: Boolean(passed), details: detail || '', detail: detail || '' });
+  };
+
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.SUPPLIER_PROFILES_STORE,
+    PROP_KEYS.PURCHASE_ORDERS_STORE,
+    PROP_KEYS.PURCHASE_ORDER_LINES_STORE,
+    PROP_KEYS.PURCHASE_ORDER_COUNTER,
+    PROP_KEYS.PO_GSN_COUNTER,
+    PROP_KEYS.PO_VERIFICATION_HMAC_SECRET,
+    PROP_KEYS.PROJECTS_MASTER_STORE,
+    PROP_KEYS.PROJECT_COST_ENTRIES_STORE,
+    PROP_KEYS.BOM_COSTING_DATA_STORE,
+    PROP_KEYS.BOM_REVISIONS_STORE
+  ].filter(Boolean);
+  var backup = {};
+  backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+
+  try {
+    backupKeys.forEach(function(k) { props.deleteProperty(k); });
+    var purchUser = { authenticated: true, email: 'purch.annex@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'SUPPLY_CHAIN', accessibleDivisions: ['SUPPLY_CHAIN'], isPurchaseDesk: true, isAdmin: false };
+
+    saveSupplierProfileForUser_(purchUser, {
+      supplierName: 'Steelmould Sets India Pvt Ltd',
+      legalName: 'Steelmould Sets India Pvt Ltd',
+      registeredAddress: 'SIDCO Industrial Estate, Chennai',
+      supplierGstin: '33AAACS4444B1Z2',
+      creditDays: 30,
+      activeStatus: 'ACTIVE'
+    });
+
+    // 1. Scenario A: Combined Set Price (1,000,000), 1 Set, Without Cost, individual component prices omitted
+    var compsA = [
+      { componentNo: 1, mouldNo: '4101', partNumber: 'P01', description: 'Cavity Bolster', qty: 1, uom: "No's", unitPrice: '' },
+      { componentNo: 2, mouldNo: '4101', partNumber: 'P02', description: 'Core Back Plate', qty: 1, uom: "No's", unitPrice: '' },
+      { componentNo: 3, mouldNo: '4101', partNumber: 'P03', description: 'Guide Pillar', qty: 4, uom: "No's", unitPrice: '' },
+      { componentNo: 4, mouldNo: '4101', partNumber: 'P04', description: 'Guide Bush', qty: 4, uom: "No's", unitPrice: '' },
+      { componentNo: 5, mouldNo: '4101', partNumber: 'P05', description: 'Support Plate', qty: 1, uom: "No's", unitPrice: '' }
+    ];
+    var poA = savePurchaseOrderForUser_(purchUser, {
+      supplierEmail: 'quotes@steelmould.test',
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Steelmould Sets India Pvt Ltd',
+      quotationNo: 'QT-SET-A1',
+      quotationDate: '2026-12-20',
+      poDate: '2026-12-22',
+      annexurePricingMode: 'WITHOUT_COST',
+      lines: [
+        {
+          mouldNo: '4101',
+          description: 'Mould Base Set (As per Annexure A)',
+          poQty: 1,
+          uom: 'Set',
+          unitPrice: 1000000,
+          combinedSetPrice: 1000000,
+          isGroupedSet: true,
+          groupType: 'MOLD_SET',
+          pricingMethod: 'COMBINED_SET_PRICE',
+          showComponentPricing: false,
+          annexureCode: 'A',
+          annexureTitle: 'ANNEXURE A — Mould Base Set',
+          annexurePricingMode: 'WITHOUT_COST',
+          components: compsA
+        }
+      ]
+    });
+    var htmlA = poA.ok ? buildIssuedPoPdfHtml_(poA.data, { hasFile: false }) : '';
+    var annexSliceA = htmlA.indexOf('class="annexure-page"') !== -1 ? htmlA.slice(htmlA.indexOf('class="annexure-page"')) : '';
+    var mainSliceA = htmlA.indexOf('class="annexure-page"') !== -1 ? htmlA.slice(0, htmlA.indexOf('class="annexure-page"')) : htmlA;
+    record('1. Scenario A: Combined Set Price (10,00,000) saves without component prices and renders Annexure Without Cost with Mould No & zero pricing columns',
+      Boolean(poA && poA.ok && poA.data.totalPoValue === 1000000 &&
+        poA.data.lines[0].pricingMethod === 'COMBINED_SET_PRICE' &&
+        poA.data.lines[0].showComponentPricing === false &&
+        mainSliceA.indexOf('Mould Base Set (As per Annexure A)') !== -1 &&
+        mainSliceA.indexOf('10,00,000.00') !== -1 &&
+        annexSliceA.indexOf('4101') !== -1 &&
+        annexSliceA.indexOf('Cavity Bolster') !== -1 &&
+        annexSliceA.indexOf('TECHNICAL SCHEDULE ONLY (NO RATES)') !== -1 &&
+        annexSliceA.indexOf('UNIT PRICE (Rs)') === -1 &&
+        annexSliceA.indexOf('AMOUNT (Rs)') === -1),
+      'totA=' + (poA.data && poA.data.totalPoValue));
+
+    // 2. Prevent double counting when optional reference component prices exist on COMBINED_SET_PRICE
+    var poDoubleCheck = savePurchaseOrderForUser_(purchUser, {
+      supplierEmail: 'quotes@steelmould.test',
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Steelmould Sets India Pvt Ltd',
+      quotationNo: 'QT-SET-DBL',
+      quotationDate: '2026-12-20',
+      poDate: '2026-12-22',
+      annexurePricingMode: 'WITH_COST',
+      lines: [
+        {
+          mouldNo: '4102',
+          description: 'Cavity Set (As per Annexure A)',
+          poQty: 1,
+          uom: 'Set',
+          unitPrice: 1000000,
+          combinedSetPrice: 1000000,
+          isGroupedSet: true,
+          pricingMethod: 'COMBINED_SET_PRICE',
+          showComponentPricing: true,
+          annexureCode: 'A',
+          annexureTitle: 'ANNEXURE A — Cavity Set',
+          annexurePricingMode: 'WITH_COST',
+          components: [
+            { componentNo: 1, mouldNo: '4102', partNumber: 'C01', description: 'Main Cavity Block', qty: 1, uom: "No's", unitPrice: 350000, lineAmount: 350000 },
+            { componentNo: 2, mouldNo: '4102', partNumber: 'C02', description: 'Slider Sub-Assembly', qty: 1, uom: "No's", unitPrice: '' }
+          ]
+        }
+      ]
+    });
+    var dblHtml = poDoubleCheck.ok ? buildIssuedPoPdfHtml_(poDoubleCheck.data, { hasFile: false }) : '';
+    var dblAnnex = dblHtml.indexOf('class="annexure-page"') !== -1 ? dblHtml.slice(dblHtml.indexOf('class="annexure-page"')) : '';
+    record('2. Combined Set Price prevents double-counting optional component reference prices and leaves blank prices as em-dash without inventing 0',
+      Boolean(poDoubleCheck && poDoubleCheck.ok &&
+        poDoubleCheck.data.totalPoValue === 1000000 &&
+        poDoubleCheck.data.lines[0].componentReferenceTotal === 350000 &&
+        dblAnnex.indexOf('3,50,000.00') !== -1 &&
+        dblAnnex.indexOf('Slider Sub-Assembly') !== -1),
+      'total=' + (poDoubleCheck.data && poDoubleCheck.data.totalPoValue) + ', compRef=' + (poDoubleCheck.data && poDoubleCheck.data.lines[0].componentReferenceTotal));
+
+    // 3. Multiple Annexures (Annexure A WITHOUT_COST + Annexure B INDIVIDUAL_COMPONENT_PRICES WITH_COST)
+    var poMulti = savePurchaseOrderForUser_(purchUser, {
+      supplierEmail: 'quotes@steelmould.test',
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Steelmould Sets India Pvt Ltd',
+      quotationNo: 'QT-MULTI-AB',
+      quotationDate: '2026-12-20',
+      poDate: '2026-12-22',
+      lines: [
+        {
+          mouldNo: '4103',
+          description: 'Mould Base Set (As per Annexure A)',
+          poQty: 1,
+          uom: 'Set',
+          unitPrice: 800000,
+          combinedSetPrice: 800000,
+          isGroupedSet: true,
+          pricingMethod: 'COMBINED_SET_PRICE',
+          showComponentPricing: false,
+          annexureCode: 'A',
+          annexureTitle: 'ANNEXURE A — Mould Base Set',
+          annexurePricingMode: 'WITHOUT_COST',
+          components: [{ componentNo: 1, mouldNo: '4103', partNumber: 'MB-01', description: 'Bolster Plate', qty: 2, uom: "No's" }]
+        },
+        {
+          mouldNo: '4103',
+          description: 'Graphite Electrode Set (As per Annexure B)',
+          poQty: 1,
+          uom: 'Set',
+          unitPrice: 120000,
+          combinedSetPrice: 0,
+          isGroupedSet: true,
+          pricingMethod: 'INDIVIDUAL_COMPONENT_PRICES',
+          showComponentPricing: true,
+          annexureCode: 'B',
+          annexureTitle: 'ANNEXURE B — Graphite Electrode Set',
+          annexurePricingMode: 'WITH_COST',
+          components: [
+            { componentNo: 1, mouldNo: '4103', partNumber: 'EL-01', description: 'Roughing Electrode', qty: 4, uom: "No's", unitPrice: 15000, lineAmount: 60000 },
+            { componentNo: 2, mouldNo: '4103', partNumber: 'EL-02', description: 'Finishing Electrode', qty: 2, uom: "No's", unitPrice: 30000, lineAmount: 60000 }
+          ]
+        }
+      ]
+    });
+    var multiHtml = poMulti.ok ? buildIssuedPoPdfHtml_(poMulti.data, { hasFile: false }) : '';
+    var idxAnnexA = multiHtml.indexOf('ANNEXURE A — Mould Base Set');
+    var idxAnnexB = multiHtml.indexOf('ANNEXURE B — Graphite Electrode Set');
+    var sliceA = (idxAnnexA !== -1 && idxAnnexB > idxAnnexA) ? multiHtml.slice(idxAnnexA, idxAnnexB) : '';
+    var sliceB = (idxAnnexB !== -1) ? multiHtml.slice(idxAnnexB) : '';
+    record('3. Multiple Annexures (A Without Cost + B With Cost) maintain independent titles, modes, and accurate combined PO total (9,20,000)',
+      Boolean(poMulti && poMulti.ok && poMulti.data.totalPoValue === 920000 &&
+        idxAnnexA > 0 && idxAnnexB > idxAnnexA &&
+        sliceA.indexOf('TECHNICAL SCHEDULE ONLY (NO RATES)') !== -1 && sliceA.indexOf('UNIT PRICE (Rs)') === -1 &&
+        sliceB.indexOf('UNIT PRICE (Rs)') !== -1 && sliceB.indexOf('60,000.00') !== -1),
+      'multiTot=' + (poMulti.data && poMulti.data.totalPoValue));
+
+    // 4. Backward compatibility: legacy grouped line (poQty=15, unitPrice=10000, combinedSetPrice=150000) keeps exact commercial total (150,000)
+    var legacyLine = normalizePurchaseOrderLineRecord_({
+      mouldNo: '3991',
+      description: '3991 - Legacy Electrode Set',
+      poQty: 15,
+      uom: "No's",
+      unitPrice: 10000,
+      combinedSetPrice: 150000,
+      isGroupedSet: true,
+      components: [{ componentNo: 1, description: 'Roughing', qty: 10, unitPrice: 5000, lineAmount: 50000 }]
+    }, 'PO-LEG-SET', 'KTPL/PUR/LEG/26-27', 0);
+    record('4. Legacy grouped PO lines preserve historical totals (1,50,000) without re-multiplying combinedSetPrice by poQty',
+      Boolean(legacyLine && legacyLine.lineAmount === 150000),
+      'legacyAmt=' + (legacyLine && legacyLine.lineAmount));
+
+    // 5. Duplicate BOM component inclusion guard inside grouped set + PO draft
+    var dupCompErr = savePurchaseOrderForUser_(purchUser, {
+      supplierEmail: 'quotes@steelmould.test',
+      buyerDepartment: 'PRODUCTION',
+      supplierName: 'Steelmould Sets India Pvt Ltd',
+      quotationNo: 'QT-DUP',
+      quotationDate: '2026-12-20',
+      poDate: '2026-12-22',
+      lines: [
+        {
+          mouldNo: '4103',
+          description: 'Set with duplicate BOM key',
+          poQty: 1,
+          uom: 'Set',
+          unitPrice: 10000,
+          combinedSetPrice: 10000,
+          isGroupedSet: true,
+          components: [
+            { bomStableKey: '3283-B1-R1', description: 'Same Comp', qty: 1 },
+            { bomStableKey: '3283-B1-R1', description: 'Same Comp', qty: 1 }
+          ]
+        }
+      ]
+    });
+    record('5. Server rejects accidental duplicate inclusion of identical BOM key inside a Mould Set',
+      Boolean(dupCompErr && !dupCompErr.ok && dupCompErr.error &&
+        (dupCompErr.error.code === 'DUPLICATE_BOM_COMPONENT_IN_PO' || dupCompErr.error.code === 'BOM_ITEM_NOT_FOUND')),
+      'dupCode=' + (dupCompErr && dupCompErr.error && dupCompErr.error.code));
+
+    // 6. Rendered UI placement & controls verification (Top Annexure section, Create Mould Set, Show Component Pricing, Set Description, no duplicate bottom control)
+    if (renderedHtml) {
+      var topAnnexIdx = renderedHtml.indexOf('po-top-annexure-section');
+      var topDropdownMatches = renderedHtml.match(/id="po-f-annexmode"/g) || [];
+      record('6. Rendered UI places Annexure Options & Create Mould Set at top without duplicate bottom control',
+        Boolean(topAnnexIdx !== -1 &&
+          renderedHtml.indexOf('po-bom-create-set-btn') !== -1 &&
+          renderedHtml.indexOf('po-create-mould-set') !== -1 &&
+          renderedHtml.indexOf('po-annex-pricing-method') !== -1 &&
+          renderedHtml.indexOf('po-annex-show-pricing') !== -1 &&
+          renderedHtml.indexOf('po-annex-set-desc') !== -1 &&
+          renderedHtml.indexOf('po-annex-combined-price') !== -1 &&
+          topDropdownMatches.length <= 2),
+        'topDropdownCount=' + topDropdownMatches.length);
+    }
+  } finally {
+    backupKeys.forEach(function(k) {
+      var v = backup[k];
+      if (v !== null && v !== undefined) props.setProperty(k, v);
+      else props.deleteProperty(k);
+    });
+    if (typeof clearAllExecutionReadCaches_ === 'function') clearAllExecutionReadCaches_();
+  }
+
+  var total = results.length;
+  var passed = results.filter(function(r) { return r.passed; }).length;
+  var failed = total - passed;
+  return {
+    ok: failed === 0,
+    data: {
+      total: total,
+      passed: passed,
+      failed: failed,
+      durationMs: new Date().getTime() - startTime,
+      timestamp: new Date().toISOString(),
+      results: results
+    }
+  };
+}

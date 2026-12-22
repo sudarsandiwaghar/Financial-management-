@@ -67,7 +67,7 @@ function verifyGlobalRpcSurfaceAllowlist() {
     'runAutoSyncAndCachingTests', 'runQrHardeningAndPasswordMigrationTests', 'runOwaspAsvsSecurityTests',
     'runPhase4SecurityHardeningTests',
     'runEmployeeMilestoneReadOnlyTests', 'runBusinessDevelopmentPoLinkTests', 'runBusinessDevelopmentCustomerProjectFieldsTests', 'runPublicQrGrnFlowTests', 'runSalesProformaAndPoEmailTests', 'runSalesPiApprovalAndCustomerMasterTests', 'getKtplSealDataUri',
-    'runPoIssuanceEmailTests', 'runPoQuotationAttachmentTests', 'runFinanceBusinessDevelopmentAccessTests', 'runPoBomPdfAndPrAutofillTests', 'runBomUploadAliasSectionDupAndRbacTests', 'runBomRevisionStripAndBillQuotationTests', 'runBomBulkCostingUploadTests', 'runDirectorPeerSyncTests', 'runErpAnnexureWorkflowIntegrationTests', 'authorizeMailAppPermissions',
+    'runPoIssuanceEmailTests', 'runPoQuotationAttachmentTests', 'runFinanceBusinessDevelopmentAccessTests', 'runPoBomPdfAndPrAutofillTests', 'runBomUploadAliasSectionDupAndRbacTests', 'runBomRevisionStripAndBillQuotationTests', 'runBomBulkCostingUploadTests', 'runPoAnnexureAndMouldSetTests', 'runDirectorPeerSyncTests', 'runErpAnnexureWorkflowIntegrationTests', 'authorizeMailAppPermissions',
     'inspectOrCleanQrHardeningTestStagingRows', 'cleanExplicitStagingManualTestPo', 'runManualPoCleanupDryRun',
     'inspectLivePresentationCleanup', 'runLivePresentationCleanup', 'verifyLivePresentationState', 'restoreLivePresentationBackup'
   ]);
@@ -147,6 +147,7 @@ function runSuites() {
       ['runBomUploadAliasSectionDupAndRbacTests', () => gas.runBomUploadAliasSectionDupAndRbacTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runBomRevisionStripAndBillQuotationTests', () => gas.runBomRevisionStripAndBillQuotationTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runBomBulkCostingUploadTests', () => gas.runBomBulkCostingUploadTests({ isIsolatedSandbox: true, renderedHtml })],
+      ['runPoAnnexureAndMouldSetTests', () => gas.runPoAnnexureAndMouldSetTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runDirectorPeerSyncTests', () => gas.runDirectorPeerSyncTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runErpAnnexureWorkflowIntegrationTests', () => gas.runErpAnnexureWorkflowIntegrationTests({ isIsolatedSandbox: true, renderedHtml })]
     ];
