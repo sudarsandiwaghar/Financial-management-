@@ -34094,8 +34094,7 @@ function buildSalesEditSectionProformaHtml_(l, canManage) {
     h += '    </div>';
     h += '    <div id="spi-pi-totals-box" style="margin-top:8px;padding:10px 12px;background:rgba(255,255,255,0.72);border:1px solid var(--line);border-radius:8px;font-size:12px;"></div>';
     h += '    <div class="form-group" style="margin-top:8px;"><label>Terms &amp; Conditions / Remarks</label><textarea id="spi-pi-terms" rows="2" class="form-control">' + escapeHtml(l.termsSummary || '') + '</textarea></div>';
-    h += '    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;">';
-    h += '      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input id="spi-pi-submit-now" type="checkbox"> Submit immediately to Plant Head → Director approval</label>';
+    h += '    <div style="display:flex;justify-content:flex-end;margin-top:10px;">';
     h += '      <button type="submit" id="spi-pi-submit-btn" class="button button-primary button-sm">Generate &amp; Save Proforma Invoice</button>';
     h += '    </div>';
     h += '  </form>';
