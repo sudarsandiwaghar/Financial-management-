@@ -2040,17 +2040,6 @@ function runPhase2ASecurityTestSuite(isolatedControl) {
   };
 }
 
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 /**
  * Parameterless, non-destructive live verification suite for the Google Apps Script IDE
@@ -2966,17 +2955,6 @@ function runProjectCostingConcurrencyTests(isolatedControl) {
   };
 }
 
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 
 
@@ -3135,17 +3113,6 @@ function runPhase2APasswordReportingTests(isolatedControl) {
     }
   };
 }
-
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
 
 
 
@@ -3467,17 +3434,6 @@ function runPhase2BRbacTests(isolatedControl) {
     }
   };
 }
-
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
 
 
 
@@ -3988,17 +3944,6 @@ function runPhase2CFinancialProtectionTests(isolatedControl) {
   };
 }
 
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 
 
@@ -4471,17 +4416,6 @@ function runPhase2DFrontendSecurityTests(isolatedControl) {
   };
 }
 
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 
 
@@ -4929,17 +4863,6 @@ function runPhase2EDataIntegrityTests(options) {
   };
 }
 
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 /**
  * Isolated Phase 2F Security Audit & Monitoring verification suite.
@@ -5330,17 +5253,6 @@ function runPhase2FSecurityAuditTests(options) {
   };
 }
 
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 /**
  * Isolated Phase 2G Infrastructure & Configuration Security test suite.
@@ -5542,17 +5454,6 @@ function runPhase2GInfrastructureConfigTests(options) {
   };
 }
 
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 /**
  * Isolated Module 1 verification suite for Unified Supplier Profiles (reusing
@@ -5664,17 +5565,6 @@ function runPhase3Module1SupplierTests(options) {
     }
   };
 }
-
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
 
 
 /**
@@ -6042,17 +5932,6 @@ function runPhase3Module2DesignBomTests(options) {
     }
   };
 }
-
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
 
 
 /**
@@ -6943,17 +6822,6 @@ function runPhase3Module3PoWorkflowTests(options) {
     }
   };
 }
-
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
 
 
 /**
@@ -7993,17 +7861,6 @@ function runPhase3Module4BillIntegrationTests(options) {
   };
 }
 
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 /**
  * Isolated End-to-End Test Suite covering all 17 scenarios in Section 9:
@@ -8341,17 +8198,6 @@ function runPurchaseOrderEndToEndTests(options) {
   };
 }
 
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 /**
  * Tests incremental delta sync, syncToken invalidation, workbook read caching,
@@ -8563,17 +8409,6 @@ function runAutoSyncAndCachingTests(options) {
     }
   };
 }
-
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
 
 
 function createIsolatedInMemoryTestWorkbook_() {
@@ -10951,17 +10786,6 @@ function runEmployeeMilestoneReadOnlyTests(options) {
   };
 }
 
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 /**
  * Verifies Business Development / Sales Project Tracker integration with Purchase Orders:
@@ -11352,17 +11176,6 @@ function runBusinessDevelopmentPoLinkTests(options) {
   };
 }
 
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 /**
  * Isolated verification suite for Business Development customer/project fields:
@@ -11688,17 +11501,6 @@ function runBusinessDevelopmentCustomerProjectFieldsTests(options) {
     }
   };
 }
-
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
 
 
 /**
@@ -12356,17 +12158,6 @@ function runPublicQrGrnFlowTests(options) {
   };
 }
 
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 function runPoIssuanceEmailTests(options) {
   options = options || {};
@@ -12783,17 +12574,6 @@ function runPoIssuanceEmailTests(options) {
   };
 }
 
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 function runPoQuotationAttachmentTests(options) {
   options = options || {};
@@ -13013,17 +12793,6 @@ function runPoQuotationAttachmentTests(options) {
   };
 }
 
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 function runFinanceBusinessDevelopmentAccessTests(options) {
   options = options || {};
@@ -13222,17 +12991,6 @@ function runFinanceBusinessDevelopmentAccessTests(options) {
 }
 
 /**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
-/**
  * Isolated verification suite for:
  *  1) Blue BOM details line in PO Preview, Downloaded PDF, and Server Issued PO PDF (omitted for manual lines).
  *  2) Purchase Request PDF & Excel auto-fill upload, strict no-guessing behavior, and "Not found in uploaded file." notes.
@@ -13370,17 +13128,6 @@ function runPoBomPdfAndPrAutofillTests(options) {
     }
   };
 }
-
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
 
 function runBomUploadAliasSectionDupAndRbacTests(options) {
   var opts = options || {};
@@ -13758,17 +13505,6 @@ function runBomUploadAliasSectionDupAndRbacTests(options) {
   };
 }
 
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 function runBomRevisionStripAndBillQuotationTests(options) {
   options = options || {};
@@ -14107,17 +13843,6 @@ function runBomRevisionStripAndBillQuotationTests(options) {
     }
   };
 }
-
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
 
 /**
  * Isolated integration test suite for:
@@ -14694,17 +14419,6 @@ function runSalesProformaAndPoEmailTests(options) {
 }
 
 /**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
-/**
  * Isolated unit & integration test suite for Peer Director Permission Sync
  * (`configureDirectorAccessFromPeer_` / `api_syncDirectorFromPeer`) and explicit
  * `AUTHORIZED_DIRECTOR_EMAILS` management in `saveUserAssignmentConfig_`.
@@ -14926,6 +14640,7 @@ function runDirectorPeerSyncTests(options) {
   };
 }
 
+
 /**
  * Verifies Sales PI Customer Master autofill & deduplication,
  * 3-stage PI approval workflow (Finance -> Plant Head -> Director -> Approved),
@@ -15121,17 +14836,6 @@ function runSalesPiApprovalAndCustomerMasterTests(options) {
     });
   }
 }
-/**
- * Isolated integration verification suite covering:
- * - Initial BOM upload vs two-stage BOM revisions (Plant Head -> Director)
- * - PR Annexure fields + multiple PRs per PO
- * - Quotations Received & Finalized Quotation isolation on PO PDF
- * - Grouped Mold Base / Electrode Sets + Discount + Annexure WITH_COST vs WITHOUT_COST + Page X of Y + Main PO Signatures
- * - Progressive budget alerts (20/40/60/80/90/95), 95% hard stop, 100% over-budget block & configurable policy
- * - Public QR grouped component breakdown without cost leakage
- * - Purchase Bill GSN+QR eligibility gate + authorized legacy PO backfill
- */
-
 
 /**
  * Isolated integration verification suite covering:
