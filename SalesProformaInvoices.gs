@@ -1787,7 +1787,16 @@ function updateSalesFinanceGstAndTallyForUser_(userProfile, payload) {
     }
     var prevProf = profIdx !== -1 ? profiles[profIdx] : {};
     var effectiveTallyNo = (payload.tallyInvoiceNo !== undefined) ? tallyNo : spiTrim_(prevProf.tallyInvoiceNo);
-    if (!effectiveTallyNo) {
+    var effectiveTallyStatus = tallyStatus || spiTrim_(prevProf.tallyInvoiceStatus) || 'Not Invoiced';
+    var effectiveTallyDate = (payload.tallyInvoiceDate !== undefined) ? tallyDate : spiTrim_(prevProf.tallyInvoiceDate);
+    var effectiveTallyAtt = (payload.tallyAttachmentFileId !== undefined) ? spiTrim_(payload.tallyAttachmentFileId) : spiTrim_(prevProf.tallyAttachmentFileId);
+    var needsTallyNo = Boolean(
+      payload.requireTallyInvoiceNo === true ||
+      effectiveTallyStatus !== 'Not Invoiced' ||
+      effectiveTallyDate ||
+      effectiveTallyAtt
+    );
+    if (needsTallyNo && !effectiveTallyNo) {
       return errorResponse_('INVALID_INPUT', 'Tally Invoice Number is required.');
     }
     var nowIso = spiNowIso_();

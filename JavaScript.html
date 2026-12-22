@@ -37421,26 +37421,37 @@ function submitUnifiedSalesEditSave_() {
     wipStage: readVal('spi-wip-stage-sel', l.wipStage || 'Design')
   };
 
-  if (canManageSalesProforma() && l.viewStage !== 'CLOSED' && !String(payload.tallyInvoiceNo || '').trim()) {
+  var activeSec = (SalesProformaState.editState && SalesProformaState.editState.activeSection) || 'PROJECT';
+  var needsTallyNo = Boolean(
+    activeSec === 'GST_SALES' ||
+    (payload.tallyInvoiceStatus && payload.tallyInvoiceStatus !== 'Not Invoiced') ||
+    payload.tallyInvoiceDate ||
+    payload.tallyAttachmentFileId
+  );
+  if (needsTallyNo && canManageSalesProforma() && l.viewStage !== 'CLOSED' && !String(payload.tallyInvoiceNo || '').trim()) {
     if (errEl) {
       errEl.textContent = 'Tally Invoice Number is required.';
       errEl.style.display = 'block';
     }
+    showToast('Tally Invoice Number is required.', 'error');
     switchSalesEditModalSection_('GST_SALES');
     var invEl = document.getElementById('spi-tg-inv-no');
     if (invEl && typeof invEl.focus === 'function') invEl.focus();
     return;
   }
+  payload.requireTallyInvoiceNo = needsTallyNo;
 
   if (btn) { btn.disabled = true; btn.textContent = 'Saving Changes…'; }
   google.script.run
     .withSuccessHandler(function(res) {
       if (btn) { btn.disabled = false; btn.textContent = 'Save Changes'; }
       if (!res || !res.ok) {
+        var saveErrMsg = (res && res.error && res.error.message) || 'Failed to save changes.';
         if (errEl) {
-          errEl.textContent = (res && res.error && res.error.message) || 'Failed to save changes.';
+          errEl.textContent = saveErrMsg;
           errEl.style.display = 'block';
         }
+        showToast(saveErrMsg, 'error');
         return;
       }
       SalesProformaState.editState.trackerId = '';
@@ -37844,7 +37855,6 @@ function openProformaInvoicePreviewModal_(piId) {
     return;
   }
   var co = getSalesProformaCompany_();
-  var cust = resolveSalesPiCustomerFields_(pi);
   var logoImg = document.querySelector('img.ktpl-brand-logo');
   var logoSrc = logoImg ? logoImg.src : '';
   var rowsHtml = (pi.lineItems || []).map(function(l, idx) {
@@ -37957,7 +37967,6 @@ function downloadProformaInvoicePdf_(piId) {
     return;
   }
   var co = getSalesProformaCompany_();
-  var cust = resolveSalesPiCustomerFields_(pi);
   var logoImg = document.querySelector('img.ktpl-brand-logo');
   var logoSrc = logoImg ? logoImg.src : '';
   loadExternalScriptOnce(
@@ -38165,7 +38174,6 @@ function downloadCustomerReceiptPdf_(receiptId) {
     return;
   }
   var co = getSalesProformaCompany_();
-  var cust = resolveSalesPiCustomerFields_(pi);
   var logoImg = document.querySelector('img.ktpl-brand-logo');
   var logoSrc = logoImg ? logoImg.src : '';
   loadExternalScriptOnce(
