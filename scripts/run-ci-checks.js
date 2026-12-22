@@ -66,7 +66,7 @@ function verifyGlobalRpcSurfaceAllowlist() {
     'runPhase3Module3PoWorkflowTests', 'runPhase3Module4BillIntegrationTests', 'runPurchaseOrderEndToEndTests',
     'runAutoSyncAndCachingTests', 'runQrHardeningAndPasswordMigrationTests', 'runOwaspAsvsSecurityTests',
     'runPhase4SecurityHardeningTests',
-    'runEmployeeMilestoneReadOnlyTests', 'runBusinessDevelopmentPoLinkTests', 'runBusinessDevelopmentCustomerProjectFieldsTests', 'runPublicQrGrnFlowTests', 'runSalesProformaAndPoEmailTests',
+    'runEmployeeMilestoneReadOnlyTests', 'runBusinessDevelopmentPoLinkTests', 'runBusinessDevelopmentCustomerProjectFieldsTests', 'runPublicQrGrnFlowTests', 'runSalesProformaAndPoEmailTests', 'runSalesPiApprovalAndCustomerMasterTests', 'getKtplSealDataUri',
     'runPoIssuanceEmailTests', 'runPoQuotationAttachmentTests', 'runFinanceBusinessDevelopmentAccessTests', 'runPoBomPdfAndPrAutofillTests', 'runBomUploadAliasSectionDupAndRbacTests', 'runBomRevisionStripAndBillQuotationTests', 'runDirectorPeerSyncTests', 'authorizeMailAppPermissions',
     'inspectOrCleanQrHardeningTestStagingRows', 'cleanExplicitStagingManualTestPo', 'runManualPoCleanupDryRun',
     'inspectLivePresentationCleanup', 'runLivePresentationCleanup', 'verifyLivePresentationState', 'restoreLivePresentationBackup'
@@ -139,6 +139,7 @@ function runSuites() {
       ['runBusinessDevelopmentCustomerProjectFieldsTests', () => gas.runBusinessDevelopmentCustomerProjectFieldsTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runPublicQrGrnFlowTests', () => gas.runPublicQrGrnFlowTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runSalesProformaAndPoEmailTests', () => gas.runSalesProformaAndPoEmailTests({ isIsolatedSandbox: true, renderedHtml })],
+      ['runSalesPiApprovalAndCustomerMasterTests', () => gas.runSalesPiApprovalAndCustomerMasterTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runPoIssuanceEmailTests', () => gas.runPoIssuanceEmailTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runPoQuotationAttachmentTests', () => gas.runPoQuotationAttachmentTests({ isIsolatedSandbox: true, renderedHtml })],
       ['runFinanceBusinessDevelopmentAccessTests', () => gas.runFinanceBusinessDevelopmentAccessTests({ isIsolatedSandbox: true, renderedHtml })],

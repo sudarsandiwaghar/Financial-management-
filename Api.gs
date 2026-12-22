@@ -1890,3 +1890,23 @@ function api_getSalesTallyAttachment(payload, sessionToken) {
 
 
 
+
+function api_transitionSalesProformaApproval(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return transitionSalesProformaApprovalForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_transitionSalesProformaApproval error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to update Proforma Invoice approval status.');
+  }
+}
+
+function api_upsertCustomerMaster(payload, sessionToken) {
+  try {
+    var user = resolveCurrentUser_(sessionToken);
+    return upsertCustomerMasterForUser_(user, payload || {});
+  } catch (e) {
+    Logger.log('API: api_upsertCustomerMaster error: ' + e.message);
+    return errorResponse_('INTERNAL_ERROR', 'Failed to save customer master details.');
+  }
+}

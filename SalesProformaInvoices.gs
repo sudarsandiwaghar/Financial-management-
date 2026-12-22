@@ -11,13 +11,17 @@
 var SALES_PI_STAGES = ['Advance', 'Trial', 'Before Dispatch', 'SOP'];
 var SALES_WIP_STAGES = ['Design', 'Manufacturing', 'Trial', 'Hold'];
 var SALES_PI_STATUSES = ['Issued', 'Partially Paid', 'Closed', 'Cancelled'];
+var SALES_PI_APPROVAL_STATUSES = ['DRAFT', 'FINANCE_REVIEW', 'PLANT_HEAD_REVIEW', 'DIRECTOR_REVIEW', 'APPROVED', 'RETURNED', 'REJECTED'];
+var SALES_PI_PLANT_HEAD_EMAILS = ['sivashankareg@karthigeya.com'];
+var SALES_PI_DIRECTOR_EMAILS = ['arasu.t@karthigeya.com', 'parthasarathy.g@karthigeya.com'];
 var SALES_VIEW_STAGES = ['ACTIVE_WIP', 'SALES', 'CLOSED'];
 
 var SALES_PI_SHEET_NAMES = {
   PROFORMA_INVOICES: 'Sales_Proforma_Invoices',
   CUSTOMER_RECEIPTS: 'Customer_Payment_Receipts',
   CREDIT_ADJUSTMENTS: 'Customer_Credit_Adjustments',
-  FINANCE_PROFILES: 'Sales_Finance_Profiles'
+  FINANCE_PROFILES: 'Sales_Finance_Profiles',
+  CUSTOMER_MASTER: 'Customer_Master'
 };
 
 var SALES_PI_SHEET_HEADERS = {
@@ -30,7 +34,15 @@ var SALES_PI_SHEET_HEADERS = {
     'GST_Rate_Pct', 'GST_Amount', 'Total_Payable', 'Amount_In_Words',
     'Terms_And_Remarks', 'Paid_Amount', 'Pending_Amount', 'Status',
     'Created_By', 'Created_At', 'Updated_By', 'Updated_At', 'Closed_At',
-    'Cancelled_At', 'Cancel_Reason'
+    'Cancelled_At', 'Cancel_Reason',
+    'Customer_PAN', 'Customer_State', 'Customer_Country', 'Customer_Registration_Type',
+    'Approval_Status', 'Submitted_By', 'Submitted_Name', 'Submitted_At',
+    'Finance_Approved_By', 'Finance_Approved_Name', 'Finance_Approved_At', 'Finance_Remarks',
+    'Plant_Head_Approved_By', 'Plant_Head_Approved_Name', 'Plant_Head_Approved_At', 'Plant_Head_Remarks',
+    'Director_Approved_By', 'Director_Approved_Name', 'Director_Approved_At', 'Director_Remarks',
+    'Returned_By', 'Returned_Name', 'Returned_At', 'Return_Remarks', 'Returned_From_Stage',
+    'Rejected_By', 'Rejected_Name', 'Rejected_At', 'Reject_Remarks', 'Rejected_From_Stage',
+    'Approval_History_JSON'
   ],
   CUSTOMER_RECEIPTS: [
     'Receipt_ID', 'Receipt_Number', 'Tracker_ID', 'Mould_Number', 'Customer_Name',
@@ -54,7 +66,12 @@ var SALES_PI_SHEET_HEADERS = {
     'Tally_Invoice_No', 'Tally_Invoice_Date', 'Tally_Invoice_Status',
     'Tally_Attachment_File_ID', 'Tally_Attachment_Name',
     'Closing_Remarks', 'Closing_Department', 'Closing_Date', 'Closed_By', 'Closed_At',
-    'Updated_By', 'Updated_At'
+    'Updated_By', 'Updated_At',
+    'Customer_PAN', 'Customer_State', 'Customer_Country', 'Customer_Registration_Type'
+  ],
+  CUSTOMER_MASTER: [
+    'Customer_ID', 'Sl_No', 'Particulars', 'Address', 'State',
+    'Country', 'Registration_Type', 'GSTIN', 'PAN', 'Updated_By', 'Updated_At'
   ]
 };
 
@@ -359,6 +376,10 @@ function normalizeSalesProformaInvoice_(raw) {
   var pendingAmount = spiRound2_(Math.max(0, totalPayable - paidAmount));
   var status = spiTrim_(raw.status || raw.Status || 'Issued');
   if (SALES_PI_STATUSES.indexOf(status) === -1) status = 'Issued';
+  var approvalStatus = spiTrim_(raw.approvalStatus || raw.Approval_Status || 'DRAFT').toUpperCase();
+  if (SALES_PI_APPROVAL_STATUSES.indexOf(approvalStatus) === -1) approvalStatus = 'DRAFT';
+  var rawApprovalHistory = spiParseJsonSafe_(raw.approvalHistory !== undefined ? raw.approvalHistory : raw.Approval_History_JSON, []);
+  var approvalHistory = Array.isArray(rawApprovalHistory) ? rawApprovalHistory : [];
 
   return {
     piId: piId,
@@ -372,6 +393,10 @@ function normalizeSalesProformaInvoice_(raw) {
     customerName: spiTrim_(raw.customerName || raw.Customer_Name),
     customerAddress: spiTrim_(raw.customerAddress || raw.Customer_Address),
     customerGstin: spiTrim_(raw.customerGstin || raw.Customer_GSTIN).toUpperCase(),
+    customerPan: spiTrim_(raw.customerPan || raw.Customer_PAN).toUpperCase(),
+    customerState: spiTrim_(raw.customerState || raw.Customer_State),
+    customerCountry: spiTrim_(raw.customerCountry || raw.Customer_Country),
+    customerRegistrationType: spiTrim_(raw.customerRegistrationType || raw.Customer_Registration_Type),
     customerPoNumber: spiTrim_(raw.customerPoNumber || raw.Customer_PO_Number),
     customerPoDate: spiParseIsoDate_(raw.customerPoDate || raw.Customer_PO_Date),
     projectName: spiTrim_(raw.projectName || raw.Project_Name),
@@ -391,6 +416,33 @@ function normalizeSalesProformaInvoice_(raw) {
     paidAmount: paidAmount,
     pendingAmount: pendingAmount,
     status: status,
+    approvalStatus: approvalStatus,
+    submittedBy: spiTrim_(raw.submittedBy || raw.Submitted_By),
+    submittedName: spiTrim_(raw.submittedName || raw.Submitted_Name),
+    submittedAt: spiTrim_(raw.submittedAt || raw.Submitted_At),
+    financeApprovedBy: spiTrim_(raw.financeApprovedBy || raw.Finance_Approved_By),
+    financeApprovedName: spiTrim_(raw.financeApprovedName || raw.Finance_Approved_Name),
+    financeApprovedAt: spiTrim_(raw.financeApprovedAt || raw.Finance_Approved_At),
+    financeRemarks: spiTrim_(raw.financeRemarks || raw.Finance_Remarks),
+    plantHeadApprovedBy: spiTrim_(raw.plantHeadApprovedBy || raw.Plant_Head_Approved_By),
+    plantHeadApprovedName: spiTrim_(raw.plantHeadApprovedName || raw.Plant_Head_Approved_Name),
+    plantHeadApprovedAt: spiTrim_(raw.plantHeadApprovedAt || raw.Plant_Head_Approved_At),
+    plantHeadRemarks: spiTrim_(raw.plantHeadRemarks || raw.Plant_Head_Remarks),
+    directorApprovedBy: spiTrim_(raw.directorApprovedBy || raw.Director_Approved_By),
+    directorApprovedName: spiTrim_(raw.directorApprovedName || raw.Director_Approved_Name),
+    directorApprovedAt: spiTrim_(raw.directorApprovedAt || raw.Director_Approved_At),
+    directorRemarks: spiTrim_(raw.directorRemarks || raw.Director_Remarks),
+    returnedBy: spiTrim_(raw.returnedBy || raw.Returned_By),
+    returnedName: spiTrim_(raw.returnedName || raw.Returned_Name),
+    returnedAt: spiTrim_(raw.returnedAt || raw.Returned_At),
+    returnRemarks: spiTrim_(raw.returnRemarks || raw.Return_Remarks),
+    returnedFromStage: spiTrim_(raw.returnedFromStage || raw.Returned_From_Stage),
+    rejectedBy: spiTrim_(raw.rejectedBy || raw.Rejected_By),
+    rejectedName: spiTrim_(raw.rejectedName || raw.Rejected_Name),
+    rejectedAt: spiTrim_(raw.rejectedAt || raw.Rejected_At),
+    rejectRemarks: spiTrim_(raw.rejectRemarks || raw.Reject_Remarks),
+    rejectedFromStage: spiTrim_(raw.rejectedFromStage || raw.Rejected_From_Stage),
+    approvalHistory: approvalHistory,
     createdBy: spiTrim_(raw.createdBy || raw.Created_By),
     createdAt: spiTrim_(raw.createdAt || raw.Created_At),
     updatedBy: spiTrim_(raw.updatedBy || raw.Updated_By),
@@ -411,7 +463,15 @@ function salesPiToSheetRow_(pi) {
     pi.gstRatePct === '' ? '' : pi.gstRatePct, pi.gstAmount, pi.totalPayable, pi.amountInWords,
     pi.termsAndRemarks, pi.paidAmount, pi.pendingAmount, pi.status,
     pi.createdBy, pi.createdAt, pi.updatedBy, pi.updatedAt, pi.closedAt || '',
-    pi.cancelledAt || '', pi.cancelReason || ''
+    pi.cancelledAt || '', pi.cancelReason || '',
+    pi.customerPan || '', pi.customerState || '', pi.customerCountry || '', pi.customerRegistrationType || '',
+    pi.approvalStatus || 'DRAFT', pi.submittedBy || '', pi.submittedName || '', pi.submittedAt || '',
+    pi.financeApprovedBy || '', pi.financeApprovedName || '', pi.financeApprovedAt || '', pi.financeRemarks || '',
+    pi.plantHeadApprovedBy || '', pi.plantHeadApprovedName || '', pi.plantHeadApprovedAt || '', pi.plantHeadRemarks || '',
+    pi.directorApprovedBy || '', pi.directorApprovedName || '', pi.directorApprovedAt || '', pi.directorRemarks || '',
+    pi.returnedBy || '', pi.returnedName || '', pi.returnedAt || '', pi.returnRemarks || '', pi.returnedFromStage || '',
+    pi.rejectedBy || '', pi.rejectedName || '', pi.rejectedAt || '', pi.rejectRemarks || '', pi.rejectedFromStage || '',
+    JSON.stringify(pi.approvalHistory || [])
   ];
 }
 
@@ -507,6 +567,10 @@ function normalizeSalesFinanceProfile_(raw) {
     customerName: spiTrim_(raw.customerName || raw.Customer_Name),
     customerAddress: spiTrim_(raw.customerAddress || raw.Customer_Address),
     customerGstin: spiTrim_(raw.customerGstin || raw.Customer_GSTIN).toUpperCase(),
+    customerPan: spiTrim_(raw.customerPan || raw.Customer_PAN).toUpperCase(),
+    customerState: spiTrim_(raw.customerState || raw.Customer_State),
+    customerCountry: spiTrim_(raw.customerCountry || raw.Customer_Country),
+    customerRegistrationType: spiTrim_(raw.customerRegistrationType || raw.Customer_Registration_Type),
     customerPoDate: spiParseIsoDate_(raw.customerPoDate || raw.Customer_PO_Date),
     gstRatePct: gstRatePct,
     wipStage: wipStage,
@@ -537,7 +601,8 @@ function salesFinanceProfileToSheetRow_(p) {
     p.tallyInvoiceNo, p.tallyInvoiceDate, p.tallyInvoiceStatus,
     p.tallyAttachmentFileId, p.tallyAttachmentName,
     p.closingRemarks, p.closingDepartment, p.closingDate, p.closedBy, p.closedAt,
-    p.updatedBy, p.updatedAt
+    p.updatedBy, p.updatedAt,
+    p.customerPan || '', p.customerState || '', p.customerCountry || '', p.customerRegistrationType || ''
   ];
 }
 
@@ -550,9 +615,20 @@ function loadAllSalesProformaInvoices_() {
   return spiMergeById_(propList, sheetList, 'piId', normalizeSalesProformaInvoice_);
 }
 
+function compactSalesPiForProp_(pi) {
+  var out = {};
+  Object.keys(pi || {}).forEach(function(k) {
+    var v = pi[k];
+    if (v === '' || v === null || v === undefined) return;
+    if (Array.isArray(v) && v.length === 0) return;
+    out[k] = v;
+  });
+  return out;
+}
+
 function persistAllSalesProformaInvoices_(list) {
   var norm = (list || []).map(normalizeSalesProformaInvoice_);
-  var propOk = spiSetJsonArrayPropSafe_(PROP_KEYS.SALES_PROFORMA_INVOICES_STORE, norm);
+  var propOk = spiSetJsonArrayPropSafe_(PROP_KEYS.SALES_PROFORMA_INVOICES_STORE, norm.map(compactSalesPiForProp_));
   var wb = spiOpenWorkbook_();
   var sheetOk = wb ? spiWriteSheetTable_(wb, SALES_PI_SHEET_NAMES.PROFORMA_INVOICES, SALES_PI_SHEET_HEADERS.PROFORMA_INVOICES, norm.map(salesPiToSheetRow_)) : false;
   if (!propOk && !sheetOk) {
@@ -892,12 +968,24 @@ function computeSalesLedgerRecord_(salesRow, finProfile, allPis, allReceipts, al
 
   var termsSummary = salesRow.remark || ('Advance: ' + (salesRow.advancePct || '40%') + ' | Trial: ' + (salesRow.trialPct || '30%') + ' | Before Dispatch: ' + (salesRow.beforeDispatchPct || '20%') + ' | SOP: ' + (salesRow.sopPct || '10%'));
 
+  var custMasterMatch = findCustomerMasterMatch_(salesRow.customerName);
+  var effAddress = spiTrim_(prof.customerAddress) || (custMasterMatch ? custMasterMatch.address : '');
+  var effGstin = spiTrim_(prof.customerGstin) || (custMasterMatch ? custMasterMatch.gstin : '');
+  var effPan = spiTrim_(prof.customerPan) || (custMasterMatch ? custMasterMatch.pan : '');
+  var effState = spiTrim_(prof.customerState) || (custMasterMatch ? custMasterMatch.state : '');
+  var effCountry = spiTrim_(prof.customerCountry) || (custMasterMatch ? custMasterMatch.country : '');
+  var effRegType = spiTrim_(prof.customerRegistrationType) || (custMasterMatch ? custMasterMatch.registrationType : '');
+
   return {
     trackerId: tid,
     mouldNumber: mouldNo,
     customerName: salesRow.customerName || '',
-    customerAddress: prof.customerAddress || '',
-    customerGstin: prof.customerGstin || '',
+    customerAddress: effAddress,
+    customerGstin: effGstin,
+    customerPan: effPan,
+    customerState: effState,
+    customerCountry: effCountry,
+    customerRegistrationType: effRegType,
     customerPoNumber: salesRow.customerPoNumber || '',
     customerPoDate: prof.customerPoDate || '',
     projectName: salesRow.projectName || '',
@@ -1062,16 +1150,24 @@ function getSalesProformaWorkspaceForUser_(userProfile) {
   });
 
   var canManage = canManageSalesProformaFinance_(userProfile);
+  var approvalCaps = getSalesPiApprovalCapabilities_(userProfile);
   var caps = (typeof getSalesAndProjectRoleCapabilities_ === 'function')
     ? getSalesAndProjectRoleCapabilities_(userProfile)
     : {};
+  var customerMaster = loadAllCustomerMaster_();
+  var sealDataUri = (typeof getKtplSealDataUri === 'function') ? getKtplSealDataUri() : '';
+  var companyProf = Object.assign({}, (typeof KTPL_SALES_PROFORMA_PROFILE !== 'undefined') ? KTPL_SALES_PROFORMA_PROFILE : {}, {
+    sealDataUri: sealDataUri
+  });
 
   return {
     ok: true,
     syncToken: (typeof getPortalSyncTokenSnapshot_ === 'function') ? getPortalSyncTokenSnapshot_(['SPT', 'FIN_PROFORMA']) : '',
     serverTime: spiNowIso_(),
     data: {
-      companyProfile: (typeof KTPL_SALES_PROFORMA_PROFILE !== 'undefined') ? KTPL_SALES_PROFORMA_PROFILE : {},
+      companyProfile: companyProf,
+      sealDataUri: sealDataUri,
+      customerMaster: customerMaster,
       ledgers: ledgers,
       proformaInvoices: allPisEnriched,
       receipts: allReceiptsSorted,
@@ -1079,7 +1175,11 @@ function getSalesProformaWorkspaceForUser_(userProfile) {
       capabilities: {
         canManageFinance: canManage,
         canUpdateWipStage: Boolean(caps.canUpdateSalesWipStage || caps.canUpdateOperationalMilestones || canManage),
-        isReadOnly: !canManage
+        isReadOnly: !canManage,
+        canSubmitPi: approvalCaps.canSubmit,
+        canApprovePiFinance: approvalCaps.canApproveFinance,
+        canApprovePiPlantHead: approvalCaps.canApprovePlantHead,
+        canApprovePiDirector: approvalCaps.canApproveDirector
       },
       options: {
         piStages: SALES_PI_STAGES.slice(),
@@ -1112,21 +1212,34 @@ function createSalesProformaInvoiceForUser_(userProfile, payload) {
   }
 
   var piDate = spiParseIsoDate_(payload.piDate) || spiTodayIso_();
+  var custNameOverride = spiTrim_(payload.customerName);
   var custAddress = spiTrim_(payload.customerAddress);
   var custGstin = spiTrim_(payload.customerGstin).toUpperCase();
+  var custPan = spiTrim_(payload.customerPan).toUpperCase();
+  var custState = spiTrim_(payload.customerState);
+  var custCountry = spiTrim_(payload.customerCountry);
+  var custRegType = spiTrim_(payload.customerRegistrationType);
   var custPoNo = spiTrim_(payload.customerPoNumber);
   var custPoDate = spiParseIsoDate_(payload.customerPoDate);
   var subject = spiTrim_(payload.subject);
   var descNote = spiTrim_(payload.descriptionNote);
   var termsAndRemarks = spiTrim_(payload.termsAndRemarks);
+  var submitForApproval = Boolean(payload.submitForApproval === true || payload.submitForApproval === 'true');
 
   if (!subject) return errorResponse_('INVALID_INPUT', 'Proforma Invoice Subject is required.');
   if (custGstin && typeof isValidIndianGstinFormat_ === 'function' && !isValidIndianGstinFormat_(custGstin)) {
     return errorResponse_('INVALID_GSTIN', 'Customer GSTIN format is invalid (expected 15-character Indian GSTIN).');
   }
+  if (custPan && typeof isValidIndianPanFormat_ === 'function' && !isValidIndianPanFormat_(custPan)) {
+    return errorResponse_('INVALID_PAN', 'Customer PAN format is invalid (expected 10-character Indian PAN, e.g. AAAAA9999A).');
+  }
   if (typeof validateFreeTextFields_ === 'function') {
     var txtErr = validateFreeTextFields_([
+      [custNameOverride, 'Customer Name', 200, false],
       [custAddress, 'Customer Address', 500, false],
+      [custState, 'Customer State', 100, false],
+      [custCountry, 'Customer Country', 100, false],
+      [custRegType, 'Registration Type', 100, false],
       [custPoNo, 'Customer PO Number', 100, false],
       [subject, 'Subject', 300, false],
       [descNote, 'Description', 500, false],
@@ -1213,6 +1326,31 @@ function createSalesProformaInvoiceForUser_(userProfile, payload) {
     var gstAmount = hasGst ? spiRound2_((payableBeforeGst * gstPct) / 100) : 0;
     var totalPayable = spiRound2_(payableBeforeGst + gstAmount);
 
+    var effectiveCustName = custNameOverride || salesRow.customerName;
+    var cmMatch = findCustomerMasterMatch_(effectiveCustName);
+    var resolvedAddr = custAddress || (existingProf ? existingProf.customerAddress : '') || (cmMatch ? cmMatch.address : '');
+    var resolvedGstin = custGstin || (existingProf ? existingProf.customerGstin : '') || (cmMatch ? cmMatch.gstin : '');
+    var resolvedPan = custPan || (existingProf ? existingProf.customerPan : '') || (cmMatch ? cmMatch.pan : '');
+    var resolvedState = custState || (existingProf ? existingProf.customerState : '') || (cmMatch ? cmMatch.state : '');
+    var resolvedCountry = custCountry || (existingProf ? existingProf.customerCountry : '') || (cmMatch ? cmMatch.country : '');
+    var resolvedRegType = custRegType || (existingProf ? existingProf.customerRegistrationType : '') || (cmMatch ? cmMatch.registrationType : '');
+
+    var actorName = spiTrim_(userProfile.name || userProfile.email);
+    var initialApprovalStatus = submitForApproval ? 'FINANCE_REVIEW' : 'DRAFT';
+    var initialHistory = [
+      {
+        action: submitForApproval ? 'PI_CREATED_AND_SUBMITTED' : 'PI_CREATED_DRAFT',
+        fromStatus: '',
+        toStatus: initialApprovalStatus,
+        stage: submitForApproval ? 'SUBMIT' : 'DRAFT',
+        actorEmail: userProfile.email,
+        actorName: actorName,
+        actorRole: userProfile.role || '',
+        timestamp: nowIso,
+        remarks: submitForApproval ? 'Created and submitted for Finance approval.' : 'Saved as Draft PI.'
+      }
+    ];
+
     var newPi = normalizeSalesProformaInvoice_({
       piId: spiGenId_('SPI'),
       piNumber: alloc.number,
@@ -1221,9 +1359,13 @@ function createSalesProformaInvoiceForUser_(userProfile, payload) {
       sequenceNo: alloc.sequenceNo,
       trackerId: salesRow.trackerId,
       mouldNumber: salesRow.mouldNumber || salesRow.toolNumber,
-      customerName: salesRow.customerName,
-      customerAddress: custAddress || (existingProf ? existingProf.customerAddress : ''),
-      customerGstin: custGstin || (existingProf ? existingProf.customerGstin : ''),
+      customerName: effectiveCustName,
+      customerAddress: resolvedAddr,
+      customerGstin: resolvedGstin,
+      customerPan: resolvedPan,
+      customerState: resolvedState,
+      customerCountry: resolvedCountry,
+      customerRegistrationType: resolvedRegType,
       customerPoNumber: custPoNo || salesRow.customerPoNumber || '',
       customerPoDate: custPoDate || (existingProf ? existingProf.customerPoDate : ''),
       projectName: salesRow.projectName,
@@ -1243,6 +1385,11 @@ function createSalesProformaInvoiceForUser_(userProfile, payload) {
       paidAmount: 0,
       pendingAmount: totalPayable,
       status: 'Issued',
+      approvalStatus: initialApprovalStatus,
+      submittedBy: submitForApproval ? userProfile.email : '',
+      submittedName: submitForApproval ? actorName : '',
+      submittedAt: submitForApproval ? nowIso : '',
+      approvalHistory: initialHistory,
       createdBy: userProfile.email,
       createdAt: nowIso,
       updatedBy: userProfile.email,
@@ -1253,13 +1400,17 @@ function createSalesProformaInvoiceForUser_(userProfile, payload) {
     var pRes = persistAllSalesProformaInvoices_(allPis);
     if (!pRes.ok) return pRes.error;
 
-    // Persist Finance Customer Address / GSTIN / PO Date metadata alongside GST if supplied
+    // Persist Finance Customer Address / GSTIN / PAN / PO Date metadata alongside GST if supplied
     var updatedProf = normalizeSalesFinanceProfile_(Object.assign({}, existingProf || {}, {
       trackerId: salesRow.trackerId,
       mouldNumber: salesRow.mouldNumber || salesRow.toolNumber,
       customerName: salesRow.customerName,
       customerAddress: newPi.customerAddress,
       customerGstin: newPi.customerGstin,
+      customerPan: newPi.customerPan,
+      customerState: newPi.customerState,
+      customerCountry: newPi.customerCountry,
+      customerRegistrationType: newPi.customerRegistrationType,
       customerPoDate: newPi.customerPoDate,
       gstRatePct: hasGst ? gstPct : (existingProf ? existingProf.gstRatePct : ''),
       updatedBy: userProfile.email,
@@ -1579,6 +1730,10 @@ function updateSalesFinanceGstAndTallyForUser_(userProfile, payload) {
   if (custGstin && typeof isValidIndianGstinFormat_ === 'function' && !isValidIndianGstinFormat_(custGstin)) {
     return errorResponse_('INVALID_GSTIN', 'Customer GSTIN format is invalid.');
   }
+  var custPan = spiTrim_(payload.customerPan).toUpperCase();
+  if (custPan && typeof isValidIndianPanFormat_ === 'function' && !isValidIndianPanFormat_(custPan)) {
+    return errorResponse_('INVALID_PAN', 'Customer PAN format is invalid.');
+  }
 
   var tallyNo = spiTrim_(payload.tallyInvoiceNo);
   var tallyDate = spiParseIsoDate_(payload.tallyInvoiceDate);
@@ -1622,6 +1777,10 @@ function updateSalesFinanceGstAndTallyForUser_(userProfile, payload) {
       customerName: salesRow.customerName,
       customerAddress: payload.customerAddress !== undefined ? spiTrim_(payload.customerAddress) : prevProf.customerAddress,
       customerGstin: payload.customerGstin !== undefined ? custGstin : prevProf.customerGstin,
+      customerPan: payload.customerPan !== undefined ? custPan : prevProf.customerPan,
+      customerState: payload.customerState !== undefined ? spiTrim_(payload.customerState) : prevProf.customerState,
+      customerCountry: payload.customerCountry !== undefined ? spiTrim_(payload.customerCountry) : prevProf.customerCountry,
+      customerRegistrationType: payload.customerRegistrationType !== undefined ? spiTrim_(payload.customerRegistrationType) : prevProf.customerRegistrationType,
       customerPoDate: payload.customerPoDate !== undefined ? spiParseIsoDate_(payload.customerPoDate) : prevProf.customerPoDate,
       gstRatePct: payload.gstRatePct !== undefined ? (hasGstInput ? gstVal : '') : prevProf.gstRatePct,
       tallyInvoiceNo: payload.tallyInvoiceNo !== undefined ? tallyNo : prevProf.tallyInvoiceNo,
@@ -2087,4 +2246,458 @@ function getSalesTallyAttachmentForUser_(userProfile, payload) {
       base64Data: b64
     }
   };
+}
+
+
+// ─── Customer Master (Seeded from Customer Details.xlsx) ────────────────────
+
+var CUSTOMER_DETAILS_MASTER_SEED = [
+  { slNo: 1, particulars: 'Aequs Engineered Plastics Pvt Ltd', address: 'Aequs Sez, No #437A,, Hattargi Village, Hukkeri Taluk,, Belagavi, Karnataka -591243', state: 'Karnataka', country: 'India', registrationType: 'Regular - SEZ', gstin: '29AANCA2475M1Z1', pan: 'AANCA2475M' },
+  { slNo: 2, particulars: 'Aggressive Polymers', address: 'No.9, Rajarajan Street,, Ekkattuthangal,, Chennai -600032', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33BNEPB9434M1ZW', pan: 'BNEPB9434M' },
+  { slNo: 3, particulars: 'AV Integration', address: 'YA Majestic Colony,, Valasaravakkam,, Chennai- 600087', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33ABMFA4928N1Z1', pan: 'ABMFA4928N' },
+  { slNo: 4, particulars: 'Capital Technical Services', address: 'Plot No.82, Parvathi Nagar Extn.-1,, Kundrathur-Sriperumbudur High Road,, Amarambedu, Chennai -600069, Kancheepuram', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAOFC5656Q1ZQ', pan: 'AAOFC5656Q' },
+  { slNo: 5, particulars: 'Ever Green Solutions', address: 'Plot No.83,, Karpagam Nagar, Chennai, Kancheepuram', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AYMPN5862H1Z2', pan: 'AYMPN5862H' },
+  { slNo: 6, particulars: 'Fiem Industries Ltd. Unit II', address: 'No.219/2B, Hosur-Thally Road,, Belagondapalli Post, Kalukondapalli,, Hosur -635 114', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAACF1034E1ZG', pan: 'AAACF1034E' },
+  { slNo: 7, particulars: 'Fine Tools ( India ) Pvt Ltd', address: 'No: 457B, Peenya Industrial Area, 4th Phase, Bangalore- 560058', state: 'Karnataka', country: 'India', registrationType: 'Regular', gstin: '29AABCF0583F1ZQ', pan: 'AABCF0583F' },
+  { slNo: 8, particulars: 'Futura Accessories Private Limited UNIT 2', address: 'F.No. 143/1a, Mathigiri Road, Nagondapalli, Krishnagiri', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAGCF9584K1Z2', pan: 'AAGCF9584K' },
+  { slNo: 9, particulars: 'Future Accessories LLP', address: 'SF No. 143/1A, Avigna Industrial & Logistics Parks, Nagondapalli Village, Mathagiri, Hosur, Krishnagiri, Tamilnadu, 635110', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAIFF6389B1ZG', pan: 'AAIFF6389B' },
+  { slNo: 10, particulars: 'Glob Plast Private Limited', address: 'No 98/8, Sidco Industrial Estate, Thirumudivakkam, Chennai', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAECG5842K1ZI', pan: 'AAECG5842K' },
+  { slNo: 11, particulars: 'Green India Steel Traders', address: 'S.No.611, Plot No 22A,, Ground Kumaran Nagar,, Kundrathur, Chennai -600069', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33LORPS8237M1ZR', pan: 'LORPS8237M' },
+  { slNo: 12, particulars: 'Harithuva Innovation', address: 'Shed 1, 4th Cross, Plot No.41, Door No.2/273-A, Rajaji Layout, Nallur, Hosur, Krishnagiri -635126', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAOFH8748J1ZS', pan: 'AAOFH8748J' },
+  { slNo: 13, particulars: 'INDIA JAPAN LIGHTING PRIVATE LIMITED', address: 'No: 1, Puduchatram(Via) Thirumazhisai Thiruvallur, Hight Road, India  Tamil Nadu  Chennai', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAACI2673L1ZJ', pan: 'AAACI2673L' },
+  { slNo: 14, particulars: 'Jay Mataji Trading Company', address: 'Plot No. H-16, GIDC Udyog Nagar, Bh Eimco Elecon School,, Anand, Gujarat - 388121', state: 'Gujarat', country: 'India', registrationType: 'Regular', gstin: '24CUDPS7587K1ZU', pan: 'CUDPS7587K' },
+  { slNo: 15, particulars: 'JS Steel', address: 'Plot No 44, Jagajeevanram Nagar, Pallavaram, Thiruneermalai, Chennai, Chennai,, Tamil Nadu - 600043', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33DTFPS6885G1Z4', pan: 'DTFPS6885G' },
+  { slNo: 16, particulars: 'Karthigeya Moulds & Dies Pvt Ltd', address: 'Plot # 45A,46,47, SIDCO Industrial Estate,, Thirumudivakkam, Chennai -600 044', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AABCK9106B1Z3', pan: 'AABCK9106B' },
+  { slNo: 17, particulars: 'Krishna Maruti Limited-Plastic Division-III', address: 'PLOT NO 6, BLOCK NO 335, OLD BLOCK NO, 293/2, VILLAGE HANSALPUR BECHARAJI,, Ahmedabad, Gujarat, 382150', state: 'Gujarat', country: 'India', registrationType: 'Regular', gstin: '24AAACK1316N2ZP', pan: 'AAACK1316N' },
+  { slNo: 18, particulars: 'Limat International Pvt Ltd', address: 'Plot # 45A, SIDCO Industrial Estate,, Thirumudivakkam,, Chennai -600044', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAGCL0342R1ZC', pan: 'AAGCL0342R' },
+  { slNo: 19, particulars: 'Lumax Auto Technologies Ltd', address: 'No.334,366-367, Bellur Village,, Narasapura Hobli, Kolar Taluk, Narasapura Kolar -563133, Karnataka, India', state: 'Karnataka', country: 'India', registrationType: 'Regular', gstin: '29AAACD4090Q1Z4', pan: 'AAACD4090Q' },
+  { slNo: 20, particulars: 'Machino Plastics Becharaji Limited', address: 'Sarve No.126, Vill.Vanod,, Taluka Dasada, Surendranagar,, Gujarat -382750', state: 'Gujarat', country: 'India', registrationType: 'Regular', gstin: '24AALCM6924D1ZI', pan: 'AALCM6924D' },
+  { slNo: 21, particulars: 'Machino Plastics Ltd -Tool Room', address: 'Plot No. 128 &129, Sector-8,, IMT Manesar, Manesar Distt,, Gurugaon -122050 Haryana', state: 'Haryana', country: 'India', registrationType: 'Regular', gstin: '06AAACM6984G1Z9', pan: 'AAACM6984G' },
+  { slNo: 22, particulars: 'Macro Moulds & Plastics Pvt.Ltd.,', address: 'Plot No.327, 328,338 & 339 ,, Brindavan Avenue, Kayarambedu Village,, Guduvancherry, Chennai -603202', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAGCM5969B1ZH', pan: 'AAGCM5969B' },
+  { slNo: 23, particulars: 'Macro Technologies', address: 'Shed No. R5, No.65/2,, Kademane Channegowda Estate, Kamkshipalya,, Bangalore -560079', state: 'Karnataka', country: 'India', registrationType: 'Regular', gstin: '29AAPFM6398C1ZO', pan: 'AAPFM6398C' },
+  { slNo: 24, particulars: 'Marelli Motherson Automotive Lighting India Pvt Ltd', address: 'GAT No 148-150 Village Ambethan,, Taluk -Khed,, Dist . Pune -410501', state: 'Maharashtra', country: 'India', registrationType: 'Regular', gstin: '27AAFCM4110M1ZH', pan: 'AAFCM4110M' },
+  { slNo: 25, particulars: 'Marelli Motherson Automotive Lighting Private Ltd', address: 'Gat No. 27,28,40,41,49,50/1, AT-Biradawadi, Post Ambethan, Taluk Khed,, Pune -410501, Maharashtra', state: 'Maharashtra', country: 'India', registrationType: 'Regular', gstin: '27AAFCM4110M1ZH', pan: 'AAFCM4110M' },
+  { slNo: 26, particulars: 'Maruti Suzuki India Limited', address: 'Palam Gurgaon Road, Durgon,Haryana, 122015', state: 'Haryana', country: 'India', registrationType: 'Regular', gstin: '06AAACM0829Q4Z5', pan: 'AAACM0829Q' },
+  { slNo: 27, particulars: 'Mashiv Moulds and Dies', address: 'No: 134, Shri Sakthi Amman Nagar, Kundrathur, Thirumudivakkam Road, Chennai', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AFYPV5189G1ZJ', pan: 'AFYPV5189G' },
+  { slNo: 28, particulars: 'Miju Precision India Private Limited', address: 'Plot No. 77-B1, Sipcot Industrial Complex, Phase-I, Hosur, Krishnagiri', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAGCM8853J1Z3', pan: 'AAGCM8853J' },
+  { slNo: 29, particulars: 'Mor Plastic Industries', address: 'No.6/3b, 2nd Cross, Begur Road, Hongasandra, Bengaluru, Bengaluru Urban', state: 'Karnataka', country: 'India', registrationType: 'Regular', gstin: '29ABEPA1673J1ZP', pan: 'ABEPA1673J' },
+  { slNo: 30, particulars: 'Motherson Automotive Technologies and Engineering', address: 'S.No. 71, 77-85-,112 & 113 , New Ford India, Supplier Park, Chithamanur Village,, Maraimalai Nagar, Kanchipuram-Dist -603204', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAACM0405A1ZK', pan: 'AAACM0405A' },
+  { slNo: 31, particulars: 'National Plastic Technologies Ltd', address: 'No.13 Hadbast Khasra No.311, Dhermajra Tehsil Nalagarh, District Solan -174101', state: 'Himachal Pradesh', country: 'India', registrationType: 'Regular', gstin: '02AACCA2990E1Z5', pan: 'AACCA2990E' },
+  { slNo: 32, particulars: 'Novares India Automotive Private Limited', address: 'P-43, 8th Avenue,, Mahindra World City, Chengalpet (Taluk),, Kancheepuram (Dist) -603 004', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAECM2854M1ZA', pan: 'AAECM2854M' },
+  { slNo: 33, particulars: 'Opmobility C-Power India Pvt Ltd.,', address: 'Plot No.S-16, 17, Sidco Industrial Complex, Phase III, Mudundarapuram (Vill & Post), Ranipet , Vellore – 632405', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AABCI6747A1ZY', pan: 'AABCI6747A' },
+  { slNo: 34, particulars: 'Polyplastics Auto Components Private Limited', address: 'RNS25,RNS26, RNS PARK, Polyplastics Auto, Components Pvt Ltd, SIPCOT Industrial Estate, Oragadam Industrial Area, Kancheepuram, Tamil Nadu', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAFCP4220P1ZC', pan: 'AAFCP4220P' },
+  { slNo: 35, particulars: 'Polyplastics Auto Components Pvt Ltd', address: 'No.25-26, RNS Park, Vadakupattu (Vill), Oragadam, Kancheepuram - 603204', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAFCP4220P1ZC', pan: 'AAFCP4220P' },
+  { slNo: 36, particulars: 'Polyplastics Industries India Pvt Ltd', address: 'Plot No-336 Sector-3, Phase II HSIIDC IMT, Bawal Distt -Rewari', state: 'Haryana', country: 'India', registrationType: 'Regular', gstin: '06AAECP8535C1ZJ', pan: 'AAECP8535C' },
+  { slNo: 37, particulars: 'PPAP AUTOMOTIVE LIMITED', address: 'SURVEY NO .- 866 VILLAGE-UKHLOD, VIRAMGAM, AHMENDABAD, GUJRAT (INDIA) - 382150', state: 'Gujarat', country: 'India', registrationType: 'Regular', gstin: '24AAACP5144P1Z7', pan: 'AAACP5144P' },
+  { slNo: 38, particulars: 'PPAP Automotive Limited (Rajasthan)', address: 'Sp-3/802, Riico Industrieal Area, Pathredi, Bhiwadi, Alwar', state: 'Rajasthan', country: 'India', registrationType: 'Regular', gstin: '08AAACP5144P1Z1', pan: 'AAACP5144P' },
+  { slNo: 39, particulars: 'Premier Plasmotec Private Limited ( Bengaluru )', address: 'Plot No. 101C, Cheemasandra Village, Budigere Cross, Old Madras Road,, Bengaluru - 560049', state: 'Karnataka', country: 'India', registrationType: 'Regular', gstin: '29AABCE9049B1ZO', pan: 'AABCE9049B' },
+  { slNo: 40, particulars: 'Premier Plasmotec Private Limited.,(KARNATAKA)', address: 'Plot No. 53P, OF EXTENT- 14639 SQM,, IN SY NO.30, AT KURANDAHALLI VILLAGE,, KASABA HOBLI, MALUR TALUK KOLAR - 563130, KARNATAKA.', state: 'Karnataka', country: 'India', registrationType: 'Regular', gstin: '29AABCE9049B1ZO', pan: 'AABCE9049B' },
+  { slNo: 41, particulars: 'Premier Plasmotec Pvt Ltd ( Raj )', address: 'Rajasthan Plant, Plot No.B-6, RIICO Industrial Area,Karoli, Tapukara,Bhiwadi Alwar (Raj) -301707', state: 'Rajasthan', country: 'India', registrationType: 'Regular', gstin: '08AABCE9049B1ZS', pan: 'AABCE9049B' },
+  { slNo: 42, particulars: 'Pricol Precision Products Private Limited', address: 'Plot B-11, Sipcot Industrial Park,, Oragadam, Sriperumbudur Taluk,, Kanchipuram District - 602 105', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AANCP6594L1ZN', pan: 'AANCP6594L' },
+  { slNo: 43, particulars: 'Prowess Technologies', address: 'No.TS18, Micro SIDCO Industrial Estate,, Thirumudivakkam,, Chennai -600044', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33DHFPS5269L1ZQ', pan: 'DHFPS5269L' },
+  { slNo: 44, particulars: 'Purushotham Moulds & Plastics Private Limited', address: 'Plot No.27, SIDCO Industrial Estate,, Thirumudivakkam, Chennai, Kancheepuram,, Tamil Nadu, 600044', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAHCP0732E1ZW', pan: 'AAHCP0732E' },
+  { slNo: 45, particulars: 'RDS Traders', address: '1-6, Thiruperumbudur Circle,, New Sarva Mangala Nagar, Amarambedu Village,, Kancheepuram, Tamilnadu - 600069', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33BTDPD6473R1Z8', pan: 'BTDPD6473R' },
+  { slNo: 46, particulars: 'Renault Nissan Automotive India Pvt Ltd', address: 'Plot No.1, SIPCOT Industrial Park,, Oragadam, Mathur (PO) Sriperumbudur,, Kanchipuram Dist, Tamilnadu -602105', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AADCR7965B1ZF', pan: 'AADCR7965B' },
+  { slNo: 47, particulars: 'Roca Bathroom Products Pvt Ltd', address: 'Plot No.G35, SIPCOT Industrial Park,, Irrungattukottai, Sriperumbudur, Chennai -602117', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAACE9982E1ZK', pan: 'AAACE9982E' },
+  { slNo: 48, particulars: 'R.V.S. Trading Corporation', address: '7/2, M.T.H. Road, (Opp to ITI), Ambattur industrial estate,, Chennai - 600058', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33CARPK1874M1Z4', pan: 'CARPK1874M' },
+  { slNo: 49, particulars: 'SagIndia Engg Technologies Pvt Ltd', address: 'Plot No. 6A, 1st West Street,, R.E Nagar Phase 1, Kavanur,, Kundrathur, Chennai -600069', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33ABKCS7304K1Z5', pan: 'ABKCS7304K' },
+  { slNo: 50, particulars: 'Sanko Gosei Technology India Pvt.Ltd.,', address: 'Plot No.48,49,50 GIDC - Mandal Industrial Estate, (Japanese Industrial Zone) Vithalapur Village,, Mandal Taluka, Ahmedabad Dis-382130', state: 'Gujarat', country: 'India', registrationType: 'Regular', gstin: '24AACCH5600C1ZB', pan: 'AACCH5600C' },
+  { slNo: 51, particulars: 'Sellowrap Industries Pvt Ltd', address: 'Plot No. S-30 & 31, Phase-III,, SIPCOT Industrial Complex,Ranipet, Taluk-, Walajapet, District Vellore -632405', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAICS1972L1Z1', pan: 'AAICS1972L' },
+  { slNo: 52, particulars: 'Shakthi Sree Automation Solutions', address: 'Shed A, No 256/2 ,Thiruneermalai Road, Thirumudivakkam - 600044', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33BDPPM2000M1ZN', pan: 'BDPPM2000M' },
+  { slNo: 53, particulars: 'Solar Compact Pvt Ltd', address: 'No.6C, Phase III,, Thiru Vi Ka Industrial Estate,, Ekkattuthangal, Chennai- 600032', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAJCS5394K1ZU', pan: 'AAJCS5394K' },
+  { slNo: 54, particulars: 'Sri Balaaji Industries', address: 'SF No 16/4 Part, Mettupalayam Village,, Kinathukadavu Taluk, Coimbatore dt - 642109', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33BTAPS0271F1Z1', pan: 'BTAPS0271F' },
+  { slNo: 55, particulars: 'Sri Kamatchi Toolings', address: 'No.3/94, Dr.Kalaingnar Street,, Thirumudivakkam, Chennai - 600044', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AEKFS5462A1Z7', pan: 'AEKFS5462A' },
+  { slNo: 56, particulars: 'Sri Sai Raghavendra Traders', address: 'Ekkattuthangal, Chennai-600032', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33ALPPP7171F1ZT', pan: 'ALPPP7171F' },
+  { slNo: 57, particulars: 'Sri Sun Auto Plast', address: 'Plot No. 177, 10th Main Road,, SIDCO Industrial Estate, Thirumudivakkam,, Chennai-600044', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33BXJPS7121M1Z2', pan: 'BXJPS7121M' },
+  { slNo: 58, particulars: 'Sri Vignesh Enterprises', address: 'Plot No. 52, M.G.Ramani Avenue, Pudhuchattiram,, Kannadapalayam, Tiravallur District - 600124', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33CJVPS2675B1ZV', pan: 'CJVPS2675B' },
+  { slNo: 59, particulars: 'SSR Compressor Service', address: 'No.338/5E, Vembuliamman Nagar,, Kalyanaraman Street, Dharga Road,, Zamin Pallavaram, Chennai-600043', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33ABZFS8108H1ZN', pan: 'ABZFS8108H' },
+  { slNo: 60, particulars: 'Sun Alphatec Moulds (India) Pvt.Ltd', address: 'Plot No 408 Sec 07, IMT Manesar, Haryana -122050', state: 'Haryana', country: 'India', registrationType: 'Regular', gstin: '06AAKCS9539B1Z6', pan: 'AAKCS9539B' },
+  { slNo: 61, particulars: 'Sundaram Auto Components Limited', address: 'Chourasia Road, Bhatian Village,, Tehsil,Nalagarh -174101, Solan District, Himachal Pradhesh', state: 'Himachal Pradesh', country: 'India', registrationType: 'Regular', gstin: '02AAACS7027G1ZR', pan: 'AAACS7027G' },
+  { slNo: 62, particulars: 'Sundaram Auto Components Ltd', address: 'B-11, Oragadam SIPCOT Industrial Park,, Kanchipuram District - 602105', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAACS7027G1ZM', pan: 'AAACS7027G' },
+  { slNo: 63, particulars: 'Sundaram Auto Components Ltd_', address: 'Thally Road,, Belogondapalli, Hosur -635114, Krishnagiri Dt', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAACS7027G1ZM', pan: 'AAACS7027G' },
+  { slNo: 64, particulars: 'Sun Vacuum Formers (I) Pvt Ltd ( Gujarat )', address: 'Plot No. E4, E5, E24, E25, Mascot Industrial Park,, Vithalpur Highway Kadi ,, Gujarat - 382715', state: 'Gujarat', country: 'India', registrationType: 'Regular', gstin: '24AAYCS1007N1ZY', pan: 'AAYCS1007N' },
+  { slNo: 65, particulars: 'Sun Vacuum Formers Private Limited ( H.R )', address: 'Plot No.408, Sector-7, IMT Manesar,, Gurugram -122050 (H.R)', state: 'Haryana', country: 'India', registrationType: 'Regular', gstin: '06AABCS3431P1Z7', pan: 'AABCS3431P' },
+  { slNo: 66, particulars: 'Sun Vacuum Formers Pvt Ltd ( H.R )', address: 'Plot No. 39-40, Maruti Industrial Estate,, Sector 18 , Gurgaon 122015, Haryana', state: 'Haryana', country: 'India', registrationType: 'Regular', gstin: '06AABCS3431P2Z6', pan: 'AABCS3431P' },
+  { slNo: 67, particulars: 'Suzuki Motor Gujarat Private Limited', address: 'Survey No 293, Block No 334 335, Village Hansalpur, Taluka Mandal,, Ahmedabad, Gujarat, 382130', state: 'Gujarat', country: 'India', registrationType: 'Regular', gstin: '24AAUCS5797D2ZP', pan: 'AAUCS5797D' },
+  { slNo: 68, particulars: 'Toyoda Gosei South India Pvt Ltd', address: 'Bldg. # 1 Toyota Techno Park, Plot #20,, Bidadi Industrial Area,, Bidadi -562109, Ramanagara Dist., Karnataka', state: 'Karnataka', country: 'India', registrationType: 'Regular', gstin: '29AAACT7424Q1ZO', pan: 'AAACT7424Q' },
+  { slNo: 69, particulars: 'Tractors And Farm Equipment Limited ( Chengalpattu )', address: 'Plot  No: 10,11& 12 , Industrial Area, Chengalpattu,Dist, 603209', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAACT2761Q1Z1', pan: 'AAACT2761Q' },
+  { slNo: 70, particulars: 'Tractors And Farm Equipment Ltd ( Andhra Pradesh )', address: 'Engineering Plastics Div - AP, Plot No 11A, Anantapur,, Andhra Pradesh - 515164', state: 'Andhra Pradesh', country: 'India', registrationType: 'Regular', gstin: '37AAACT2761Q1ZT', pan: 'AAACT2761Q' },
+  { slNo: 71, particulars: 'Tractors and Farm Equipment Ltd ( Karnataka )', address: 'Engineering Plastics & TR Div, Plot No.1, KIADB Industrial Area,, Doddaballapur, Bangalore Dist,, Karnataka - 561203', state: 'Karnataka', country: 'India', registrationType: 'Regular', gstin: '29AAACT2761Q1ZQ', pan: 'AAACT2761Q' },
+  { slNo: 72, particulars: 'Umair Steel', address: '1/233, Kundrathur Main Road, Sikkarayapuram,, Chennai, Chengalpattu, Tamil Nadu, 600069', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33BCYPM4975M2ZJ', pan: 'BCYPM4975M' },
+  { slNo: 73, particulars: 'United Precision Engineering Company', address: 'E-13, Industrial Area, Yamunanagar,, Haryana -135001', state: 'Haryana', country: 'India', registrationType: 'Regular', gstin: '06AAAFU4258Q1ZN', pan: 'AAAFU4258Q' },
+  { slNo: 74, particulars: 'Uno Minda Limited', address: '(Formerly Known As Minda Industries Ltd), Survey No.29,30,31, Vellanthangal Village -55, Thandalam Group, Irrungattukottai,, Sriperumpudur -602105', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAACM1152C5Z6', pan: 'AAACM1152C' },
+  { slNo: 75, particulars: 'Uno Minda Limited -Hosur Plant', address: '(Formerly Known As Minda Industries Ltd), Belangondapalli, Thally Road,, Hosur Krishnagiri, Tamilnadu -635114', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAACM1152C5Z6', pan: 'AAACM1152C' },
+  { slNo: 76, particulars: 'Valeo India Private Limited', address: '124, Vallam, "A" Village, Vallam,, Sriperumpudur Taluk,, Kancheepuram Dist, Chennai -602105', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AACCV7701J1ZD', pan: 'AACCV7701J' },
+  { slNo: 77, particulars: 'Vanto Industries Private Limited', address: '45/2, Chakan Vandra Road, Bhamboli,, Taluka - Khed Dist, Pune, Maharashtra', state: 'Maharashtra', country: 'India', registrationType: 'Regular', gstin: '27AAFCV8812M1ZR', pan: 'AAFCV8812M' },
+  { slNo: 78, particulars: 'Vignesh Polymers India Private Limited', address: 'Plot No L 69, Verna, Salcete, Plastic Export, Zundert India Pvt Ltd, Verna Industrial, Estate, Verna, South Goa, Goa, 403722', state: 'Goa', country: 'India', registrationType: 'Regular', gstin: '30AAHCV3100E1Z4', pan: 'AAHCV3100E' },
+  { slNo: 79, particulars: 'Vignesh Polymers India Pvt Ltd -Unit 2', address: 'Check Post, Plot No S6/1 &S6/2, 1st Main Road,, Vallam Vadagal SIPCOT Aerospace Park,, Kanchipuram  (Dist)-602105', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33AAHCV3100E1ZY', pan: 'AAHCV3100E' },
+  { slNo: 80, particulars: 'Vinayaka Plastic', address: 'Plot No.123, Venkatasubramaniya Swamy Nagar,, Thiruneermalai Road, Kundrathur, Chennai -600069', state: 'Tamil Nadu', country: 'India', registrationType: 'Regular', gstin: '33DVJPS3646P1ZS', pan: 'DVJPS3646P' },
+  { slNo: 81, particulars: 'Zhejiang Xingtai Mould &Plastic Technology Co. Ltd.', address: 'No.58, Jianye Road, Mould Town, Huangyan,, Taizhou City, Zhejiang, China.', state: '', country: 'China', registrationType: '', gstin: '', pan: '' }
+];
+
+function spiCustomerMasterKey_(val) {
+  return spiTrim_(val).toLowerCase().replace(/\s+/g, ' ');
+}
+
+function normalizeCustomerMasterRecord_(raw) {
+  raw = raw || {};
+  var particulars = spiTrim_(raw.particulars || raw.Particulars || raw.customerName || raw.Customer_Name);
+  var key = spiCustomerMasterKey_(particulars);
+  var cleanNil = function(v) {
+    var s = spiTrim_(v);
+    return (!s || s.toLowerCase() === 'nil' || s.toLowerCase() === 'n/a') ? '' : s;
+  };
+  return {
+    customerId: spiTrim_(raw.customerId || raw.Customer_ID) || (key ? ('CUST-' + spiNormalizeKey_(particulars)) : spiGenId_('CUST')),
+    slNo: parseInt(raw.slNo !== undefined ? raw.slNo : raw.Sl_No, 10) || 0,
+    particulars: particulars,
+    address: cleanNil(raw.address || raw.Address),
+    state: cleanNil(raw.state || raw.State),
+    country: cleanNil(raw.country || raw.Country),
+    registrationType: cleanNil(raw.registrationType || raw.Registration_Type),
+    gstin: cleanNil(raw.gstin || raw.GSTIN || raw.customerGstin).toUpperCase(),
+    pan: cleanNil(raw.pan || raw.PAN || raw.customerPan).toUpperCase(),
+    updatedBy: spiTrim_(raw.updatedBy || raw.Updated_By),
+    updatedAt: spiTrim_(raw.updatedAt || raw.Updated_At)
+  };
+}
+
+function customerMasterToSheetRow_(c) {
+  return [
+    c.customerId, c.slNo || '', c.particulars, c.address, c.state,
+    c.country, c.registrationType, c.gstin, c.pan, c.updatedBy || '', c.updatedAt || ''
+  ];
+}
+
+function mergeCustomerMasterLists_(seedList, customList) {
+  var map = {};
+  var order = [];
+  var upsert = function(raw) {
+    var norm = normalizeCustomerMasterRecord_(raw);
+    var key = spiCustomerMasterKey_(norm.particulars);
+    if (!key) return;
+    if (!map[key]) {
+      order.push(key);
+      map[key] = norm;
+    } else {
+      map[key] = Object.assign({}, map[key], norm, {
+        customerId: map[key].customerId || norm.customerId,
+        slNo: norm.slNo || map[key].slNo
+      });
+    }
+  };
+  (seedList || []).forEach(upsert);
+  (customList || []).forEach(upsert);
+  return order.map(function(k, idx) {
+    var rec = map[k];
+    if (!rec.slNo) rec.slNo = idx + 1;
+    return rec;
+  });
+}
+
+function loadAllCustomerMaster_() {
+  var customProp = spiGetJsonArrayProp_(PROP_KEYS.CUSTOMER_MASTER_STORE);
+  var wb = spiOpenWorkbook_();
+  var sheetList = spiReadSheetObjects_(wb, SALES_PI_SHEET_NAMES.CUSTOMER_MASTER);
+  var combinedCustom = (customProp || []).concat(sheetList || []);
+  return mergeCustomerMasterLists_(CUSTOMER_DETAILS_MASTER_SEED, combinedCustom);
+}
+
+function persistAllCustomerMaster_(list) {
+  var deduped = mergeCustomerMasterLists_([], list || []);
+  var seedByKey = {};
+  CUSTOMER_DETAILS_MASTER_SEED.forEach(function(s) {
+    var ns = normalizeCustomerMasterRecord_(s);
+    seedByKey[spiCustomerMasterKey_(ns.particulars)] = ns;
+  });
+  var customOnly = deduped.filter(function(rec) {
+    var k = spiCustomerMasterKey_(rec.particulars);
+    var seed = seedByKey[k];
+    if (!seed) return true;
+    return (
+      rec.address !== seed.address ||
+      rec.state !== seed.state ||
+      rec.country !== seed.country ||
+      rec.registrationType !== seed.registrationType ||
+      rec.gstin !== seed.gstin ||
+      rec.pan !== seed.pan ||
+      Boolean(rec.updatedAt)
+    );
+  });
+  var propOk = spiSetJsonArrayPropSafe_(PROP_KEYS.CUSTOMER_MASTER_STORE, customOnly);
+  var wb = spiOpenWorkbook_();
+  var sheetOk = wb ? spiWriteSheetTable_(wb, SALES_PI_SHEET_NAMES.CUSTOMER_MASTER, SALES_PI_SHEET_HEADERS.CUSTOMER_MASTER, deduped.map(customerMasterToSheetRow_)) : false;
+  if (!propOk && !sheetOk) {
+    return { ok: false, error: errorResponse_('PERSISTENCE_FAILED', 'Unable to save Customer Master.') };
+  }
+  return { ok: true, data: deduped };
+}
+
+function findCustomerMasterMatch_(customerName, customerMasterOpt) {
+  var key = spiCustomerMasterKey_(customerName);
+  if (!key) return null;
+  var list = Array.isArray(customerMasterOpt) ? customerMasterOpt : loadAllCustomerMaster_();
+  for (var i = 0; i < list.length; i++) {
+    if (spiCustomerMasterKey_(list[i].particulars) === key) return list[i];
+  }
+  return null;
+}
+
+function upsertCustomerMasterForUser_(userProfile, payload) {
+  var authErr = enforceSalesProformaWriteAccess_(userProfile, 'Save Customer Master Details');
+  if (authErr) return authErr;
+
+  payload = payload || {};
+  var particulars = spiTrim_(payload.particulars || payload.customerName);
+  if (!particulars) {
+    return errorResponse_('INVALID_INPUT', 'Customer Particulars / Name is required.');
+  }
+  var gstin = spiTrim_(payload.gstin || payload.customerGstin).toUpperCase();
+  if (gstin && typeof isValidIndianGstinFormat_ === 'function' && !isValidIndianGstinFormat_(gstin)) {
+    return errorResponse_('INVALID_GSTIN', 'Customer GSTIN format is invalid (expected 15-character Indian GSTIN).');
+  }
+  var pan = spiTrim_(payload.pan || payload.customerPan).toUpperCase();
+  if (pan && typeof isValidIndianPanFormat_ === 'function' && !isValidIndianPanFormat_(pan)) {
+    return errorResponse_('INVALID_PAN', 'Customer PAN format is invalid (expected 10-character Indian PAN).');
+  }
+
+  var lock = LockService.getScriptLock();
+  if (!lock || !lock.tryLock(10000)) {
+    return errorResponse_('CONCURRENT_LOCKED', 'Customer Master is busy. Please retry.');
+  }
+  try {
+    var all = loadAllCustomerMaster_();
+    var targetKey = spiCustomerMasterKey_(particulars);
+    var nowIso = spiNowIso_();
+    var existingIdx = -1;
+    for (var i = 0; i < all.length; i++) {
+      if (spiCustomerMasterKey_(all[i].particulars) === targetKey) { existingIdx = i; break; }
+    }
+    var prev = existingIdx !== -1 ? all[existingIdx] : {};
+    var saved = normalizeCustomerMasterRecord_({
+      customerId: prev.customerId || ('CUST-' + targetKey),
+      slNo: prev.slNo || (all.length + 1),
+      particulars: particulars,
+      address: payload.address !== undefined ? payload.address : (prev.address || ''),
+      state: payload.state !== undefined ? payload.state : (prev.state || ''),
+      country: payload.country !== undefined ? payload.country : (prev.country || ''),
+      registrationType: payload.registrationType !== undefined ? payload.registrationType : (prev.registrationType || ''),
+      gstin: payload.gstin !== undefined || payload.customerGstin !== undefined ? gstin : (prev.gstin || ''),
+      pan: payload.pan !== undefined || payload.customerPan !== undefined ? pan : (prev.pan || ''),
+      updatedBy: userProfile.email,
+      updatedAt: nowIso
+    });
+    if (existingIdx !== -1) all[existingIdx] = saved;
+    else all.push(saved);
+
+    var pRes = persistAllCustomerMaster_(all);
+    if (!pRes.ok) return pRes.error;
+
+    return {
+      ok: true,
+      data: {
+        customer: saved,
+        customerMaster: pRes.data
+      },
+      message: (existingIdx !== -1 ? 'Updated' : 'Added') + ' customer master record for ' + saved.particulars + '.'
+    };
+  } finally {
+    try { lock.releaseLock(); } catch (eRel) {}
+  }
+}
+
+// ─── Sales PI Multi-Stage Approval Workflow ──────────────────────────────────
+
+function getSalesPiApprovalCapabilities_(userProfile) {
+  var authenticated = Boolean(userProfile && userProfile.authenticated);
+  var emailLower = spiTrim_(userProfile && userProfile.email).toLowerCase();
+  var role = spiTrim_(userProfile && userProfile.role).toUpperCase();
+  var isAdmin = Boolean(userProfile && userProfile.isAdmin === true);
+  var canManageFinance = canManageSalesProformaFinance_(userProfile);
+  var canApprovePlantHead = Boolean(
+    authenticated && (SALES_PI_PLANT_HEAD_EMAILS.indexOf(emailLower) !== -1 || role === 'COO' || isAdmin)
+  );
+  var canApproveDirector = Boolean(
+    authenticated && (SALES_PI_DIRECTOR_EMAILS.indexOf(emailLower) !== -1 || role === 'BOARD' || role === 'CEO' || isAdmin)
+  );
+  return {
+    canSubmit: canManageFinance,
+    canApproveFinance: canManageFinance,
+    canApprovePlantHead: canApprovePlantHead,
+    canApproveDirector: canApproveDirector
+  };
+}
+
+function transitionSalesProformaApprovalForUser_(userProfile, payload) {
+  var authErr = enforceAuth_(userProfile);
+  if (authErr) return authErr;
+
+  payload = payload || {};
+  var piId = spiTrim_(payload.piId);
+  var action = spiTrim_(payload.action).toUpperCase();
+  var remarks = spiTrim_(payload.remarks || payload.note);
+  if (!piId || ['SUBMIT', 'APPROVE', 'RETURN', 'REJECT'].indexOf(action) === -1) {
+    return errorResponse_('INVALID_INPUT', 'Valid piId and approval action (SUBMIT, APPROVE, RETURN, REJECT) are required.');
+  }
+  if ((action === 'RETURN' || action === 'REJECT') && !remarks) {
+    return errorResponse_('INVALID_INPUT', 'Please enter remarks explaining why the Proforma Invoice is being ' + (action === 'RETURN' ? 'returned.' : 'rejected.'));
+  }
+
+  var caps = getSalesPiApprovalCapabilities_(userProfile);
+  var lock = LockService.getScriptLock();
+  if (!lock || !lock.tryLock(10000)) {
+    return errorResponse_('CONCURRENT_LOCKED', 'Proforma Invoice approval is busy. Please retry.');
+  }
+  try {
+    var allPis = loadAllSalesProformaInvoices_();
+    var targetIdx = -1;
+    for (var i = 0; i < allPis.length; i++) {
+      if (allPis[i] && allPis[i].piId === piId) { targetIdx = i; break; }
+    }
+    if (targetIdx === -1) {
+      return errorResponse_('NOT_FOUND', 'Proforma Invoice "' + piId + '" was not found.');
+    }
+
+    var target = allPis[targetIdx];
+    if (target.status === 'Cancelled') {
+      return errorResponse_('INVALID_TRANSITION', 'Cannot approve or transition a Cancelled Proforma Invoice.');
+    }
+    var curStatus = target.approvalStatus || 'DRAFT';
+    var nextStatus = '';
+    var stageLabel = '';
+    var nowIso = spiNowIso_();
+    var actorName = spiTrim_(userProfile.name || userProfile.email);
+    var updated = JSON.parse(JSON.stringify(target));
+
+    if (action === 'SUBMIT') {
+      if (curStatus !== 'DRAFT' && curStatus !== 'RETURNED') {
+        return errorResponse_('INVALID_TRANSITION', 'Only Draft or Returned Proforma Invoices can be submitted for approval.');
+      }
+      if (!caps.canSubmit) {
+        return errorResponse_('FORBIDDEN', 'Only authorized Finance or Admin users can submit a Proforma Invoice for approval.');
+      }
+      nextStatus = 'FINANCE_REVIEW';
+      stageLabel = 'SUBMIT';
+      updated.submittedBy = userProfile.email;
+      updated.submittedName = actorName;
+      updated.submittedAt = nowIso;
+      updated.financeApprovedBy = '';
+      updated.financeApprovedName = '';
+      updated.financeApprovedAt = '';
+      updated.financeRemarks = '';
+      updated.plantHeadApprovedBy = '';
+      updated.plantHeadApprovedName = '';
+      updated.plantHeadApprovedAt = '';
+      updated.plantHeadRemarks = '';
+      updated.directorApprovedBy = '';
+      updated.directorApprovedName = '';
+      updated.directorApprovedAt = '';
+      updated.directorRemarks = '';
+    } else if (action === 'APPROVE') {
+      if (curStatus === 'FINANCE_REVIEW') {
+        if (!caps.canApproveFinance) {
+          return errorResponse_('FORBIDDEN', 'Finance authorization is required to approve Stage 1 (Finance).');
+        }
+        nextStatus = 'PLANT_HEAD_REVIEW';
+        stageLabel = 'FINANCE';
+        updated.financeApprovedBy = userProfile.email;
+        updated.financeApprovedName = actorName;
+        updated.financeApprovedAt = nowIso;
+        if (remarks) updated.financeRemarks = remarks;
+      } else if (curStatus === 'PLANT_HEAD_REVIEW') {
+        if (!caps.canApprovePlantHead) {
+          return errorResponse_('FORBIDDEN', 'Plant Head (sivashankareg@karthigeya.com / COO) authorization is required for Stage 2.');
+        }
+        nextStatus = 'DIRECTOR_REVIEW';
+        stageLabel = 'PLANT_HEAD';
+        updated.plantHeadApprovedBy = userProfile.email;
+        updated.plantHeadApprovedName = actorName;
+        updated.plantHeadApprovedAt = nowIso;
+        if (remarks) updated.plantHeadRemarks = remarks;
+      } else if (curStatus === 'DIRECTOR_REVIEW') {
+        if (!caps.canApproveDirector) {
+          return errorResponse_('FORBIDDEN', 'Director authorization (arasu.t@karthigeya.com or parthasarathy.g@karthigeya.com) is required for final approval.');
+        }
+        nextStatus = 'APPROVED';
+        stageLabel = 'DIRECTOR';
+        updated.directorApprovedBy = userProfile.email;
+        updated.directorApprovedName = actorName;
+        updated.directorApprovedAt = nowIso;
+        if (remarks) updated.directorRemarks = remarks;
+      } else {
+        return errorResponse_('INVALID_TRANSITION', 'Proforma Invoice is in status "' + curStatus + '" and cannot be approved.');
+      }
+    } else if (action === 'RETURN' || action === 'REJECT') {
+      var canActOnStage = (
+        (curStatus === 'FINANCE_REVIEW' && caps.canApproveFinance) ||
+        (curStatus === 'PLANT_HEAD_REVIEW' && caps.canApprovePlantHead) ||
+        (curStatus === 'DIRECTOR_REVIEW' && caps.canApproveDirector)
+      );
+      if (!canActOnStage) {
+        return errorResponse_('FORBIDDEN', 'You are not authorized to ' + action.toLowerCase() + ' this Proforma Invoice at stage "' + curStatus + '".');
+      }
+      nextStatus = (action === 'RETURN') ? 'RETURNED' : 'REJECTED';
+      stageLabel = curStatus;
+      if (action === 'RETURN') {
+        updated.returnedBy = userProfile.email;
+        updated.returnedName = actorName;
+        updated.returnedAt = nowIso;
+        updated.returnRemarks = remarks;
+        updated.returnedFromStage = curStatus;
+      } else {
+        updated.rejectedBy = userProfile.email;
+        updated.rejectedName = actorName;
+        updated.rejectedAt = nowIso;
+        updated.rejectRemarks = remarks;
+        updated.rejectedFromStage = curStatus;
+      }
+    }
+
+    updated.approvalStatus = nextStatus;
+    updated.updatedBy = userProfile.email;
+    updated.updatedAt = nowIso;
+    if (!Array.isArray(updated.approvalHistory)) updated.approvalHistory = [];
+    updated.approvalHistory.push({
+      action: 'PI_' + action,
+      fromStatus: curStatus,
+      toStatus: nextStatus,
+      stage: stageLabel,
+      actorEmail: userProfile.email,
+      actorName: actorName,
+      actorRole: userProfile.role || '',
+      timestamp: nowIso,
+      remarks: remarks
+    });
+
+    var normalized = normalizeSalesProformaInvoice_(updated);
+    allPis[targetIdx] = normalized;
+    var pRes = persistAllSalesProformaInvoices_(allPis);
+    if (!pRes.ok) return pRes.error;
+
+    if (typeof recordSecurityEvent_ === 'function') {
+      recordSecurityEvent_({
+        category: 'FINANCE',
+        eventType: 'SALES_PI_APPROVAL_' + action,
+        severity: 'INFO',
+        outcome: 'SUCCESS',
+        actor: userProfile.email,
+        actorKnown: true,
+        actorRole: userProfile.role || '',
+        targetEntity: 'SALES_PROFORMA_INVOICE',
+        resourceId: normalized.piNumber,
+        summary: 'Proforma Invoice ' + normalized.piNumber + ' transitioned ' + curStatus + ' -> ' + nextStatus + ' by ' + userProfile.email
+      });
+    }
+
+    return {
+      ok: true,
+      data: {
+        proformaInvoice: normalized,
+        workspace: getSalesProformaWorkspaceForUser_(userProfile).data
+      },
+      message: 'Proforma Invoice ' + normalized.piNumber + ' moved to ' + nextStatus.replace(/_/g, ' ') + '.'
+    };
+  } finally {
+    try { lock.releaseLock(); } catch (eRel) {}
+  }
 }

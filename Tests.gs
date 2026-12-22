@@ -14471,3 +14471,191 @@ function runDirectorPeerSyncTests(options) {
     }
   };
 }
+
+
+/**
+ * Verifies Sales PI Customer Master autofill & deduplication,
+ * 3-stage PI approval workflow (Finance -> Plant Head -> Director -> Approved),
+ * and Seal / PDF formatting rules.
+ */
+function runSalesPiApprovalAndCustomerMasterTests(options) {
+  options = options || {};
+  var startTime = new Date().getTime();
+  var results = [];
+  var record = function(testName, passed, details) {
+    results.push({ testName: testName, passed: Boolean(passed), details: String(details || '') });
+  };
+
+  if (!options.isIsolatedSandbox && isLiveEnvironmentConfigured_()) {
+    return { ok: false, error: { code: 'LIVE_WORKBOOK_PROTECTED', message: 'Requires sandbox isolation.' } };
+  }
+  var rootGlobal = (typeof globalThis !== 'undefined') ? globalThis : this;
+  var props = PropertiesService.getScriptProperties();
+  var backupKeys = [
+    PROP_KEYS.USER_ROLE_MAP, PROP_KEYS.USER_DIVISION_MAP, PROP_KEYS.USER_STATUS_MAP,
+    PROP_KEYS.ADMIN_EMAILS, PROP_KEYS.AUTHORIZED_DIRECTOR_EMAILS,
+    PROP_KEYS.SALES_PROJECT_TRACKER_STORE, PROP_KEYS.SALES_TRACKER_META_STORE,
+    PROP_KEYS.SALES_PROFORMA_INVOICES_STORE, PROP_KEYS.SALES_PROFORMA_COUNTER,
+    PROP_KEYS.SALES_FINANCE_PROFILES_STORE, PROP_KEYS.CUSTOMER_MASTER_STORE
+  ];
+  var backup = {};
+  backupKeys.forEach(function(k) { backup[k] = props.getProperty(k); });
+  var origOpenMouldWb = rootGlobal.openMouldWorkbook_;
+  var origOpenWb = rootGlobal.openWorkbook_;
+
+  try {
+    rootGlobal.openMouldWorkbook_ = function() { return null; };
+    rootGlobal.openWorkbook_ = function() { return null; };
+    props.setProperty(PROP_KEYS.SALES_PROFORMA_INVOICES_STORE, '[]');
+    props.setProperty(PROP_KEYS.SALES_FINANCE_PROFILES_STORE, '[]');
+    props.setProperty(PROP_KEYS.CUSTOMER_MASTER_STORE, '[]');
+
+    var trackerRow = {
+      trackerId: 'SPT-PI-TEST-1',
+      mouldNumber: '3356',
+      customerName: 'AV Integration',
+      projectName: 'Test Panel Mould',
+      projectDescription: '840D_MD-PANEL INSTR PNL FIN END RH/LH',
+      customerPoNumber: 'PO-AV-901',
+      mouldCost: 100000,
+      advancePct: '40%',
+      trialPct: '30%',
+      beforeDispatchPct: '20%',
+      sopPct: '10%',
+      currentStatus: 'Active'
+    };
+    props.setProperty(PROP_KEYS.SALES_PROJECT_TRACKER_STORE, JSON.stringify([trackerRow]));
+
+    var finUser = { authenticated: true, email: 'finance.ktpl@karthigeya.com', name: 'Finance User', role: 'DEPARTMENT_HEAD', division: 'FINANCE' };
+    var phUser = { authenticated: true, email: 'sivashankareg@karthigeya.com', name: 'Sivashankar', role: 'COO', division: '' };
+    var dir1User = { authenticated: true, email: 'arasu.t@karthigeya.com', name: 'Arasu T', role: 'BOARD', division: '' };
+    var dir2User = { authenticated: true, email: 'parthasarathy.g@karthigeya.com', name: 'Parthasarathy G', role: 'BOARD', division: '' };
+    var otherUser = { authenticated: true, email: 'sales.user@karthigeya.com', name: 'Sales User', role: 'DEPARTMENT_HEAD', division: 'SALES' };
+
+    // 1. Customer Master seed & blank-without-guessing check
+    var cmList = loadAllCustomerMaster_();
+    var av = findCustomerMasterMatch_('AV Integration', cmList);
+    var zj = findCustomerMasterMatch_('Zhejiang Xingtai Mould &Plastic Technology Co. Ltd.', cmList);
+    record('Customer Master seed loaded (81 entries) & AV Integration matched',
+      Boolean(cmList.length === 81 && av && av.gstin === '33ABMFA4928N1Z1' && av.pan === 'ABMFA4928N' && av.address.indexOf('Valasaravakkam') !== -1),
+      av ? (av.gstin + ' / ' + av.pan) : 'missing');
+    record('Unavailable Customer Master fields stay blank (no guessing)',
+      Boolean(zj && zj.country === 'China' && zj.gstin === '' && zj.pan === '' && zj.state === ''),
+      zj ? JSON.stringify({ gstin: zj.gstin, pan: zj.pan, state: zj.state }) : 'missing');
+
+    // 2. Duplicate prevention in Customer Master
+    var up1 = upsertCustomerMasterForUser_(finUser, {
+      particulars: '  av integration  ',
+      address: 'YA Majestic Colony, Valasaravakkam, Chennai- 600087',
+      gstin: '33ABMFA4928N1Z1',
+      pan: 'ABMFA4928N',
+      state: 'Tamil Nadu',
+      country: 'India',
+      registrationType: 'Regular'
+    });
+    record('Upsert Customer Master prevents duplicates for same Particulars',
+      Boolean(up1 && up1.ok && up1.data.customerMaster.length === 81),
+      'count=' + (up1 && up1.data ? up1.data.customerMaster.length : 'err'));
+
+    // 3. Create PI (Draft) with autofilled billing & PAN
+    var piRes = createSalesProformaInvoiceForUser_(finUser, {
+      trackerId: 'SPT-PI-TEST-1',
+      paymentStage: 'Advance',
+      piDate: '2026-12-22',
+      paymentPct: 40,
+      subject: 'Requisition for 40% Advance Payment - reg.',
+      lineItems: [{ description: '840D_MD-PANEL INSTR PNL FIN END RH/LH', qty: 1, unitPrice: 100000, paymentPct: 40 }]
+    });
+    var pi = piRes && piRes.data && piRes.data.proformaInvoice;
+    record('PI created in DRAFT with autofilled Address, GSTIN, and PAN',
+      Boolean(piRes && piRes.ok && pi && pi.approvalStatus === 'DRAFT' && pi.customerGstin === '33ABMFA4928N1Z1' && pi.customerPan === 'ABMFA4928N'),
+      pi ? (pi.piNumber + ' status=' + pi.approvalStatus) : 'failed');
+
+    // 4. Approval workflow: Submit -> Finance -> Plant Head -> Director
+    var subRes = transitionSalesProformaApprovalForUser_(finUser, { piId: pi.piId, action: 'SUBMIT' });
+    record('Submit transitions DRAFT -> FINANCE_REVIEW',
+      Boolean(subRes && subRes.ok && subRes.data.proformaInvoice.approvalStatus === 'FINANCE_REVIEW'),
+      subRes && subRes.data ? subRes.data.proformaInvoice.approvalStatus : 'err');
+
+    var finApp = transitionSalesProformaApprovalForUser_(finUser, { piId: pi.piId, action: 'APPROVE' });
+    record('Finance approval transitions FINANCE_REVIEW -> PLANT_HEAD_REVIEW',
+      Boolean(finApp && finApp.ok && finApp.data.proformaInvoice.approvalStatus === 'PLANT_HEAD_REVIEW'),
+      finApp && finApp.data ? finApp.data.proformaInvoice.approvalStatus : 'err');
+
+    var badPh = transitionSalesProformaApprovalForUser_(otherUser, { piId: pi.piId, action: 'APPROVE' });
+    record('Unauthorized user blocked from Plant Head approval',
+      Boolean(badPh && !badPh.ok && badPh.error && badPh.error.code === 'FORBIDDEN'),
+      badPh && badPh.error ? badPh.error.code : 'unexpected');
+
+    var phApp = transitionSalesProformaApprovalForUser_(phUser, { piId: pi.piId, action: 'APPROVE' });
+    record('Plant Head (sivashankareg@karthigeya.com) transitions -> DIRECTOR_REVIEW',
+      Boolean(phApp && phApp.ok && phApp.data.proformaInvoice.approvalStatus === 'DIRECTOR_REVIEW'),
+      phApp && phApp.data ? phApp.data.proformaInvoice.approvalStatus : 'err');
+
+    var badDir = transitionSalesProformaApprovalForUser_(phUser, { piId: pi.piId, action: 'APPROVE' });
+    record('Non-Director blocked from Director approval',
+      Boolean(badDir && !badDir.ok && badDir.error && badDir.error.code === 'FORBIDDEN'),
+      badDir && badDir.error ? badDir.error.code : 'unexpected');
+
+    var dirApp = transitionSalesProformaApprovalForUser_(dir1User, { piId: pi.piId, action: 'APPROVE', remarks: 'Approved by Director 1' });
+    var finalPi = dirApp && dirApp.data && dirApp.data.proformaInvoice;
+    record('Director 1 (arasu.t@karthigeya.com) completes approval -> APPROVED and records approver/time',
+      Boolean(dirApp && dirApp.ok && finalPi && finalPi.approvalStatus === 'APPROVED' && finalPi.directorApprovedBy === 'arasu.t@karthigeya.com' && finalPi.directorApprovedAt),
+      finalPi ? (finalPi.approvalStatus + ' by ' + finalPi.directorApprovedBy) : 'err');
+
+    // 5. Director 2 can also approve a separate PI in DIRECTOR_REVIEW
+    var pi2Res = createSalesProformaInvoiceForUser_(finUser, {
+      trackerId: 'SPT-PI-TEST-1',
+      paymentStage: 'Trial',
+      piDate: '2026-12-22',
+      paymentPct: 30,
+      submitForApproval: true,
+      subject: 'Requisition for 30% Trial Payment - reg.',
+      lineItems: [{ description: 'Trial Stage', qty: 1, unitPrice: 100000, paymentPct: 30 }]
+    });
+    var pi2Id = pi2Res.data.proformaInvoice.piId;
+    transitionSalesProformaApprovalForUser_(finUser, { piId: pi2Id, action: 'APPROVE' });
+    transitionSalesProformaApprovalForUser_(phUser, { piId: pi2Id, action: 'APPROVE' });
+    var dir2App = transitionSalesProformaApprovalForUser_(dir2User, { piId: pi2Id, action: 'APPROVE' });
+    record('Director 2 (parthasarathy.g@karthigeya.com) completes approval -> APPROVED',
+      Boolean(dir2App && dir2App.ok && dir2App.data.proformaInvoice.approvalStatus === 'APPROVED' && dir2App.data.proformaInvoice.directorApprovedBy === 'parthasarathy.g@karthigeya.com'),
+      dir2App && dir2App.data ? dir2App.data.proformaInvoice.directorApprovedBy : 'err');
+
+    // 6. Return & Resubmit flow + Seal asset presence
+    var pi3Res = createSalesProformaInvoiceForUser_(finUser, {
+      trackerId: 'SPT-PI-TEST-1',
+      paymentStage: 'SOP',
+      piDate: '2026-12-22',
+      paymentPct: 10,
+      submitForApproval: true,
+      subject: 'Requisition for 10% SOP Payment - reg.',
+      lineItems: [{ description: 'SOP Stage', qty: 1, unitPrice: 100000, paymentPct: 10 }]
+    });
+    var pi3Id = pi3Res.data.proformaInvoice.piId;
+    var retRes = transitionSalesProformaApprovalForUser_(finUser, { piId: pi3Id, action: 'RETURN', remarks: 'Fix GSTIN' });
+    var resubRes = transitionSalesProformaApprovalForUser_(finUser, { piId: pi3Id, action: 'SUBMIT' });
+    var ws = getSalesProformaWorkspaceForUser_(finUser);
+    record('Return -> Resubmit transitions & Seal data URI present in workspace',
+      Boolean(retRes.ok && retRes.data.proformaInvoice.approvalStatus === 'RETURNED' && resubRes.ok && resubRes.data.proformaInvoice.approvalStatus === 'FINANCE_REVIEW' && ws.ok && ws.data.sealDataUri && ws.data.sealDataUri.indexOf('data:image/') === 0),
+      'sealLen=' + (ws && ws.data && ws.data.sealDataUri ? ws.data.sealDataUri.length : 0));
+
+    var passedCount = results.filter(function(r) { return r.passed; }).length;
+    return {
+      ok: passedCount === results.length,
+      data: {
+        total: results.length,
+        passed: passedCount,
+        failed: results.length - passedCount,
+        durationMs: new Date().getTime() - startTime,
+        results: results
+      }
+    };
+  } finally {
+    rootGlobal.openMouldWorkbook_ = origOpenMouldWb;
+    rootGlobal.openWorkbook_ = origOpenWb;
+    backupKeys.forEach(function(k) {
+      if (backup[k] === null || backup[k] === undefined) props.deleteProperty(k);
+      else props.setProperty(k, backup[k]);
+    });
+  }
+}
