@@ -7553,7 +7553,7 @@ function correctPurchaseBillOcrFieldForUser_(userProfile, payload) {
   var allowedOcrFields = [
     'billNumber', 'billDate', 'dueDate', 'supplierDate', 'purchaseDate', 'financeDate',
     'supplierName', 'customerName', 'supplierGstNumber', 'department', 'notes',
-    'ocr_engine', 'ocr_verification', 'qty_mismatch', 'po_variance', 'po_number',
+    'ocr_engine', 'ocr_verification', 'general', 'qty_mismatch', 'po_variance', 'po_number',
     'gst_no', 'multiple_gstins', 'msme_no', 'rcm_tax', 'taxable_amount', 'bill_date',
     'gstCertificateUrl', 'msmeCertificateUrl'
   ];
