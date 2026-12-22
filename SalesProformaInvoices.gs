@@ -1792,7 +1792,8 @@ function updateSalesFinanceGstAndTallyForUser_(userProfile, payload) {
     var effectiveTallyAtt = (payload.tallyAttachmentFileId !== undefined) ? spiTrim_(payload.tallyAttachmentFileId) : spiTrim_(prevProf.tallyAttachmentFileId);
     var needsTallyNo = Boolean(
       payload.requireTallyInvoiceNo === true ||
-      effectiveTallyStatus !== 'Not Invoiced' ||
+      effectiveTallyStatus === 'GST Tax Invoice Issued' ||
+      effectiveTallyStatus === 'Settled' ||
       effectiveTallyDate ||
       effectiveTallyAtt
     );

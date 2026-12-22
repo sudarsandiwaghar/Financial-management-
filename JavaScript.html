@@ -37424,7 +37424,8 @@ function submitUnifiedSalesEditSave_() {
   var activeSec = (SalesProformaState.editState && SalesProformaState.editState.activeSection) || 'PROJECT';
   var needsTallyNo = Boolean(
     activeSec === 'GST_SALES' ||
-    (payload.tallyInvoiceStatus && payload.tallyInvoiceStatus !== 'Not Invoiced') ||
+    payload.tallyInvoiceStatus === 'GST Tax Invoice Issued' ||
+    payload.tallyInvoiceStatus === 'Settled' ||
     payload.tallyInvoiceDate ||
     payload.tallyAttachmentFileId
   );
@@ -37967,6 +37968,7 @@ function downloadProformaInvoicePdf_(piId) {
     return;
   }
   var co = getSalesProformaCompany_();
+  var cust = resolveSalesPiCustomerFields_(pi);
   var logoImg = document.querySelector('img.ktpl-brand-logo');
   var logoSrc = logoImg ? logoImg.src : '';
   loadExternalScriptOnce(
