@@ -37073,21 +37073,36 @@ function buildSalesEditSectionProformaHtml_(l, canManage) {
 
   h += '<div class="spi-edit-section-card">';
   h += '  <h4>Previous Proforma Invoice History (' + (l.proformaInvoices || []).length + ')</h4>';
-  h += '  <div class="spi-excel-wrap"><table class="spi-excel-table" style="min-width:860px;"><thead><tr><th>PI Number</th><th>Date</th><th>Stage</th><th class="spi-num">Pay %</th><th class="spi-num">Total Payable</th><th class="spi-num">Paid</th><th class="spi-num">Pending</th><th>Payment Status</th><th>Approval Workflow &amp; Approvers</th><th>Action</th></tr></thead><tbody>';
+  h += '  <div class="spi-excel-wrap"><table class="spi-excel-table" style="min-width:860px;"><thead><tr>' +
+    '<th style="text-align:center;">PI Number</th>' +
+    '<th style="text-align:center;">Date</th>' +
+    '<th style="text-align:center;">Stage</th>' +
+    '<th style="text-align:center;">Pay %</th>' +
+    '<th style="text-align:center;">Total Payable</th>' +
+    '<th style="text-align:center;">Paid</th>' +
+    '<th style="text-align:center;">Pending</th>' +
+    '<th style="text-align:center;">Payment Status</th>' +
+    '<th style="text-align:center;">Approval Workflow &amp; Approvers</th>' +
+    '<th style="text-align:center;">Action</th>' +
+    '</tr></thead><tbody>';
   if ((l.proformaInvoices || []).length === 0) {
     h += '<tr><td colspan="10" style="text-align:center;color:var(--slate);padding:14px;">No Proforma Invoices issued yet for this mould.</td></tr>';
   } else {
     l.proformaInvoices.forEach(function(p) {
       var appActions = getSalesPiApprovalActionButtonsHtml_(p);
       var actBtnStyle = 'height:28px;padding:0 10px;font-size:11.5px;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;';
-      h += '<tr><td><strong>' + escapeHtml(p.piNumber) + '</strong></td><td>' + escapeHtml(spiClientDisplayDate_(p.piDate)) + '</td><td>' + escapeHtml(p.paymentStage) + '</td>' +
-        '<td class="spi-num">' + escapeHtml(String(p.paymentPct)) + '%</td>' +
-        '<td class="spi-num"><strong>' + escapeHtml(spiClientInr_(p.totalPayable)) + '</strong></td>' +
-        '<td class="spi-num" style="color:#166534;">' + escapeHtml(spiClientInr_(p.paidAmount)) + '</td>' +
-        '<td class="spi-num" style="color:#9a3412;">' + escapeHtml(spiClientInr_(p.pendingAmount)) + '</td>' +
-        '<td><strong>' + escapeHtml(p.status) + '</strong></td>' +
-        '<td>' + getSalesPiApprovalBadgeHtml_(p) + getSalesPiApprovalTrailHtml_(p) + '</td>' +
-        '<td style="white-space:nowrap;"><div style="display:inline-flex;gap:6px;align-items:center;flex-wrap:nowrap;">' +
+      var tdCenter = 'style="text-align:center;vertical-align:middle;"';
+      h += '<tr>' +
+        '<td ' + tdCenter + '><strong>' + escapeHtml(p.piNumber) + '</strong></td>' +
+        '<td ' + tdCenter + '>' + escapeHtml(spiClientDisplayDate_(p.piDate)) + '</td>' +
+        '<td ' + tdCenter + '>' + escapeHtml(p.paymentStage) + '</td>' +
+        '<td ' + tdCenter + '>' + escapeHtml(String(p.paymentPct)) + '%</td>' +
+        '<td ' + tdCenter + '><strong>' + escapeHtml(spiClientInr_(p.totalPayable)) + '</strong></td>' +
+        '<td style="text-align:center;vertical-align:middle;color:#166534;">' + escapeHtml(spiClientInr_(p.paidAmount)) + '</td>' +
+        '<td style="text-align:center;vertical-align:middle;color:#9a3412;">' + escapeHtml(spiClientInr_(p.pendingAmount)) + '</td>' +
+        '<td ' + tdCenter + '><strong>' + escapeHtml(p.status) + '</strong></td>' +
+        '<td ' + tdCenter + '>' + getSalesPiApprovalBadgeHtml_(p) + getSalesPiApprovalTrailHtml_(p) + '</td>' +
+        '<td style="text-align:center;vertical-align:middle;white-space:nowrap;"><div style="display:inline-flex;gap:6px;align-items:center;justify-content:center;flex-wrap:nowrap;">' +
         '<button type="button" class="button button-secondary button-sm" style="' + actBtnStyle + '" ' + ktplDataActionAttrs('spi-preview-pi', p.piId) + '>Preview</button>' +
         '<button type="button" class="button button-secondary button-sm" style="' + actBtnStyle + '" ' + ktplDataActionAttrs('spi-download-pi-pdf', p.piId) + '>PDF</button>' +
         appActions + '</div></td></tr>';
@@ -37959,6 +37974,8 @@ function openProformaInvoicePreviewModal_(piId) {
   h += '</div></div>';
 
   openMouldModalShell(h, '840px');
+  var previewCard = document.querySelector('#mould-cost-modal .ktpl-modal-card');
+  if (previewCard) previewCard.scrollTop = 0;
 }
 
 function downloadProformaInvoicePdf_(piId) {
