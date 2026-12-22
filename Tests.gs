@@ -14601,8 +14601,16 @@ function runSalesPiApprovalAndCustomerMasterTests(options) {
 
     var dirApp = transitionSalesProformaApprovalForUser_(dir1User, { piId: pi.piId, action: 'APPROVE', remarks: 'Approved by Director 1' });
     var finalPi = dirApp && dirApp.data && dirApp.data.proformaInvoice;
-    record('Director 1 (arasu.t@karthigeya.com) completes approval -> APPROVED and records approver/time',
-      Boolean(dirApp && dirApp.ok && finalPi && finalPi.approvalStatus === 'APPROVED' && finalPi.directorApprovedBy === 'arasu.t@karthigeya.com' && finalPi.directorApprovedAt),
+    var dupApprovedBlock = createSalesProformaInvoiceForUser_(finUser, {
+      trackerId: 'SPT-PI-TEST-1',
+      paymentStage: 'Advance',
+      piDate: '2026-12-22',
+      paymentPct: 40,
+      subject: 'Duplicate Advance PI attempt',
+      lineItems: [{ description: '840D_MD-PANEL INSTR PNL FIN END RH/LH', qty: 1, unitPrice: 100000, paymentPct: 40 }]
+    });
+    record('Director 1 (arasu.t@karthigeya.com) completes approval -> APPROVED and locks duplicate stage PI',
+      Boolean(dirApp && dirApp.ok && finalPi && finalPi.approvalStatus === 'APPROVED' && finalPi.directorApprovedBy === 'arasu.t@karthigeya.com' && finalPi.directorApprovedAt && dupApprovedBlock && !dupApprovedBlock.ok && dupApprovedBlock.error && dupApprovedBlock.error.code === 'PI_STAGE_ALREADY_APPROVED'),
       finalPi ? (finalPi.approvalStatus + ' by ' + finalPi.directorApprovedBy) : 'err');
 
     // 5. Super Admin creates PI with submitForApproval: true -> straight to PLANT_HEAD_REVIEW -> Director 2 approves

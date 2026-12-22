@@ -1318,6 +1318,19 @@ function createSalesProformaInvoiceForUser_(userProfile, payload) {
     }
 
     var allPis = loadAllSalesProformaInvoices_();
+    var existingApprovedForStage = allPis.filter(function(x) {
+      return x &&
+        x.status !== 'Cancelled' &&
+        x.approvalStatus === 'APPROVED' &&
+        x.paymentStage === stage &&
+        (x.trackerId === salesRow.trackerId || (!x.trackerId && spiNormalizeKey_(x.mouldNumber) === spiNormalizeKey_(salesRow.mouldNumber || salesRow.toolNumber)));
+    })[0];
+    if (existingApprovedForStage) {
+      return errorResponse_(
+        'PI_STAGE_ALREADY_APPROVED',
+        'Proforma Invoice ' + existingApprovedForStage.piNumber + ' for "' + stage + '" is already Director-approved and sealed. Generating another PI for this stage is not allowed.'
+      );
+    }
     var fyCode = spiComputeFyCode_(piDate);
     var alloc = allocateNextSalesDocNumber_(PROP_KEYS.SALES_PROFORMA_COUNTER, 'KTPL/PI', fyCode, allPis.map(function(x) { return x.piNumber; }));
     var nowIso = spiNowIso_();

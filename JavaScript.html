@@ -34030,17 +34030,48 @@ function buildSalesEditSectionProjectHtml_(l, canManage) {
   return h;
 }
 
+function findApprovedPiForStage_(ledger, stageName) {
+  if (!ledger || !Array.isArray(ledger.proformaInvoices)) return null;
+  for (var i = 0; i < ledger.proformaInvoices.length; i++) {
+    var p = ledger.proformaInvoices[i];
+    if (p && p.status !== 'Cancelled' && p.approvalStatus === 'APPROVED' && p.paymentStage === stageName) {
+      return p;
+    }
+  }
+  return null;
+}
+
+function updateProformaModalStageLockUi_(ledger, stageName) {
+  var lockEl = document.getElementById('spi-pi-approved-lock-note');
+  var btnEl = document.getElementById('spi-pi-submit-btn');
+  var approvedPi = findApprovedPiForStage_(ledger, stageName);
+  if (lockEl) {
+    if (approvedPi) {
+      lockEl.textContent = 'Proforma Invoice ' + approvedPi.piNumber + ' for ' + stageName + ' is already Director-approved and sealed. Generating another PI for this stage is locked.';
+      lockEl.style.display = 'block';
+    } else {
+      lockEl.textContent = '';
+      lockEl.style.display = 'none';
+    }
+  }
+  if (btnEl) {
+    btnEl.disabled = Boolean(approvedPi);
+  }
+}
+
 function buildSalesEditSectionProformaHtml_(l, canManage) {
   var isClosed = l.viewStage === 'CLOSED';
   var defaultStage = 'Advance';
   var pct = getDefaultPctForSalesStage_(l, defaultStage);
+  var defaultApprovedLock = findApprovedPiForStage_(l, defaultStage);
   var h = '<div class="spi-edit-section-card">';
   h += '  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">';
   h += '    <h4 style="margin:0;">B. Sales Proforma Invoice (Stage-Wise)</h4>';
   if (canManage && !isClosed) {
     h += '    <div style="display:flex;gap:6px;flex-wrap:wrap;">';
     ['Advance', 'Trial', 'Before Dispatch', 'SOP'].forEach(function(st) {
-      h += '      <button type="button" class="button button-secondary button-sm" ' + ktplDataActionAttrs('spi-edit-pi-preset', st) + '>Generate ' + escapeHtml(st) + ' PI</button>';
+      var stLocked = Boolean(findApprovedPiForStage_(l, st));
+      h += '      <button type="button" class="button button-secondary button-sm"' + (stLocked ? ' disabled title="Already Director-approved and sealed"' : '') + ' ' + ktplDataActionAttrs('spi-edit-pi-preset', st) + '>' + (stLocked ? ('✓ ' + escapeHtml(st) + ' Approved') : ('Generate ' + escapeHtml(st) + ' PI')) + '</button>';
     });
     h += '    </div>';
   }
@@ -34094,8 +34125,9 @@ function buildSalesEditSectionProformaHtml_(l, canManage) {
     h += '    </div>';
     h += '    <div id="spi-pi-totals-box" style="margin-top:8px;padding:10px 12px;background:rgba(255,255,255,0.72);border:1px solid var(--line);border-radius:8px;font-size:12px;"></div>';
     h += '    <div class="form-group" style="margin-top:8px;"><label>Terms &amp; Conditions / Remarks</label><textarea id="spi-pi-terms" rows="2" class="form-control">' + escapeHtml(l.termsSummary || '') + '</textarea></div>';
+    h += '    <div id="spi-pi-approved-lock-note" style="display:' + (defaultApprovedLock ? 'block' : 'none') + ';background:#f0fdf4;border:1px solid #86efac;border-radius:8px;padding:8px 12px;margin-top:8px;color:#166534;font-size:12px;font-weight:600;">' + (defaultApprovedLock ? escapeHtml('Proforma Invoice ' + defaultApprovedLock.piNumber + ' for ' + defaultStage + ' is already Director-approved and sealed. Generating another PI for this stage is locked.') : '') + '</div>';
     h += '    <div style="display:flex;justify-content:flex-end;margin-top:10px;">';
-    h += '      <button type="submit" id="spi-pi-submit-btn" class="button button-primary button-sm">Generate &amp; Save Proforma Invoice</button>';
+    h += '      <button type="submit" id="spi-pi-submit-btn" class="button button-primary button-sm"' + (defaultApprovedLock ? ' disabled' : '') + '>Generate &amp; Save Proforma Invoice</button>';
     h += '    </div>';
     h += '  </form>';
   } else {
@@ -34557,6 +34589,7 @@ function addProformaModalLine_() {
   SalesProformaState.modalDraftLines.push({ description: '', qty: 1, unitPrice: 0, paymentPct: pct });
   renderProformaModalLines_();
   recalcProformaModalTotals_();
+  updateProformaModalStageLockUi_(l, stage);
 }
 
 function removeProformaModalLine_(idx) {
@@ -34612,6 +34645,7 @@ function onProformaModalStageChanged_(stage) {
   });
   renderProformaModalLines_();
   recalcProformaModalTotals_();
+  updateProformaModalStageLockUi_(l, stage);
 }
 
 function getCreatePiEligibleLedgers_() {
@@ -34716,6 +34750,7 @@ function onCreatePiMouldSelected_(trackerId) {
   }];
   renderProformaModalLines_();
   recalcProformaModalTotals_();
+  updateProformaModalStageLockUi_(l, stage);
 }
 
 function openCreateProformaInvoiceModal_(preselectTrackerId) {
@@ -34805,6 +34840,15 @@ function submitCreateProformaInvoiceForm_() {
   }
   var l = SalesProformaState.ledgerById[tid] || {};
   var readEl = function(id) { var el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
+  var selectedStage = readEl('spi-pi-stage') || 'Advance';
+  var approvedLock = findApprovedPiForStage_(l, selectedStage);
+  if (approvedLock) {
+    if (errEl) {
+      errEl.textContent = 'Proforma Invoice ' + approvedLock.piNumber + ' for ' + selectedStage + ' is already Director-approved and sealed. Generating another PI for this stage is not allowed.';
+      errEl.style.display = 'block';
+    }
+    return;
+  }
   var submitNowEl = document.getElementById('spi-pi-submit-now');
   var payload = {
     trackerId: tid,
