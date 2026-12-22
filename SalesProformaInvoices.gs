@@ -1773,6 +1773,10 @@ function updateSalesFinanceGstAndTallyForUser_(userProfile, payload) {
       if (profiles[i] && profiles[i].trackerId === salesRow.trackerId) { profIdx = i; break; }
     }
     var prevProf = profIdx !== -1 ? profiles[profIdx] : {};
+    var effectiveTallyNo = (payload.tallyInvoiceNo !== undefined) ? tallyNo : spiTrim_(prevProf.tallyInvoiceNo);
+    if (!effectiveTallyNo) {
+      return errorResponse_('INVALID_INPUT', 'Tally Invoice Number is required.');
+    }
     var nowIso = spiNowIso_();
 
     var nextProf = normalizeSalesFinanceProfile_(Object.assign({}, prevProf, {

@@ -34211,7 +34211,7 @@ function buildSalesEditSectionGstSalesHtml_(l, canManage) {
   h += '  <div id="spi-tg-preview-box" style="padding:10px 12px;background:rgba(255,255,255,0.72);border:1px solid var(--line);border-radius:8px;margin-bottom:12px;font-size:12px;"></div>';
   h += '  <div class="spi-edit-grid-2">';
   h += '    <div class="form-group"><label>Editable GST % (Saved via Save Changes)</label><input id="spi-tg-gst" type="number" min="0" max="50" step="0.5" class="form-control"' + (!canManage || isClosed ? ' readonly' : '') + ' value="' + escapeHtml(l.gstRatePct === '' ? '' : String(l.gstRatePct)) + '" placeholder="e.g. 18" ' + ktplDataEventAttrs('input', 'spi-tally-gst-preview') + '></div>';
-  h += '    <div class="form-group"><label>Tally Invoice Number (Optional)</label><input id="spi-tg-inv-no" type="text" class="form-control"' + (!canManage || isClosed ? ' readonly' : '') + ' value="' + escapeHtml(l.tallyInvoiceNo || '') + '" placeholder="Tally Sales Invoice No."></div>';
+  h += '    <div class="form-group"><label>Tally Invoice Number *</label><input id="spi-tg-inv-no" type="text" class="form-control" required' + (!canManage || isClosed ? ' readonly' : '') + ' value="' + escapeHtml(l.tallyInvoiceNo || '') + '" placeholder="Tally Sales Invoice No."></div>';
   h += '    <div class="form-group"><label>Invoice Date</label><input id="spi-tg-inv-date" type="date" class="form-control"' + (!canManage || isClosed ? ' readonly' : '') + ' value="' + escapeHtml(l.tallyInvoiceDate || '') + '"></div>';
   h += '    <div class="form-group"><label>Invoice Status</label><select id="spi-tg-inv-status" class="form-control"' + (!canManage || isClosed ? ' disabled' : '') + '>' + invOpts + '</select></div>';
   h += '    <div class="form-group" style="grid-column:span 2;"><label>Optional Tally Invoice Attachment (PDF / PNG / JPEG, Private)</label>';
@@ -34453,6 +34453,17 @@ function submitUnifiedSalesEditSave_() {
     tallyAttachmentName: att.fileName || '',
     wipStage: readVal('spi-wip-stage-sel', l.wipStage || 'Design')
   };
+
+  if (canManageSalesProforma() && l.viewStage !== 'CLOSED' && !String(payload.tallyInvoiceNo || '').trim()) {
+    if (errEl) {
+      errEl.textContent = 'Tally Invoice Number is required.';
+      errEl.style.display = 'block';
+    }
+    switchSalesEditModalSection_('GST_SALES');
+    var invEl = document.getElementById('spi-tg-inv-no');
+    if (invEl && typeof invEl.focus === 'function') invEl.focus();
+    return;
+  }
 
   if (btn) { btn.disabled = true; btn.textContent = 'Saving Changes…'; }
   google.script.run
