@@ -27043,11 +27043,6 @@ function requestClosePoModal() {
     showToast('Submission is in progress. Please wait for the server response.', 'info');
     return;
   }
-  if (PurchaseOrdersState.modalOpen && isPoDraftDirty_()) {
-    if (!window.confirm('Discard unsaved Purchase Order changes and close?')) {
-      return;
-    }
-  }
   PurchaseOrdersState.modalOpen = false;
   PurchaseOrdersState.formError = '';
   closeMouldModal();
