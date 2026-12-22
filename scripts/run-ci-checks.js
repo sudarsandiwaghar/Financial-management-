@@ -66,7 +66,7 @@ function verifyGlobalRpcSurfaceAllowlist() {
     'runPhase3Module3PoWorkflowTests', 'runPhase3Module4BillIntegrationTests', 'runPurchaseOrderEndToEndTests',
     'runAutoSyncAndCachingTests', 'runQrHardeningAndPasswordMigrationTests', 'runOwaspAsvsSecurityTests',
     'runPhase4SecurityHardeningTests',
-    'runEmployeeMilestoneReadOnlyTests', 'runBusinessDevelopmentPoLinkTests', 'runBusinessDevelopmentCustomerProjectFieldsTests', 'runPublicQrGrnFlowTests', 'runSalesProformaAndPoEmailTests', 'runSalesPiApprovalAndCustomerMasterTests', 'getKtplSealDataUri',
+    'runEmployeeMilestoneReadOnlyTests', 'runBusinessDevelopmentPoLinkTests', 'runBusinessDevelopmentCustomerProjectFieldsTests', 'runPublicQrGrnFlowTests', 'runSalesProformaAndPoEmailTests', 'runSalesPiApprovalAndCustomerMasterTests', 'getKtplSealDataUri', 'getKtplSignInBuildingDataUri',
     'runPoIssuanceEmailTests', 'runPoQuotationAttachmentTests', 'runFinanceBusinessDevelopmentAccessTests', 'runPoBomPdfAndPrAutofillTests', 'runBomUploadAliasSectionDupAndRbacTests', 'runBomRevisionStripAndBillQuotationTests', 'runBomBulkCostingUploadTests', 'runPoAnnexureAndMouldSetTests', 'runDirectorPeerSyncTests', 'runErpAnnexureWorkflowIntegrationTests', 'authorizeMailAppPermissions',
     'inspectOrCleanQrHardeningTestStagingRows', 'cleanExplicitStagingManualTestPo', 'runManualPoCleanupDryRun',
     'inspectLivePresentationCleanup', 'runLivePresentationCleanup', 'verifyLivePresentationState', 'restoreLivePresentationBackup'

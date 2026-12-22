@@ -2972,7 +2972,7 @@
     height: 100%;
     display: block;
     object-fit: cover;
-    object-position: center center;
+    object-position: center 78%;
     -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 40%, transparent 60%, transparent 100%);
     mask-image: linear-gradient(90deg, #000 0%, #000 40%, transparent 60%, transparent 100%);
     -webkit-mask-size: 260% 100%;
@@ -3048,6 +3048,10 @@
     .auth-visual-slot {
       min-height: 0;
       height: clamp(220px, 34vh, 300px);
+    }
+
+    .auth-visual-photo {
+      object-position: center bottom;
     }
 
     .auth-form-column {
