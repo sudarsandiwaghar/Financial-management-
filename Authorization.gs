@@ -301,7 +301,9 @@ function canAccessMouldCosting_(userProfile) {
   if (isStrictPurchaseOnlyScope_(userProfile) || isStrictSalesOnlyScope_(userProfile) || isEmployeeMilestoneOnlyScope_(userProfile)) {
     return false;
   }
-  if (userProfile.isAdmin === true || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.role === 'COO') {
+  var emailLower = String(userProfile.email || '').trim().toLowerCase();
+  if (userProfile.isAdmin === true || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.role === 'COO' ||
+      emailLower === 'parthasarathy.g@karthigeya.com' || emailLower === 'arasu.t@karthigeya.com') {
     return true;
   }
   return MOULD_COSTING_ALLOWED_DIVISIONS.indexOf(userProfile.division) !== -1;
@@ -484,7 +486,9 @@ function canAccessPurchaseOrders_(userProfile) {
   if (isStrictSalesOnlyScope_(userProfile) || isEmployeeMilestoneOnlyScope_(userProfile)) {
     return false;
   }
-  if (userProfile.isAdmin === true || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.role === 'COO') {
+  var emailLower = String(userProfile.email || '').trim().toLowerCase();
+  if (userProfile.isAdmin === true || userProfile.role === 'BOARD' || userProfile.role === 'CEO' || userProfile.role === 'COO' ||
+      emailLower === 'parthasarathy.g@karthigeya.com' || emailLower === 'arasu.t@karthigeya.com') {
     return true;
   }
   if (userProfile.isPurchaseDesk === true) {

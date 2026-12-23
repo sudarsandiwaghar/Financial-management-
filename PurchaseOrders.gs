@@ -711,8 +711,9 @@ function getPoActorRoleTitle_(userProfile, stageOpt) {
   var role = purchaseTrim_(userProfile.role).toUpperCase();
   var div = purchaseTrim_(userProfile.division).toUpperCase();
   var stage = purchaseTrim_(stageOpt).toUpperCase();
+  var emailLower = purchaseTrim_(userProfile.email).toLowerCase();
   var isPurch = Boolean(userProfile.isPurchaseDesk === true);
-  if (role === 'BOARD') return 'Director';
+  if (role === 'BOARD' || (stage === 'DIRECTORS' && (emailLower === 'parthasarathy.g@karthigeya.com' || emailLower === 'arasu.t@karthigeya.com'))) return 'Director';
   if (role === 'CEO') return (stage === 'DIRECTORS') ? 'Director' : 'Director / CEO';
   if (role === 'COO') return 'Plant Head';
   if (role === 'DEPARTMENT_HEAD') {
@@ -1767,8 +1768,8 @@ function getPoRoleCapabilities_(userProfile) {
   var isPlantHead = Boolean(authenticated && (role === 'COO' || isAdmin));
   var hasDirectorRole = Boolean(authenticated && (role === 'BOARD' || role === 'CEO'));
   var explicitDirectors = getAuthorizedDirectorEmails_();
-  var isCoDirector = Boolean(emailLower === 'parthasarathy.g@karthigeya.com' || emailLower === 'arasu.t@karthigeya.com');
-  var isDirector = hasDirectorRole && (explicitDirectors.length === 0 || isCoDirector || (emailLower && explicitDirectors.indexOf(emailLower) !== -1));
+  var isCoDirector = Boolean(authenticated && (emailLower === 'parthasarathy.g@karthigeya.com' || emailLower === 'arasu.t@karthigeya.com'));
+  var isDirector = isCoDirector || (hasDirectorRole && (explicitDirectors.length === 0 || (emailLower && explicitDirectors.indexOf(emailLower) !== -1)));
   var canEditPo = Boolean(authenticated && isPurchaseOrdersEditorRole_(userProfile));
   return {
     isAdmin: isAdmin,
