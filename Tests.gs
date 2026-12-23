@@ -12317,9 +12317,11 @@ function runPoIssuanceEmailTests(options) {
       ),
       'SentBeforeIssue=' + sentBeforeIssueCount);
 
-    // 3. Director final approval automatically emails issued PO PDF to saved Supplier Email with ZERO CC & exact KTPL body
+    // 3. Director final approval issues PO without auto-sending; manual Send Email dispatches issued PO PDF to saved Supplier Email with ZERO CC & exact KTPL body
     props.setProperty(PROP_KEYS.PURCHASE_TEAM_EMAIL, 'purchase-team@karthigeya.com');
     var dirIssue = transitionPurchaseOrderForUser_(boardUser, { poId: poId, targetStatus: 'ISSUED', remarks: 'Director final approval' });
+    var sentRightAfterIssue = sentEmailsLog.length;
+    var manualSendRes = sendIssuedPurchaseOrderEmailForUser_(boardUser, { poId: poId });
     var dispatched = sentEmailsLog[0] || {};
     var attBlob = Array.isArray(dispatched.attachments) ? dispatched.attachments[0] : null;
     var attBytesStr = (attBlob && typeof attBlob.getDataAsString === 'function') ? attBlob.getDataAsString('utf8') : '';
@@ -12340,15 +12342,17 @@ function runPoIssuanceEmailTests(options) {
       return s && s.supplierName === 'Acme Precision Steels Pvt Ltd';
     })[0];
 
-    record('3. Director final approval automatically emails issued PO PDF to per-PO Supplier Email with ZERO CC, exact KTPL body & audit trail',
+    record('3. Director final approval issues PO without auto-send; manual Send Email sends PDF to per-PO Supplier Email with ZERO CC, exact KTPL body & audit trail',
       Boolean(
         dirIssue.ok &&
         dirIssue.data && dirIssue.data.status === 'ISSUED' &&
-        dirIssue.data.poEmailStatus === 'SENT' &&
-        Boolean(dirIssue.data.poEmailSentAt) &&
-        dirIssue.data.poEmailRecipient === manualRecipient1 &&
-        !dirIssue.data.poEmailCc &&
-        dirIssue.emailDelivery && dirIssue.emailDelivery.ok === true &&
+        !dirIssue.data.poEmailStatus &&
+        sentRightAfterIssue === 0 &&
+        manualSendRes.ok &&
+        manualSendRes.data && manualSendRes.data.poEmailStatus === 'SENT' &&
+        Boolean(manualSendRes.data.poEmailSentAt) &&
+        manualSendRes.data.poEmailRecipient === manualRecipient1 &&
+        !manualSendRes.data.poEmailCc &&
         !dirIssue.emailPromptEligible &&
         !dirIssue.purchaseTeamEmail &&
         sentEmailsLog.length === 1 &&
@@ -12366,18 +12370,18 @@ function runPoIssuanceEmailTests(options) {
         sentAuditMatch.details.indexOf(dirIssue.data.poNumber) !== -1 &&
         supAfterSend && supAfterSend.contactEmail === supMasterEmail
       ),
-      'To=' + dispatched.to + ', HasCC=' + Boolean(dispatched.cc) + ', BodyExact=' + (dispatched.body === expectedBody) + ', Status=' + (dirIssue.data && dirIssue.data.poEmailStatus));
+      'SentAfterIssue=' + sentRightAfterIssue + ', To=' + dispatched.to + ', HasCC=' + Boolean(dispatched.cc) + ', BodyExact=' + (dispatched.body === expectedBody) + ', Status=' + (manualSendRes.data && manualSendRes.data.poEmailStatus));
 
     // 4. Duplicate send prevention for the same issued PO revision
     var dupSend = sendIssuedPurchaseOrderEmailForUser_(boardUser, { poId: poId });
-    record('4. Duplicate email retry after successful auto-send is strictly blocked',
+    record('4. Duplicate email retry after successful manual send is strictly blocked',
       Boolean(
         !dupSend.ok && dupSend.error.code === 'PO_EMAIL_ALREADY_SENT' &&
         sentEmailsLog.length === 1
       ),
       'DupCode=' + (dupSend.error && dupSend.error.code) + ', TotalSent=' + sentEmailsLog.length);
 
-    // 5. Failure during auto-email keeps PO ISSUED, marks FAILED (never SENT), blocks non-Directors, and allows safe Director retry
+    // 5. Failure during manual email keeps PO ISSUED, marks FAILED (never SENT), blocks non-Directors, and allows safe Director retry
     var manualRecipient2 = 'orders.po2@vendor-example.com';
     var createRes2 = savePurchaseOrderForUser_(purchUser, {
       buyerDepartment: 'PRODUCTION',
@@ -12394,8 +12398,9 @@ function runPoIssuanceEmailTests(options) {
     transitionPurchaseOrderForUser_(finUser, { poId: poId2, targetStatus: 'FINANCE_APPROVED', remarks: 'OK' });
     transitionPurchaseOrderForUser_(cooUser, { poId: poId2, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'OK' });
 
+    var dirIssue2 = transitionPurchaseOrderForUser_(boardUser, { poId: poId2, targetStatus: 'ISSUED', remarks: 'Issued pending manual email' });
     mockSendError = 'Simulated SMTP transient outage';
-    var dirIssue2 = transitionPurchaseOrderForUser_(boardUser, { poId: poId2, targetStatus: 'ISSUED', remarks: 'Issued with transient mail error' });
+    var manualFailRes = sendIssuedPurchaseOrderEmailForUser_(boardUser, { poId: poId2 });
     mockSendError = null;
 
     var failAuditMatch = loadAllPurchaseAuditLog_().filter(function(ev) {
@@ -12406,11 +12411,11 @@ function runPoIssuanceEmailTests(options) {
     var finDeny = sendIssuedPurchaseOrderEmailForUser_(finUser, { poId: poId2 });
     var cooDeny = sendIssuedPurchaseOrderEmailForUser_(cooUser, { poId: poId2 });
 
-    record('5. Auto-email failure keeps PO ISSUED, marks FAILED (not SENT), logs audit without CC, and blocks non-Director retries',
+    record('5. Manual email failure keeps PO ISSUED, marks FAILED (not SENT), logs audit without CC, and blocks non-Director retries',
       Boolean(
         dirIssue2.ok &&
         dirIssue2.data && dirIssue2.data.status === 'ISSUED' &&
-        dirIssue2.emailDelivery && dirIssue2.emailDelivery.ok === false &&
+        !manualFailRes.ok &&
         po2AfterFail && po2AfterFail.status === 'ISSUED' && po2AfterFail.poEmailStatus === 'FAILED' &&
         !po2AfterFail.poEmailSentAt &&
         failAuditMatch && failAuditMatch.linkedIds === dirIssue2.data.poNumber &&
@@ -12509,6 +12514,9 @@ function runPoIssuanceEmailTests(options) {
       uiHtml.indexOf('id="po-f-sup-email"') !== -1 &&
       uiHtml.indexOf('2B. Supplier Email *') !== -1 &&
       uiHtml.indexOf('never auto-filled from Supplier Master') !== -1 &&
+      uiHtml.indexOf('function openPoSendEmailModalUi(') !== -1 &&
+      uiHtml.indexOf('Prewritten Email Message') !== -1 &&
+      uiHtml.indexOf('Files to be Sent') !== -1 &&
       uiHtml.indexOf('function retryPoIssuanceEmailUi(') !== -1 &&
       uiHtml.indexOf('function renderPoEmailStatusBadgeHtml_(') !== -1 &&
       uiHtml.indexOf('function renderPoRowEmailActionButtonHtml_(') !== -1 &&
@@ -14323,19 +14331,23 @@ function runSalesProformaAndPoEmailTests(options) {
     transitionPurchaseOrderForUser_(resolveCurrentUser_(cooTok), { poId: mailPoId, targetStatus: 'PLANT_HEAD_APPROVED', remarks: 'Ok' });
     var issuedEmailPoRes = transitionPurchaseOrderForUser_(resolveCurrentUser_(boardTok), { poId: mailPoId, targetStatus: 'ISSUED', remarks: 'Authorized' });
     var mailCountRightAfterIssue = sentMails.length;
-    // Open / list / refresh POs multiple times -> must send ZERO extra emails; retry API refuses duplicate for same revision
+    // Open / list / refresh POs multiple times -> must send ZERO emails until Director manually sends; second send refuses duplicate
     api_getPurchaseOrdersWorkspace(purchTok, {});
     api_getPurchaseOrdersWorkspace(finTok, {});
+    var mailCountAfterRefresh = sentMails.length;
+    var manualEmailPoRes = api_sendIssuedPurchaseOrderEmail({ poId: mailPoId }, boardTok);
     var dupEmailBlocked = api_sendIssuedPurchaseOrderEmail({ poId: mailPoId }, boardTok);
-    record('7. Issued PO emails PDF to allowlisted Staging test email once upon Director issuance and never duplicates on open/refresh',
+    record('7. Issued PO leaves email unsent on issuance, emails PDF once on manual Director Send Email, and blocks duplicates',
       Boolean(issuedEmailPoRes && issuedEmailPoRes.ok &&
-        mailCountRightAfterIssue === 1 &&
+        mailCountRightAfterIssue === 0 &&
+        mailCountAfterRefresh === 0 &&
+        manualEmailPoRes && manualEmailPoRes.ok &&
         sentMails.length === 1 &&
         sentMails[0].to === 'staging-po-test@example.invalid' &&
         Array.isArray(sentMails[0].attachments) && sentMails[0].attachments.length === 1 &&
-        issuedEmailPoRes.data.poEmailStatus === 'SENT' &&
+        manualEmailPoRes.data.poEmailStatus === 'SENT' &&
         dupEmailBlocked && !dupEmailBlocked.ok && dupEmailBlocked.error.code === 'PO_EMAIL_ALREADY_SENT'),
-      'mailCount=' + sentMails.length + ', to=' + (sentMails[0] && sentMails[0].to) + ', status=' + (issuedEmailPoRes && issuedEmailPoRes.data && issuedEmailPoRes.data.poEmailStatus));
+      'afterIssue=' + mailCountRightAfterIssue + ', mailCount=' + sentMails.length + ', to=' + (sentMails[0] && sentMails[0].to) + ', status=' + (manualEmailPoRes && manualEmailPoRes.data && manualEmailPoRes.data.poEmailStatus));
 
     // 8. Rendered UI HTML verification (Finance & Accounts embedded Sales Payment Tracker + Dedicated Alerts View + Single Edit Window + Line Item Inputs + no standalone sidebar entry)
     var htmlStr = String(options.renderedHtml || '');

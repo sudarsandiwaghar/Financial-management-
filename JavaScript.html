@@ -32525,19 +32525,19 @@ function openPoDetailModal(poId) {
     h += '</div>';
   } else if (emailStatusMeta.state === 'NOT_SENT') {
     h += '<div style="margin-top:12px;padding:12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;font-size:12px;color:#1e40af;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">';
-    h += '  <div><strong>Email not sent:</strong> ' + (poSavedEmail ? ('Saved supplier email: <code>' + escapeHtml(poSavedEmail) + '</code>. Click Retry Email to dispatch the issued PO PDF.') : 'This legacy issued PO has no saved supplier email yet.') + '</div>';
+    h += '  <div><strong>Ready to send:</strong> ' + (poSavedEmail ? ('Saved supplier email: <code>' + escapeHtml(poSavedEmail) + '</code>. Click Send Email to review the message, attachments, and confirm or change the recipient email.') : 'No supplier email saved yet. Click Send Email to enter the supplier email and dispatch the issued PO PDF.') + '</div>';
     if (caps.canApproveDirector) {
-      h += '  <button type="button" class="button button-primary button-sm po-email-action-btn" ' + ktplDataActionAttrs('po-retry-issued-email', po.poId) + '>' + (poSavedEmail ? 'Retry Email' : 'Send Email') + '</button>';
+      h += '  <button type="button" class="button button-primary button-sm po-email-action-btn" ' + ktplDataActionAttrs('po-open-send-email', po.poId) + '>Send Email</button>';
     } else {
-      h += '  <button type="button" class="button button-secondary button-sm po-email-action-btn" disabled aria-disabled="true" title="Only authorized Directors can email an issued PO.">Retry Email</button>';
+      h += '  <button type="button" class="button button-secondary button-sm po-email-action-btn" disabled aria-disabled="true" title="Only authorized Directors can email an issued PO.">Send Email</button>';
     }
     h += '</div>';
   } else {
     var unavailReason = (po.status === 'CANCELLED' || po.status === 'REJECTED' || po.status === 'SUPERSEDED' || po.status === 'CLOSED')
       ? ('Supplier email dispatch is unavailable for ' + po.status + ' Purchase Orders.')
       : (poSavedEmail
-          ? ('Saved for this PO: ' + poSavedEmail + ' — the issued PO PDF will be emailed automatically after Director final approval.')
-          : 'Automatic supplier email runs after Director final approval and PO issuance.');
+          ? ('Saved for this PO: ' + poSavedEmail + ' — Send Email will be enabled after Director final approval.')
+          : 'Send Email is enabled after Director final approval and PO issuance.');
     h += '<div style="margin-top:12px;padding:10px 12px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;font-size:12px;color:var(--slate);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">';
     h += '  <div><strong>Supplier Email:</strong> ' + escapeHtml(unavailReason) + '</div>';
     h += '  <button type="button" class="button button-secondary button-sm po-email-action-btn" disabled aria-disabled="true" title="' + escapeHtml(unavailReason) + '">Send Email</button>';
@@ -32793,14 +32793,13 @@ function renderPoRowEmailActionButtonHtml_(po, caps) {
   }
   if (meta.state === 'NOT_SENT') {
     if (caps.canApproveDirector) {
-      var hasSaved = Boolean(po && String(po.supplierEmail || '').trim());
-      return '<button type="button" class="button button-secondary button-sm po-email-action-btn" ' + (isBusy ? 'disabled aria-disabled="true"' : ktplDataActionAttrs('po-retry-issued-email', po.poId)) + ' title="Send final issued PO PDF to supplier">' + (isBusy ? 'Sending…' : (hasSaved ? 'Retry Email' : 'Send Email')) + '</button>';
+      return '<button type="button" class="button button-primary button-sm po-email-action-btn" ' + (isBusy ? 'disabled aria-disabled="true"' : ktplDataActionAttrs('po-open-send-email', po.poId)) + ' title="Review supplier email, prewritten message, and attachments to send issued PO PDF">' + (isBusy ? 'Sending…' : 'Send Email') + '</button>';
     }
     return '<button type="button" class="button button-secondary button-sm po-email-action-btn" disabled aria-disabled="true" title="Only authorized Directors can email an issued PO.">Send Email</button>';
   }
   var disabledTip = (po && (po.status === 'CANCELLED' || po.status === 'REJECTED' || po.status === 'SUPERSEDED' || po.status === 'CLOSED'))
     ? ('Supplier email is unavailable for ' + po.status + ' POs.')
-    : 'Issued PO PDF is emailed automatically after Director final approval.';
+    : 'Send Email is enabled after Director final approval.';
   return '<button type="button" class="button button-secondary button-sm po-email-action-btn" disabled aria-disabled="true" title="' + escapeHtml(disabledTip) + '">Send Email</button>';
 }
 
@@ -32850,37 +32849,75 @@ function showPoEmailDialogFeedback_(kind, htmlMessage) {
   el.style.display = 'block';
 }
 
-function openLegacyPoEmailFallbackModal_(po) {
+var PO_ISSUANCE_EMAIL_BODY_PREVIEW_ = [
+  'Dear Sir/Madam,',
+  '',
+  'Please find the attached purchase document for your reference.',
+  '',
+  'This is an auto-generated mail. Please do not reply.',
+  '',
+  'Disclaimer: The information contained and transmitted by this EMAIL is proprietary to KTPL and is intended for use only by the individual or entity to which it is addressed, and may contain information that is privileged, confidential or exempt from disclosure under applicable law. If this is a forwarded message, the content of this E-MAIL may not have been sent with the authority of the Company. If you are not the intended recipient, an agent of the intended recipient or a person responsible for delivering the information to the named recipient, you are notified that any use, distribution, transmission, printing, copying or dissemination of this information in any way or manner is strictly prohibited. If you have received this communication in error, please delete this mail.'
+].join('\n');
+
+function renderPoEmailPreviewAndAttachmentsHtml_(po, pdfName) {
+  var hasQuot = Boolean(po && po.quotationAttachmentFileId && po.quotationAttachmentName);
+  var h = '';
+  h += '<div style="margin-bottom:12px;">';
+  h += '  <div style="font-size:12px;font-weight:700;margin-bottom:4px;">Files to be Sent</div>';
+  h += '  <div style="padding:8px 10px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;font-size:12px;display:flex;flex-direction:column;gap:4px;">';
+  h += '    <div>• <strong>Issued PO PDF:</strong> ' + escapeHtml(pdfName) + '</div>';
+  if (hasQuot) {
+    h += '    <div>• <strong>Quotation Attachment:</strong> ' + escapeHtml(po.quotationAttachmentName) + ' (attached or linked if publicly shared)</div>';
+  }
+  h += '  </div>';
+  h += '</div>';
+  h += '<div style="margin-bottom:12px;">';
+  h += '  <div style="font-size:12px;font-weight:700;margin-bottom:4px;">Prewritten Email Message</div>';
+  h += '  <div style="max-height:150px;overflow:auto;padding:8px 10px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;font-size:11.5px;color:#334155;white-space:pre-wrap;line-height:1.45;">' + escapeHtml(PO_ISSUANCE_EMAIL_BODY_PREVIEW_) + '</div>';
+  h += '</div>';
+  return h;
+}
+
+function openPoSendEmailModalUi(poId) {
+  var po = PurchaseOrdersState.poById[poId];
   if (!po || po.status !== 'ISSUED') {
     showToast('Email dispatch is only available for final Director-approved, ISSUED Purchase Orders.', 'error');
     return;
   }
+  if (isPoCurrentRevisionEmailed_(po)) {
+    openPoResendEmailModalUi(poId);
+    return;
+  }
+  var savedEmail = String(po.supplierEmail || po.poEmailRecipient || '').trim();
   var pdfName = String(po.poNumber || po.poId || 'KTPL_PO').replace(/[^A-Za-z0-9_-]/g, '_') + '.pdf';
   var h = '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:12px;">';
-  h += '  <h3 style="margin:0;color:var(--navy);font-size:17px;">Enter Supplier Email for Issued PO</h3>';
+  h += '  <h3 style="margin:0;color:var(--navy);font-size:17px;">Send Issued Purchase Order Email</h3>';
   h += '  <button type="button" id="po-email-close-x" ' + ktplDataActionAttrs('close-mould-modal') + ' style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--slate);" aria-label="Close">&times;</button>';
   h += '</div>';
   h += '<div style="padding:10px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;margin-bottom:12px;font-size:12px;color:#1e40af;">';
-  h += '  <strong>PO ' + escapeHtml(po.poNumber || po.poId) + '</strong> was created before the per-PO Supplier Email field was added. Enter the supplier email manually below to send <strong>' + escapeHtml(pdfName) + '</strong> (sent directly to this address with no CC).';
+  h += '  <strong>PO ' + escapeHtml(po.poNumber || po.poId) + '</strong> is Director-approved and issued. Review or edit the supplier email ID below and click <strong>Send Email</strong> to dispatch all files (sent directly with no CC).';
   h += '</div>';
   h += '<div id="po-email-feedback" style="display:none;padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;"></div>';
   h += '<form id="po-issuance-email-form" autocomplete="off" novalidate ' + ktplDataEventAttrs('submit', 'po-send-issued-email', po.poId) + '>';
   h += '  <div class="form-group" style="margin-bottom:12px;">';
-  h += '    <label for="po-email-supplier-input" style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Supplier Email Address (Manual Entry Required) *</label>';
-  h += '    <input id="po-email-supplier-input" name="po_manual_supplier_email" type="email" class="form-control" value="" autocomplete="off" spellcheck="false" placeholder="Type supplier email address manually (e.g. orders@supplier.com)" required>';
-  h += '    <div style="font-size:11px;color:var(--slate);margin-top:4px;">This address is saved on this PO only and is never copied to or from Supplier Master.</div>';
+  h += '    <label for="po-email-supplier-input" style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Supplier Email Address *</label>';
+  h += '    <input id="po-email-supplier-input" name="po_manual_supplier_email" type="email" class="form-control" value="' + escapeHtml(savedEmail) + '" autocomplete="off" spellcheck="false" placeholder="Type supplier email address (e.g. orders@supplier.com)" required>';
+  h += '    <div style="font-size:11px;color:var(--slate);margin-top:4px;">Pre-filled from the PO form. You may change this email address before sending.</div>';
   h += '  </div>';
+  h += renderPoEmailPreviewAndAttachmentsHtml_(po, pdfName);
   h += '  <div style="display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--line);padding-top:12px;">';
   h += '    <button type="button" id="po-email-cancel-btn" class="button button-secondary" ' + ktplDataActionAttrs('close-mould-modal') + '>Cancel</button>';
   h += '    <button type="submit" id="po-email-send-btn" class="button button-primary">Send Email</button>';
   h += '  </div>';
   h += '</form>';
-  openMouldModalShell(h, '560px');
+  openMouldModalShell(h, '600px');
   var inp = document.getElementById('po-email-supplier-input');
-  if (inp) {
-    inp.value = '';
-    if (typeof inp.focus === 'function') inp.focus();
-  }
+  if (inp && typeof inp.focus === 'function') inp.focus();
+}
+
+function openLegacyPoEmailFallbackModal_(po) {
+  if (!po) return;
+  openPoSendEmailModalUi(po.poId);
 }
 
 function openPoResendEmailModalUi(poId) {
@@ -32905,6 +32942,7 @@ function openPoResendEmailModalUi(poId) {
   h += '    <label for="po-email-supplier-input" style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Supplier Email Address *</label>';
   h += '    <input id="po-email-supplier-input" name="po_manual_supplier_email" type="email" class="form-control" value="' + escapeHtml(prevEmail) + '" autocomplete="off" spellcheck="false" required>';
   h += '  </div>';
+  h += renderPoEmailPreviewAndAttachmentsHtml_(po, pdfName);
   if (hist.length) {
     h += '  <div style="margin-bottom:12px;"><div style="font-size:12px;font-weight:700;margin-bottom:4px;">Email history</div>';
     h += '  <div style="max-height:130px;overflow:auto;border:1px solid var(--line);border-radius:8px;">';
@@ -35154,6 +35192,7 @@ var AppPwaState = {
       case 'po-complete-credit-days': executeCompletePoCreditDaysUi(a0); break;
       case 'po-transition': executePoTransitionUi(a0, a1); break;
       case 'po-rotate-qr-token': executeRotatePoQrTokenUi(a0); break;
+      case 'po-open-send-email': openPoSendEmailModalUi(a0); break;
       case 'po-retry-issued-email': retryPoIssuanceEmailUi(a0, el); break;
     case 'po-edit-resend-email': openPoResendEmailModalUi(a0); break;
       case 'po-quot-file-trigger': triggerPoQuotationFileChooser_(); break;

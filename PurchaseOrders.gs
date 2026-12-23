@@ -3493,32 +3493,12 @@ function transitionPurchaseOrderForUser_(userProfile, payload) {
 
     var finalPoOutput = persistRes.data;
     var emailDelivery = null;
-    if (targetStatus === 'ISSUED') {
-      var ordersWithIssued = existingOrders.filter(function(o) { return o && o.poId !== updated.poId; });
-      ordersWithIssued.push(persistRes.data);
-      var autoEmailRes = dispatchIssuedPurchaseOrderEmailLocked_(userProfile, persistRes.data, ordersWithIssued, {
-        triggerSource: 'AUTO_ON_ISSUE'
-      });
-      if (autoEmailRes && autoEmailRes.data) {
-        finalPoOutput = autoEmailRes.data;
-      }
-      emailDelivery = {
-        ok: Boolean(autoEmailRes && autoEmailRes.ok),
-        status: (autoEmailRes && autoEmailRes.ok) ? 'SENT' : 'FAILED',
-        recipient: (autoEmailRes && autoEmailRes.emailLog && autoEmailRes.emailLog.recipient) || (finalPoOutput && finalPoOutput.supplierEmail) || '',
-        timestamp: (autoEmailRes && autoEmailRes.ok && autoEmailRes.emailLog && autoEmailRes.emailLog.timestamp) || (finalPoOutput && finalPoOutput.poEmailSentAt) || '',
-        attachmentName: (autoEmailRes && autoEmailRes.emailLog && autoEmailRes.emailLog.attachmentName) || '',
-        errorCode: (autoEmailRes && !autoEmailRes.ok && autoEmailRes.error) ? (autoEmailRes.error.code || 'EMAIL_SEND_FAILED') : '',
-        errorMessage: (autoEmailRes && !autoEmailRes.ok && autoEmailRes.error) ? (autoEmailRes.error.message || 'Automatic supplier email failed.') : ''
-      };
-    }
 
     var finalMsg = 'Purchase Order ' + updated.poNumber + ' moved to "' + targetStatus + '"';
-    if (emailDelivery) {
-      if (emailDelivery.ok) {
-        finalMsg = 'Purchase Order ' + updated.poNumber + ' issued and emailed to ' + emailDelivery.recipient + '.';
-      } else {
-        finalMsg = 'Purchase Order ' + updated.poNumber + ' issued, but automatic email failed: ' + (emailDelivery.errorMessage || 'Email delivery failed.') + ' You can retry from the PO table.';
+    if (targetStatus === 'ISSUED') {
+      finalMsg = 'Purchase Order ' + updated.poNumber + ' approved and issued. Use Send Email to send it to the supplier.';
+      if (syncWarnings.length) {
+        finalMsg += ' (cross-workbook sync queued for recovery).';
       }
     } else if (syncWarnings.length) {
       finalMsg += ' (cross-workbook sync queued for recovery).';
@@ -7504,11 +7484,9 @@ function dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOr
       '. Duplicate sends are blocked.');
   }
 
-  var rawTargetEmail = purchaseTrim_(target.supplierEmail);
+  var rawTargetEmail = purchaseTrim_(opts.fallbackSupplierEmail) || purchaseTrim_(target.supplierEmail);
   if (opts.isResend) {
     // Explicit Edit Email & Resend: always use the corrected address entered by the Director.
-    rawTargetEmail = purchaseTrim_(opts.fallbackSupplierEmail);
-  } else if (!rawTargetEmail && opts.fallbackSupplierEmail) {
     rawTargetEmail = purchaseTrim_(opts.fallbackSupplierEmail);
   }
   var previousRecipientForResend = purchaseTrim_(target.poEmailRecipient || target.supplierEmail).toLowerCase();
@@ -7523,7 +7501,7 @@ function dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOr
     var updated = JSON.parse(JSON.stringify(target));
     var resultLabel = isSuccess ? 'SENT' : 'FAILED';
     var recEmail = purchaseTrim_(usedRecipient).toLowerCase();
-    if (recEmail && (!updated.supplierEmail || (opts.isResend && isSuccess))) {
+    if (recEmail && (!updated.supplierEmail || (isSuccess && (opts.isResend || opts.fallbackSupplierEmail)))) {
       updated.supplierEmail = recEmail;
     }
     var logEntry = {
@@ -7535,7 +7513,7 @@ function dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOr
       timestamp: nowIso,
       actorEmail: userProfile.email,
       actorName: actorName,
-      triggerSource: opts.triggerSource || 'MANUAL_RETRY',
+      triggerSource: opts.triggerSource || 'MANUAL_SEND',
       isResend: Boolean(opts.isResend),
       previousRecipient: opts.isResend ? previousRecipientForResend : '',
       cc: '',
@@ -7873,7 +7851,7 @@ function sendIssuedPurchaseOrderEmailForUser_(userProfile, payload) {
     }
 
     return dispatchIssuedPurchaseOrderEmailLocked_(userProfile, target, existingOrders, {
-      triggerSource: isResendRequest ? 'MANUAL_RESEND' : 'MANUAL_RETRY',
+      triggerSource: isResendRequest ? 'MANUAL_RESEND' : 'MANUAL_SEND',
       isResend: isResendRequest,
       fallbackSupplierEmail: rawOverrideEmail || ''
     });
