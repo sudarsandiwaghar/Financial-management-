@@ -338,7 +338,7 @@ var BOM_3283_SOURCE_ITEMS = [
     "finishedSize": "700 X 700 X 129",
     "material": "1.2738",
     "condition": "",
-    "remarks": "OREDERED",
+    "remarks": "ORDERED",
     "cadSizeRef": ""
   },
   {
@@ -356,7 +356,7 @@ var BOM_3283_SOURCE_ITEMS = [
     "finishedSize": "125 X 185 X 493",
     "material": "1.2738 HH",
     "condition": "",
-    "remarks": "OREDERED",
+    "remarks": "ORDERED",
     "cadSizeRef": "125.000000 185.000000 492.698395"
   },
   {

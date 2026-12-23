@@ -1767,7 +1767,8 @@ function getPoRoleCapabilities_(userProfile) {
   var isPlantHead = Boolean(authenticated && (role === 'COO' || isAdmin));
   var hasDirectorRole = Boolean(authenticated && (role === 'BOARD' || role === 'CEO'));
   var explicitDirectors = getAuthorizedDirectorEmails_();
-  var isDirector = hasDirectorRole && (explicitDirectors.length === 0 || (emailLower && explicitDirectors.indexOf(emailLower) !== -1));
+  var isCoDirector = Boolean(emailLower === 'parthasarathy.g@karthigeya.com' || emailLower === 'arasu.t@karthigeya.com');
+  var isDirector = hasDirectorRole && (explicitDirectors.length === 0 || isCoDirector || (emailLower && explicitDirectors.indexOf(emailLower) !== -1));
   var canEditPo = Boolean(authenticated && isPurchaseOrdersEditorRole_(userProfile));
   return {
     isAdmin: isAdmin,
