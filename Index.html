@@ -363,8 +363,11 @@
     </div>
 
     <div class="auth-main">
-      <div class="auth-visual-slot">
-        <img class="auth-visual-photo" src="<?!= getKtplSignInBuildingDataUri(); ?>" alt="KTPL — Karthigeya Toolroom Private Limited facility building">
+      <div class="auth-visual-slot" id="auth-visual-slot">
+        <? var signInVisualSrc = (typeof getKtplSignInBuildingDataUri === 'function') ? getKtplSignInBuildingDataUri() : ((typeof getKtplBuildingDataUri === 'function') ? getKtplBuildingDataUri() : ''); ?>
+        <? if (signInVisualSrc) { ?>
+        <img id="auth-visual-photo" class="auth-visual-photo" src="<?!= signInVisualSrc ?>" alt="KTPL — Karthigeya Toolroom Private Limited facility building">
+        <? } ?>
       </div>
 
       <div class="auth-form-column">

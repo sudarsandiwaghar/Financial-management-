@@ -1788,17 +1788,9 @@ function updateSalesFinanceGstAndTallyForUser_(userProfile, payload) {
     var prevProf = profIdx !== -1 ? profiles[profIdx] : {};
     var effectiveTallyNo = (payload.tallyInvoiceNo !== undefined) ? tallyNo : spiTrim_(prevProf.tallyInvoiceNo);
     var effectiveTallyStatus = tallyStatus || spiTrim_(prevProf.tallyInvoiceStatus) || 'Not Invoiced';
-    var effectiveTallyDate = (payload.tallyInvoiceDate !== undefined) ? tallyDate : spiTrim_(prevProf.tallyInvoiceDate);
-    var effectiveTallyAtt = (payload.tallyAttachmentFileId !== undefined) ? spiTrim_(payload.tallyAttachmentFileId) : spiTrim_(prevProf.tallyAttachmentFileId);
-    var needsTallyNo = Boolean(
-      payload.requireTallyInvoiceNo === true ||
-      effectiveTallyStatus === 'GST Tax Invoice Issued' ||
-      effectiveTallyStatus === 'Settled' ||
-      effectiveTallyDate ||
-      effectiveTallyAtt
-    );
-    if (needsTallyNo && !effectiveTallyNo) {
-      return errorResponse_('INVALID_INPUT', 'Tally Invoice Number is required.');
+    var requiresTallyInvNo = (effectiveTallyStatus === 'GST Tax Invoice Issued' || effectiveTallyStatus === 'Settled');
+    if (requiresTallyInvNo && !effectiveTallyNo) {
+      return errorResponse_('INVALID_INPUT', 'Tally Invoice Number is required when Invoice Status is "' + effectiveTallyStatus + '".');
     }
     var nowIso = spiNowIso_();
 

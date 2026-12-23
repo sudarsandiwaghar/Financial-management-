@@ -14220,6 +14220,12 @@ function runSalesProformaAndPoEmailTests(options) {
       receivedDate: '2026-12-08', paymentReference: 'UTR-CR-20L', remarks: 'Initial 20L payment'
     }, finTok);
     var moveBlockDesign = api_moveSalesMouldToSalesView({ trackerId: 'SPT-SPI-2', confirmTrialCompleted: false }, finTok);
+    var gstNoInvSaveRes = api_updateSalesFinanceGstAndTally({
+      trackerId: 'SPT-SPI-2', gstRatePct: 18, tallyInvoiceNo: '', tallyInvoiceStatus: 'Not Invoiced'
+    }, finTok);
+    var gstInvoicedNoInvBlocked = api_updateSalesFinanceGstAndTally({
+      trackerId: 'SPT-SPI-2', gstRatePct: 18, tallyInvoiceNo: '', tallyInvoiceStatus: 'GST Tax Invoice Issued'
+    }, finTok);
     var gstExRes = api_updateSalesFinanceGstAndTally({
       trackerId: 'SPT-SPI-2', gstRatePct: 18, tallyInvoiceNo: 'TALLY/26-27/104',
       tallyInvoiceDate: '2026-12-12', tallyInvoiceStatus: 'GST Tax Invoice Issued'
@@ -14235,9 +14241,11 @@ function runSalesProformaAndPoEmailTests(options) {
     var moveSalesOk = api_moveSalesMouldToSalesView({ trackerId: 'SPT-SPI-1', tallyInvoiceNo: 'TALLY/26-27/101', gstRatePct: 18 }, finTok);
     var ledger1InSales = (moveSalesOk && moveSalesOk.data && moveSalesOk.data.workspace && moveSalesOk.data.workspace.ledgers || [])
       .filter(function(l) { return l.trackerId === 'SPT-SPI-1'; })[0];
-    record('5. Exact GST formula (1Cr + 18% GST - 20L = 98L rem & pending), Sales View Trial guard, and private Tally attachment work',
+    record('5. Exact GST formula (1Cr + 18% GST - 20L = 98L rem & pending), Save Changes with optional Tally No while Not Invoiced, and private Tally attachment work',
       Boolean(rec2CrRes && rec2CrRes.ok &&
         moveBlockDesign && !moveBlockDesign.ok && moveBlockDesign.error.code === 'TRIAL_NOT_COMPLETED' &&
+        gstNoInvSaveRes && gstNoInvSaveRes.ok &&
+        gstInvoicedNoInvBlocked && !gstInvoicedNoInvBlocked.ok && gstInvoicedNoInvBlocked.error.code === 'INVALID_INPUT' &&
         ledger2Gst && ledger2Gst.mouldCost === 10000000 &&
         ledger2Gst.gstRatePct === 18 &&
         ledger2Gst.gstAmount === 1800000 &&

@@ -1148,6 +1148,21 @@ function buildRenderedIndexHtml(reqUrlObj) {
   page = replaceTemplate(page, "<?!= include('JavaScript'); ?>", googleScriptShim + '<script src="/preview.js"></script>');
   page = replaceTemplate(page, '<?!= getKtplLogoDataUri(); ?>', gas.getKtplLogoDataUri());
   page = replaceTemplate(page, '<?!= getKtplFaviconDataUri(); ?>', gas.getKtplFaviconDataUri());
+  const signInBuildingUri = typeof gas.getKtplSignInBuildingDataUri === 'function'
+    ? gas.getKtplSignInBuildingDataUri()
+    : (typeof gas.getKtplBuildingDataUri === 'function' ? gas.getKtplBuildingDataUri() : '');
+  const signInImgBlock = "        <? var signInVisualSrc = (typeof getKtplSignInBuildingDataUri === 'function') ? getKtplSignInBuildingDataUri() : ((typeof getKtplBuildingDataUri === 'function') ? getKtplBuildingDataUri() : ''); ?>\n        <? if (signInVisualSrc) { ?>\n        <img id=\"auth-visual-photo\" class=\"auth-visual-photo\" src=\"<?!= signInVisualSrc ?>\" alt=\"KTPL — Karthigeya Toolroom Private Limited facility building\">\n        <? } ?>";
+  page = replaceTemplate(
+    page,
+    signInImgBlock,
+    signInBuildingUri ? ('        <img id="auth-visual-photo" class="auth-visual-photo" src="' + signInBuildingUri + '" alt="KTPL — Karthigeya Toolroom Private Limited facility building">') : ''
+  );
+  page = replaceTemplate(
+    page,
+    signInImgBlock.replace(/\n/g, '\r\n'),
+    signInBuildingUri ? ('        <img id="auth-visual-photo" class="auth-visual-photo" src="' + signInBuildingUri + '" alt="KTPL — Karthigeya Toolroom Private Limited facility building">') : ''
+  );
+  page = replaceTemplate(page, '<?!= getKtplSignInBuildingDataUri(); ?>', signInBuildingUri);
   page = replaceTemplate(page, '<?!= getKtplBuildingDataUri(); ?>', gas.getKtplBuildingDataUri());
   page = replaceTemplate(page, '<?!= getKtplWatermarkDataUri(); ?>', gas.getKtplWatermarkDataUri());
   page = replaceTemplate(page, '<?!= getKtplTeamDataUri(); ?>', gas.getKtplTeamDataUri());

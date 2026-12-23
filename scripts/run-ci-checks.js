@@ -26,6 +26,8 @@ function checkSyntax() {
     .replace("<?!= include('JavaScript'); ?>", () => jsHtml)
     .replace('<?!= getKtplLogoDataUri(); ?>', () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=')
     .split('<?!= getKtplFaviconDataUri(); ?>').join('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=')
+    .replace(/<\?\s*var signInVisualSrc[\s\S]*?<\?\s*\}\s*\?>/, () => '<img id="auth-visual-photo" class="auth-visual-photo" src="data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/" alt="KTPL — Karthigeya Toolroom Private Limited facility building">')
+    .replace('<?!= getKtplSignInBuildingDataUri(); ?>', () => 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/')
     .replace('<?!= getKtplWatermarkDataUri(); ?>', () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=')
     .replace('<?!= getKtplTeamDataUri(); ?>', () => 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/')
     .replace('<?!= getKtplQualityTeamDataUri(); ?>', () => 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/');
@@ -97,11 +99,14 @@ function runSuites() {
     const gas = srv.gas;
     const cssHtml = fs.readFileSync(path.join(repoRoot, 'Stylesheet.html'), 'utf8');
     const jsHtml = fs.readFileSync(path.join(repoRoot, 'JavaScript.html'), 'utf8');
+    const signInVisualUri = typeof gas.getKtplSignInBuildingDataUri === 'function' ? gas.getKtplSignInBuildingDataUri() : '';
     const renderedHtml = fs.readFileSync(path.join(repoRoot, 'Index.html'), 'utf8')
       .replace("<?!= include('Stylesheet'); ?>", () => `<style>\n${cssHtml}\n</style>`)
       .replace("<?!= include('JavaScript'); ?>", () => `<script>\n${jsHtml}\n</script>`)
       .replace('<?!= getKtplLogoDataUri(); ?>', () => gas.getKtplLogoDataUri())
       .split('<?!= getKtplFaviconDataUri(); ?>').join(gas.getKtplFaviconDataUri())
+      .replace(/<\?\s*var signInVisualSrc[\s\S]*?<\?\s*\}\s*\?>/, () => (signInVisualUri ? `<img id="auth-visual-photo" class="auth-visual-photo" src="${signInVisualUri}" alt="KTPL — Karthigeya Toolroom Private Limited facility building">` : ''))
+      .replace('<?!= getKtplSignInBuildingDataUri(); ?>', () => signInVisualUri)
       .replace('<?!= getKtplTeamDataUri(); ?>', () => gas.getKtplTeamDataUri())
       .replace('<?!= getKtplQualityTeamDataUri(); ?>', () => gas.getKtplQualityTeamDataUri());
     const manifestJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'appsscript.json'), 'utf8'));
@@ -520,8 +525,205 @@ function verifyPwaAndOfflineSecurity() {
       throw new Error('Excel export must insert Excess Quantity right after Quantity when excess rows exist');
     }
 
-    return { ok: true, cacheName: 'ktpl-shell-v1', cachedAssets: activeCache.size, offlineFailClosed: true, insecureHttpRejected: true, excessQtyDynamicColumn: true };
+    // Customer Payment Receipt PDF download regression check (On-Account without linked PI + PI-linked receipt)
+    const savedReceiptFiles = [];
+    jsSandbox.window.jspdf = {
+      jsPDF: function() {
+        return {
+          internal: { pageSize: { getWidth: () => 595, getHeight: () => 842 } },
+          addImage: () => {},
+          setFont: () => {},
+          setFontSize: () => {},
+          setTextColor: () => {},
+          setDrawColor: () => {},
+          line: () => {},
+          rect: () => {},
+          addPage: () => {},
+          splitTextToSize: (txt) => [String(txt || '')],
+          text: () => {},
+          save: (fn) => savedReceiptFiles.push(fn)
+        };
+      }
+    };
+    jsSandbox.showToast = () => {};
+    jsSandbox.SalesProformaState.piById = {
+      'PI-LINKED-1': {
+        piId: 'PI-LINKED-1',
+        piNumber: 'KTPL/PI/2026-27/99',
+        customerName: 'M/s. Premier Tooling Ltd',
+        customerAddress: 'Plot 5, Oragadam',
+        customerGstin: '33AAACP1111B1Z2'
+      }
+    };
+    jsSandbox.SalesProformaState.receiptById = {
+      'RCPT-ONACC': {
+        receiptId: 'RCPT-ONACC',
+        receiptNumber: 'KTPL/RCPT/2026-27/10',
+        trackerId: 'TRK-1',
+        mouldNumber: '3384',
+        customerName: 'PREMIER',
+        piId: '',
+        piNumber: '',
+        paymentStage: 'Advance',
+        receivedAmount: 123,
+        receivedDate: '2026-12-23',
+        paymentReference: 'utr-01111',
+        remainingProjectBalanceSnapshot: 50000,
+        remarks: '',
+        createdBy: 'finance.ktpl@karthigeya.com'
+      },
+      'RCPT-PI': {
+        receiptId: 'RCPT-PI',
+        receiptNumber: 'KTPL/RCPT/2026-27/11',
+        trackerId: 'TRK-1',
+        mouldNumber: '3384',
+        customerName: 'PREMIER',
+        piId: 'PI-LINKED-1',
+        piNumber: 'KTPL/PI/2026-27/99',
+        paymentStage: 'Trial',
+        receivedAmount: 300000,
+        receivedDate: '2026-12-23',
+        paymentReference: 'UTR-011',
+        remainingProjectBalanceSnapshot: 0,
+        remarks: 'Cleared against PI',
+        createdBy: 'finance.ktpl@karthigeya.com'
+      }
+    };
+    await jsSandbox.downloadCustomerReceiptPdf_('RCPT-ONACC');
+    await jsSandbox.downloadCustomerReceiptPdf_('RCPT-PI');
+    if (savedReceiptFiles[0] !== 'KTPL_RCPT_2026-27_10.pdf' || savedReceiptFiles[1] !== 'KTPL_RCPT_2026-27_11.pdf') {
+      throw new Error('Customer Receipt PDF download failed: ' + JSON.stringify(savedReceiptFiles));
+    }
+
+    // Sales Payment & Proforma Save Changes regression check (fixes ReferenceError canManageSalesProforma + optional Tally No while Not Invoiced)
+    const savedEditPayloads = [];
+    const editErrors = [];
+    const prevDocGetEl = jsSandbox.document.getElementById;
+    const prevGoogleRun = jsSandbox.google.script.run;
+    const mockEls = {
+      'spi-tg-gst': { value: '18' },
+      'spi-tg-inv-no': { value: '' },
+      'spi-tg-inv-status': { value: 'Not Invoiced' },
+      'spi-wip-stage-sel': { value: 'Design' }
+    };
+    jsSandbox.document.getElementById = (id) => mockEls[id] || prevDocGetEl(id);
+    jsSandbox.showToast = (msg, kind) => { if (kind === 'error') editErrors.push(msg); };
+    jsSandbox.closeMouldModal = () => {};
+    jsSandbox.AppState.user = { authenticated: true, email: 'finance.ktpl@karthigeya.com', role: 'DEPARTMENT_HEAD', division: 'FINANCE', canManageSalesProforma: true };
+    jsSandbox.SalesProformaState.editState = { trackerId: 'TRK-SAVE-1', activeSection: 'GST_SALES' };
+    jsSandbox.SalesProformaState.ledgerById = {
+      'TRK-SAVE-1': { trackerId: 'TRK-SAVE-1', viewStage: 'ACTIVE_WIP', gstRatePct: '', tallyInvoiceNo: '', tallyInvoiceStatus: 'Not Invoiced', wipStage: 'Design' }
+    };
+    jsSandbox.google = {
+      script: {
+        run: {
+          withSuccessHandler(fn) { this._ok = fn; return this; },
+          withFailureHandler(fn) { this._fail = fn; return this; },
+          api_updateSalesFinanceGstAndTally(payload) {
+            savedEditPayloads.push(payload);
+            if (typeof this._ok === 'function') this._ok({ ok: true, data: {}, message: 'Saved' });
+          }
+        }
+      }
+    };
+    jsSandbox.submitUnifiedSalesEditSave_();
+    if (savedEditPayloads.length !== 1 || savedEditPayloads[0].gstRatePct !== '18') {
+      throw new Error('Save Changes failed for Not Invoiced GST save: ' + JSON.stringify({ savedEditPayloads, editErrors }));
+    }
+    mockEls['spi-tg-inv-status'].value = 'GST Tax Invoice Issued';
+    jsSandbox.SalesProformaState.editState.trackerId = 'TRK-SAVE-1';
+    jsSandbox.submitUnifiedSalesEditSave_();
+    if (savedEditPayloads.length !== 1 || editErrors.length !== 1) {
+      throw new Error('Save Changes must block blank Tally No when GST Tax Invoice Issued: ' + JSON.stringify({ savedEditPayloads, editErrors }));
+    }
+    jsSandbox.document.getElementById = prevDocGetEl;
+    jsSandbox.google.script.run = prevGoogleRun;
+
+    return { ok: true, cacheName: 'ktpl-shell-v1', cachedAssets: activeCache.size, offlineFailClosed: true, insecureHttpRejected: true, excessQtyDynamicColumn: true, customerReceiptPdfDownload: savedReceiptFiles, unifiedSalesEditSaveVerified: true };
   });
+}
+
+function verifyIndexTemplateRendering() {
+  const indexRaw = fs.readFileSync(path.join(repoRoot, 'Index.html'), 'utf8');
+  const brandCode = fs.readFileSync(path.join(repoRoot, 'BrandAssets.gs'), 'utf8');
+  const apiCode = fs.readFileSync(path.join(repoRoot, 'Api.gs'), 'utf8');
+  const styles = fs.readFileSync(path.join(repoRoot, 'Stylesheet.html'), 'utf8');
+  const js = fs.readFileSync(path.join(repoRoot, 'JavaScript.html'), 'utf8');
+
+  const evaluateGasTemplate = (ctx) => {
+    const context = vm.createContext(ctx);
+    const out = [];
+    const tokenRe = /<\?(!=|=)?([\s\S]*?)\?>/g;
+    let lastIdx = 0;
+    let m;
+    const scriptChunks = [];
+    while ((m = tokenRe.exec(indexRaw)) !== null) {
+      const lit = indexRaw.slice(lastIdx, m.index);
+      if (lit) scriptChunks.push('__out.push(' + JSON.stringify(lit) + ');');
+      const mode = m[1];
+      const expr = m[2];
+      if (mode === '!=') {
+        scriptChunks.push('__out.push(String((' + expr.trim().replace(/;+$/, '') + ') ?? ""));');
+      } else if (mode === '=') {
+        scriptChunks.push('__out.push(String((' + expr.trim().replace(/;+$/, '') + ') ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"));');
+      } else {
+        scriptChunks.push(expr);
+      }
+      lastIdx = m.index + m[0].length;
+    }
+    const tail = indexRaw.slice(lastIdx);
+    if (tail) scriptChunks.push('__out.push(' + JSON.stringify(tail) + ');');
+    context.__out = out;
+    vm.runInContext(scriptChunks.join('\n'), context, { filename: 'Index.html.gas-template' });
+    return out.join('');
+  };
+
+  // 1. Evaluate with real BrandAssets.gs + Api.gs helpers
+  const normalCtx = {
+    initialPoVerifyMode: '',
+    initialPoVerifyRef: '',
+    initialPoVerifyToken: '',
+    initialPoVerifyRev: '',
+    initialStagingMode: 'false',
+    initialPoQuotationId: '',
+    include: (name) => (name === 'Stylesheet' ? styles : (name === 'JavaScript' ? js : '')),
+    Logger: { log: () => {} },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => '' }) }
+  };
+  const fullCtx = vm.createContext(normalCtx);
+  vm.runInContext(brandCode + '\n' + apiCode, fullCtx, { filename: 'BrandAssets+Api.gs' });
+  const signInUri = fullCtx.getKtplSignInBuildingDataUri();
+  if (!signInUri || !signInUri.startsWith('data:image/')) {
+    throw new Error('getKtplSignInBuildingDataUri() must return a valid data:image URI');
+  }
+  const normalHtml = evaluateGasTemplate(fullCtx);
+  if (normalHtml.indexOf('id="auth-visual-photo"') === -1 || normalHtml.indexOf(signInUri.slice(0, 64)) === -1) {
+    throw new Error('Sign-In page failed to render its KTPL branding image');
+  }
+
+  // 2. Evaluate cleanly even if getKtplSignInBuildingDataUri is missing AND getKtplBuildingDataUri returns ''
+  const emptyCtx = {
+    initialPoVerifyMode: '',
+    initialPoVerifyRef: '',
+    initialPoVerifyToken: '',
+    initialPoVerifyRev: '',
+    initialStagingMode: 'false',
+    initialPoQuotationId: '',
+    include: (name) => (name === 'Stylesheet' ? styles : (name === 'JavaScript' ? js : '')),
+    getKtplFaviconDataUri: () => '',
+    getKtplLogoDataUri: () => '',
+    getKtplTeamDataUri: () => '',
+    getKtplQualityTeamDataUri: () => '',
+    getFinanceProcessImageDataUri: () => '',
+    getKtplWatermarkDataUri: () => '',
+    getKtplBuildingDataUri: () => ''
+  };
+  const fallbackHtml = evaluateGasTemplate(emptyCtx);
+  if (fallbackHtml.indexOf('id="auth-visual-photo"') !== -1 || fallbackHtml.indexOf('id="signin-typing-form"') === -1) {
+    throw new Error('Sign-In page must render cleanly without an <img> when branding image is unavailable');
+  }
+
+  return { ok: true, hasSignInImage: true, gracefulFallbackWhenMissing: true };
 }
 
 if (require.main === module) {
@@ -529,12 +731,14 @@ if (require.main === module) {
   const rpcSurfaceCheck = verifyGlobalRpcSurfaceAllowlist();
   const scannerSafety = verifySecretScannerSafety();
   const qrRenderCheck = verifyPublicQrClientRendering();
+  const templateCheck = verifyIndexTemplateRendering();
   const suiteSummary = runSuites();
   verifyPwaAndOfflineSecurity().then((pwaCheck) => {
     console.log('SYNTAX_CHECK_PASS', JSON.stringify(syn));
     console.log('RPC_SURFACE_CHECK_PASS', JSON.stringify(rpcSurfaceCheck));
     console.log('SECRET_SCANNER_SAFETY_PASS', JSON.stringify(scannerSafety));
     console.log('PUBLIC_QR_CLIENT_RENDER_PASS', JSON.stringify(qrRenderCheck));
+    console.log('TEMPLATE_RENDER_CHECK_PASS', JSON.stringify(templateCheck));
     console.log('PWA_OFFLINE_SECURITY_PASS', JSON.stringify(pwaCheck));
     console.log('CI_SUITE_RESULTS', JSON.stringify(suiteSummary.results));
     if (!suiteSummary.ok) {
@@ -548,4 +752,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { checkSyntax, verifyGlobalRpcSurfaceAllowlist, verifySecretScannerSafety, verifyPublicQrClientRendering, verifyPwaAndOfflineSecurity, runSuites };
+module.exports = { checkSyntax, verifyGlobalRpcSurfaceAllowlist, verifySecretScannerSafety, verifyPublicQrClientRendering, verifyIndexTemplateRendering, verifyPwaAndOfflineSecurity, runSuites };

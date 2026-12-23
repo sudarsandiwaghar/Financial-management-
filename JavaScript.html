@@ -1794,6 +1794,7 @@ function initPortalStartup_() {
     initAutoRefreshListeners();
     var yr = document.getElementById('footer-year');
     if (yr) yr.textContent = new Date().getFullYear();
+    ensureSignInVisualFallback_();
 
       try {
         var getMetaContent_ = function(name) {
@@ -2794,6 +2795,28 @@ function navigateToPublicPoVerify(gsn, vt, rev) {
     .api_verifyPublicPoQr(String(gsn || ''), String(vt || ''), rev !== undefined && rev !== null ? String(rev) : '');
 }
 
+function ensureSignInVisualFallback_() {
+  if (typeof document === 'undefined' || !document.getElementById) return;
+  var img = document.getElementById('auth-visual-photo');
+  if (!img) return;
+  var srcVal = img.getAttribute ? String(img.getAttribute('src') || '').trim() : '';
+  if (!srcVal || (srcVal.indexOf('data:image/') !== 0 && srcVal.indexOf('http') !== 0 && srcVal.indexOf('blob:') !== 0)) {
+    img.style.display = 'none';
+    return;
+  }
+  if (!img.dataset || img.dataset.ktplErrBound !== '1') {
+    if (img.dataset) img.dataset.ktplErrBound = '1';
+    if (typeof img.addEventListener === 'function') {
+      img.addEventListener('error', function() {
+        img.style.display = 'none';
+      });
+    }
+  }
+  if (img.complete && Number(img.naturalWidth) === 0) {
+    img.style.display = 'none';
+  }
+}
+
 function navigateToSignIn() {
   AppState.currentView = 'signin';
   var loading = document.getElementById('loading-screen');
@@ -2803,6 +2826,8 @@ function navigateToSignIn() {
   var signin = document.getElementById('view-auth-signin');
   var pubVerify = document.getElementById('view-public-po-verify');
   var banner = document.getElementById('signin-unauthorized-banner');
+
+  ensureSignInVisualFallback_();
 
   if (loading) loading.style.display = 'none';
   if (landing) landing.style.display = 'none';
@@ -37192,7 +37217,7 @@ function buildSalesEditSectionGstSalesHtml_(l, canManage) {
   h += '  <div id="spi-tg-preview-box" style="padding:10px 12px;background:rgba(255,255,255,0.72);border:1px solid var(--line);border-radius:8px;margin-bottom:12px;font-size:12px;"></div>';
   h += '  <div class="spi-edit-grid-2">';
   h += '    <div class="form-group"><label>Editable GST % (Saved via Save Changes)</label><input id="spi-tg-gst" type="number" min="0" max="50" step="0.5" class="form-control"' + (!canManage || isClosed ? ' readonly' : '') + ' value="' + escapeHtml(l.gstRatePct === '' ? '' : String(l.gstRatePct)) + '" placeholder="e.g. 18" ' + ktplDataEventAttrs('input', 'spi-tally-gst-preview') + '></div>';
-  h += '    <div class="form-group"><label>Tally Invoice Number *</label><input id="spi-tg-inv-no" type="text" class="form-control" required' + (!canManage || isClosed ? ' readonly' : '') + ' value="' + escapeHtml(l.tallyInvoiceNo || '') + '" placeholder="Tally Sales Invoice No."></div>';
+  h += '    <div class="form-group"><label>Tally Invoice Number <span style="font-weight:400;color:var(--slate);font-size:11px;">(Required only when Invoiced / Settled)</span></label><input id="spi-tg-inv-no" type="text" class="form-control"' + (!canManage || isClosed ? ' readonly' : '') + ' value="' + escapeHtml(l.tallyInvoiceNo || '') + '" placeholder="Optional until GST Tax Invoice Issued"></div>';
   h += '    <div class="form-group"><label>Invoice Date</label><input id="spi-tg-inv-date" type="date" class="form-control"' + (!canManage || isClosed ? ' readonly' : '') + ' value="' + escapeHtml(l.tallyInvoiceDate || '') + '"></div>';
   h += '    <div class="form-group"><label>Invoice Status</label><select id="spi-tg-inv-status" class="form-control"' + (!canManage || isClosed ? ' disabled' : '') + '>' + invOpts + '</select></div>';
   h += '    <div class="form-group" style="grid-column:span 2;"><label>Optional Tally Invoice Attachment (PDF / PNG / JPEG, Private)</label>';
@@ -37393,7 +37418,9 @@ function switchSalesEditModalSection_(sectionKey) {
     }
     if (pan) pan.style.display = (k === SalesProformaState.editState.activeSection) ? 'block' : 'none';
   });
-  var scrollBody = document.querySelector('#mould-cost-modal .spi-edit-scroll-body');
+  var scrollBody = (typeof document !== 'undefined' && typeof document.querySelector === 'function')
+    ? document.querySelector('#mould-cost-modal .spi-edit-scroll-body')
+    : null;
   if (scrollBody) scrollBody.scrollTop = 0;
 }
 
@@ -37406,10 +37433,23 @@ function selectEditPiStagePreset_(stageName) {
 
 function submitUnifiedSalesEditSave_() {
   var tid = SalesProformaState.editState && SalesProformaState.editState.trackerId;
-  var l = SalesProformaState.ledgerById[tid];
-  if (!tid || !l) return;
+  var l = (SalesProformaState.ledgerById && SalesProformaState.ledgerById[tid]) || null;
+  if (!l && SalesProformaState.data && Array.isArray(SalesProformaState.data.ledgers)) {
+    l = SalesProformaState.data.ledgers.filter(function(x) { return x && x.trackerId === tid; })[0] || null;
+  }
+  if (!tid || !l) {
+    showToast('Project record not found. Reopen the Edit modal and retry.', 'error');
+    return;
+  }
   var errEl = document.getElementById('spi-edit-err');
   var btn = document.getElementById('spi-edit-save-btn');
+  var showEditErr = function(msg) {
+    if (errEl) {
+      errEl.textContent = msg;
+      errEl.style.display = 'block';
+    }
+    showToast(msg, 'error');
+  };
   if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
 
   var att = SalesProformaState.tallyPendingAttachment || {};
@@ -37435,38 +37475,22 @@ function submitUnifiedSalesEditSave_() {
     wipStage: readVal('spi-wip-stage-sel', l.wipStage || 'Design')
   };
 
-  var activeSec = (SalesProformaState.editState && SalesProformaState.editState.activeSection) || 'PROJECT';
-  var needsTallyNo = Boolean(
-    activeSec === 'GST_SALES' ||
-    payload.tallyInvoiceStatus === 'GST Tax Invoice Issued' ||
-    payload.tallyInvoiceStatus === 'Settled' ||
-    payload.tallyInvoiceDate ||
-    payload.tallyAttachmentFileId
-  );
-  if (needsTallyNo && canManageSalesProforma() && l.viewStage !== 'CLOSED' && !String(payload.tallyInvoiceNo || '').trim()) {
-    if (errEl) {
-      errEl.textContent = 'Tally Invoice Number is required.';
-      errEl.style.display = 'block';
-    }
-    showToast('Tally Invoice Number is required.', 'error');
+  var invStatusNorm = String(payload.tallyInvoiceStatus || '').trim();
+  var requiresTallyInvNo = (invStatusNorm === 'GST Tax Invoice Issued' || invStatusNorm === 'Settled');
+  if (canUserManageSalesProforma() && l.viewStage !== 'CLOSED' && requiresTallyInvNo && !String(payload.tallyInvoiceNo || '').trim()) {
+    showEditErr('Tally Invoice Number is required when Invoice Status is "' + invStatusNorm + '".');
     switchSalesEditModalSection_('GST_SALES');
     var invEl = document.getElementById('spi-tg-inv-no');
     if (invEl && typeof invEl.focus === 'function') invEl.focus();
     return;
   }
-  payload.requireTallyInvoiceNo = needsTallyNo;
 
   if (btn) { btn.disabled = true; btn.textContent = 'Saving Changes…'; }
   google.script.run
     .withSuccessHandler(function(res) {
       if (btn) { btn.disabled = false; btn.textContent = 'Save Changes'; }
       if (!res || !res.ok) {
-        var saveErrMsg = (res && res.error && res.error.message) || 'Failed to save changes.';
-        if (errEl) {
-          errEl.textContent = saveErrMsg;
-          errEl.style.display = 'block';
-        }
-        showToast(saveErrMsg, 'error');
+        showEditErr((res && res.error && res.error.message) || 'Failed to save changes.');
         return;
       }
       SalesProformaState.editState.trackerId = '';
@@ -37476,10 +37500,7 @@ function submitUnifiedSalesEditSave_() {
     })
     .withFailureHandler(function(err) {
       if (btn) { btn.disabled = false; btn.textContent = 'Save Changes'; }
-      if (errEl) {
-        errEl.textContent = (err && err.message) ? err.message : 'Connection error saving changes.';
-        errEl.style.display = 'block';
-      }
+      showEditErr((err && err.message) ? err.message : 'Connection error saving changes.');
     })
     .api_updateSalesFinanceGstAndTally(payload, AppState.sessionToken);
 }
@@ -38185,23 +38206,56 @@ function downloadProformaInvoicePdf_(piId) {
   });
 }
 
+function findCustomerReceiptByIdClient_(receiptId) {
+  var rid = String(receiptId || '').trim();
+  if (!rid || typeof SalesProformaState === 'undefined' || !SalesProformaState) return null;
+  if (SalesProformaState.receiptById && SalesProformaState.receiptById[rid]) {
+    return SalesProformaState.receiptById[rid];
+  }
+  var list = Array.isArray(SalesProformaState.receipts) ? SalesProformaState.receipts : [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && String(list[i].receiptId || '').trim() === rid) return list[i];
+  }
+  var ledgers = (SalesProformaState.data && Array.isArray(SalesProformaState.data.ledger)) ? SalesProformaState.data.ledger : [];
+  for (var li = 0; li < ledgers.length; li++) {
+    var lRecs = (ledgers[li] && Array.isArray(ledgers[li].receipts)) ? ledgers[li].receipts : [];
+    for (var j = 0; j < lRecs.length; j++) {
+      if (lRecs[j] && String(lRecs[j].receiptId || '').trim() === rid) return lRecs[j];
+    }
+  }
+  return null;
+}
+
 function downloadCustomerReceiptPdf_(receiptId) {
-  var rec = SalesProformaState.receiptById[receiptId];
+  var rec = findCustomerReceiptByIdClient_(receiptId);
   if (!rec) {
     showToast('Payment Receipt not found.', 'error');
     return;
   }
   var co = getSalesProformaCompany_();
-  var logoImg = document.querySelector('img.ktpl-brand-logo');
+  var linkedPi = (rec.piId && SalesProformaState.piById && SalesProformaState.piById[rec.piId]) || null;
+  var ledgerRow = (rec.trackerId && SalesProformaState.ledgerByTrackerId && SalesProformaState.ledgerByTrackerId[rec.trackerId]) || null;
+  var cust = resolveSalesPiCustomerFields_({
+    customerName: (linkedPi && linkedPi.customerName) || (ledgerRow && ledgerRow.customerName) || rec.customerName || '',
+    customerAddress: (linkedPi && linkedPi.customerAddress) || '',
+    customerGstin: (linkedPi && linkedPi.customerGstin) || '',
+    customerPan: (linkedPi && linkedPi.customerPan) || ''
+  });
+  var logoImg = (typeof document !== 'undefined' && typeof document.querySelector === 'function')
+    ? document.querySelector('img.ktpl-brand-logo')
+    : null;
   var logoSrc = logoImg ? logoImg.src : '';
-  loadExternalScriptOnce(
+  return loadExternalScriptOnce(
     'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js',
     function() { return Boolean(window.jspdf && window.jspdf.jsPDF); }
   ).then(function() {
     var JsPDF = window.jspdf.jsPDF;
     var doc = new JsPDF({ unit: 'pt', format: 'a4' });
     var pageW = doc.internal.pageSize.getWidth();
+    var pageH = doc.internal.pageSize.getHeight();
     var m = 42;
+    var labelW = 165;
+    var valW = pageW - m * 2 - labelW;
     var y = 36;
     if (logoSrc && logoSrc.indexOf('data:image/') === 0) {
       try { doc.addImage(logoSrc, logoSrc.indexOf('data:image/png') === 0 ? 'PNG' : 'JPEG', m, y, 52, 56); } catch (eImg) {}
@@ -38216,6 +38270,7 @@ function downloadCustomerReceiptPdf_(receiptId) {
     doc.text(co.address, m + 64, y + 31);
     doc.text('GST: ' + co.gstin, m + 64, y + 45);
     y += 74;
+    doc.setDrawColor(40, 40, 40);
     doc.line(m, y, pageW - m, y);
     y += 22;
 
@@ -38227,26 +38282,47 @@ function downloadCustomerReceiptPdf_(receiptId) {
 
     doc.setFontSize(10);
     doc.setTextColor(17, 24, 39);
+    var displayCustomer = cust.name || rec.customerName || '—';
+    var amountDisplay = 'INR Rs ' + spiClientPrintInr_(rec.receivedAmount || 0) + ' (' + spiClientWords_(rec.receivedAmount || 0) + ')';
     var rows = [
-      ['Receipt Number', rec.receiptNumber],
-      ['Received Date', spiClientDisplayDate_(rec.receivedDate)],
-      ['Customer Name', rec.customerName],
-      ['Mould Number', rec.mouldNumber],
-      ['Linked PI Number', rec.piNumber || 'On Account'],
-      ['Payment Stage', rec.paymentStage],
-      ['Amount Received', 'INR Rs ' + spiClientPrintInr_(rec.receivedAmount) + ' (' + spiClientWords_(rec.receivedAmount) + ')'],
-      ['Payment Reference', rec.paymentReference],
+      ['Receipt Number', rec.receiptNumber || rec.receiptId || '—'],
+      ['Received Date', spiClientDisplayDate_(rec.receivedDate) || '—'],
+      ['Customer Name', displayCustomer],
+      ['Mould Number', rec.mouldNumber || (ledgerRow && ledgerRow.mouldNumber) || '—'],
+      ['Linked PI Number', rec.piNumber || (linkedPi && linkedPi.piNumber) || 'On Account'],
+      ['Payment Stage', rec.paymentStage || '—'],
+      ['Amount Received', amountDisplay],
+      ['Payment Reference', rec.paymentReference || '—'],
       ['Remaining Project Balance', 'INR Rs ' + spiClientPrintInr_(rec.remainingProjectBalanceSnapshot || 0)],
       ['Remarks', rec.remarks || '—']
     ];
+    if (cust.gstin) {
+      rows.splice(3, 0, ['Customer GSTIN', cust.gstin]);
+    }
     rows.forEach(function(pair) {
-      doc.rect(m, y, 165, 22, 'D');
-      doc.rect(m + 165, y, pageW - m * 2 - 165, 22, 'D');
-      doc.setFont('helvetica', 'bold'); doc.text(pair[0], m + 8, y + 15);
-      doc.setFont('helvetica', 'normal'); doc.text(String(pair[1] || ''), m + 173, y + 15);
-      y += 22;
+      var valText = String(pair[1] || '—');
+      var wrappedVal = (typeof doc.splitTextToSize === 'function')
+        ? doc.splitTextToSize(valText, valW - 16)
+        : [valText];
+      if (!Array.isArray(wrappedVal) || wrappedVal.length === 0) wrappedVal = [valText];
+      var rowH = Math.max(22, wrappedVal.length * 13 + 9);
+      if (y + rowH > pageH - 80) {
+        doc.addPage();
+        y = 42;
+      }
+      doc.setDrawColor(51, 65, 85);
+      doc.rect(m, y, labelW, rowH, 'D');
+      doc.rect(m + labelW, y, valW, rowH, 'D');
+      doc.setFont('helvetica', 'bold'); doc.text(String(pair[0] || ''), m + 8, y + 15);
+      doc.setFont('helvetica', 'normal'); doc.text(wrappedVal, m + labelW + 8, y + 15);
+      y += rowH;
     });
-    y += 34;
+    if (y + 52 > pageH - 36) {
+      doc.addPage();
+      y = 48;
+    } else {
+      y += 34;
+    }
     doc.setFont('helvetica', 'bold');
     doc.text('For ' + co.bankLegalName, m, y);
     doc.setFont('helvetica', 'normal');
@@ -38255,6 +38331,7 @@ function downloadCustomerReceiptPdf_(receiptId) {
     var safeName = String(rec.receiptNumber || rec.receiptId).replace(/[^A-Za-z0-9_.-]/g, '_') + '.pdf';
     doc.save(safeName);
     showToast('Downloaded ' + safeName, 'success');
+    return safeName;
   }).catch(function(err) {
     showToast('Failed to generate Receipt PDF: ' + (err && err.message ? err.message : 'jsPDF error'), 'error');
   });
